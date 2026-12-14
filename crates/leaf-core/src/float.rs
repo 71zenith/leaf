@@ -1,5 +1,7 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use zip::ZipArchive;
 
@@ -9,6 +11,18 @@ use crate::pane::PaneId;
 
 pub const FLOAT_VISIBLE_PIPE_LINES: usize = 24;
 pub const EPUB_FOOTNOTE_MAX_CHARS: usize = 1500;
+
+/// Cap for the per-thread EPUB footnote memo (Q16).
+const EPUB_FOOTNOTE_CACHE_MAX: usize = 64;
+
+thread_local! {
+    // `(epub path, raw uri incl. file + fragment, mtime_nanos, len)` ->
+    // extracted plain text. The metadata in the key invalidates entries
+    // when the EPUB file is replaced on disk (one stat per hover, far
+    // cheaper than re-opening/re-parsing the zip).
+    static EPUB_FOOTNOTE_CACHE: RefCell<HashMap<(PathBuf, String, u128, u64), String>> =
+        RefCell::new(HashMap::new());
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatTier {
@@ -85,7 +99,10 @@ impl FloatSurfaceState {
                 format!("p.{}  ·  RET jump  ·  Esc close", target_page + 1)
             }
             FloatPayload::EpubFootnote { target_page, .. } => {
-                format!("p.{}  ·  y yank  ·  RET jump  ·  Esc close", target_page + 1)
+                format!(
+                    "p.{}  ·  y yank  ·  RET jump  ·  Esc close",
+                    target_page + 1
+                )
             }
             FloatPayload::PipeOutput {
                 source_page,
@@ -224,11 +241,34 @@ pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> 
         return None;
     }
 
+    let (mtime_nanos, file_len) = std::fs::metadata(epub_path)
+        .map(|m| {
+            (
+                m.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0),
+                m.len(),
+            )
+        })
+        .unwrap_or((0, 0));
+    let cache_key = (
+        epub_path.to_path_buf(),
+        raw_uri.to_owned(),
+        mtime_nanos,
+        file_len,
+    );
+    if let Some(cached) = EPUB_FOOTNOTE_CACHE.with(|cache| cache.borrow().get(&cache_key).cloned())
+    {
+        return Some(cached);
+    }
+
     let file = std::fs::File::open(epub_path).ok()?;
     let mut archive = ZipArchive::new(file).ok()?;
 
     let clean_target = percent_decode_simple(file_part.trim().trim_start_matches("./"));
-    let entry_name = resolve_epub_entry_name(&archive, &clean_target)?;
+    let entry_name = resolve_epub_entry_name(&mut archive, &clean_target)?;
 
     let mut xml_bytes = String::new();
     archive
@@ -250,18 +290,36 @@ pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> 
         return None;
     }
 
-    if normalized.chars().count() > EPUB_FOOTNOTE_MAX_CHARS {
-        let head: String = normalized.chars().take(EPUB_FOOTNOTE_MAX_CHARS - 1).collect();
-        Some(format!("{}…", head.trim_end()))
+    let result = if normalized.chars().count() > EPUB_FOOTNOTE_MAX_CHARS {
+        let head: String = normalized
+            .chars()
+            .take(EPUB_FOOTNOTE_MAX_CHARS - 1)
+            .collect();
+        format!("{}…", head.trim_end())
     } else {
-        Some(normalized)
-    }
+        normalized
+    };
+
+    EPUB_FOOTNOTE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= EPUB_FOOTNOTE_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(cache_key, result.clone());
+    });
+    Some(result)
 }
 
 fn resolve_epub_entry_name<R: std::io::Read + std::io::Seek>(
-    archive: &ZipArchive<R>,
+    archive: &mut ZipArchive<R>,
     target: &str,
 ) -> Option<String> {
+    // Fast path: exact zip entry lookup by name (Q16), avoiding collecting
+    // every entry name in the archive on each hover. Fall back to the scan
+    // below when the target needs suffix/empty-target resolution.
+    if !target.is_empty() && archive.by_name(target).is_ok() {
+        return Some(target.to_owned());
+    }
     let names: Vec<String> = archive
         .file_names()
         .filter_map(|r| r.ok().map(|s| s.into_owned()))

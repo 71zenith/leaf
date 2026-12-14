@@ -24,12 +24,14 @@ pub fn to_raw_key_input(
             Named::Home => NamedKey::Home,
             Named::End => NamedKey::End,
             Named::Delete => NamedKey::Delete,
-            _ => return RawKeyInput {
-                physical_code,
-                key: LogicalKey::Character(String::new()),
-                modifiers: to_modifiers_state(modifiers),
-                is_repeat,
-            },
+            _ => {
+                return RawKeyInput {
+                    physical_code,
+                    key: LogicalKey::Character(String::new()),
+                    modifiers: to_modifiers_state(modifiers),
+                    is_repeat,
+                };
+            }
         }),
         Key::Character(s) => LogicalKey::Character(s.to_string()),
         Key::Unidentified => LogicalKey::Character(String::new()),

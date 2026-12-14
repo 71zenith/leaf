@@ -3,7 +3,6 @@ which_key_delay_ms = 250
 search_debounce_ms = 50
 reload_debounce_ms = 200
 hover_grace_ms = 250
-macos_option_as_alt = false
 
 [view]
 scroll_mode = "continuous"

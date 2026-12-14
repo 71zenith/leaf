@@ -192,7 +192,14 @@ impl LibraryItem {
 
     pub fn grid_subtitle(&self, section: SectionKind, priority: &[String]) -> String {
         match (&self.kind, section) {
-            (LibraryItemKind::Calibre { series_index, authors, .. }, SectionKind::NamedSeries) => {
+            (
+                LibraryItemKind::Calibre {
+                    series_index,
+                    authors,
+                    ..
+                },
+                SectionKind::NamedSeries,
+            ) => {
                 if let Some(idx) = series_index {
                     Self::format_vol_number(*idx)
                 } else if !authors.is_empty() {
@@ -228,9 +235,13 @@ impl LibraryItem {
 
     pub fn list_volume_col(&self, section: SectionKind) -> String {
         match (&self.kind, section) {
-            (LibraryItemKind::Calibre { series_index: Some(idx), .. }, SectionKind::NamedSeries) => {
-                Self::format_vol_number(*idx)
-            }
+            (
+                LibraryItemKind::Calibre {
+                    series_index: Some(idx),
+                    ..
+                },
+                SectionKind::NamedSeries,
+            ) => Self::format_vol_number(*idx),
             (LibraryItemKind::Calibre { .. }, _) => String::new(),
             (LibraryItemKind::Local { .. }, _) => "LOCAL".to_owned(),
         }
@@ -310,7 +321,9 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
             )
             .map_err(|e| format!("calibre authors query failed: {e}"))?;
         let rows = stmt
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|e| format!("calibre authors map failed: {e}"))?;
         for (book_id, name) in rows.flatten() {
             authors_by_book.entry(book_id).or_default().push(name);
@@ -410,11 +423,9 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
 
 fn progress_for_saved_doc(doc: &SavedDocState, analytics: &AnalyticsEngine) -> f32 {
     let fmt = parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf);
-    if let Some(ratio) = analytics.book_progress_ratio(
-        &doc.canonical_path,
-        fmt,
-        doc.total_pages as usize,
-    ) {
+    if let Some(ratio) =
+        analytics.book_progress_ratio(&doc.canonical_path, fmt, doc.total_pages as usize)
+    {
         return ratio;
     }
     if doc.total_pages > 0 {
@@ -625,11 +636,10 @@ impl LibraryState {
 
     pub fn cols_for_width(&self, pane_w: f32) -> usize {
         match self.view_mode {
-            LibraryViewMode::Grid => {
-                ((pane_w - LIBRARY_PADDING_H) / (self.card_width + LIBRARY_CARD_GAP))
-                    .floor()
-                    .max(1.0) as usize
-            }
+            LibraryViewMode::Grid => ((pane_w - LIBRARY_PADDING_H)
+                / (self.card_width + LIBRARY_CARD_GAP))
+                .floor()
+                .max(1.0) as usize,
             LibraryViewMode::List => 1,
         }
     }
@@ -1000,11 +1010,7 @@ impl LibraryState {
             }
             return;
         }
-        if let Some(&first) = self
-            .visible_sections
-            .first()
-            .and_then(|s| s.items.first())
-        {
+        if let Some(&first) = self.visible_sections.first().and_then(|s| s.items.first()) {
             self.select_item_index(first);
             self.preferred_col = 0;
             self.ensure_cursor_visible(pane_w, pane_h);
@@ -1187,12 +1193,15 @@ pub struct CoverCache {
 
 impl CoverCache {
     pub fn get(&mut self, key: &str) -> Option<&CachedCover> {
+        self.touch(key);
+        self.entries.get(key)
+    }
+
+    pub fn touch(&mut self, key: &str) {
         if self.entries.contains_key(key) {
             self.lru.retain(|k| k != key);
             self.lru.push_back(key.to_owned());
-            return self.entries.get(key);
         }
-        None
     }
 
     pub fn contains(&self, key: &str) -> bool {
@@ -1242,7 +1251,22 @@ impl CoverCache {
 }
 
 pub fn leaf_cover_cache_path(covers_dir: &Path, doc_path: &Path) -> PathBuf {
-    let hash = blake3::hash(doc_path.to_string_lossy().as_bytes()).to_hex();
+    // Raw path bytes so distinct non-UTF8 paths cannot collide via lossy
+    // conversion; nanosecond mtime so same-second replacements differ.
+    // (Linux-only project: OsStrExt is always available.)
+    let path_bytes = std::os::unix::ffi::OsStrExt::as_bytes(doc_path.as_os_str());
+    let mut hash_input = path_bytes.to_vec();
+    if let Ok(metadata) = std::fs::metadata(doc_path) {
+        let mtime_nanos = metadata
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        hash_input.extend_from_slice(&mtime_nanos.to_be_bytes());
+        hash_input.extend_from_slice(&metadata.len().to_be_bytes());
+    }
+    let hash = blake3::hash(&hash_input).to_hex();
     covers_dir.join(format!("{hash}.jpg"))
 }
 
@@ -1267,12 +1291,34 @@ pub fn load_or_generate_cover(
     epub_cfg: &EpubConfig,
 ) -> Result<Option<CachedCover>, String> {
     let _ = item_key;
+    // Disk thumbnail first, keyed by the actual cover source so a replaced
+    // `cover.jpg` changes the key instead of serving the stale thumbnail.
+    let cache_key_path = calibre_cover
+        .filter(|p| p.exists())
+        .or_else(|| doc_fallback.map(|(_, p)| p).filter(|p| p.exists()));
+    if let Some(key_path) = cache_key_path
+        && let Ok(img) = image::open(leaf_cover_cache_path(covers_dir, key_path))
+    {
+        let (width, height, rgba) = resize_dyn_image_rgba(img);
+        return Ok(Some(CachedCover {
+            width,
+            height,
+            rgba,
+        }));
+    }
+
     // 1. Direct Calibre `cover.jpg` path
     if let Some(cpath) = calibre_cover
         && cpath.exists()
         && let Ok(img) = image::open(cpath)
     {
         let (width, height, rgba) = resize_dyn_image_rgba(img);
+        if let Some(rgba_img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
+            let _ = std::fs::create_dir_all(covers_dir);
+            let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
+            let _ =
+                rgb.save_with_format(&leaf_cover_cache_path(covers_dir, cpath), ImageFormat::Jpeg);
+        }
         return Ok(Some(CachedCover {
             width,
             height,
@@ -1313,11 +1359,14 @@ pub fn load_or_generate_cover(
     let bounds = page.bounds().map_err(|e| e.to_string())?;
     let bw = bounds.width().max(1.0);
     let bh = bounds.height().max(1.0);
-    let scale = (COVER_MAX_W as f32 / bw).min(COVER_MAX_H as f32 / bh).min(4.0);
+    let scale = (COVER_MAX_W as f32 / bw)
+        .min(COVER_MAX_H as f32 / bh)
+        .min(4.0);
     let tw = ((bw * scale).round() as u32).clamp(1, COVER_MAX_W);
     let th = ((bh * scale).round() as u32).clamp(1, COVER_MAX_H);
 
-    let Some(rgba) = rasterize_mupdf_page(&doc, mu_idx, tw, th, &|| false).map_err(|e| e.to_string())?
+    let Some(rgba) =
+        rasterize_mupdf_page(&doc, mu_idx, tw, th, &|| false).map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };

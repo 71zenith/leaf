@@ -181,6 +181,9 @@ impl PickerState {
             self.scroll_offset = 0;
         } else {
             self.selected = self.selected.min(self.candidates.len() - 1);
+            self.scroll_offset = self
+                .scroll_offset
+                .min(self.candidates.len().saturating_sub(PICKER_VISIBLE_ROWS));
             if self.selected < self.scroll_offset {
                 self.scroll_offset = self.selected;
             } else if self.selected >= self.scroll_offset + PICKER_VISIBLE_ROWS {
@@ -194,11 +197,7 @@ impl PickerState {
     }
 
     pub fn delete_word_backwards(&mut self, ctx: &PickerContext<'_>) {
-        let trimmed = self.query.trim_end_matches(char::is_whitespace);
-        let next = match trimmed.rfind(char::is_whitespace) {
-            Some(idx) => trimmed[..=idx].to_owned(),
-            None => String::new(),
-        };
+        let next = delete_last_word(&self.query);
         self.set_query(next, ctx);
     }
 
@@ -226,7 +225,11 @@ impl PickerState {
         if self.candidates.is_empty() {
             return (0, &[]);
         }
-        let start = self.scroll_offset.min(self.candidates.len().saturating_sub(1));
+        // Backfill the window after shrink: clamp to `len - ROWS`, not
+        // `len - 1`, so the tail does not render as a single row (B-PK4).
+        let start = self
+            .scroll_offset
+            .min(self.candidates.len().saturating_sub(PICKER_VISIBLE_ROWS));
         let end = (start + PICKER_VISIBLE_ROWS).min(self.candidates.len());
         (start, &self.candidates[start..end])
     }
@@ -316,22 +319,83 @@ impl PickerState {
 
         // Check for implicit `:46` or logical label jump at the top.
         if !q_raw.is_empty()
-            && !q_raw.contains(' ')
+            && !q_raw.chars().any(char::is_whitespace)
             && let Some(goto_cand) = resolve_ex_page_jump(q_raw, ctx.active_buffer)
         {
             results.push(goto_cand);
         }
 
         if q_raw.is_empty() {
+            // Empty `:` sorts MRU Ex commands to the top. Synthesize entries
+            // for recorded MRU strings carrying args/goto tokens (B-PK2),
+            // which plain spec candidates cannot represent.
+            let mut synthesized: Vec<PickerCandidate> = Vec::new();
+            let mut synthesized_cmds: Vec<String> = Vec::new();
+            for recorded in ctx.mru_ex_commands {
+                let trimmed = recorded.trim();
+                let Some(token) = trimmed.split_whitespace().next() else {
+                    continue;
+                };
+                // Bare goto tokens (`46`, logical labels) have no spec candidate.
+                if trimmed.split_whitespace().count() == 1
+                    && let Some(goto) = resolve_ex_page_jump(token, ctx.active_buffer)
+                {
+                    synthesized.push(goto);
+                    continue;
+                }
+                let Some(item) = self.raw_items.iter().find(|item| {
+                    item.primary == token
+                        || item
+                            .marginalia
+                            .split_whitespace()
+                            .any(|tok| tok.strip_prefix(':') == Some(token))
+                }) else {
+                    continue;
+                };
+                let args_tail = trimmed[token.len()..].trim();
+                let mut payload = item.payload.clone();
+                let mut primary = item.primary.clone();
+                if !args_tail.is_empty()
+                    && let PickerPayload::Command {
+                        invocation,
+                        record_ex_mru,
+                    } = &mut payload
+                {
+                    invocation.args = args_tail.split_whitespace().map(str::to_owned).collect();
+                    *record_ex_mru = Some(recorded.clone());
+                    primary = format!("{} {}", invocation.name, args_tail);
+                }
+                if let PickerPayload::Command { invocation, .. } = &payload {
+                    synthesized_cmds.push(invocation.name.clone());
+                }
+                synthesized.push(PickerCandidate {
+                    primary,
+                    marginalia: item.marginalia.clone(),
+                    match_indices: Vec::new(),
+                    payload,
+                });
+            }
+
             // Empty `:` sorts MRU Ex commands to the top.
             let mut ordered = self.raw_items.clone();
             ordered.sort_by_key(|item| item.mru_rank.unwrap_or(usize::MAX));
-            results.extend(ordered.into_iter().map(|r| PickerCandidate {
-                primary: r.primary,
-                marginalia: r.marginalia,
-                match_indices: Vec::new(),
-                payload: r.payload,
-            }));
+            results.extend(synthesized);
+            results.extend(
+                ordered
+                    .into_iter()
+                    .filter(|r| match &r.payload {
+                        PickerPayload::Command { invocation, .. } => {
+                            !synthesized_cmds.contains(&invocation.name)
+                        }
+                        _ => true,
+                    })
+                    .map(|r| PickerCandidate {
+                        primary: r.primary,
+                        marginalia: r.marginalia,
+                        match_indices: Vec::new(),
+                        payload: r.payload,
+                    }),
+            );
             self.candidates = results;
             return;
         }
@@ -375,9 +439,17 @@ impl PickerState {
                 score += (500i64 - mru as i64).max(0);
             }
 
+            // Only the exact command receives the args tail (B-PK3); fuzzy
+            // matches keep their own args/labels so Enter on a non-exact row
+            // cannot execute it with another command's args.
+            let is_exact = item.primary == cmd_token
+                || item
+                    .marginalia
+                    .split_whitespace()
+                    .any(|tok| tok.strip_prefix(':') == Some(cmd_token));
             let mut payload = item.payload.clone();
             let mut primary = item.primary.clone();
-            if !args_tail.is_empty() {
+            if is_exact && !args_tail.is_empty() {
                 let args: Vec<String> = args_tail.split_whitespace().map(str::to_owned).collect();
                 if let PickerPayload::Command {
                     invocation,
@@ -406,6 +478,24 @@ impl PickerState {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.primary.cmp(&b.1.primary)));
         results.extend(scored.into_iter().map(|(_, c)| c));
         self.candidates = results;
+    }
+}
+
+/// Drop the last word (`C-w`), keeping one trailing whitespace char.
+///
+/// Slice only at char boundaries: the byte index from `rfind` is the *start*
+/// of the whitespace char, so `trimmed[..=idx]` panics for multibyte
+/// whitespace such as NBSP / em-space (Q1/B-PAN1). Use `char_indices` and
+/// slice up to `idx + ch.len_utf8()`.
+fn delete_last_word(query: &str) -> String {
+    let trimmed = query.trim_end_matches(char::is_whitespace);
+    match trimmed
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+    {
+        Some((idx, ch)) => trimmed[..idx + ch.len_utf8()].to_owned(),
+        None => String::new(),
     }
 }
 
@@ -476,12 +566,15 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 }
             }
 
-            let mru_map: HashMap<&str, usize> = ctx
-                .mru_ex_commands
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (s.as_str(), i))
-                .collect();
+            // Recorded MRU entries may carry args (`set spread dual`) or be a
+            // bare goto token (`46`); rank by first token so they resurface
+            // on empty `:` (B-PK2). Keep the earliest rank per token.
+            let mut mru_map: HashMap<&str, usize> = HashMap::new();
+            for (i, s) in ctx.mru_ex_commands.iter().enumerate() {
+                if let Some(token) = s.split_whitespace().next() {
+                    mru_map.entry(token).or_insert(i);
+                }
+            }
 
             ctx.commands
                 .all()
@@ -517,9 +610,17 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 .collect()
         }
         PickerSource::Buffers => {
-            // MRU-sorted with the previous/alternate buffer pre-selected at index 0!
+            // MRU-sorted with the alternate buffer pre-selected at index 0.
+            // Index 0 must never be the active pane's current buffer (Enter
+            // would be a no-op): if MRU[0] IS current, promote MRU[1].
+            // Otherwise MRU[0] is already the most-recent alternate (e.g.
+            // the other pane's buffer after a focus switch, which does not
+            // touch MRU) — leave the order alone (B-PK1).
             let mut ordered: Vec<&Buffer> = ctx.mru_buffers.to_vec();
-            if ordered.len() >= 2 {
+            if let Some(active) = ctx.active_buffer
+                && ordered.len() >= 2
+                && ordered[0].id == active.id
+            {
                 ordered.swap(0, 1);
             }
             ordered
@@ -614,4 +715,22 @@ pub fn build_search_candidates(hits: &[SearchHit]) -> Vec<RawCandidate> {
             },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::delete_last_word;
+
+    #[test]
+    fn delete_last_word_slices_at_char_boundaries() {
+        assert_eq!(delete_last_word("foo bar"), "foo ");
+        assert_eq!(delete_last_word("foo bar "), "foo ");
+        assert_eq!(delete_last_word("foobar"), "");
+        assert_eq!(delete_last_word(""), "");
+        assert_eq!(delete_last_word("   "), "");
+        // Multibyte whitespace: `..=idx` panicked here (Q1/B-PAN1).
+        assert_eq!(delete_last_word("foo\u{00A0}bar"), "foo\u{00A0}");
+        assert_eq!(delete_last_word("foo\u{2003}bar"), "foo\u{2003}");
+        assert_eq!(delete_last_word("foo\u{2003}bar\u{00A0}"), "foo\u{2003}");
+    }
 }

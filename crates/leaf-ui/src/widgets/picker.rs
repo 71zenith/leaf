@@ -1,14 +1,12 @@
 use std::collections::HashSet;
 
-use iced::alignment::{Horizontal, Vertical};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
+use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::{self, Key, key::Named};
 use iced::mouse;
-use iced::widget::{
-    column, container, mouse_area, rich_text, row, space, span, text, text_input,
-};
+use iced::widget::{column, container, mouse_area, rich_text, row, space, span, text, text_input};
 use iced::{Background, Element, Event, Length, Rectangle, Size};
 
 use leaf_core::picker::{PICKER_VISIBLE_ROWS, PickerCandidate, PickerState};
@@ -97,7 +95,9 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
     ) {
         if !self.ime_preedit
             && let Event::Keyboard(keyboard::Event::KeyPressed {
-                modified_key, modifiers, ..
+                modified_key,
+                modifiers,
+                ..
             }) = event
             && let Some(ctrl) = match_picker_control_key(modified_key, *modifiers)
         {
@@ -152,7 +152,10 @@ pub enum PickerControlKey {
     DeleteWord,
 }
 
-pub fn match_picker_control_key(key: &Key, modifiers: keyboard::Modifiers) -> Option<PickerControlKey> {
+pub fn match_picker_control_key(
+    key: &Key,
+    modifiers: keyboard::Modifiers,
+) -> Option<PickerControlKey> {
     match key {
         Key::Named(Named::Escape) => Some(PickerControlKey::Esc),
         Key::Named(Named::Enter) => Some(PickerControlKey::Enter {
@@ -190,7 +193,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let p = &theme.palette;
     let hairline = theme.hairline();
-    let card_w = (window_width - 32.0).clamp(240.0, 680.0);
+    let card_w = (window_width - 32.0).clamp(0.0, 680.0);
     let font = theme.font();
     let font_bold = theme.font_bold();
     let row_h = theme.picker_row_height();
@@ -314,13 +317,8 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             let primary_avail_px = (row_inner_w - marg_w - gap).max(40.0);
             let max_primary_chars = (primary_avail_px / lbl_adv).floor().max(6.0) as usize;
 
-            let primary_el = render_highlighted_label(
-                theme,
-                cand,
-                max_primary_chars,
-                label_col,
-                match_col,
-            );
+            let primary_el =
+                render_highlighted_label(theme, cand, max_primary_chars, label_col, match_col);
             let primary_box = container(primary_el)
                 .width(Length::Fill)
                 .clip(true)
@@ -357,15 +355,13 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                     ..Default::default()
                 });
 
-            list_col = list_col.push(
-                mouse_area(row_container).on_press(on_select_row(abs_idx)),
-            );
+            list_col = list_col.push(mouse_area(row_container).on_press(on_select_row(abs_idx)));
         }
     }
 
     let _ = PICKER_VISIBLE_ROWS;
-    let card_body = column![header_row, prompt_row, prompt_divider, list_col]
-        .width(Length::Fixed(card_w));
+    let card_body =
+        column![header_row, prompt_row, prompt_divider, list_col].width(Length::Fixed(card_w));
 
     let card = mouse_area(
         container(card_body)
@@ -391,9 +387,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .height(Length::Fill);
 
-    mouse_area(modal_shell)
-        .on_press(on_backdrop_click)
-        .into()
+    mouse_area(modal_shell).on_press(on_backdrop_click).into()
 }
 
 fn render_highlighted_label<'a, M: 'a>(

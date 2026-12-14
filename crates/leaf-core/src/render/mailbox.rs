@@ -127,6 +127,14 @@ impl RenderMailbox {
         st.buffer_epoch.remove(&buffer_id);
         st.background_measure
             .retain(|job| job.buffer_id != buffer_id);
+        // B-R10: closed buffers must not leave search/reload work queued
+        // (workers would scan/verify a document that no longer exists).
+        // Covers are keyed by library `item_key`, not `BufferId`, so they
+        // cannot be attributed to a buffer here and are left alone.
+        st.background_search
+            .retain(|job| job.buffer_id != buffer_id);
+        st.background_reload
+            .retain(|job| job.buffer_id != buffer_id);
         for set in st.wanted_by_pane.values_mut() {
             set.retain(|t| t.buffer_id != buffer_id);
         }
@@ -163,6 +171,14 @@ impl RenderMailbox {
             job.pane_seq = next_seq;
             wanted.insert(job.tile_id);
         }
+        // U13: only wake workers when the wanted/queued sets actually changed.
+        // `pane_seq` bumps on every call, so compare TileIds (and the wanted
+        // set), not job structs. Cost is O(wanted + queued) per call, the
+        // same order as the `in_flight` retain below.
+        let wanted_changed = match st.wanted_by_pane.get(&pane_id) {
+            Some(old) => *old != wanted,
+            None => !wanted.is_empty(),
+        };
         if wanted.is_empty() {
             st.wanted_by_pane.remove(&pane_id);
         } else {
@@ -171,6 +187,9 @@ impl RenderMailbox {
 
         visible.retain(|j| !st.in_flight_tiles.contains(&j.tile_id));
         prefetch.retain(|j| !st.in_flight_tiles.contains(&j.tile_id));
+
+        let visible_changed = !queue_tile_ids_eq(st.visible_by_pane.get(&pane_id), &visible);
+        let prefetch_changed = !queue_tile_ids_eq(st.prefetch_by_pane.get(&pane_id), &prefetch);
 
         if visible.is_empty() {
             st.visible_by_pane.remove(&pane_id);
@@ -181,13 +200,16 @@ impl RenderMailbox {
         if prefetch.is_empty() {
             st.prefetch_by_pane.remove(&pane_id);
         } else {
-            st.prefetch_by_pane.insert(pane_id, VecDeque::from(prefetch));
+            st.prefetch_by_pane
+                .insert(pane_id, VecDeque::from(prefetch));
         }
 
         st.pane_order.retain(|&p| p != pane_id);
         st.pane_order.push_front(pane_id);
 
-        self.cv.notify_all();
+        if wanted_changed || visible_changed || prefetch_changed {
+            self.cv.notify_all();
+        }
     }
 
     pub fn clear_pane(&self, pane_id: PaneId) {
@@ -228,20 +250,37 @@ impl RenderMailbox {
         if st.shutdown {
             return;
         }
+        // P-L4: build the queued-key set once (O(N)) instead of scanning the
+        // whole queue per job (O(N^2) under the mailbox lock). Accepted jobs
+        // are inserted into the set too, deduping within the batch itself.
+        let mut queued: HashSet<(BufferId, u32, u64, usize)> = st
+            .background_measure
+            .iter()
+            .map(|existing| {
+                (
+                    existing.buffer_id,
+                    existing.generation,
+                    existing.reload_epoch,
+                    existing.logical_page,
+                )
+            })
+            .collect();
+        let mut added = false;
         for job in jobs {
-            if !st
-                .background_measure
-                .iter()
-                .any(|existing| {
-                    existing.buffer_id == job.buffer_id
-                        && existing.reload_epoch == job.reload_epoch
-                        && existing.logical_page == job.logical_page
-                })
-            {
+            let key = (
+                job.buffer_id,
+                job.generation,
+                job.reload_epoch,
+                job.logical_page,
+            );
+            if queued.insert(key) {
                 st.background_measure.push_back(job);
+                added = true;
             }
         }
-        self.cv.notify_all();
+        if added {
+            self.cv.notify_all();
+        }
     }
 
     pub fn enqueue_search_job(&self, job: SearchDocumentJob) {
@@ -273,16 +312,29 @@ impl RenderMailbox {
         if st.shutdown {
             return;
         }
+        // Append semantics are REQUIRED for correctness here, unlike render
+        // requests: the engine marks every enqueued cover key in-flight
+        // *before* enqueueing and skips in-flight keys on later requests,
+        // clearing the mark only when a CoverReady/CoverFailed event comes
+        // back. Dropping a queued job (latest-state replace) would strand
+        // its keys in-flight forever — blank covers until restart. So:
+        // append, dedup against the existing queue + within the batch via
+        // one HashSet build (O(queue + batch), not O(queue) per job).
+        let mut seen: HashSet<String> = st
+            .background_covers
+            .iter()
+            .map(|job| job.item_key.clone())
+            .collect();
+        let mut added = false;
         for job in jobs {
-            if !st
-                .background_covers
-                .iter()
-                .any(|existing| existing.item_key == job.item_key)
-            {
+            if seen.insert(job.item_key.clone()) {
                 st.background_covers.push_back(job);
+                added = true;
             }
         }
-        self.cv.notify_all();
+        if added {
+            self.cv.notify_all();
+        }
     }
 
     pub fn pop_blocking(&self) -> Option<WorkerJob> {
@@ -375,6 +427,18 @@ impl RenderMailbox {
         st.background_covers.clear();
         st.background_reload.clear();
         self.cv.notify_all();
+    }
+}
+
+fn queue_tile_ids_eq(queue: Option<&VecDeque<RenderPageJob>>, jobs: &[RenderPageJob]) -> bool {
+    match queue {
+        None => jobs.is_empty(),
+        Some(q) => {
+            q.len() == jobs.len()
+                && q.iter()
+                    .zip(jobs.iter())
+                    .all(|(existing, new)| existing.tile_id == new.tile_id)
+        }
     }
 }
 

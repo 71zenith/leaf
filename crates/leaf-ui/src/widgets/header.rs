@@ -20,7 +20,10 @@ pub fn header_bar<'a, M: 'a>(
     let font = theme.font();
     let header_h = theme.header_height();
 
-    let max_title_chars = ((window_width * 0.55) / theme.char_advance(theme.sizes.header_title))
+    // Budgets are fractions of the width *inside* the container padding,
+    // so title + chapter + padding never exceed the window width.
+    let avail_width = (window_width - 2.0 * SPACING_MD).max(0.0);
+    let max_title_chars = ((avail_width * 0.55) / theme.char_advance(theme.sizes.header_title))
         .floor()
         .max(12.0) as usize;
     let title_str = truncate_ellipsis(title, max_title_chars);
@@ -34,10 +37,8 @@ pub fn header_bar<'a, M: 'a>(
     let mut bar = row![title_widget].align_y(Vertical::Center);
     bar = bar.push(space::horizontal().width(Length::Fill));
 
-    if show_chapter
-        && let Some(ch) = chapter
-    {
-        let max_ch_chars = ((window_width * 0.40) / theme.char_advance(theme.sizes.header_chapter))
+    if show_chapter && let Some(ch) = chapter {
+        let max_ch_chars = ((avail_width * 0.45) / theme.char_advance(theme.sizes.header_chapter))
             .floor()
             .max(10.0) as usize;
         let ch_str = truncate_ellipsis(ch, max_ch_chars);
@@ -150,7 +151,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
         // Crisp physical-pixel chapter tick markings along the track.
         let tick_w = (self.hairline * 1.5).max(1.5);
         for &t in &self.ticks {
-            let tx = (bounds.x + t * bounds.width).clamp(bounds.x, (bounds.x + bounds.width - tick_w).max(bounds.x));
+            let tx = (bounds.x + t * bounds.width)
+                .clamp(bounds.x, (bounds.x + bounds.width - tick_w).max(bounds.x));
             let col = if t <= pct {
                 self.tick_past_col
             } else {

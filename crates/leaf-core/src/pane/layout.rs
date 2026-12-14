@@ -35,19 +35,11 @@ impl SpreadRow {
     }
 
     pub fn min_page(&self) -> u32 {
-        self.slots
-            .iter()
-            .map(|s| s.page_idx)
-            .min()
-            .unwrap_or(0)
+        self.slots.iter().map(|s| s.page_idx).min().unwrap_or(0)
     }
 
     pub fn max_page(&self) -> u32 {
-        self.slots
-            .iter()
-            .map(|s| s.page_idx)
-            .max()
-            .unwrap_or(0)
+        self.slots.iter().map(|s| s.page_idx).max().unwrap_or(0)
     }
 
     /// Physical page label summary for statusline (`74` or `74-75`, always ascending).
@@ -202,10 +194,9 @@ pub fn resolve_scale(
         ZoomMode::FitWidth => {
             let ref_w = match scroll_mode {
                 ScrollMode::Paged => row.width_pt,
-                ScrollMode::Continuous => rows
-                    .iter()
-                    .map(|r| r.width_pt)
-                    .fold(row.width_pt, f32::max),
+                ScrollMode::Continuous => {
+                    rows.iter().map(|r| r.width_pt).fold(row.width_pt, f32::max)
+                }
             };
             vw / ref_w.max(1.0)
         }
@@ -220,9 +211,50 @@ pub fn resolve_scale(
 }
 
 pub fn row_index_for_page(rows: &[SpreadRow], page_idx: u32) -> usize {
+    // Out-of-range pages (e.g. a stale anchor after a reload shrinks the
+    // book) fall back to the last row, not the first. Empty input keeps
+    // the previous `0` (handled by callers' empty guards / saturating_sub).
     rows.iter()
         .position(|r| r.contains_page(page_idx))
-        .unwrap_or(0)
+        .unwrap_or_else(|| rows.len().saturating_sub(1))
+}
+
+/// Pick the active page inside a row by largest visible vertical slice
+/// (`doc_y..doc_y+height` ∩ `scroll_y..scroll_y+viewport_h`).
+/// Ties within 0.5px favour `anchor_page` when present in the row;
+/// remaining exact ties keep the smallest page index (previous fallback).
+fn pick_active_page(
+    pages: &[PositionedPage],
+    scroll_y: f32,
+    viewport_h: f32,
+    anchor_page: u32,
+) -> u32 {
+    fn overlap(page: &PositionedPage, scroll_y: f32, viewport_h: f32) -> f32 {
+        let top = page.doc_y.max(scroll_y);
+        let bottom = (page.doc_y + page.height_px).min(scroll_y + viewport_h);
+        (bottom - top).max(0.0)
+    }
+
+    let Some(mut best) = pages.first() else {
+        return 0;
+    };
+    let mut best_overlap = overlap(best, scroll_y, viewport_h);
+    for page in &pages[1..] {
+        let page_overlap = overlap(page, scroll_y, viewport_h);
+        if page_overlap > best_overlap
+            || (page_overlap == best_overlap && page.page_idx < best.page_idx)
+        {
+            best = page;
+            best_overlap = page_overlap;
+        }
+    }
+
+    if let Some(anchor) = pages.iter().find(|p| p.page_idx == anchor_page)
+        && best_overlap - overlap(anchor, scroll_y, viewport_h) <= 0.5
+    {
+        return anchor_page;
+    }
+    best.page_idx
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -271,15 +303,15 @@ pub fn compute_layout(
                 .fold(0.0f32, f32::max);
             total_width_px = max_row_w_px.max(vw);
 
+            // Single centre basis for every row (B-L2): when some row is
+            // wider than the viewport all rows centre on the total width,
+            // when none is, total == vw so this is viewport-centring.
+            let basis = total_width_px.max(vw);
             let mut cursor_y = CONTINUOUS_TOP_PAD_PX;
             for row in &rows {
                 let rw = row.width_pt * scale;
                 let rh = row.height_pt * scale;
-                let rx = if rw < vw {
-                    (vw - rw) * 0.5
-                } else {
-                    (total_width_px - rw) * 0.5
-                };
+                let rx = (basis - rw) * 0.5;
                 let pages = row
                     .slots
                     .iter()
@@ -364,7 +396,11 @@ pub fn compute_layout(
     let scroll_y = raw_scroll_y.clamp(0.0, max_scroll_y);
 
     let max_scroll_x = (total_width_px - vw).max(0.0);
-    let raw_scroll_x = if anchor_row_pos.width_px <= vw {
+    // Base the pan decision on total content width, not the anchor row's
+    // width (B-L1): a narrow anchor row in a book with wider rows still
+    // has a valid horizontal pan. Paged is unaffected: its
+    // total_width_px is `rw.max(vw)`, so `total <= vw` iff `rw <= vw`.
+    let raw_scroll_x = if total_width_px <= vw {
         0.0
     } else {
         anchor_row_pos.doc_x + anchor.norm_x * anchor_row_pos.width_px
@@ -373,19 +409,7 @@ pub fn compute_layout(
 
     // Determine active_row & active_page by largest visible vertical slice.
     let (active_row, active_page) = if scroll_mode == ScrollMode::Paged {
-        let page = if anchor_row_pos
-            .pages
-            .iter()
-            .any(|p| p.page_idx == anchor.anchor_page)
-        {
-            anchor.anchor_page
-        } else {
-            anchor_row_pos
-                .pages
-                .first()
-                .map(|p| p.page_idx)
-                .unwrap_or(0)
-        };
+        let page = pick_active_page(&anchor_row_pos.pages, scroll_y, vh, anchor.anchor_page);
         (anchor_row_idx, page)
     } else {
         let mut best_row_idx = anchor_row_idx;
@@ -395,26 +419,15 @@ pub fn compute_layout(
             let bottom = (row.doc_y + row.height_px).min(scroll_y + vh);
             let overlap = (bottom - top).max(0.0);
             let tie_break = just_jumped && row.row_idx == anchor_row_idx;
-            if overlap > best_overlap + 0.5 || (tie_break && (overlap - best_overlap).abs() <= 0.5 && overlap > 0.0) {
+            if overlap > best_overlap + 0.5
+                || (tie_break && (overlap - best_overlap).abs() <= 0.5 && overlap > 0.0)
+            {
                 best_overlap = overlap;
                 best_row_idx = row.row_idx;
             }
         }
         let best_row = &positioned_rows[best_row_idx];
-        let best_page = if best_row
-            .pages
-            .iter()
-            .any(|p| p.page_idx == anchor.anchor_page)
-        {
-            anchor.anchor_page
-        } else {
-            best_row
-                .pages
-                .iter()
-                .map(|p| p.page_idx)
-                .min()
-                .unwrap_or(0)
-        };
+        let best_page = pick_active_page(&best_row.pages, scroll_y, vh, anchor.anchor_page);
         (best_row_idx, best_page)
     };
 
@@ -466,12 +479,7 @@ pub fn anchor_from_scroll(
     // Choose anchor_page inside row (lowest page index for deterministic spread anchoring,
     // or best visible page).
     let _ = viewport_h;
-    let anchor_page = row
-        .pages
-        .iter()
-        .map(|p| p.page_idx)
-        .min()
-        .unwrap_or(0);
+    let anchor_page = row.pages.iter().map(|p| p.page_idx).min().unwrap_or(0);
 
     ScrollAnchor {
         anchor_page,
@@ -569,7 +577,8 @@ pub fn zoom_around_cursor(
     let unclamped_sy = new_row.doc_y + rel_ry * new_row.height_px - cursor_y;
 
     let max_sx = (new_layout.total_width_px - viewport_w.max(1.0)).max(0.0);
-    let max_sy = (new_layout.total_height_px + new_layout.overscroll_px - viewport_h.max(1.0)).max(0.0);
+    let max_sy =
+        (new_layout.total_height_px + new_layout.overscroll_px - viewport_h.max(1.0)).max(0.0);
 
     let final_sx = unclamped_sx.clamp(0.0, max_sx);
     let final_sy = unclamped_sy.clamp(0.0, max_sy);
@@ -601,4 +610,182 @@ pub struct PaneBoundsRect {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::buffer::{BufferId, DocFormat, ReloadEpoch};
+
+    fn buffer_with_sizes(sizes: &[(f32, f32)]) -> Buffer {
+        let mut slots: slotmap::SlotMap<BufferId, ()> = slotmap::SlotMap::with_key();
+        let id = slots.insert(());
+        Buffer {
+            id,
+            path: PathBuf::new(),
+            format: DocFormat::Pdf,
+            title: String::new(),
+            reload_epoch: ReloadEpoch::default(),
+            page_sizes: sizes
+                .iter()
+                .map(|&(width, height)| PageSizePt {
+                    width,
+                    height,
+                    measured: true,
+                })
+                .collect(),
+            page_labels: Vec::new(),
+            toc: Vec::new(),
+            cbz_remap: None,
+        }
+    }
+
+    fn positioned(page_idx: u32, doc_y: f32, height_px: f32) -> PositionedPage {
+        PositionedPage {
+            page_idx,
+            row_idx: 0,
+            doc_x: 0.0,
+            doc_y,
+            width_px: 100.0,
+            height_px,
+        }
+    }
+
+    #[test]
+    fn pick_active_page_uses_largest_slice_and_anchor_on_tie() {
+        // Viewport 0..120: page 0 slice 100, page 1 slice 70.
+        let pages = vec![positioned(0, 0.0, 100.0), positioned(1, 50.0, 100.0)];
+        assert_eq!(pick_active_page(&pages, 0.0, 120.0, 1), 0);
+
+        // Equal slices: anchor wins the 0.5px tie.
+        let pages = vec![positioned(0, 20.0, 80.0), positioned(1, 20.0, 80.0)];
+        assert_eq!(pick_active_page(&pages, 0.0, 120.0, 1), 1);
+        // No anchor in row: smallest page index on an exact tie.
+        assert_eq!(pick_active_page(&pages, 0.0, 120.0, 9), 0);
+        assert_eq!(pick_active_page(&[], 0.0, 120.0, 9), 0);
+    }
+
+    #[test]
+    fn row_index_for_page_out_of_range_falls_back_to_last_row() {
+        let rows = build_spread_rows(
+            &[
+                PageSizePt {
+                    width: 100.0,
+                    height: 100.0,
+                    measured: true,
+                },
+                PageSizePt {
+                    width: 100.0,
+                    height: 100.0,
+                    measured: true,
+                },
+                PageSizePt {
+                    width: 100.0,
+                    height: 100.0,
+                    measured: true,
+                },
+            ],
+            SpreadMode::Single,
+            false,
+            ReadingDirection::Ltr,
+        );
+        assert_eq!(row_index_for_page(&rows, 1), 1);
+        assert_eq!(row_index_for_page(&rows, 99), 2);
+        assert_eq!(row_index_for_page(&[], 99), 0);
+    }
+
+    #[test]
+    fn continuous_narrow_anchor_row_keeps_pan_and_centres_on_total_width() {
+        // Viewport 400 wide; a wide row makes total width 800.
+        let buf = buffer_with_sizes(&[(800.0, 100.0), (200.0, 100.0)]);
+        let layout = compute_layout(
+            &buf,
+            ScrollMode::Continuous,
+            ZoomMode::Manual(1.0),
+            SpreadMode::Single,
+            ReadingDirection::Ltr,
+            false,
+            ScrollAnchor {
+                anchor_page: 1,
+                norm_y: 0.0,
+                norm_x: 0.0,
+            },
+            false,
+            400.0,
+            600.0,
+        );
+        // B-L2: narrow row centred on total width basis: (800-200)/2.
+        assert_eq!(layout.rows[1].doc_x, 300.0);
+        // B-L1: narrow anchor row still pans (was snapped to 0).
+        assert_eq!(layout.scroll_x, 300.0);
+
+        // Total width within viewport: no pan at all.
+        let buf = buffer_with_sizes(&[(200.0, 100.0)]);
+        let layout = compute_layout(
+            &buf,
+            ScrollMode::Continuous,
+            ZoomMode::Manual(1.0),
+            SpreadMode::Single,
+            ReadingDirection::Ltr,
+            false,
+            ScrollAnchor {
+                anchor_page: 0,
+                norm_y: 0.0,
+                norm_x: 1.0,
+            },
+            false,
+            400.0,
+            600.0,
+        );
+        assert_eq!(layout.scroll_x, 0.0);
+    }
+
+    #[test]
+    fn active_page_is_largest_per_page_slice_in_both_modes() {
+        // Dual pair: tall page 0 (200) beside short page 1 (100, centred).
+        let buf = buffer_with_sizes(&[(100.0, 200.0), (100.0, 100.0)]);
+        for scroll_mode in [ScrollMode::Continuous, ScrollMode::Paged] {
+            let layout = compute_layout(
+                &buf,
+                scroll_mode,
+                ZoomMode::Manual(1.0),
+                SpreadMode::Dual,
+                ReadingDirection::Ltr,
+                false,
+                ScrollAnchor {
+                    anchor_page: 1,
+                    norm_y: 0.0,
+                    norm_x: 0.0,
+                },
+                false,
+                400.0,
+                600.0,
+            );
+            assert_eq!(layout.active_page, 0, "{scroll_mode:?}");
+        }
+
+        // Equal partners: anchor wins the tie in both modes.
+        let buf = buffer_with_sizes(&[(100.0, 100.0), (100.0, 100.0)]);
+        for scroll_mode in [ScrollMode::Continuous, ScrollMode::Paged] {
+            let layout = compute_layout(
+                &buf,
+                scroll_mode,
+                ZoomMode::Manual(1.0),
+                SpreadMode::Dual,
+                ReadingDirection::Ltr,
+                false,
+                ScrollAnchor {
+                    anchor_page: 1,
+                    norm_y: 0.0,
+                    norm_x: 0.0,
+                },
+                false,
+                400.0,
+                600.0,
+            );
+            assert_eq!(layout.active_page, 1, "{scroll_mode:?}");
+        }
+    }
 }

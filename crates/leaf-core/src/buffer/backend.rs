@@ -101,7 +101,8 @@ pub fn open_doc_with_epub_cfg(
             thread_local! {
                 static LAST_APPLIED_CSS: RefCell<Option<String>> = const { RefCell::new(None) };
             }
-            let needs_css = LAST_APPLIED_CSS.with(|slot| slot.borrow().as_deref() != Some(css.as_str()));
+            let needs_css =
+                LAST_APPLIED_CSS.with(|slot| slot.borrow().as_deref() != Some(css.as_str()));
             if needs_css {
                 let mut ctx = Context::get();
                 ctx.set_use_document_css(true);
@@ -110,7 +111,11 @@ pub fn open_doc_with_epub_cfg(
             }
         }
         let mut d = Document::open(path)?;
-        d.layout(epub_cfg.page_width, epub_cfg.page_height, epub_cfg.font_size)?;
+        d.layout(
+            epub_cfg.page_width,
+            epub_cfg.page_height,
+            epub_cfg.font_size,
+        )?;
         Ok(d)
     } else {
         Ok(Document::open(path)?)
@@ -224,6 +229,9 @@ pub fn open_mupdf_document(
         DocFormat::Cbz => {
             let remap = cbz_remap.as_ref().expect("cbz_remap present");
             let first = measure_cbz_page_size(&doc, remap[0])?;
+            // On probe failure `first` is PageSizePt::default() (measured:false),
+            // so page 0 is also retried by lazy measurement instead of being
+            // pinned at a bogus size (B-CBZ7).
             let seed = PageSizePt {
                 measured: false,
                 ..first
@@ -296,13 +304,7 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
     }
 
     impl NativeDevice for ImageProbeDevice {
-        fn fill_image(
-            &mut self,
-            img: &Image,
-            _cmt: Matrix,
-            _alpha: f32,
-            _cp: mupdf::ColorParams,
-        ) {
+        fn fill_image(&mut self, img: &Image, _cmt: Matrix, _alpha: f32, _cp: mupdf::ColorParams) {
             if self.dims.is_none() {
                 self.dims = Some((img.width().max(1), img.height().max(1)));
             }
@@ -311,28 +313,32 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
 
     let page = doc.load_page(mupdf_page_idx as i32)?;
     let raw_bounds = page.bounds()?;
+    if raw_bounds.width() <= 0.0 || raw_bounds.height() <= 0.0 {
+        // Empty bounds: no trustworthy size; leave unmeasured for lazy retry (B-CBZ7).
+        return Ok(PageSizePt::default());
+    }
     let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
     let dev = Device::from_native(probe.clone())?;
     let _ = page.run(&dev, &Matrix::IDENTITY);
     drop(dev);
 
-    let (w, h) = if let Some((px_w, px_h)) = probe.borrow().dims {
-        let bounds_landscape = raw_bounds.width() > raw_bounds.height();
-        let img_landscape = px_w > px_h;
-        let (eff_w, eff_h) = if bounds_landscape == img_landscape {
-            (px_w, px_h)
-        } else {
-            (px_h, px_w)
-        };
-        // Normalize all CBZ pages to uniform virtual 144 DPI (72 / 144 = 0.5).
-        (eff_w as f32 * 0.5, eff_h as f32 * 0.5)
-    } else {
-        (raw_bounds.width().max(1.0), raw_bounds.height().max(1.0))
+    let Some((px_w, px_h)) = probe.borrow().dims else {
+        // Probe found no image (corrupt page / run failed): return the
+        // unmeasured default instead of a bogus 1x1 measured size, so lazy
+        // measurement retries this page (B-CBZ7).
+        return Ok(PageSizePt::default());
     };
-
+    let bounds_landscape = raw_bounds.width() > raw_bounds.height();
+    let img_landscape = px_w > px_h;
+    let (eff_w, eff_h) = if bounds_landscape == img_landscape {
+        (px_w, px_h)
+    } else {
+        (px_h, px_w)
+    };
+    // Normalize all CBZ pages to uniform virtual 144 DPI (72 / 144 = 0.5).
     Ok(PageSizePt {
-        width: w.max(1.0),
-        height: h.max(1.0),
+        width: (eff_w as f32 * 0.5).max(1.0),
+        height: (eff_h as f32 * 0.5).max(1.0),
         measured: true,
     })
 }
@@ -342,16 +348,33 @@ pub fn extract_toc(doc: &Document, page_sizes: &[PageSizePt], page_count: usize)
         return Vec::new();
     };
     let mut flat = Vec::new();
-    flatten_outlines(&outlines, 0, page_sizes, page_count, &mut flat);
+    // Memoised per-page dest bounds: outlines often have many entries per page.
+    let mut bounds_cache: std::collections::HashMap<usize, Option<(f32, f32)>> =
+        std::collections::HashMap::new();
+    flatten_outlines(
+        doc,
+        &outlines,
+        0,
+        page_sizes,
+        page_count,
+        &mut flat,
+        &mut bounds_cache,
+    );
+    // `chapter_for_page` binary-searches by page_idx (partition_point), so the
+    // flattened TOC must be sorted by page; stable sort keeps same-page
+    // outline (DFS) order (B-CBZ9).
+    flat.sort_by_key(|entry| entry.page_idx);
     flat
 }
 
 fn flatten_outlines(
+    doc: &Document,
     outlines: &[Outline],
     depth: usize,
     page_sizes: &[PageSizePt],
     page_count: usize,
     out: &mut Vec<TocEntry>,
+    bounds_cache: &mut std::collections::HashMap<usize, Option<(f32, f32)>>,
 ) {
     for item in outlines {
         let title = item.title.trim();
@@ -362,11 +385,26 @@ fn flatten_outlines(
                 .map(|s| s.height)
                 .unwrap_or(1.0)
                 .max(1.0);
+            // Subtract the target page's bounds origin, like the link code
+            // does; fall back to the recorded size when bounds are unavailable
+            // (B-CBZ8).
+            let bounds_cached = bounds_cache.entry(page_idx).or_insert_with(|| {
+                doc.load_page(page_idx as i32)
+                    .ok()
+                    .and_then(|page| page.bounds().ok())
+                    .filter(|b| b.width() > 0.0 && b.height() > 0.0)
+                    .map(|b| (b.y0, b.height()))
+            });
+            let (origin_y, eff_h) = bounds_cached.unwrap_or((0.0, page_h));
             let norm_y = match dest.kind {
                 mupdf::DestinationKind::XYZ { top: Some(t), .. }
                 | mupdf::DestinationKind::FitH { top: Some(t) }
-                | mupdf::DestinationKind::FitBH { top: Some(t) } => (t / page_h).clamp(0.0, 1.0),
-                mupdf::DestinationKind::FitR { top, .. } => (top / page_h).clamp(0.0, 1.0),
+                | mupdf::DestinationKind::FitBH { top: Some(t) } => {
+                    ((t - origin_y) / eff_h).clamp(0.0, 1.0)
+                }
+                mupdf::DestinationKind::FitR { top, .. } => {
+                    ((top - origin_y) / eff_h).clamp(0.0, 1.0)
+                }
                 _ => 0.0,
             };
             if !title.is_empty() {
@@ -380,7 +418,15 @@ fn flatten_outlines(
             }
         }
         if !item.down.is_empty() {
-            flatten_outlines(&item.down, depth + 1, page_sizes, page_count, out);
+            flatten_outlines(
+                doc,
+                &item.down,
+                depth + 1,
+                page_sizes,
+                page_count,
+                out,
+                bounds_cache,
+            );
         }
     }
 }
@@ -391,11 +437,7 @@ pub fn chapter_for_page(toc: &[TocEntry], page_idx: u32) -> Option<&TocEntry> {
         return None;
     }
     let idx = toc.partition_point(|entry| entry.page_idx <= page_idx);
-    if idx == 0 {
-        None
-    } else {
-        Some(&toc[idx - 1])
-    }
+    if idx == 0 { None } else { Some(&toc[idx - 1]) }
 }
 
 /// Rasterize a single MuPDF page into tightly packed RGBA8 bytes, honoring

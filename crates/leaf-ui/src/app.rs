@@ -19,7 +19,7 @@ use leaf_core::buffer::{Buffer, LinkTarget, PageLink, buffer_generation, save_rg
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
 use leaf_core::float::{FloatPayload, FloatSurfaceState, FloatTier};
-use leaf_core::keymap::{EscAction, OverlayTier, RouteOutcome, canonicalize_key};
+use leaf_core::keymap::{EscAction, OverlayTier, RouteOutcome};
 use leaf_core::notify::ToastItem;
 use leaf_core::pane::{
     Pane, PaneContent, PaneId, ScrollMode, SplitLayout, SplitSlot, SpreadMode, build_spread_rows,
@@ -46,10 +46,7 @@ use crate::widgets::statusline::{StatuslineData, statusline};
 use crate::widgets::which_key::which_key_popup;
 
 #[derive(Clone)]
-struct WorkerStreamHandle(
-    u64,
-    Arc<Mutex<Option<UnboundedReceiver<WorkerEvent>>>>,
-);
+struct WorkerStreamHandle(u64, Arc<Mutex<Option<UnboundedReceiver<WorkerEvent>>>>);
 
 impl Hash for WorkerStreamHandle {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -70,6 +67,7 @@ pub enum Message {
     WhichKeyTimer(u64),
     HoverGraceTimer(u64),
     DiscordDebounce(u64),
+    SearchDebounceTimer(u64),
     DismissToast(u64),
     FloatMouseEnter,
     FloatMouseExit,
@@ -180,11 +178,10 @@ impl LeafApp {
             for raw_cmd in cmds_str.split(';').map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(prefix) = raw_cmd.strip_prefix("whichkey ") {
                     for tok in prefix.split_whitespace() {
-                        let _ = engine.input_router.resolver.feed(
-                            tok,
-                            &engine.trie,
-                            engine.mode,
-                        );
+                        let _ = engine
+                            .input_router
+                            .resolver
+                            .feed(tok, &engine.trie, engine.mode);
                     }
                     let _ = engine.input_router.resolver.on_which_key_timer(1);
                     // Force `which_key_visible` via a sequence probe if seq_id advanced.
@@ -462,6 +459,9 @@ impl LeafApp {
                         let effs = self.engine.on_pane_pointer_moved(pane_id, pos);
                         return self.apply_effects(effs);
                     }
+                    ViewportInteraction::PointerLeft => {
+                        return self.clear_hover_on_pointer_left();
+                    }
                     ViewportInteraction::PointerDown { pane_id, pos } => {
                         if self.engine.picker.is_some() {
                             return Task::none();
@@ -513,8 +513,7 @@ impl LeafApp {
                             return Task::none();
                         }
                         if let Some(slot) = self.slot_for_pane(pane_id) {
-                            self.engine
-                                .step_zoom(slot, factor, Some(cursor_pane_pos));
+                            self.engine.step_zoom(slot, factor, Some(cursor_pane_pos));
                         }
                     }
                 }
@@ -567,6 +566,10 @@ impl LeafApp {
                 self.engine.on_discord_debounce_timer(seq);
                 Task::none()
             }
+            Message::SearchDebounceTimer(seq) => {
+                self.engine.on_search_debounce_timer(seq);
+                Task::none()
+            }
             Message::DismissToast(id) => {
                 self.engine.toasts.dismiss(id);
                 Task::none()
@@ -594,7 +597,10 @@ impl LeafApp {
             }
             Message::PickerQueryChanged(q) => {
                 self.engine.update_picker_query(q);
-                Task::none()
+                // Drain a possible ScheduleSearchDebounce effect so the
+                // timer task actually spawns.
+                let effs = self.engine.drain_pending_effects();
+                self.apply_effects(effs)
             }
             Message::PickerControl(ctrl) => self.handle_picker_control(ctrl),
             Message::PickerSelectRow(idx) => {
@@ -706,15 +712,36 @@ impl LeafApp {
         }
     }
 
-    fn handle_iced_event(
-        &mut self,
-        ev: iced::Event,
-        status: iced::event::Status,
-    ) -> Task<Message> {
+    /// Pointer left the window (or window lost focus): clear hover state and
+    /// start the Tier-1 hover grace timer, mirroring the engine's
+    /// move-off-link path (`on_pane_pointer_moved` with no link).
+    fn clear_hover_on_pointer_left(&mut self) -> Task<Message> {
+        self.engine.hovered_link = None;
+        if let Some(f) = &mut self.engine.float
+            && f.tier == FloatTier::Tier1Hover
+        {
+            f.pointer_over_link = false;
+        }
+        if let Some(seq) = self.engine.float_pointer_exit() {
+            let delay = self.engine.config.raw.general.hover_grace_ms;
+            return Task::perform(
+                async move {
+                    async_sleep(Duration::from_millis(delay)).await;
+                    seq
+                },
+                Message::HoverGraceTimer,
+            );
+        }
+        Task::none()
+    }
+
+    fn handle_iced_event(&mut self, ev: iced::Event, status: iced::event::Status) -> Task<Message> {
         if self.engine.picker.is_some()
             && !self.engine.input_router.ime_preedit_active
             && let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                modified_key, modifiers, ..
+                modified_key,
+                modifiers,
+                ..
             }) = &ev
             && let Some(ctrl) = match_picker_control_key(modified_key, *modifiers)
         {
@@ -775,7 +802,7 @@ impl LeafApp {
                     self.modifiers = Modifiers::empty();
                     self.engine.input_router.on_unfocused();
                     self.engine.on_window_focus_change(false);
-                    Task::none()
+                    self.clear_hover_on_pointer_left()
                 }
                 window::Event::FileDropped(path) => {
                     let slot = self.slot_at_cursor();
@@ -805,7 +832,11 @@ impl LeafApp {
                 }
                 keyboard::Event::KeyReleased { physical_key, .. } => {
                     let code = physical_key_to_code(&physical_key);
-                    let _ = self.engine.input_router.release_guard.should_ignore_release(code);
+                    let _ = self
+                        .engine
+                        .input_router
+                        .release_guard
+                        .should_ignore_release(code);
                     Task::none()
                 }
                 keyboard::Event::KeyPressed {
@@ -844,7 +875,9 @@ impl LeafApp {
                                 return Task::none();
                             }
                             keyboard::Key::Character(s)
-                                if !modifiers.control() && !modifiers.alt() && !modifiers.logo() =>
+                                if !modifiers.control()
+                                    && !modifiers.alt()
+                                    && !modifiers.logo() =>
                             {
                                 for ch in s.chars() {
                                     self.engine.handle_library_filter_char(ch);
@@ -860,10 +893,8 @@ impl LeafApp {
                         physical_key_to_code(&physical_key),
                         repeat,
                     );
-                    let macos_opt = self.engine.config.raw.general.macos_option_as_alt;
                     let outcome = self.engine.input_router.route_key_press(
                         &raw,
-                        macos_opt,
                         tier,
                         self.engine.mode,
                         &self.engine.trie,
@@ -872,7 +903,6 @@ impl LeafApp {
                         self.engine.float = None;
                         let next_outcome = self.engine.input_router.route_key_press(
                             &raw,
-                            macos_opt,
                             OverlayTier::None,
                             self.engine.mode,
                             &self.engine.trie,
@@ -885,6 +915,76 @@ impl LeafApp {
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 self.cursor_pos = position;
                 Task::none()
+            }
+            iced::Event::Mouse(mouse::Event::CursorLeft) => self.clear_hover_on_pointer_left(),
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                // Global release path: the viewport widget only sees in-bounds
+                // releases (and captures them), so an Ignored release here means
+                // it landed outside the pane. Finish RegionSelect / end a
+                // selection drag at the clamped pane-local cursor position
+                // instead of leaving the drag stuck.
+                if self.engine.picker.is_some() || status != iced::event::Status::Ignored {
+                    return Task::none();
+                }
+                let in_region = self.engine.mode == InputMode::RegionSelect
+                    && self
+                        .engine
+                        .region_select
+                        .as_ref()
+                        .is_some_and(|r| r.start_pos.is_some());
+                let sel_buffer = self
+                    .engine
+                    .selection
+                    .as_ref()
+                    .filter(|s| s.is_dragging)
+                    .map(|s| s.buffer_id);
+                if !in_region && sel_buffer.is_none() {
+                    return Task::none();
+                }
+                let pane_id = if in_region {
+                    self.engine.region_select.as_ref().map(|r| r.pane_id)
+                } else if let Some(bid) = sel_buffer {
+                    self.engine
+                        .layout
+                        .iter()
+                        .iter()
+                        .find(|p| p.buffer_id == Some(bid))
+                        .map(|p| p.id)
+                        .or(Some(self.engine.active_pane().id))
+                } else {
+                    None
+                };
+                let Some(pane_id) = pane_id else {
+                    return Task::none();
+                };
+                let Some(slot) = self.slot_for_pane(pane_id) else {
+                    return Task::none();
+                };
+                let content = self.content_bounds();
+                let ui = self.ui_theme();
+                let strip_h = if self.engine.zen_mode {
+                    0.0
+                } else {
+                    ui.progress_bar_height()
+                };
+                let avail_w = content.width.max(2.0);
+                let (pane_w, x_off) = match &self.engine.layout {
+                    SplitLayout::Single(_) => (content.width, 0.0),
+                    SplitLayout::Dual { ratio, .. } => {
+                        let w1 = (avail_w * ratio).round().max(1.0);
+                        match slot {
+                            SplitSlot::Primary => (w1, 0.0),
+                            SplitSlot::Secondary => ((avail_w - w1).max(1.0), w1),
+                        }
+                    }
+                };
+                let pane_h = (content.height - strip_h).max(1.0);
+                let pos = (
+                    (self.cursor_pos.x - content.x - x_off).clamp(0.0, pane_w.max(1.0)),
+                    (self.cursor_pos.y - content.y - strip_h).clamp(0.0, pane_h),
+                );
+                let effs = self.engine.on_pane_pointer_up(pane_id, pos);
+                self.apply_effects(effs)
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 if self.engine.picker.is_some() || self.engine.float.is_some() {
@@ -914,7 +1014,6 @@ impl LeafApp {
         outcome: RouteOutcome,
         physical_code: Option<u32>,
     ) -> Task<Message> {
-        let _ = canonicalize_key;
         match outcome {
             RouteOutcome::ConsumedPending {
                 start_which_key_seq: Some(seq),
@@ -936,7 +1035,10 @@ impl LeafApp {
                     self.engine.enqueue_command(inv);
                 }
                 if let Some(code) = physical_code {
-                    self.engine.input_router.release_guard.suppress_on_transition([code]);
+                    self.engine
+                        .input_router
+                        .release_guard
+                        .suppress_on_transition([code]);
                 }
                 self.process_engine_commands()
             }
@@ -1062,6 +1164,15 @@ impl LeafApp {
                         Message::HoverGraceTimer,
                     ));
                 }
+                EngineEffect::ScheduleSearchDebounce { seq, delay_ms } => {
+                    tasks.push(Task::perform(
+                        async move {
+                            async_sleep(Duration::from_millis(delay_ms)).await;
+                            seq
+                        },
+                        Message::SearchDebounceTimer,
+                    ));
+                }
                 EngineEffect::ScheduleDiscordDebounce { seq, delay_secs } => {
                     tasks.push(Task::perform(
                         async move {
@@ -1071,7 +1182,10 @@ impl LeafApp {
                         Message::DiscordDebounce,
                     ));
                 }
-                EngineEffect::PeekLinkTarget { source_page, target } => {
+                EngineEffect::PeekLinkTarget {
+                    source_page,
+                    target,
+                } => {
                     let pid = self.engine.active_pane().id;
                     let (vw, vh) = self.engine.active_pane().last_viewport;
                     let link = PageLink {
@@ -1139,11 +1253,7 @@ impl LeafApp {
                         .engine
                         .tiles
                         .best_available_with_epoch_fallback_readonly(
-                            buf.id,
-                            generation,
-                            epoch,
-                            p.page_idx,
-                            bucket,
+                            buf.id, generation, epoch, p.page_idx, bucket,
                         )
                         && !self.gpu_resident_tiles.contains(&tid)
                         && let Some(cached) = self.engine.tiles.get_readonly(&tid)
@@ -1213,39 +1323,53 @@ impl LeafApp {
         };
         let h = (content.height - strip_h).max(1.0);
         let mut deferred = false;
-        match self.engine.layout.clone() {
-            SplitLayout::Single(p) => {
-                deferred |= self.engine.set_pane_viewport_ex(
-                    p.id,
-                    content.width,
-                    h,
-                    defer_if_cached,
-                );
-                if p.is_library() {
-                    self.engine.request_visible_covers_for_pane_id(p.id);
+        // Borrow first, act after: collecting `(id, is_library)` avoids cloning
+        // the whole layout (incl. any library) on every sync.
+        let pane_info: Vec<(PaneId, bool)> = self
+            .engine
+            .layout
+            .iter()
+            .iter()
+            .map(|p| (p.id, p.is_library()))
+            .collect();
+        let dual_ratio = match &self.engine.layout {
+            SplitLayout::Dual { ratio, .. } => Some(*ratio),
+            SplitLayout::Single(_) => None,
+        };
+        match pane_info.as_slice() {
+            [(id, is_library)] => {
+                deferred |=
+                    self.engine
+                        .set_pane_viewport_ex(*id, content.width, h, defer_if_cached);
+                if *is_library {
+                    self.engine.request_visible_covers_for_pane_id(*id);
                 }
             }
-            SplitLayout::Dual {
-                primary,
-                secondary,
-                ratio,
-            } => {
+            [
+                (primary_id, primary_is_library),
+                (secondary_id, secondary_is_library),
+            ] => {
+                let Some(ratio) = dual_ratio else {
+                    return deferred;
+                };
                 let avail_w = content.width.max(2.0);
                 let w1 = (avail_w * ratio).round().max(1.0);
                 let w2 = (avail_w - w1).max(1.0);
                 deferred |= self
                     .engine
-                    .set_pane_viewport_ex(primary.id, w1, h, defer_if_cached);
+                    .set_pane_viewport_ex(*primary_id, w1, h, defer_if_cached);
                 deferred |= self
                     .engine
-                    .set_pane_viewport_ex(secondary.id, w2, h, defer_if_cached);
-                if primary.is_library() {
-                    self.engine.request_visible_covers_for_pane_id(primary.id);
+                    .set_pane_viewport_ex(*secondary_id, w2, h, defer_if_cached);
+                if *primary_is_library {
+                    self.engine.request_visible_covers_for_pane_id(*primary_id);
                 }
-                if secondary.is_library() {
-                    self.engine.request_visible_covers_for_pane_id(secondary.id);
+                if *secondary_is_library {
+                    self.engine
+                        .request_visible_covers_for_pane_id(*secondary_id);
                 }
             }
+            _ => {}
         }
         deferred
     }
@@ -1304,9 +1428,7 @@ impl LeafApp {
         let mut base_col = column![].width(Length::Fill).height(Length::Fill);
 
         if !self.engine.zen_mode {
-            let lib_sub = active_pane
-                .library()
-                .and_then(|l| l.status_filter_badge());
+            let lib_sub = active_pane.library().and_then(|l| l.status_filter_badge());
             let (title, chapter) = if let Some(buf) = active_buf {
                 (
                     buf.title.as_str(),
@@ -1370,7 +1492,10 @@ impl LeafApp {
             ));
         }
 
-        stack(layers).width(Length::Fill).height(Length::Fill).into()
+        stack(layers)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn view_split_area(&self, ui: &UiTheme) -> Element<'_, Message> {
@@ -1406,19 +1531,11 @@ impl LeafApp {
         }
     }
 
-    fn view_single_pane(
-        &self,
-        ui: &UiTheme,
-        pane: &Pane,
-        is_active: bool,
-    ) -> Element<'_, Message> {
+    fn view_single_pane(&self, ui: &UiTheme, pane: &Pane, is_active: bool) -> Element<'_, Message> {
         let buf = pane.buffer_id.and_then(|bid| self.engine.buffers.get(bid));
         let (progress, chapter_ticks) = if let Some(buf) = buf {
             let total = buf.page_count().max(1) as f32;
-            (
-                (pane.active_page as f32 + 1.0) / total,
-                buf.chapter_ticks(),
-            )
+            ((pane.active_page as f32 + 1.0) / total, buf.chapter_ticks())
         } else {
             (0.0, Vec::new())
         };
@@ -1473,6 +1590,18 @@ impl LeafApp {
             && f.pane_id == pane.id
         {
             let view = pane.effective_view();
+            let peek_page_aspect = match &f.payload {
+                FloatPayload::PdfLinkPeek {
+                    buffer_id,
+                    target_page,
+                    ..
+                } => self.engine.buffers.get(*buffer_id).and_then(|tb| {
+                    tb.page_sizes
+                        .get(*target_page as usize)
+                        .map(|s| s.width / s.height.max(1.0))
+                }),
+                _ => None,
+            };
             let peek_tile_id = match &f.payload {
                 FloatPayload::PdfLinkPeek {
                     buffer_id,
@@ -1507,6 +1636,7 @@ impl LeafApp {
                 f,
                 pane.last_viewport,
                 peek_tile_id,
+                peek_page_aspect,
                 view.shader,
                 Arc::clone(&self.gpu_sync),
                 self.modifiers,
@@ -1534,9 +1664,7 @@ impl LeafApp {
         let mut unique: Vec<RgbColor> = Vec::with_capacity(raw.len());
         for c in raw {
             if !unique.iter().any(|u| {
-                (u.r - c.r).abs() < 0.005
-                    && (u.g - c.g).abs() < 0.005
-                    && (u.b - c.b).abs() < 0.005
+                (u.r - c.r).abs() < 0.005 && (u.g - c.g).abs() < 0.005 && (u.b - c.b).abs() < 0.005
             }) {
                 unique.push(c);
             }
@@ -1795,13 +1923,8 @@ impl LeafApp {
             });
 
             for p in &row.pages {
-                let tile_id = self.find_best_tile_readonly(
-                    buf.id,
-                    generation,
-                    epoch,
-                    p.page_idx,
-                    bucket,
-                );
+                let tile_id =
+                    self.find_best_tile_readonly(buf.id, generation, epoch, p.page_idx, bucket);
                 let page_x = p.doc_x - disp_sx;
                 let page_y = p.doc_y - disp_sy;
                 pages.push(DrawPageQuad {
@@ -1854,7 +1977,12 @@ impl LeafApp {
                                 height: ((r[3] - r[1]) * p.height_px).max(4.0),
                             },
                             color: [active_hit_rgb.r, active_hit_rgb.g, active_hit_rgb.b, 0.14],
-                            border_color: Some([active_hit_rgb.r, active_hit_rgb.g, active_hit_rgb.b, 0.90]),
+                            border_color: Some([
+                                active_hit_rgb.r,
+                                active_hit_rgb.g,
+                                active_hit_rgb.b,
+                                0.90,
+                            ]),
                         });
                     }
                 }
@@ -1868,7 +1996,12 @@ impl LeafApp {
                             width: (r[2] - r[0]) * p.width_px,
                             height: (r[3] - r[1]) * p.height_px,
                         },
-                        color: [sel_rgb.r, sel_rgb.g, sel_rgb.b, if is_dark { 0.18 } else { 0.24 }],
+                        color: [
+                            sel_rgb.r,
+                            sel_rgb.g,
+                            sel_rgb.b,
+                            if is_dark { 0.18 } else { 0.24 },
+                        ],
                         border_color: if is_dark {
                             Some([sel_rgb.r, sel_rgb.g, sel_rgb.b, 0.85])
                         } else {
@@ -2003,7 +2136,12 @@ impl LeafApp {
             vw,
             vh,
         );
-        let (cx, cy) = mag.center_pane_pos;
+        // Source anchor is the lens box's *clamped* centre, not the raw
+        // reticle position: at pane edges the box is displaced inward, and
+        // using the raw centre would offset the magnified point from the
+        // box centre by the clamp delta × zoom.
+        let [lx, ly, lw, lh] = mag.lens_rect_in_pane(vw, vh);
+        let (cx, cy) = (lx + lw * 0.5, ly + lh * 0.5);
         let target_page = layout.rows.iter().flat_map(|r| r.pages.iter()).find(|p| {
             let px = p.doc_x - layout.scroll_x;
             let py = p.doc_y - layout.scroll_y;
@@ -2015,14 +2153,13 @@ impl LeafApp {
         let nx = ((cx - px) / target_page.width_px.max(1.0)).clamp(0.0, 1.0);
         let ny = ((cy - py) / target_page.height_px.max(1.0)).clamp(0.0, 1.0);
 
-        let [lx, ly, lw, lh] = mag.lens_rect_in_pane(vw, vh);
-
         let zoomed_w = target_page.width_px * mag.zoom_factor;
         let zoomed_h = target_page.height_px * mag.zoom_factor;
         let draw_x = lw * 0.5 - nx * zoomed_w;
         let draw_y = lh * 0.5 - ny * zoomed_h;
 
-        let mag_bucket = quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.engine.scale_factor);
+        let mag_bucket =
+            quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.engine.scale_factor);
         let tile_id = self.find_best_tile_readonly(
             buf.id,
             buffer_generation(buf.id),
@@ -2193,9 +2330,7 @@ impl LeafApp {
                 && self.engine.config.raw.analytics.statusline_eta
                 && !self.engine.config.is_analytics_ignored(&buf.path)
             {
-                self.engine
-                    .analytics
-                    .statusline_eta(buf, pane.active_page)
+                self.engine.analytics.statusline_eta(buf, pane.active_page)
             } else {
                 None
             };

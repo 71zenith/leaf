@@ -199,7 +199,9 @@ impl AnalyticsEngine {
             return;
         }
         let policy = FormatDwellPolicy::for_format(active.format);
-        let dt = now.saturating_duration_since(active.last_input_at).as_secs_f32();
+        let dt = now
+            .saturating_duration_since(active.last_input_at)
+            .as_secs_f32();
         active.last_input_at = now;
 
         if dt <= policy.idle_cap {
@@ -211,12 +213,16 @@ impl AnalyticsEngine {
             active.session_active_secs += policy.tail_grace;
             let closed_active = active.session_active_secs.round().max(0.0) as i64;
             let closed_start = active.session_start_ts;
-            let closed_pages = active.session_unique_pages_added;
             let path = active.file_path.clone();
             let fmt = active.format.as_str().to_owned();
 
             // Commit the pre-idle dwell before starting the fresh post-idle session.
             self.commit_active_page_dwell(now_unix, store, false);
+            let closed_pages = self
+                .active
+                .as_ref()
+                .map(|a| a.session_unique_pages_added)
+                .unwrap_or(0);
             if closed_active >= policy.min_dwell.round() as i64 && closed_active > 0 {
                 let rec = ReadingSessionRecord {
                     file_path: path,
@@ -289,10 +295,9 @@ impl AnalyticsEngine {
         store: Option<&StoreHandle>,
     ) {
         let already_active_same_pages = !ignored
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.pane_id == pane_id && a.file_path == file_path && a.pages == pages);
+            && self.active.as_ref().is_some_and(|a| {
+                a.pane_id == pane_id && a.file_path == file_path && a.pages == pages
+            });
         if already_active_same_pages {
             if self.active.as_ref().is_some_and(|a| a.focused) != window_focused {
                 self.on_focus_change_at(window_focused, now, now_unix, store);
@@ -331,15 +336,18 @@ impl AnalyticsEngine {
         let mut carried_session = None;
         if let Some(prev) = &self.active {
             let policy = FormatDwellPolicy::for_format(prev.format);
-            let record_pace = is_sequential && same_book;
+            // No pace sample when the gap exceeded idle_cap: accumulated
+            // time then includes tail_grace instead of the real gap, which
+            // would inflate the sample with idle time.
+            let record_pace = prev.is_sequential && same_book && prev_gap <= policy.idle_cap;
             self.commit_active_page_dwell(now_unix, store, record_pace);
             if same_book && !ignored && prev_gap <= policy.idle_cap {
-                if let Some(a) = &self.active {
+                if let Some(a) = &mut self.active {
                     carried_session = Some((
                         a.session_start_ts,
                         a.session_active_secs,
                         a.session_unique_pages_added,
-                        a.session_seen_pages.clone(),
+                        std::mem::take(&mut a.session_seen_pages),
                     ));
                 }
             } else {
@@ -370,12 +378,7 @@ impl AnalyticsEngine {
         });
     }
 
-    pub fn clear_active_pane(
-        &mut self,
-        now: Instant,
-        now_unix: i64,
-        store: Option<&StoreHandle>,
-    ) {
+    pub fn clear_active_pane(&mut self, now: Instant, now_unix: i64, store: Option<&StoreHandle>) {
         if let Some(prev) = &mut self.active
             && prev.focused
         {
@@ -393,7 +396,12 @@ impl AnalyticsEngine {
         self.active = None;
     }
 
-    pub fn flush_on_shutdown_at(&mut self, now: Instant, now_unix: i64, store: Option<&StoreHandle>) {
+    pub fn flush_on_shutdown_at(
+        &mut self,
+        now: Instant,
+        now_unix: i64,
+        store: Option<&StoreHandle>,
+    ) {
         self.clear_active_pane(now, now_unix, store);
     }
 
@@ -407,15 +415,21 @@ impl AnalyticsEngine {
             return;
         };
         let policy = FormatDwellPolicy::for_format(active.format);
-        if active.accumulated_secs < policy.min_dwell || active.pages.is_empty() {
+        if active.pages.is_empty() || active.accumulated_secs <= 0.0 {
             active.accumulated_secs = 0.0;
             return;
         }
 
+        // Record partial shares even below min_dwell (B-LIB3): coverage is
+        // gated downstream on cumulative total_secs >= min_dwell, so skim
+        // fragments accumulate correctly instead of being erased. Pace
+        // samples still require a genuine per-page dwell.
         let total_dwell = active.accumulated_secs;
         let share = total_dwell / (active.pages.len() as f32);
         let path = active.file_path.clone();
         let pages = active.pages.clone();
+        // Pace uses the dwell's arrival flag, not the departure transition.
+        let pace_eligible = allow_pace_sample && active.is_sequential && share >= policy.min_dwell;
         active.accumulated_secs = 0.0;
 
         for p_usize in &pages {
@@ -426,13 +440,16 @@ impl AnalyticsEngine {
             } else {
                 0
             };
-            let entry = self.page_dwell.entry(key).or_insert_with(|| PageDwellRecord {
-                file_path: path.clone(),
-                page: p,
-                total_secs: 0.0,
-                visits: 0,
-                last_ts: now_unix,
-            });
+            let entry = self
+                .page_dwell
+                .entry(key)
+                .or_insert_with(|| PageDwellRecord {
+                    file_path: path.clone(),
+                    page: p,
+                    total_secs: 0.0,
+                    visits: 0,
+                    last_ts: now_unix,
+                });
             let was_covered = entry.total_secs >= policy.min_dwell;
             entry.total_secs += share;
             entry.visits += visit_delta;
@@ -445,7 +462,7 @@ impl AnalyticsEngine {
             }
         }
 
-        if allow_pace_sample {
+        if pace_eligible {
             let ring = self.pace_samples.entry(path.clone()).or_default();
             ring.push(share);
             if ring.len() > PACE_RING_CAP {
@@ -511,7 +528,10 @@ impl AnalyticsEngine {
     }
 
     pub fn pace_samples_for(&self, path: &Path) -> &[f32] {
-        self.pace_samples.get(path).map(Vec::as_slice).unwrap_or(&[])
+        self.pace_samples
+            .get(path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub fn pace_for_book(&self, path: &Path) -> Option<f32> {
@@ -592,7 +612,11 @@ impl AnalyticsEngine {
                 .true_coverage_pages(&buf.path, buf.format)
                 .min(total_pages);
             let coverage_pct = (covered_pages as f32 / total_pages as f32) * 100.0;
-            let samples = self.pace_samples.get(&buf.path).map(Vec::as_slice).unwrap_or(&[]);
+            let samples = self
+                .pace_samples
+                .get(&buf.path)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let pace_secs = trimmed_median_pace(samples);
             let cur = active_page as usize;
 

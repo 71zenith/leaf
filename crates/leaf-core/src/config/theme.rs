@@ -21,12 +21,27 @@ impl RgbColor {
 
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.strip_prefix('#').unwrap_or(hex).trim();
-        if hex.len() != 6 {
+        // Validate by chars, never byte-slice: a 6-byte string such as
+        // "€abc" (2-byte '€' + 3 ASCII) must fall back, not panic.
+        let mut chars = ['\0'; 6];
+        let mut count = 0usize;
+        for ch in hex.chars() {
+            if count >= 6 || !ch.is_ascii_hexdigit() {
+                return None;
+            }
+            chars[count] = ch;
+            count += 1;
+        }
+        if count != 6 {
             return None;
         }
-        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        let pair = |i: usize| -> Option<u8> {
+            let s: String = chars[i..i + 2].iter().collect();
+            u8::from_str_radix(&s, 16).ok()
+        };
+        let r = pair(0)?;
+        let g = pair(2)?;
+        let b = pair(4)?;
         Some(Self::from_rgb8(r, g, b))
     }
 
@@ -119,8 +134,7 @@ pub struct ThemePalette {
 
 impl Default for ThemePalette {
     fn default() -> Self {
-        let raw: Base16ThemeRaw =
-            toml::from_str(DEFAULT_BASE16_MONO_TOML).unwrap_or_default();
+        let raw: Base16ThemeRaw = toml::from_str(DEFAULT_BASE16_MONO_TOML).unwrap_or_default();
         Self::from_raw(&raw)
     }
 }
@@ -155,5 +169,33 @@ impl ThemePalette {
             page_frame: parse(&raw.page_frame, &d.page_frame),
             dark_paper: parse(&raw.dark_paper, &d.dark_paper),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_valid() {
+        let c = RgbColor::from_hex("#0c0c0c").expect("valid hex");
+        assert_eq!(c, RgbColor::from_rgb8(0x0c, 0x0c, 0x0c));
+        let c = RgbColor::from_hex("FF8800").expect("valid hex without '#'");
+        assert_eq!(c, RgbColor::from_rgb8(0xff, 0x88, 0x00));
+    }
+
+    #[test]
+    fn hex_multibyte_does_not_panic() {
+        // 6 bytes but only 4 chars; byte-slicing [0..2] used to panic.
+        assert_eq!(RgbColor::from_hex("€abc"), None);
+        assert_eq!(RgbColor::from_hex("#€abc"), None);
+    }
+
+    #[test]
+    fn hex_short_long_and_non_hex_rejected() {
+        assert_eq!(RgbColor::from_hex("abc"), None);
+        assert_eq!(RgbColor::from_hex("aabbccd"), None);
+        assert_eq!(RgbColor::from_hex("gggggg"), None);
+        assert_eq!(RgbColor::from_hex(""), None);
     }
 }

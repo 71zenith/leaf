@@ -10,7 +10,9 @@ pub enum OverlayTier {
     ModalPicker,
     ModalRegionSelect,
     /// Tier 3 Scoped Focus Float (PDF peek, EPUB footnote, sys.pipe card).
-    FocusedFloat { dismiss_on_unhandled: bool },
+    FocusedFloat {
+        dismiss_on_unhandled: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -35,7 +37,9 @@ pub enum RouteOutcome {
     },
     Esc(EscAction),
     ForwardToModalPicker,
-    FloatScroll { delta_lines: i32 },
+    FloatScroll {
+        delta_lines: i32,
+    },
     FloatYank,
     FloatJump,
     DismissFloatAndRepass,
@@ -43,7 +47,9 @@ pub enum RouteOutcome {
     LinkHintChar(char),
     LinkHintBackspace,
     MarkRegisterKey(char),
-    Unbound { redraw_dirty: bool },
+    Unbound {
+        redraw_dirty: bool,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -84,7 +90,11 @@ impl InputRouter {
         }
         if matches!(
             mode,
-            InputMode::Magnify | InputMode::RegionSelect | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
+            InputMode::Magnify
+                | InputMode::RegionSelect
+                | InputMode::LinkHints
+                | InputMode::MarkSet
+                | InputMode::MarkJump
         ) {
             return EscAction::ExitSubmodeToNormal;
         }
@@ -97,7 +107,6 @@ impl InputRouter {
     pub fn route_key_press(
         &mut self,
         input: &RawKeyInput,
-        macos_option_as_alt: bool,
         tier: OverlayTier,
         mode: InputMode,
         trie: &KeyTrie,
@@ -106,7 +115,7 @@ impl InputRouter {
             return RouteOutcome::Ignored;
         }
 
-        let Some(token) = canonicalize_key(input, macos_option_as_alt) else {
+        let Some(token) = canonicalize_key(input) else {
             return RouteOutcome::Ignored;
         };
 
@@ -163,10 +172,9 @@ impl InputRouter {
                     } => RouteOutcome::ConsumedPending {
                         start_which_key_seq,
                     },
-                    KeyResolution::Matched { commands, count } => RouteOutcome::DispatchCommands {
-                        commands,
-                        count,
-                    },
+                    KeyResolution::Matched { commands, count } => {
+                        RouteOutcome::DispatchCommands { commands, count }
+                    }
                     KeyResolution::Unbound { redraw_dirty } => {
                         RouteOutcome::Unbound { redraw_dirty }
                     }

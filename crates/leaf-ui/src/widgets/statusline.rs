@@ -54,6 +54,36 @@ pub fn statusline<'a, M: 'a>(
                 .wrapping(text::Wrapping::None),
         );
     }
+    // Search match counter: numeric, right-aligned with the other counters.
+    if let Some(counter) = &data.search_counter
+        && !counter.is_empty()
+    {
+        right_chars += counter.chars().count();
+        right_gaps += 1;
+        right_row = right_row.push(
+            text(counter.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0a))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    // Analytics ETA indicator: numeric, right-aligned with the other counters.
+    if let Some(eta) = &data.eta_label
+        && !eta.is_empty()
+    {
+        right_chars += eta.chars().count();
+        right_gaps += 1;
+        right_row = right_row.push(
+            text(eta.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base04))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
     if !data.zoom_label.is_empty() {
         right_chars += data.zoom_label.chars().count();
         right_gaps += 1;
@@ -105,21 +135,6 @@ pub fn statusline<'a, M: 'a>(
             .color(to_iced(p.base06))
             .wrapping(text::Wrapping::None),
     );
-
-    // Search match counter (`M/N` only) on left side right next to mode.
-    if let Some(counter) = &data.search_counter
-        && !counter.is_empty()
-        && rem_chars >= counter.chars().count()
-    {
-        rem_chars = rem_chars.saturating_sub(counter.chars().count() + 2);
-        left_row = left_row.push(
-            text(counter.clone())
-                .font(font)
-                .size(size)
-                .color(to_iced(p.base0a))
-                .wrapping(text::Wrapping::None),
-        );
-    }
 
     if let Some(filter) = &data.filter_label
         && !filter.is_empty()
@@ -193,20 +208,6 @@ pub fn statusline<'a, M: 'a>(
         rem_chars = rem_chars.saturating_sub(sh.chars().count() + 2);
         left_row = left_row.push(
             text(sh.to_owned())
-                .font(font)
-                .size(size)
-                .color(to_iced(p.base04))
-                .wrapping(text::Wrapping::None),
-        );
-    }
-
-    if let Some(eta) = &data.eta_label
-        && !eta.is_empty()
-        && rem_chars >= eta.chars().count() + 2
-    {
-        rem_chars = rem_chars.saturating_sub(eta.chars().count() + 2);
-        left_row = left_row.push(
-            text(eta.clone())
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base04))

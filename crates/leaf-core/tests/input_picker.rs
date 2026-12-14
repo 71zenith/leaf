@@ -13,7 +13,7 @@ use leaf_core::keymap::{
     EscAction, InputRouter, KeyResolution, KeyResolver, KeyTrie, LogicalKey, ModifiersState,
     OverlayTier, PressedKeyGuard, RawKeyInput, canonicalize_key,
 };
-use leaf_core::pane::{ScrollMode, SplitSlot, SpreadMode, ZoomMode};
+use leaf_core::pane::{ReadingDirection, ScrollMode, SplitSlot, SpreadMode, ZoomMode};
 use leaf_core::picker::{PICKER_VISIBLE_ROWS, PickerPayload, PickerSource};
 use leaf_core::{AppState, InputMode};
 
@@ -154,10 +154,31 @@ spread = "dual"
     assert_eq!(cbz_settings.scroll_mode, ScrollMode::Paged);
     assert!(cbz_settings.spread_offset);
 
+    // Per-field fall-through: a partial user *.cbz rule overrides only the
+    // fields it specifies; the built-in cbz rule fills the rest. (The old
+    // first-match-break discarded the entire built-in rule.)
+    let partial_cfg = Config::from_toml_str(
+        Some("[[rules]]\npattern = \"*.cbz\"\nscroll_mode = \"continuous\"\n"),
+        None,
+    )
+    .unwrap();
+    let partial_cbz = partial_cfg.view_settings_for_path(Some(Path::new("manga.cbz")));
+    assert_eq!(partial_cbz.scroll_mode, ScrollMode::Continuous);
+    assert_eq!(partial_cbz.spread, SpreadMode::Dual);
+    assert_eq!(partial_cbz.direction, ReadingDirection::Rtl);
+    assert!(partial_cbz.spread_offset);
+
     // `unbind = true` removed `j`, while `J` resolved to chain `jump_and_top`.
     let trie = KeyTrie::from_config(&cfg.raw);
     assert!(!trie.normal.children.contains_key("j"));
-    let chain_cmds = trie.normal.children.get("J").unwrap().action.as_ref().unwrap();
+    let chain_cmds = trie
+        .normal
+        .children
+        .get("J")
+        .unwrap()
+        .action
+        .as_ref()
+        .unwrap();
     assert_eq!(chain_cmds.len(), 2);
     assert_eq!(chain_cmds[0].name, "nav.bottom");
     assert_eq!(chain_cmds[1].name, "nav.top");
@@ -197,7 +218,7 @@ fn test_key_canonicalizer_release_guard_and_unfocus() {
         },
         is_repeat: false,
     };
-    assert_eq!(canonicalize_key(&shift_g, false).as_deref(), Some("G"));
+    assert_eq!(canonicalize_key(&shift_g).as_deref(), Some("G"));
 
     let colon = RawKeyInput {
         physical_code: Some(39),
@@ -208,7 +229,7 @@ fn test_key_canonicalizer_release_guard_and_unfocus() {
         },
         is_repeat: false,
     };
-    assert_eq!(canonicalize_key(&colon, false).as_deref(), Some(":"));
+    assert_eq!(canonicalize_key(&colon).as_deref(), Some(":"));
 
     let ctrl_d = RawKeyInput {
         physical_code: Some(32),
@@ -219,7 +240,7 @@ fn test_key_canonicalizer_release_guard_and_unfocus() {
         },
         is_repeat: false,
     };
-    assert_eq!(canonicalize_key(&ctrl_d, false).as_deref(), Some("C-d"));
+    assert_eq!(canonicalize_key(&ctrl_d).as_deref(), Some("C-d"));
 
     let meta_x = RawKeyInput {
         physical_code: Some(45),
@@ -230,7 +251,7 @@ fn test_key_canonicalizer_release_guard_and_unfocus() {
         },
         is_repeat: false,
     };
-    assert_eq!(canonicalize_key(&meta_x, true).as_deref(), Some("M-x"));
+    assert_eq!(canonicalize_key(&meta_x).as_deref(), Some("M-x"));
 
     let empty = RawKeyInput {
         physical_code: None,
@@ -238,7 +259,7 @@ fn test_key_canonicalizer_release_guard_and_unfocus() {
         modifiers: ModifiersState::default(),
         is_repeat: false,
     };
-    assert_eq!(canonicalize_key(&empty, false), None);
+    assert_eq!(canonicalize_key(&empty), None);
 
     // PressedKeyGuard tracks modal transition suppressions & Window::Unfocused clears router.
     let mut guard = PressedKeyGuard::default();
@@ -281,11 +302,15 @@ fn test_trie_counts_chords_which_key_and_escape_unwind() {
     // `42G` accumulates count = 42 and dispatches `nav.goto_last` with count 42.
     assert!(matches!(
         resolver.feed("4", &trie, InputMode::Normal),
-        KeyResolution::Pending { start_which_key_seq: None }
+        KeyResolution::Pending {
+            start_which_key_seq: None
+        }
     ));
     assert!(matches!(
         resolver.feed("2", &trie, InputMode::Normal),
-        KeyResolution::Pending { start_which_key_seq: None }
+        KeyResolution::Pending {
+            start_which_key_seq: None
+        }
     ));
     match resolver.feed("G", &trie, InputMode::Normal) {
         KeyResolution::Matched { commands, count } => {
@@ -410,7 +435,10 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     app.open_picker(PickerSource::ExCommand);
     app.update_picker_query("vsp".to_owned());
     let _ = app.commit_picker(false);
-    assert!(matches!(app.layout, leaf_core::pane::SplitLayout::Dual { .. }));
+    assert!(matches!(
+        app.layout,
+        leaf_core::pane::SplitLayout::Dual { .. }
+    ));
     app.enqueue_command(CommandInvocation::new("pane.close"));
     let _ = app.process_commands();
 
@@ -502,7 +530,10 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     app.jump_bookmark('B', &mut bm_effs);
     assert_eq!(app.active_pane().active_page, 2);
     assert_eq!(
-        app.buffers.get(app.active_pane().buffer_id.unwrap()).unwrap().path,
+        app.buffers
+            .get(app.active_pane().buffer_id.unwrap())
+            .unwrap()
+            .path,
         std::fs::canonicalize(&pdf).unwrap()
     );
     app.open_picker(PickerSource::Bookmarks);

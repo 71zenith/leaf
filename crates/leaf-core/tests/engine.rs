@@ -15,8 +15,8 @@ use leaf_core::buffer::{
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, EpubConfig, XdgDirs};
 use leaf_core::pane::{
-    ReadingDirection, ScrollAnchor, ScrollMode, SplitSlot, SpreadMode, ZoomMode,
-    build_spread_rows, compute_layout, zoom_around_cursor,
+    ReadingDirection, ScrollAnchor, ScrollMode, SplitSlot, SpreadMode, ZoomMode, build_spread_rows,
+    compute_layout, zoom_around_cursor,
 };
 use leaf_core::render::{
     RenderMailbox, RenderPageJob, RenderPriority, TileCache, TileId, WorkerJob,
@@ -233,19 +233,41 @@ fn cbz_natural_sort_remap_and_rtl_spread_math() {
     let rgba0 = rasterize_mupdf_page(&doc, remap[0], 16, 16, &|| false)
         .unwrap()
         .unwrap();
-    assert!(rgba0[0] > 180 && rgba0[1] < 80, "logical page 0 must be red 1.png");
+    assert!(
+        rgba0[0] > 180 && rgba0[1] < 80,
+        "logical page 0 must be red 1.png"
+    );
 
     let rgba1 = rasterize_mupdf_page(&doc, remap[1], 16, 16, &|| false)
         .unwrap()
         .unwrap();
-    assert!(rgba1[1] > 180 && rgba1[0] < 80, "logical page 1 must be green 2.png");
+    assert!(
+        rgba1[1] > 180 && rgba1[0] < 80,
+        "logical page 1 must be green 2.png"
+    );
 
     // Measure page 3 (11_spread.png = 260x180 landscape -> 130x90 pt at 144 DPI).
     let sizes = vec![
-        PageSizePt { width: 60.0, height: 90.0, measured: true },
-        PageSizePt { width: 60.0, height: 90.0, measured: true },
-        PageSizePt { width: 60.0, height: 90.0, measured: true },
-        PageSizePt { width: 130.0, height: 90.0, measured: true },
+        PageSizePt {
+            width: 60.0,
+            height: 90.0,
+            measured: true,
+        },
+        PageSizePt {
+            width: 60.0,
+            height: 90.0,
+            measured: true,
+        },
+        PageSizePt {
+            width: 60.0,
+            height: 90.0,
+            measured: true,
+        },
+        PageSizePt {
+            width: 130.0,
+            height: 90.0,
+            measured: true,
+        },
     ];
     let rows = build_spread_rows(&sizes, SpreadMode::Dual, true, ReadingDirection::Rtl);
     assert_eq!(rows.len(), 3);
@@ -281,7 +303,11 @@ fn cursor_anchored_zoom_and_overscroll() {
         SpreadMode::Single,
         ReadingDirection::Ltr,
         false,
-        ScrollAnchor { anchor_page: 1, norm_y: 0.2, norm_x: 0.0 },
+        ScrollAnchor {
+            anchor_page: 1,
+            norm_y: 0.2,
+            norm_x: 0.0,
+        },
         false,
         800.0,
         600.0,
@@ -297,7 +323,11 @@ fn cursor_anchored_zoom_and_overscroll() {
         SpreadMode::Single,
         ReadingDirection::Ltr,
         false,
-        ScrollAnchor { anchor_page: 1, norm_y: 0.2, norm_x: 0.0 },
+        ScrollAnchor {
+            anchor_page: 1,
+            norm_y: 0.2,
+            norm_x: 0.0,
+        },
         800.0,
         600.0,
         cursor.0,
@@ -406,7 +436,10 @@ fn dual_split_clones_live_pane_state_and_command_cap() {
     state.jump_to_page(SplitSlot::Primary, 2, 0.25, true);
 
     state.split_active();
-    assert_eq!(state.layout.active_pane(SplitSlot::Secondary).active_page, 2);
+    assert_eq!(
+        state.layout.active_pane(SplitSlot::Secondary).active_page,
+        2
+    );
 
     // Enqueue 100 commands and ensure FIFO cap of 64 clears overflow cleanly.
     for _ in 0..100 {

@@ -22,7 +22,6 @@ pub struct GeneralConfig {
     pub search_debounce_ms: u64,
     pub reload_debounce_ms: u64,
     pub hover_grace_ms: u64,
-    pub macos_option_as_alt: bool,
 }
 
 impl Default for GeneralConfig {
@@ -32,7 +31,6 @@ impl Default for GeneralConfig {
             search_debounce_ms: 50,
             reload_debounce_ms: 200,
             hover_grace_ms: 250,
-            macos_option_as_alt: false,
         }
     }
 }
@@ -446,8 +444,11 @@ impl Config {
         let default_palette_raw = Base16ThemeRaw::default();
         let user_palette_toml = toml::Value::try_from(&raw.theme.palette)?;
         let default_palette_toml = toml::Value::try_from(&default_palette_raw)?;
-        if let (toml::Value::Table(mut merged), toml::Value::Table(user_t), toml::Value::Table(def_t)) =
-            (palette_val.clone(), user_palette_toml, default_palette_toml)
+        if let (
+            toml::Value::Table(mut merged),
+            toml::Value::Table(user_t),
+            toml::Value::Table(def_t),
+        ) = (palette_val.clone(), user_palette_toml, default_palette_toml)
         {
             for (k, v) in user_t {
                 if def_t.get(&k) != Some(&v) {
@@ -533,33 +534,75 @@ impl Config {
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let full_str = path.to_string_lossy();
 
-        // First matching rule wins per field; user [[rules]] are prepended ahead of built-ins.
+        // First matching rule wins *per field*: a partial user [[rules]]
+        // entry must not shadow the remaining fields of a later matching
+        // built-in rule (e.g. the cbz paged/dual/rtl defaults). Keep
+        // scanning until every field is set or rules are exhausted;
+        // unset fields keep the global [view] defaults above.
+        let mut scroll_mode = None;
+        let mut zoom_mode = None;
+        let mut spread = None;
+        let mut direction = None;
+        let mut spread_offset = None;
+        let mut shader = None;
+        let mut smooth_scroll = None;
         for compiled in &self.compiled_rules {
-            if compiled.matcher.is_match(file_name) || compiled.matcher.is_match(full_str.as_ref()) {
+            if compiled.matcher.is_match(file_name) || compiled.matcher.is_match(full_str.as_ref())
+            {
                 let r = &compiled.rule;
-                if let Some(v) = r.scroll_mode {
-                    settings.scroll_mode = v;
+                if scroll_mode.is_none() {
+                    scroll_mode = r.scroll_mode;
                 }
-                if let Some(v) = r.zoom_mode {
-                    settings.zoom_mode = v.into();
+                if zoom_mode.is_none() {
+                    zoom_mode = r.zoom_mode;
                 }
-                if let Some(v) = r.spread {
-                    settings.spread = v;
+                if spread.is_none() {
+                    spread = r.spread;
                 }
-                if let Some(v) = r.direction {
-                    settings.direction = v;
+                if direction.is_none() {
+                    direction = r.direction;
                 }
-                if let Some(v) = r.spread_offset {
-                    settings.spread_offset = v;
+                if spread_offset.is_none() {
+                    spread_offset = r.spread_offset;
                 }
-                if let Some(v) = r.shader {
-                    settings.shader = v;
+                if shader.is_none() {
+                    shader = r.shader;
                 }
-                if let Some(v) = r.smooth_scroll {
-                    settings.smooth_scroll = v;
+                if smooth_scroll.is_none() {
+                    smooth_scroll = r.smooth_scroll;
                 }
-                break;
+                if scroll_mode.is_some()
+                    && zoom_mode.is_some()
+                    && spread.is_some()
+                    && direction.is_some()
+                    && spread_offset.is_some()
+                    && shader.is_some()
+                    && smooth_scroll.is_some()
+                {
+                    break;
+                }
             }
+        }
+        if let Some(v) = scroll_mode {
+            settings.scroll_mode = v;
+        }
+        if let Some(v) = zoom_mode {
+            settings.zoom_mode = v.into();
+        }
+        if let Some(v) = spread {
+            settings.spread = v;
+        }
+        if let Some(v) = direction {
+            settings.direction = v;
+        }
+        if let Some(v) = spread_offset {
+            settings.spread_offset = v;
+        }
+        if let Some(v) = shader {
+            settings.shader = v;
+        }
+        if let Some(v) = smooth_scroll {
+            settings.smooth_scroll = v;
         }
 
         settings

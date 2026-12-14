@@ -122,8 +122,10 @@ impl StoreHandle {
 
                     match msg {
                         Ok(StoreMsg::SaveDoc(doc)) => {
-                            pending_docs
-                                .insert(doc.canonical_path.clone(), (Instant::now() + debounce, doc));
+                            pending_docs.insert(
+                                doc.canonical_path.clone(),
+                                (Instant::now() + debounce, doc),
+                            );
                         }
                         Ok(StoreMsg::PushYank {
                             content,
@@ -165,6 +167,15 @@ impl StoreHandle {
                             pace_samples_json,
                         }) => {
                             let _ = write_pace_samples(&conn, &file_path, &pace_samples_json);
+                            // A debounced SaveDoc flushed later would
+                            // overwrite this newer pace with its older
+                            // snapshot; patch the pending doc in place.
+                            if let Some((_, doc)) = pending_docs.get_mut(&file_path)
+                                && let Ok(samples) =
+                                    serde_json::from_str::<Vec<f32>>(&pace_samples_json)
+                            {
+                                doc.pace_samples = samples;
+                            }
                         }
                         Ok(StoreMsg::DeleteDocState(file_path)) => {
                             pending_docs.remove(&file_path);
@@ -425,8 +436,7 @@ fn load_initial_sync(db_path: &Path) -> rusqlite::Result<InitialStoreData> {
         out.docs.insert(item.canonical_path.clone(), item);
     }
 
-    let mut y_stmt =
-        conn.prepare("SELECT content FROM yank_ring ORDER BY id DESC LIMIT 200")?;
+    let mut y_stmt = conn.prepare("SELECT content FROM yank_ring ORDER BY id DESC LIMIT 200")?;
     let y_rows = y_stmt.query_map([], |row| row.get::<_, String>(0))?;
     for y in y_rows.flatten() {
         out.yank_ring.push(y);
@@ -521,9 +531,11 @@ fn flush_all_pending(conn: &Connection, pending: &mut HashMap<PathBuf, (Instant,
 }
 
 fn write_doc_state(conn: &Connection, doc: &SavedDocState) -> rusqlite::Result<()> {
-    let zoom_json = serde_json::to_string(&doc.zoom_mode).unwrap_or_else(|_| "\"fit_width\"".to_owned());
+    let zoom_json =
+        serde_json::to_string(&doc.zoom_mode).unwrap_or_else(|_| "\"fit_width\"".to_owned());
     let overrides_json = serde_json::to_string(&doc.overrides).unwrap_or_else(|_| "{}".to_owned());
-    let pace_samples_json = serde_json::to_string(&doc.pace_samples).unwrap_or_else(|_| "[]".to_owned());
+    let pace_samples_json =
+        serde_json::to_string(&doc.pace_samples).unwrap_or_else(|_| "[]".to_owned());
     conn.execute(
         "INSERT INTO document_state (canonical_path, title, format, page, norm_y, zoom_json, overrides_json, last_opened, total_pages, pace_samples_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
@@ -535,6 +547,7 @@ fn write_doc_state(conn: &Connection, doc: &SavedDocState) -> rusqlite::Result<(
             zoom_json = excluded.zoom_json,
             overrides_json = excluded.overrides_json,
             last_opened = excluded.last_opened,
+            pace_samples_json = excluded.pace_samples_json,
             total_pages = CASE WHEN excluded.total_pages > 0 THEN excluded.total_pages ELSE document_state.total_pages END",
         params![
             doc.canonical_path.to_string_lossy().as_ref(),
@@ -662,6 +675,11 @@ fn write_reading_session(conn: &Connection, rec: &ReadingSessionRecord) -> rusql
     Ok(())
 }
 
+// UPDATE-only by design: an INSERT fallback for a missing doc row would
+// need dummy values for the NOT NULL title/format/page/norm_y/zoom_json/
+// overrides_json/last_opened columns, creating a phantom recent-files row.
+// A pace-only update with no row (and no pending SaveDoc, patched above in
+// the writer loop) is therefore dropped rather than fabricating state.
 fn write_pace_samples(
     conn: &Connection,
     file_path: &Path,
@@ -676,8 +694,17 @@ fn write_pace_samples(
 
 fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result<()> {
     let path_s = file_path.to_string_lossy().into_owned();
-    conn.execute("DELETE FROM document_state WHERE canonical_path = ?1", params![path_s])?;
-    conn.execute("DELETE FROM page_dwell WHERE file_path = ?1", params![path_s])?;
-    conn.execute("DELETE FROM reading_sessions WHERE file_path = ?1", params![path_s])?;
+    conn.execute(
+        "DELETE FROM document_state WHERE canonical_path = ?1",
+        params![path_s],
+    )?;
+    conn.execute(
+        "DELETE FROM page_dwell WHERE file_path = ?1",
+        params![path_s],
+    )?;
+    conn.execute(
+        "DELETE FROM reading_sessions WHERE file_path = ?1",
+        params![path_s],
+    )?;
     Ok(())
 }

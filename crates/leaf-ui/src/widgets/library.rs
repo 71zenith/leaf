@@ -63,17 +63,12 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         } else {
             "No books yet — set [calibre].library_path in config.toml or open a document"
         };
-        container(
-            text(empty_msg)
-                .font(font)
-                .size(12.5)
-                .color(secondary_fg),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .into()
+        container(text(empty_msg).font(font).size(12.5).color(secondary_fg))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into()
     } else {
         let mut content = column![].width(Length::Fill);
         let mut y_cursor = 8.0_f32;
@@ -407,7 +402,10 @@ fn grid_card<'a, M: Clone + 'a>(
 
     let chars_per_line = ((card_w - 14.0) / adv12).floor().max(8.0) as usize;
     let (line1, line2) = wrap_two_lines(item.title(), chars_per_line);
-    let sub = truncate_ellipsis(&item.grid_subtitle(sec_kind, format_priority), chars_per_line + 2);
+    let sub = truncate_ellipsis(
+        &item.grid_subtitle(sec_kind, format_priority),
+        chars_per_line + 2,
+    );
 
     let meta = container(
         column![
@@ -625,8 +623,16 @@ fn wrap_two_lines(s: &str, max_per_line: usize) -> (String, String) {
         .rposition(|c| c.is_whitespace())
         .filter(|&p| p >= max_per_line / 3)
         .unwrap_or(max_per_line);
-    let line1: String = chars[..break_pos].iter().collect::<String>().trim_end().to_owned();
-    let rest: String = chars[break_pos..].iter().collect::<String>().trim_start().to_owned();
+    let line1: String = chars[..break_pos]
+        .iter()
+        .collect::<String>()
+        .trim_end()
+        .to_owned();
+    let rest: String = chars[break_pos..]
+        .iter()
+        .collect::<String>()
+        .trim_start()
+        .to_owned();
     let line2 = truncate_ellipsis(&rest, max_per_line);
     (line1, line2)
 }

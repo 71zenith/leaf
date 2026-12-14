@@ -37,13 +37,15 @@ pub fn which_key_popup<'a, M: 'a>(
         .max()
         .unwrap_or(14);
 
-    let key_col_w = ((max_key_chars as f32) * adv + 10.0).ceil().clamp(28.0, 80.0);
+    let key_col_w = ((max_key_chars as f32) * adv + 10.0)
+        .ceil()
+        .clamp(28.0, 80.0);
     let raw_col_w = (key_col_w + SPACING_SM + (max_lbl_chars as f32) * adv + 18.0)
         .ceil()
         .max(150.0);
 
     // Allow `which-key` to use wider screen space cleanly rather than clipping items.
-    let max_card_w = (window_width - 24.0).max(260.0);
+    let max_card_w = (window_width - 24.0).max(0.0);
     let inner_avail = (max_card_w - SPACING_LG * 2.0).max(160.0);
     let col_w = raw_col_w.min(inner_avail);
     let max_fit_cols = ((inner_avail + SPACING_MD) / (col_w + SPACING_MD))

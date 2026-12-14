@@ -49,20 +49,30 @@ impl JumpTarget {
                 Self::Document {
                     buffer_id: b1,
                     page: p1,
+                    epub_uri: u1,
                     norm_y: y1,
-                    ..
+                    norm_x: x1,
                 },
                 Self::Document {
                     buffer_id: b2,
                     page: p2,
+                    epub_uri: u2,
                     norm_y: y2,
-                    ..
+                    norm_x: x2,
                 },
-            ) => b1 == b2 && p1 == p2 && (y1 - y2).abs() < 0.02,
+            ) => {
+                b1 == b2 && p1 == p2 && u1 == u2 && (y1 - y2).abs() < 0.02 && (x1 - x2).abs() < 0.02
+            }
             (
-                Self::Library { item_key: k1, .. },
-                Self::Library { item_key: k2, .. },
-            ) => k1 == k2,
+                Self::Library {
+                    item_key: k1,
+                    scroll_y: s1,
+                },
+                Self::Library {
+                    item_key: k2,
+                    scroll_y: s2,
+                },
+            ) => k1 == k2 && (s1 - s2).abs() < 1.0,
             _ => false,
         }
     }
@@ -129,6 +139,7 @@ impl JumpList {
         if self.entries.is_empty() {
             return None;
         }
+        let saved_cursor = self.cursor;
 
         if self.cursor >= self.entries.len() {
             let last_same = self
@@ -148,6 +159,9 @@ impl JumpList {
         }
 
         if self.cursor == 0 {
+            // Sole-entry same-location case moved cursor to 0 above;
+            // restore it so a later push does not truncate the entry.
+            self.cursor = saved_cursor;
             return None;
         }
         self.cursor -= 1;
@@ -180,5 +194,55 @@ impl JumpList {
         }
         self.entries = new_entries;
         self.cursor = new_cursor.min(self.entries.len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn two_buffers() -> (BufferId, BufferId) {
+        let mut slots: slotmap::SlotMap<BufferId, ()> = slotmap::SlotMap::with_key();
+        (slots.insert(()), slots.insert(()))
+    }
+
+    #[test]
+    fn same_location_checks_epub_uri_norm_x_and_library_scroll() {
+        let (b1, b2) = two_buffers();
+        let base = JumpTarget::document(b1, 3, Some("ch1.xhtml#s".into()), 0.5, 0.5);
+        let same = JumpTarget::document(b1, 3, Some("ch1.xhtml#s".into()), 0.51, 0.51);
+        assert!(base.same_location(&same));
+
+        let other_uri = JumpTarget::document(b1, 3, Some("ch2.xhtml#s".into()), 0.5, 0.5);
+        assert!(!base.same_location(&other_uri));
+
+        let other_x = JumpTarget::document(b1, 3, Some("ch1.xhtml#s".into()), 0.5, 0.55);
+        assert!(!base.same_location(&other_x));
+
+        let other_buf = JumpTarget::document(b2, 3, Some("ch1.xhtml#s".into()), 0.5, 0.5);
+        assert!(!base.same_location(&other_buf));
+
+        let lib = JumpTarget::library("item", 100.0);
+        assert!(lib.same_location(&JumpTarget::library("item", 100.5)));
+        assert!(!lib.same_location(&JumpTarget::library("item", 110.0)));
+    }
+
+    #[test]
+    fn jump_back_sole_same_entry_restores_cursor() {
+        let (b1, _) = two_buffers();
+        let entry = JumpTarget::document(b1, 0, None, 0.0, 0.0);
+        let mut list = JumpList::new();
+        list.push(entry.clone());
+        assert_eq!(list.cursor(), 1);
+
+        assert_eq!(list.jump_back(entry.clone()), None);
+        // Cursor restored to head, sole entry intact for later truncation.
+        assert_eq!(list.cursor(), 1);
+        assert_eq!(list.len(), 1);
+
+        let next = JumpTarget::document(b1, 4, None, 0.25, 0.0);
+        list.push(next);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list.entries()[0], entry);
     }
 }

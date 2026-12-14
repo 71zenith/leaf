@@ -41,7 +41,7 @@ pub struct RawKeyInput {
 }
 
 /// Canonicalize a keyboard input into normalized chord token (`SPC`, `G`, `:`, `C-o`, `M-x`, ...).
-pub fn canonicalize_key(input: &RawKeyInput, macos_option_as_alt: bool) -> Option<String> {
+pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
     let base = match &input.key {
         LogicalKey::Named(named) => match named {
             NamedKey::Space => "SPC".to_owned(),
@@ -79,25 +79,42 @@ pub fn canonicalize_key(input: &RawKeyInput, macos_option_as_alt: bool) -> Optio
         }
     };
 
-    let alt = input.modifiers.alt || (macos_option_as_alt && input.modifiers.alt);
-    if input.modifiers.control && input.modifiers.shift && base == "SPC" {
-        return Some("C-SPC".to_owned());
-    }
+    // Linux-only: Alt maps to M-; the logo/Super key is a plain key modifier
+    // with no token mapping (it falls through unmodified).
+    let alt = input.modifiers.alt;
+    let shift = input.modifiers.shift;
+    // Preserve shift alongside Ctrl/Alt for Named keys, SPC (named Space
+    // or char " "), and alphabetic chars (whose shift the C-/M- branch
+    // would lowercase away): C-S-g != C-g, M-S-x != M-x,
+    // C-S-RET != C-RET, C-S-SPC != C-SPC. Shifted punctuation needs no
+    // marker (shift is already in the char, e.g. C-! != C-1). Single-
+    // modifier tokens stay identical: C-d, M-x, G, :, C-SPC (no shift).
+    let named_or_spc = matches!(input.key, LogicalKey::Named(_)) || base == "SPC";
+    let alpha_char = matches!(input.key, LogicalKey::Character(_))
+        && base.chars().count() == 1
+        && base.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+    let shift_marker = if shift && (named_or_spc || alpha_char) {
+        "S-"
+    } else {
+        ""
+    };
     if input.modifiers.control {
         let norm = if base.chars().count() == 1 {
             base.to_ascii_lowercase()
         } else {
             base
         };
-        return Some(format!("C-{norm}"));
+        // Ctrl+Alt is distinct from Ctrl alone: C-M-x != C-x, C-M-S-x != C-S-x.
+        let prefix = if alt { "C-M-" } else { "C-" };
+        return Some(format!("{prefix}{shift_marker}{norm}"));
     }
-    if alt || input.modifiers.logo {
+    if alt {
         let norm = if base.chars().count() == 1 {
             base.to_ascii_lowercase()
         } else {
             base
         };
-        return Some(format!("M-{norm}"));
+        return Some(format!("M-{shift_marker}{norm}"));
     }
     if input.modifiers.shift && matches!(input.key, LogicalKey::Named(_)) {
         return Some(format!("S-{base}"));
@@ -127,5 +144,138 @@ impl PressedKeyGuard {
 
     pub fn clear(&mut self) {
         self.suppressed_codes.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(key: LogicalKey, modifiers: ModifiersState) -> RawKeyInput {
+        RawKeyInput {
+            physical_code: None,
+            key,
+            modifiers,
+            is_repeat: false,
+        }
+    }
+
+    fn ch(s: &str) -> LogicalKey {
+        LogicalKey::Character(s.to_owned())
+    }
+
+    #[test]
+    fn single_modifier_tokens_unchanged() {
+        let ctrl_d = ModifiersState {
+            control: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            canonicalize_key(&input(ch("D"), ctrl_d)).as_deref(),
+            Some("C-d")
+        );
+        let alt_x = ModifiersState {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            canonicalize_key(&input(ch("x"), alt_x)).as_deref(),
+            Some("M-x")
+        );
+        let shift = ModifiersState {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            canonicalize_key(&input(ch("G"), shift)).as_deref(),
+            Some("G")
+        );
+        assert_eq!(
+            canonicalize_key(&input(ch(":"), shift)).as_deref(),
+            Some(":")
+        );
+        assert_eq!(
+            canonicalize_key(&input(LogicalKey::Named(NamedKey::Space), ctrl_d)).as_deref(),
+            Some("C-SPC")
+        );
+    }
+
+    #[test]
+    fn shift_preserved_with_ctrl_or_alt() {
+        let ctrl_shift = ModifiersState {
+            control: true,
+            shift: true,
+            ..Default::default()
+        };
+        // OS delivers the already-shifted char; modifier flag also set.
+        assert_eq!(
+            canonicalize_key(&input(ch("G"), ctrl_shift)).as_deref(),
+            Some("C-S-g")
+        );
+        // Lowercase char with shift flag set (test-style construction).
+        assert_eq!(
+            canonicalize_key(&input(ch("g"), ctrl_shift)).as_deref(),
+            Some("C-S-g")
+        );
+        assert_eq!(
+            canonicalize_key(&input(LogicalKey::Named(NamedKey::Enter), ctrl_shift)).as_deref(),
+            Some("C-S-RET")
+        );
+        assert_eq!(
+            canonicalize_key(&input(LogicalKey::Named(NamedKey::Space), ctrl_shift)).as_deref(),
+            Some("C-S-SPC")
+        );
+
+        let alt_shift = ModifiersState {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            canonicalize_key(&input(ch("X"), alt_shift)).as_deref(),
+            Some("M-S-x")
+        );
+    }
+
+    #[test]
+    fn logo_key_is_plain_on_linux() {
+        let logo = ModifiersState {
+            logo: true,
+            ..Default::default()
+        };
+        // Super/logo alone is a plain key (no M- mapping on Linux).
+        assert_eq!(
+            canonicalize_key(&input(ch("x"), logo)).as_deref(),
+            Some("x")
+        );
+        // Real Alt maps to M-.
+        let alt = ModifiersState {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            canonicalize_key(&input(ch("x"), alt)).as_deref(),
+            Some("M-x")
+        );
+        // Ctrl+Alt is distinct from Ctrl alone.
+        let ctrl_alt = ModifiersState {
+            control: true,
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            canonicalize_key(&input(ch("x"), ctrl_alt)).as_deref(),
+            Some("C-M-x")
+        );
+        let ctrl_alt_shift = ModifiersState {
+            control: true,
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            canonicalize_key(&input(ch("X"), ctrl_alt_shift)).as_deref(),
+            Some("C-M-S-x")
+        );
     }
 }

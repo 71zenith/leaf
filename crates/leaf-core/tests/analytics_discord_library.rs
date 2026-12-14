@@ -28,11 +28,8 @@ fn write_minimal_cbz(path: &Path) {
 
     let file = std::fs::File::create(path).unwrap();
     let mut zw = zip::ZipWriter::new(file);
-    zw.start_file(
-        "001.png",
-        zip::write::SimpleFileOptions::default(),
-    )
-    .unwrap();
+    zw.start_file("001.png", zip::write::SimpleFileOptions::default())
+        .unwrap();
     zw.write_all(&png).unwrap();
     zw.finish().unwrap();
 }
@@ -47,9 +44,9 @@ use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, DiscordConfig, LibraryViewMode, XdgDirs};
 use leaf_core::discord::{PresenceSnapshot, format_presence_payload};
 use leaf_core::library::{
-    COVER_LRU_CAP, CachedCover, CoverCache, LibraryFormat, LibraryState,
-    SectionKind, build_library_items_and_sections, load_or_generate_cover, query_calibre_library,
-    leaf_cover_cache_path,
+    COVER_LRU_CAP, CachedCover, CoverCache, LibraryFormat, LibraryState, SectionKind,
+    build_library_items_and_sections, leaf_cover_cache_path, load_or_generate_cover,
+    query_calibre_library,
 };
 use leaf_core::pane::PaneIdAllocator;
 use leaf_core::store::{SavedDocState, StoreHandle};
@@ -100,7 +97,11 @@ fn phase1_analytics_alt_tab_pause_and_idle_cap() {
         .page_dwell
         .get(&(path.clone(), 0))
         .expect("page 0 dwell recorded");
-    assert!((dwell.total_secs - 30.0).abs() < 0.01, "got {}", dwell.total_secs);
+    assert!(
+        (dwell.total_secs - 30.0).abs() < 0.01,
+        "got {}",
+        dwell.total_secs
+    );
 
     // Now test idle gap > PDF idle_cap (180s) -> tail_grace (30s) only.
     eng.on_input_at(t0 + Duration::from_secs(900), ts0 + 900, None);
@@ -325,7 +326,9 @@ analytics_ignore = true
     let (_store2, reloaded) = StoreHandle::open_and_load(&db_path).expect("reopen store");
     let doc_row = reloaded.docs.get(&doc_path).expect("saved doc present");
     assert_eq!(doc_row.total_pages, 42);
-    assert_eq!(doc_row.pace_samples.len(), 5);
+    // 4 pace samples: p0's dwell was stored non-sequential (opening arrival)
+    // and is excluded; p1-p4 departures were sequential; p5 at shutdown is not paced.
+    assert_eq!(doc_row.pace_samples.len(), 4);
     assert!(!reloaded.page_dwell.is_empty());
     assert_eq!(reloaded.reading_sessions.len(), 1);
 }
@@ -353,7 +356,10 @@ fn phase2_discord_payload_formatting_hide_title_library_and_privacy() {
     };
     let p1 = format_presence_payload(&snap_with_ch, &cfg).expect("payload");
     assert_eq!(p1.details, "Dune");
-    assert_eq!(p1.state.as_deref(), Some("Book II: Muad'Dib · p. 120/600 (20%)"));
+    assert_eq!(
+        p1.state.as_deref(),
+        Some("Book II: Muad'Dib · p. 120/600 (20%)")
+    );
     assert_eq!(p1.start_timestamp, Some(1_700_000_000));
 
     cfg.hide_title = true;
@@ -542,7 +548,8 @@ fn phase3_library_calibre_merge_section_order_and_true_coverage() {
         );
     }
 
-    let (items, sections) = build_library_items_and_sections(calibre_books, &saved_docs, &analytics);
+    let (items, sections) =
+        build_library_items_and_sections(calibre_books, &saved_docs, &analytics);
     assert_eq!(sections.len(), 4);
     assert_eq!(sections[0].name, "Alpha Chronicles");
     assert_eq!(sections[0].kind, SectionKind::NamedSeries);
@@ -582,8 +589,8 @@ fn phase3_library_ragged_2d_cursor_filter_and_motions() {
     let pane_w = 540.0;
     let pane_h = 700.0;
 
-    let dummy_item = |id: usize, title: &str, series: Option<&str>| {
-        leaf_core::library::LibraryItem {
+    let dummy_item =
+        |id: usize, title: &str, series: Option<&str>| leaf_core::library::LibraryItem {
             key: format!("calibre:{id}"),
             kind: leaf_core::library::LibraryItemKind::Calibre {
                 id: id as i64,
@@ -599,8 +606,7 @@ fn phase3_library_ragged_2d_cursor_filter_and_motions() {
             },
             progress: 0.0,
             last_opened: 0,
-        }
-    };
+        };
 
     // Section 0: 5 items -> rows: [0, 1, 2], [3, 4] (ragged row 1 has 2 items!)
     // Section 1: 4 items -> rows: [5, 6, 7], [8]
@@ -771,7 +777,10 @@ fn phase3_cover_cache_calibre_resize_mupdf_page0_and_lru() {
     .expect("some cbz cover");
     assert!(cbz_cov.width <= 240 && cbz_cov.height <= 360 && !cbz_cov.rgba.is_empty());
     let expected_jpg = leaf_cover_cache_path(&covers_dir, &sample_cbz);
-    assert!(expected_jpg.exists(), "JPEG thumbnail must be cached at blake3 path");
+    assert!(
+        expected_jpg.exists(),
+        "JPEG thumbnail must be cached at blake3 path"
+    );
 
     // 3. CoverCache LRU evicts cleanly above 250 entries
     let mut cache = CoverCache::default();
@@ -790,4 +799,35 @@ fn phase3_cover_cache_calibre_resize_mupdf_page0_and_lru() {
     assert!(cache.contains(&format!("k{COVER_LRU_CAP}")));
 }
 
-
+#[test]
+fn store_pace_samples_update_on_conflict() {
+    // Regression: the document_state upsert omitted pace_samples_json from
+    // its ON CONFLICT SET list, freezing the first saved value forever.
+    let tmp = TempDir::new().unwrap();
+    let xdg = XdgDirs::for_temp_root(tmp.path());
+    std::fs::create_dir_all(&xdg.data_dir).unwrap();
+    let db_path = xdg.state_db();
+    let doc_path = tmp.path().join("book.pdf");
+    let make_state = |pace: Vec<f32>| SavedDocState {
+        canonical_path: doc_path.clone(),
+        title: "Book".to_owned(),
+        format: "PDF".to_owned(),
+        page: 0,
+        norm_y: 0.0,
+        zoom_mode: leaf_core::pane::ZoomMode::FitWidth,
+        overrides: Default::default(),
+        last_opened: 1000,
+        total_pages: 10,
+        pace_samples: pace,
+    };
+    {
+        let (store, _) = StoreHandle::open_and_load(&db_path).unwrap();
+        store.save_doc_debounced(make_state(vec![1.0]));
+        store.flush_sync();
+        store.save_doc_debounced(make_state(vec![2.0, 3.0]));
+        store.flush_sync();
+    }
+    let (_store2, reloaded) = StoreHandle::open_and_load(&db_path).unwrap();
+    let row = reloaded.docs.get(&doc_path).expect("doc row present");
+    assert_eq!(row.pace_samples, vec![2.0, 3.0]);
+}

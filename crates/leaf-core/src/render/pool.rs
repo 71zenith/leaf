@@ -171,12 +171,7 @@ fn worker_loop(
                     continue;
                 }
 
-                let res = handle_render_job(
-                    &mailbox,
-                    &epub_config,
-                    &mut doc_cache,
-                    &job,
-                );
+                let res = handle_render_job(&mailbox, &epub_config, &mut doc_cache, &job);
                 mailbox.finish_in_flight(&tile_id);
 
                 match res {
@@ -235,7 +230,10 @@ fn worker_loop(
                 handle_verify_reload(&epub_config, &rjob, &tx);
             }
             WorkerJob::RenderCover(cjob) => {
-                let cfg = epub_config.read().expect("epub config lock poisoned").clone();
+                let cfg = epub_config
+                    .read()
+                    .expect("epub config lock poisoned")
+                    .clone();
                 let doc_fallback = cjob.doc_fallback.as_ref().map(|(f, p)| (*f, p.as_path()));
                 match load_or_generate_cover(
                     &cjob.item_key,
@@ -306,11 +304,18 @@ fn handle_search_job(
             .and_then(|r| r.get(page_idx).copied())
             .unwrap_or(page_idx);
         if let Ok(page_text) = extract_page_text_from_doc(doc, mu_idx) {
-            batch_hits.extend(search_page_normalized(page_idx as u32, &page_text, &norm_query));
+            batch_hits.extend(search_page_normalized(
+                page_idx as u32,
+                &page_text,
+                &norm_query,
+            ));
         }
 
         let scanned = (page_idx + 1) as u32;
-        if (page_idx + 1) % 4 == 0 || !batch_hits.is_empty() {
+        // Throttle progress events: every 32 pages (the final `done` event
+        // flushes the remainder). Previously every 4 pages — or any page
+        // with a hit — flooded the main thread with per-batch handling.
+        if (page_idx + 1) % 32 == 0 {
             let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
                 buffer_id: job.buffer_id,
                 search_gen: job.search_gen,
@@ -339,7 +344,10 @@ fn handle_verify_reload(
     job: &VerifyReloadJob,
     tx: &UnboundedSender<WorkerEvent>,
 ) {
-    let cfg = epub_config.read().expect("epub config lock poisoned").clone();
+    let cfg = epub_config
+        .read()
+        .expect("epub config lock poisoned")
+        .clone();
     // Partial/corrupt writes fail cleanly here without disturbing the active document.
     if let Ok((_doc, snapshot)) = open_mupdf_document(&job.path, &cfg) {
         let _ = tx.unbounded_send(WorkerEvent::ReloadVerified {
@@ -392,7 +400,10 @@ fn get_or_open_worker_doc<'a>(
     });
 
     if let std::collections::hash_map::Entry::Vacant(entry) = doc_cache.entry(key) {
-        let cfg = epub_config.read().expect("epub config lock poisoned").clone();
+        let cfg = epub_config
+            .read()
+            .expect("epub config lock poisoned")
+            .clone();
         let opened = open_doc_with_epub_cfg(path, format, &cfg).map_err(|e| e.to_string())?;
         entry.insert(opened);
     }

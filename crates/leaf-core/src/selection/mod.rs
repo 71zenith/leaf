@@ -119,7 +119,10 @@ pub fn line_bounds_around(text: &PageTextData, char_idx: usize) -> (usize, usize
     let line_key = (text.chars[idx].block_idx, text.chars[idx].line_idx);
     let mut start = idx;
     while start > 0
-        && (text.chars[start - 1].block_idx, text.chars[start - 1].line_idx) == line_key
+        && (
+            text.chars[start - 1].block_idx,
+            text.chars[start - 1].line_idx,
+        ) == line_key
     {
         start -= 1;
     }

@@ -119,7 +119,9 @@ impl UiTheme {
     }
 
     pub fn header_height(&self) -> f32 {
-        (self.sizes.header_title.max(self.sizes.header_chapter) * 1.9).round().max(22.0)
+        (self.sizes.header_title.max(self.sizes.header_chapter) * 1.9)
+            .round()
+            .max(22.0)
     }
 
     pub fn statusline_height(&self) -> f32 {
@@ -127,7 +129,8 @@ impl UiTheme {
     }
 
     pub fn progress_bar_height(&self) -> f32 {
-        (self.hairline() * 4.0).round().max(4.0)
+        // 2 physical px at any scale factor (hairline() == 1/scale_factor).
+        2.0 * self.hairline()
     }
 
     pub fn picker_row_height(&self) -> f32 {

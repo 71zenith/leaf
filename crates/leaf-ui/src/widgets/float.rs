@@ -19,6 +19,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     float_state: &FloatSurfaceState,
     pane_size: (f32, f32),
     peek_tile_id: Option<TileId>,
+    peek_page_aspect: Option<f32>,
     pane_shader: ShaderMode,
     gpu_sync: SharedGpuSync,
     modifiers: Modifiers,
@@ -41,7 +42,10 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let [fx, fy, fw, fh] = float_state.compute_rect_in_pane(pane_size.0, pane_size.1);
     let show_footer = matches!(
         float_state.payload,
-        FloatPayload::PipeOutput { .. } | FloatPayload::Analytics { .. }
+        FloatPayload::PdfLinkPeek { .. }
+            | FloatPayload::EpubFootnote { .. }
+            | FloatPayload::PipeOutput { .. }
+            | FloatPayload::Analytics { .. }
     );
     let header_h = ui.float_header_height();
     let footer_h = if show_footer {
@@ -73,9 +77,20 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         });
 
     let body: Element<'a, M> = match &float_state.payload {
-        FloatPayload::PdfLinkPeek { norm_y, .. } => {
-            let uv_h = 0.36_f32;
-            let uv_y = (*norm_y - 0.06).clamp(0.0, 1.0 - uv_h);
+        FloatPayload::PdfLinkPeek { norm_x, norm_y, .. } => {
+            // Crop window must match the card rect's aspect in page space,
+            // otherwise the texture is stretched. Start from a 36%-height
+            // window; widen/narrow it (clamped to the page) to fit.
+            let rect_aspect = (inner_w / body_h.max(1.0)).max(0.01);
+            let page_aspect = peek_page_aspect.unwrap_or(1.0).max(0.01);
+            let mut uv_h = 0.36_f32;
+            let mut uv_w = uv_h * rect_aspect / page_aspect;
+            if uv_w > 1.0 {
+                uv_w = 1.0;
+                uv_h = page_aspect / rect_aspect;
+            }
+            let uv_x = (*norm_x - uv_w * 0.5).clamp(0.0, 1.0 - uv_w);
+            let uv_y = (*norm_y - uv_h * 0.5).clamp(0.0, 1.0 - uv_h);
             let frame_rgba = p.page_frame.to_array();
             let program = ViewportProgram {
                 pane_id: float_state.pane_id,
@@ -94,7 +109,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         width: inner_w,
                         height: body_h,
                     },
-                    uv_rect: [0.0, uv_y, 1.0, uv_h],
+                    uv_rect: [uv_x, uv_y, uv_w, uv_h],
                     shader_mode: pane_shader,
                 }],
                 frame_rects: vec![DrawSolidRect {
@@ -227,7 +242,10 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 content = content.push(bar);
 
                 let pace_str = match book.pace_secs {
-                    Some(secs) => format!("PACE       {} / pg", format_duration_compact(secs.round() as u64)),
+                    Some(secs) => format!(
+                        "PACE       {} / pg",
+                        format_duration_compact(secs.round() as u64)
+                    ),
                     None => format!("PACE       calibrating ({}/5)", book.sample_count.min(5)),
                 };
                 content = content.push(
@@ -256,7 +274,11 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                     "FOCUSED    {} · {} {}",
                     format_duration_compact(book.focused_secs),
                     book.session_count,
-                    if book.session_count == 1 { "session" } else { "sessions" }
+                    if book.session_count == 1 {
+                        "session"
+                    } else {
+                        "sessions"
+                    }
                 );
                 content = content.push(
                     text(focused_str)

@@ -27,7 +27,8 @@ pub fn extract_page_text_from_doc(doc: &Document, mupdf_page_idx: usize) -> Resu
     let bw = bounds.width().max(1.0);
     let bh = bounds.height().max(1.0);
 
-    let tp = page.to_text_page(TextPageFlags::PRESERVE_WHITESPACE | TextPageFlags::ACCURATE_BBOXES)?;
+    let tp =
+        page.to_text_page(TextPageFlags::PRESERVE_WHITESPACE | TextPageFlags::ACCURATE_BBOXES)?;
     let structured = tp.structured();
 
     let mut chars = Vec::new();
@@ -132,8 +133,16 @@ pub fn push_expanded_char(out: &mut String, ch: char, lowercase: bool) {
 
 /// Normalize selected `TextCharBox` slice:
 /// - expands typographic ligatures (`ﬁ` -> `fi`, etc.),
-/// - de-hyphenates soft line-wrap hyphens across lines within the same block,
-/// - preserves paragraph breaks (`\n\n`) on block transitions.
+/// - de-hyphenates soft line-wrap hyphens across lines within the same block
+///   (lowercase continuations drop the hyphen; uppercase continuations keep
+///   it, joining directly: `New-\nYork` -> `New-York`),
+/// - preserves paragraph breaks (`\n\n`) from block structure *and* geometry:
+///   a block change with a modest vertical gap (flush paragraphs, headings)
+///   or a first-line indent after a flush line breaks, as does a large gap
+///   within a block (blank-line paragraphs). A block change with neither
+///   (mid-sentence splits) joins with a space. With degenerate zero-height
+///   rects there is no geometry to read, so fall back to the block-change
+///   rule (B-S7 hybrid).
 pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
     if chars.is_empty() {
         return String::new();
@@ -142,51 +151,204 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
     let mut out = String::with_capacity(chars.len());
     let mut prev_block = chars[0].block_idx;
     let mut prev_line = chars[0].line_idx;
+    let mut prev_line_start_x0 = chars[0].rect_norm[0];
+    // Line-geometry tracking (whole-line stats, not just the last glyph):
+    // block margin = minimum x0 seen in the current block.
+    let mut block_min_x0 = chars[0].rect_norm[0];
+    let mut cur_line_max_h = chars[0].rect_norm[3] - chars[0].rect_norm[1];
+    let mut cur_line_bottom = chars[0].rect_norm[3];
+    // Set after de-hyphenating: swallow leading whitespace of the joined
+    // line so the fragments join directly (B-S8/B-S9).
+    let mut joining_hyphen = false;
 
     for (idx, box_ch) in chars.iter().enumerate() {
         let ch = box_ch.ch;
-        if box_ch.block_idx != prev_block {
-            while out.ends_with(' ') {
-                out.pop();
-            }
-            if !out.is_empty() {
-                out.push_str("\n\n");
-            }
-            prev_block = box_ch.block_idx;
-            prev_line = box_ch.line_idx;
-        } else if box_ch.line_idx != prev_line {
-            let trimmed_end = out.trim_end_matches(' ');
-            let next_non_ws = chars[idx..]
-                .iter()
-                .find(|c| c.block_idx == box_ch.block_idx && !c.ch.is_whitespace())
-                .map(|c| c.ch);
-            let is_soft_hyphen = (trimmed_end.ends_with('-') || trimmed_end.ends_with('\u{00AD}'))
-                && next_non_ws.is_some_and(|c| c.is_lowercase());
-
-            if is_soft_hyphen {
-                while out.ends_with(' ') {
-                    out.pop();
-                }
-                if out.ends_with('-') || out.ends_with('\u{00AD}') {
-                    out.pop();
-                }
+        let block_changed = box_ch.block_idx != prev_block;
+        let line_changed = box_ch.line_idx != prev_line;
+        if block_changed || line_changed {
+            let prev_h = cur_line_max_h;
+            let curr_h = box_ch.rect_norm[3] - box_ch.rect_norm[1];
+            let degenerate = prev_h <= 0.0 || curr_h <= 0.0;
+            let gap = box_ch.rect_norm[1] - cur_line_bottom;
+            // First-line indent: previous line sat at the block margin and
+            // this line starts ~1em (0.018 of page width) further right.
+            // Requiring the flush previous line avoids false breaks between
+            // centred/verse lines, whose starts vary line to line.
+            let indented = !degenerate
+                && prev_line_start_x0 <= block_min_x0 + 0.01
+                && box_ch.rect_norm[0] > prev_line_start_x0 + 0.018;
+            let para_break = if degenerate {
+                block_changed
+            } else if block_changed {
+                // Flush paragraphs/headings: a new block with even a modest
+                // gap is a break; a flush mid-sentence continuation (gap
+                // ≈ wrapped-line leading) is not.
+                gap > 0.75 * prev_h || indented
             } else {
+                // Same block: only a blank-line-sized gap (or indent) breaks.
+                gap > 1.4 * prev_h || indented
+            };
+            // Reset per-line stats for the new line (current char included
+            // via the max-updates at the bottom of the loop).
+            cur_line_max_h = curr_h;
+            cur_line_bottom = box_ch.rect_norm[3];
+            if block_changed {
+                block_min_x0 = box_ch.rect_norm[0];
+            }
+
+            if para_break {
                 while out.ends_with(' ') {
                     out.pop();
                 }
                 if !out.is_empty() && !out.ends_with('\n') {
-                    out.push(' ');
+                    out.push_str("\n\n");
+                }
+                joining_hyphen = false;
+            } else {
+                let trimmed_end = out.trim_end_matches(' ');
+                let next_non_ws = chars[idx..]
+                    .iter()
+                    .find(|c| c.block_idx == box_ch.block_idx && !c.ch.is_whitespace())
+                    .map(|c| c.ch);
+                // De-hyphenate soft wraps; for U+2010 HYPHEN too (B-S8).
+                // Lowercase continuations drop the hyphen (`hy-\nphen` ->
+                // `hyphen`); uppercase continuations keep it and join
+                // directly (`New-\nYork` -> `New-York`, not `NewYork`).
+                // U+00AD (invisible soft hyphen) always drops.
+                let is_soft_hyphen = (trimmed_end.ends_with('-')
+                    || trimmed_end.ends_with('\u{00AD}')
+                    || trimmed_end.ends_with('\u{2010}'))
+                    && next_non_ws.is_some();
+                // Computed before any pops below borrow `out` mutably.
+                let keep_hyphen = next_non_ws.is_some_and(|c| !c.is_lowercase())
+                    && !trimmed_end.ends_with('\u{00AD}');
+
+                if is_soft_hyphen {
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                    if !keep_hyphen
+                        && (out.ends_with('-')
+                            || out.ends_with('\u{00AD}')
+                            || out.ends_with('\u{2010}'))
+                    {
+                        out.pop();
+                    }
+                    joining_hyphen = true;
+                } else {
+                    joining_hyphen = false;
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                    // Skip the separator when the new line starts with
+                    // whitespace: that char's own space below is the single
+                    // separator, not a second one (B-S9).
+                    if !ch.is_whitespace() && !out.is_empty() && !out.ends_with('\n') {
+                        out.push(' ');
+                    }
                 }
             }
+            prev_block = box_ch.block_idx;
             prev_line = box_ch.line_idx;
+            prev_line_start_x0 = box_ch.rect_norm[0];
         }
 
-        if ch == '\u{00A0}' {
-            out.push(' ');
-        } else {
-            push_expanded_char(&mut out, ch, false);
+        // Swallow leading whitespace after a de-hyphenated join or a
+        // paragraph break: no space inside the joined word, and no
+        // leading space after `\n\n` (B-S9).
+        if !(ch.is_whitespace() && (joining_hyphen || out.ends_with('\n'))) {
+            if !ch.is_whitespace() {
+                joining_hyphen = false;
+            }
+            if ch == '\u{00A0}' {
+                out.push(' ');
+            } else {
+                push_expanded_char(&mut out, ch, false);
+            }
+        }
+        let h = box_ch.rect_norm[3] - box_ch.rect_norm[1];
+        if h > cur_line_max_h {
+            cur_line_max_h = h;
+        }
+        if box_ch.rect_norm[3] > cur_line_bottom {
+            cur_line_bottom = box_ch.rect_norm[3];
+        }
+        if box_ch.rect_norm[0] < block_min_x0 {
+            block_min_x0 = box_ch.rect_norm[0];
         }
     }
 
     out.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bx(
+        ch: char,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        block_idx: usize,
+        line_idx: usize,
+    ) -> TextCharBox {
+        TextCharBox {
+            ch,
+            rect_norm: [x0, y0, x1, y1],
+            block_idx,
+            line_idx,
+        }
+    }
+
+    fn word(s: &str, x0: f32, y0: f32, block: usize, line: usize) -> Vec<TextCharBox> {
+        // 0.02 wide, 0.02 tall glyphs starting at (x0, y0).
+        s.chars()
+            .enumerate()
+            .map(|(i, ch)| {
+                let x = x0 + i as f32 * 0.02;
+                bx(ch, x, y0, x + 0.02, y0 + 0.02, block, line)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn flush_paragraph_block_change_breaks() {
+        // Block change with a modest gap (1.5x line height), flush left:
+        // the common book style. Must break (regression case for geometry-only).
+        let mut chars = word("end.", 0.10, 0.10, 0, 0);
+        chars.extend(word("Next", 0.10, 0.15, 1, 0));
+        assert_eq!(normalize_selected_text(&chars), "end.\n\nNext");
+    }
+
+    #[test]
+    fn mid_sentence_block_split_joins() {
+        // Block change with wrapped-line-sized gap (0.2x height) joins.
+        let mut chars = word("mid", 0.10, 0.10, 0, 0);
+        chars.extend(word("sentence", 0.10, 0.124, 1, 0));
+        assert_eq!(normalize_selected_text(&chars), "mid sentence");
+    }
+
+    #[test]
+    fn same_block_blank_line_breaks_and_indent_breaks() {
+        // Blank-line-sized gap inside one block (gap 1.5x height).
+        let mut chars = word("one", 0.10, 0.10, 0, 0);
+        chars.extend(word("two", 0.10, 0.15, 0, 1));
+        assert_eq!(normalize_selected_text(&chars), "one\n\ntwo");
+        // First-line indent (~1em = 0.019) after a flush line, same block.
+        let mut chars = word("one", 0.10, 0.10, 0, 0);
+        chars.extend(word("two", 0.119, 0.125, 0, 1));
+        assert_eq!(normalize_selected_text(&chars), "one\n\ntwo");
+    }
+
+    #[test]
+    fn hyphen_join_keeps_hyphen_before_uppercase() {
+        let mut chars = word("New-", 0.10, 0.10, 0, 0);
+        chars.extend(word("York", 0.10, 0.125, 0, 1));
+        assert_eq!(normalize_selected_text(&chars), "New-York");
+        let mut chars = word("hy-", 0.10, 0.10, 0, 0);
+        chars.extend(word("phen", 0.10, 0.125, 0, 1));
+        assert_eq!(normalize_selected_text(&chars), "hyphen");
+    }
 }

@@ -130,11 +130,15 @@ impl DocumentWatcher {
     }
 
     pub fn watch(&self, canonical_path: &Path) {
-        let _ = self.tx.send(WatcherMsg::Watch(canonical_path.to_path_buf()));
+        let _ = self
+            .tx
+            .send(WatcherMsg::Watch(canonical_path.to_path_buf()));
     }
 
     pub fn unwatch(&self, canonical_path: &Path) {
-        let _ = self.tx.send(WatcherMsg::Unwatch(canonical_path.to_path_buf()));
+        let _ = self
+            .tx
+            .send(WatcherMsg::Unwatch(canonical_path.to_path_buf()));
     }
 }
 

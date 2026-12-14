@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -9,6 +11,29 @@ use iced::{Rectangle, event::Status};
 use rustc_hash::FxHashMap;
 
 static NEXT_PRIMITIVE_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Panes whose current press began unfocused (focus-only click), keyed
+    /// by pane. Lives outside widget Tree state on purpose: the Tree node
+    /// is recreated when the view switches Shader -> Stack (peek float
+    /// appears) between press and release, which would reset a Tree-held
+    /// flag and let the focus-only click fire its link on release.
+    static UNFOCUSED_PANE_PRESSES: RefCell<HashSet<PaneId>> = RefCell::new(HashSet::new());
+}
+
+fn mark_unfocused_press(pane_id: PaneId) {
+    UNFOCUSED_PANE_PRESSES.with(|s| {
+        s.borrow_mut().insert(pane_id);
+    });
+}
+
+fn take_unfocused_press(pane_id: PaneId) -> bool {
+    UNFOCUSED_PANE_PRESSES.with(|s| s.borrow_mut().remove(&pane_id))
+}
+
+fn clear_unfocused_press(pane_id: PaneId) {
+    let _ = take_unfocused_press(pane_id);
+}
 
 use leaf_core::config::RgbColor;
 use leaf_core::pane::{PaneId, ShaderMode};
@@ -54,6 +79,10 @@ pub enum ViewportInteraction {
         pane_id: PaneId,
         pos: (f32, f32),
     },
+    /// Cursor entered this (unfocused) pane's bounds: hover state belonging
+    /// to the previously focused pane must clear (no PointerMoved is
+    /// delivered to unfocused panes).
+    PointerLeft,
     PointerDown {
         pane_id: PaneId,
         pos: (f32, f32),
@@ -92,8 +121,19 @@ pub struct ViewportProgram<M> {
     pub on_interaction: fn(ViewportInteraction) -> M,
 }
 
+#[derive(Debug, Default)]
+pub struct ViewportState {
+    /// True when the current press began on this pane while it was unfocused
+    /// (focus-only click): the matching release must not fire pane actions,
+    /// even though focus has flipped by then.
+    pub pointer_down_unfocused: bool,
+    /// PointerLeft already reported for this entry into an unfocused pane
+    /// (avoids a clear-hover + grace-timer spawn per mouse-move event).
+    pub left_reported: bool,
+}
+
 impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
-    type State = ();
+    type State = ViewportState;
     type Primitive = ViewportPrimitive;
 
     fn mouse_interaction(
@@ -116,7 +156,7 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
 
     fn update(
         &self,
-        _state: &mut Self::State,
+        state: &mut Self::State,
         event: &iced::Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
@@ -129,6 +169,10 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                 if let Some(pos) = cursor.position_in(bounds) {
                     if !self.is_focused {
                         // Split click resilience: clicking an unfocused pane focuses only.
+                        // Remember the press began unfocused so the release (by
+                        // which time focus has flipped) is swallowed below.
+                        state.pointer_down_unfocused = true;
+                        mark_unfocused_press(self.pane_id);
                         return Some(
                             shader::Action::publish((self.on_interaction)(
                                 ViewportInteraction::FocusPane(self.pane_id),
@@ -136,6 +180,8 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                             .and_capture(),
                         );
                     }
+                    state.pointer_down_unfocused = false;
+                    clear_unfocused_press(self.pane_id);
                     return Some(
                         shader::Action::publish((self.on_interaction)(
                             ViewportInteraction::PointerDown {
@@ -151,6 +197,7 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                 if self.is_focused
                     && let Some(pos) = cursor.position_in(bounds)
                 {
+                    state.left_reported = false;
                     return Some(shader::Action::publish((self.on_interaction)(
                         ViewportInteraction::PointerMoved {
                             pane_id: self.pane_id,
@@ -158,8 +205,28 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                         },
                     )));
                 }
+                if !self.is_focused && !state.left_reported && cursor.position_in(bounds).is_some()
+                {
+                    // Entering an unfocused pane: the previously focused
+                    // pane's hover/peek must clear (it receives no move).
+                    state.left_reported = true;
+                    return Some(shader::Action::publish((self.on_interaction)(
+                        ViewportInteraction::PointerLeft,
+                    )));
+                }
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                // Thread-local press record survives Tree recreation between
+                // press and release (peek-float stack switch); Tree state
+                // alone would lose it and fire the link.
+                let unfocused_down =
+                    state.pointer_down_unfocused || take_unfocused_press(self.pane_id);
+                if unfocused_down && cursor.position_in(bounds).is_some() {
+                    // Focus-only click: consume the release without publishing
+                    // PointerUp, so no link/selection action fires on it.
+                    state.pointer_down_unfocused = false;
+                    return Some(shader::Action::capture());
+                }
                 if self.is_focused
                     && let Some(pos) = cursor.position_in(bounds)
                 {
@@ -176,6 +243,15 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 if let Some(pos) = cursor.position_in(bounds) {
+                    if !self.is_focused {
+                        // Focus gate: first wheel tick on an unfocused pane only focuses it.
+                        return Some(
+                            shader::Action::publish((self.on_interaction)(
+                                ViewportInteraction::FocusPane(self.pane_id),
+                            ))
+                            .and_capture(),
+                        );
+                    }
                     let (dx, dy) = match *delta {
                         mouse::ScrollDelta::Lines { x, y } => (-x * 48.0, -y * 48.0),
                         mouse::ScrollDelta::Pixels { x, y } => (-x, -y),
@@ -673,48 +749,48 @@ impl Primitive for ViewportPrimitive {
             if let Some(tid) = page.tile_id
                 && pipeline.textures.contains_key(&tid)
             {
-                    let uniform = PageUniform {
-                        rect_phys: [rx, ry, rw, rh],
-                        uv_rect: page.uv_rect,
-                        dark_bg: self.dark_paper.to_array(),
-                        dark_fg: self.dark_ink.to_array(),
-                        shader_mode: page.shader_mode.as_u32(),
-                        _pad: [0; 3],
-                    };
-                    let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("leaf.viewport.page_u"),
-                        size: std::mem::size_of::<PageUniform>() as u64,
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    queue.write_buffer(&ubuf, 0, bytemuck::bytes_of(&uniform));
-                    let group0_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("leaf.viewport.page_group0_bg"),
-                        layout: &pipeline.group0_layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: pipeline.globals_buffer.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: ubuf.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: pipeline.dummy_solid_buf.as_entire_binding(),
-                            },
-                        ],
-                    });
-                    pages.push(PreparedPageCall {
-                        tile_id: tid,
-                        group0_bg,
-                    });
-                    continue;
+                let uniform = PageUniform {
+                    rect_phys: [rx, ry, rw, rh],
+                    uv_rect: page.uv_rect,
+                    dark_bg: self.dark_paper.to_array(),
+                    dark_fg: self.dark_ink.to_array(),
+                    shader_mode: page.shader_mode.as_u32(),
+                    _pad: [0; 3],
+                };
+                let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("leaf.viewport.page_u"),
+                    size: std::mem::size_of::<PageUniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&ubuf, 0, bytemuck::bytes_of(&uniform));
+                let group0_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("leaf.viewport.page_group0_bg"),
+                    layout: &pipeline.group0_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: pipeline.globals_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: ubuf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: pipeline.dummy_solid_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+                pages.push(PreparedPageCall {
+                    tile_id: tid,
+                    group0_bg,
+                });
+                continue;
             }
 
             // Placeholder paper quad while tile rasterizes on worker pool.
@@ -732,7 +808,14 @@ impl Primitive for ViewportPrimitive {
             let fy = ((bounds.y + frame.rect.y) * scale).round();
             let fw = (frame.rect.width * scale).round().max(1.0);
             let fh = (frame.rect.height * scale).round().max(1.0);
-            push_perimeter_frame(&mut solids_after, pipeline, device, queue, [fx, fy, fw, fh], frame.color);
+            push_perimeter_frame(
+                &mut solids_after,
+                pipeline,
+                device,
+                queue,
+                [fx, fy, fw, fh],
+                frame.color,
+            );
         }
 
         for ov in &self.overlay_rects {
@@ -740,19 +823,19 @@ impl Primitive for ViewportPrimitive {
             let oy = (bounds.y + ov.rect.y) * scale;
             let ow = (ov.rect.width * scale).max(1.0);
             let oh = (ov.rect.height * scale).max(1.0);
-            solids_after.push(pipeline.make_solid_call(
-                device,
-                queue,
-                [ox, oy, ow, oh],
-                ov.color,
-            ));
+            solids_after.push(pipeline.make_solid_call(device, queue, [ox, oy, ow, oh], ov.color));
             if let Some(bcol) = ov.border_color {
                 push_perimeter_frame(
                     &mut solids_after,
                     pipeline,
                     device,
                     queue,
-                    [ox.round(), oy.round(), ow.round().max(1.0), oh.round().max(1.0)],
+                    [
+                        ox.round(),
+                        oy.round(),
+                        ow.round().max(1.0),
+                        oh.round().max(1.0),
+                    ],
                     bcol,
                 );
             }

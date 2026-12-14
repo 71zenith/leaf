@@ -47,9 +47,7 @@ impl TrieNode {
                 let label = if is_group {
                     group_label(k)
                 } else {
-                    node.label
-                        .clone()
-                        .unwrap_or_else(|| "+prefix".to_owned())
+                    node.label.clone().unwrap_or_else(|| "+prefix".to_owned())
                 };
                 WhichKeyEntry {
                     key: k.clone(),
@@ -201,18 +199,14 @@ pub struct PendingChord {
 #[derive(Debug, Clone)]
 pub enum KeyResolution {
     /// Numeric digit accumulated or prefix chord entered; optionally schedule `which-key`.
-    Pending {
-        start_which_key_seq: Option<u64>,
-    },
+    Pending { start_which_key_seq: Option<u64> },
     /// Leaf sequence matched; execute commands with optional count.
     Matched {
         commands: Vec<CommandInvocation>,
         count: Option<u32>,
     },
     /// Unbound key cleared pending state (`redraw_dirty = true` ensures `which-key` hides).
-    Unbound {
-        redraw_dirty: bool,
-    },
+    Unbound { redraw_dirty: bool },
 }
 
 #[derive(Debug, Default)]
@@ -341,7 +335,11 @@ impl KeyResolver {
                 self.redraw_dirty = true;
             }
             return KeyResolution::Pending {
-                start_which_key_seq: if self.which_key_visible { None } else { Some(seq) },
+                start_which_key_seq: if self.which_key_visible {
+                    None
+                } else {
+                    Some(seq)
+                },
             };
         }
 

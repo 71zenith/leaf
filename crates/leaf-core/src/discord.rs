@@ -180,8 +180,8 @@ fn run_worker(client_id: String, rx: Receiver<RpcEvent>) {
         match ev {
             RpcEvent::Update(payload) => {
                 if client.is_none() {
-                    let in_cooldown = last_connect_fail
-                        .is_some_and(|t| t.elapsed() < RECONNECT_COOLDOWN);
+                    let in_cooldown =
+                        last_connect_fail.is_some_and(|t| t.elapsed() < RECONNECT_COOLDOWN);
                     if in_cooldown {
                         continue;
                     }

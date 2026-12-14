@@ -1,6 +1,8 @@
+use std::cmp::Ordering;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
+use crate::buffer::BufferId;
 use crate::text::{PageTextData, merge_line_union_rects, push_expanded_char};
 
 #[derive(Debug, Clone)]
@@ -53,6 +55,9 @@ pub fn search_page_normalized(
     let mut prev_block = chars[0].block_idx;
     let mut prev_line = chars[0].line_idx;
     let mut prev_space = true;
+    // After a de-hyphenated join, leading whitespace of the joined line is
+    // swallowed so fragments join directly (mirrors text.rs yank rules).
+    let mut joining_hyphen = false;
 
     for (idx, box_ch) in chars.iter().enumerate() {
         if box_ch.block_idx != prev_block || box_ch.line_idx != prev_line {
@@ -62,20 +67,37 @@ pub fn search_page_normalized(
                 .iter()
                 .find(|c| c.block_idx == box_ch.block_idx && !c.ch.is_whitespace())
                 .map(|c| c.ch);
+            // Mirrors text.rs: lowercase continuations drop the hyphen,
+            // uppercase keep it and join directly; U+00AD always drops.
             let is_soft_hyphen = same_block
-                && (trimmed.ends_with('-') || trimmed.ends_with('\u{00AD}'))
-                && next_non_ws.is_some_and(|c| c.is_lowercase());
+                && (trimmed.ends_with('-')
+                    || trimmed.ends_with('\u{00AD}')
+                    || trimmed.ends_with('\u{2010}'))
+                && next_non_ws.is_some();
+            // Computed before any pops below borrow `hay` mutably.
+            let keep_hyphen =
+                next_non_ws.is_some_and(|c| !c.is_lowercase()) && !trimmed.ends_with('\u{00AD}');
 
             if is_soft_hyphen {
                 while hay.ends_with(' ') {
                     hay.pop();
                     byte_to_char_idx.pop();
                 }
-                if hay.ends_with('-') || hay.ends_with('\u{00AD}') {
-                    hay.pop();
-                    byte_to_char_idx.pop();
+                if !keep_hyphen
+                    && (hay.ends_with('-')
+                        || hay.ends_with('\u{00AD}')
+                        || hay.ends_with('\u{2010}'))
+                {
+                    // `String::pop` removes the whole char (2 bytes for
+                    // U+00AD) but the map is per-byte: pop per byte (B-S3).
+                    if let Some(removed) = hay.pop() {
+                        for _ in 0..removed.len_utf8() {
+                            byte_to_char_idx.pop();
+                        }
+                    }
                 }
                 prev_space = false;
+                joining_hyphen = true;
             } else if !prev_space {
                 hay.push(' ');
                 byte_to_char_idx.push(idx);
@@ -86,6 +108,9 @@ pub fn search_page_normalized(
         }
 
         if box_ch.ch.is_whitespace() {
+            if joining_hyphen {
+                continue;
+            }
             if !prev_space {
                 hay.push(' ');
                 byte_to_char_idx.push(idx);
@@ -94,6 +119,7 @@ pub fn search_page_normalized(
             continue;
         }
 
+        joining_hyphen = false;
         prev_space = false;
         let before = hay.len();
         push_expanded_char(&mut hay, box_ch.ch, true);
@@ -104,6 +130,7 @@ pub fn search_page_normalized(
     }
 
     let mut hits = Vec::new();
+    let mut last_span: Option<(usize, usize)> = None;
     let mut search_from = 0usize;
     let q_len = norm_query.len();
 
@@ -135,14 +162,23 @@ pub fn search_page_normalized(
                     hay[a..b].trim(),
                     if b < hay.len() { "…" } else { "" },
                 );
-                hits.push(SearchHit {
-                    hit_idx: 0,
-                    page_idx,
-                    norm_x: first[0],
-                    norm_y: first[1],
-                    line_rects,
-                    snippet,
-                });
+                // B-S4: ligature expansion maps several hay bytes onto the
+                // same source char. A later match starting at that same
+                // source char (second half of the ligature, or spanning
+                // into the next glyph) is an artefact of the expansion,
+                // not a distinct hit. Legit overlaps ("aa" in "aaa")
+                // start at a later source char and are kept.
+                if last_span.is_none_or(|(last_lo, _)| lo != last_lo) {
+                    last_span = Some((lo, hi));
+                    hits.push(SearchHit {
+                        hit_idx: 0,
+                        page_idx,
+                        norm_x: first[0],
+                        norm_y: first[1],
+                        line_rects,
+                        snippet,
+                    });
+                }
             }
         }
         search_from = start_b
@@ -159,6 +195,9 @@ pub fn search_page_normalized(
 #[derive(Debug)]
 pub struct SearchState {
     pub query: String,
+    /// Buffer the current hits belong to; stepping in a different active
+    /// buffer clears the search instead of jumping on stale hits.
+    pub buffer_id: Option<BufferId>,
     pub generation: u64,
     pub active_gen: Arc<AtomicU64>,
     pub hits: Vec<SearchHit>,
@@ -172,6 +211,7 @@ impl Default for SearchState {
     fn default() -> Self {
         Self {
             query: String::new(),
+            buffer_id: None,
             generation: 0,
             active_gen: Arc::new(AtomicU64::new(0)),
             hits: Vec::new(),
@@ -183,7 +223,21 @@ impl Default for SearchState {
     }
 }
 
+fn hit_order(a: &SearchHit, b: &SearchHit) -> Ordering {
+    a.page_idx
+        .cmp(&b.page_idx)
+        .then_with(|| a.norm_y.total_cmp(&b.norm_y))
+        .then_with(|| a.norm_x.total_cmp(&b.norm_x))
+}
+
 impl SearchState {
+    /// Viewport-relative stepping (B-S1/B-S5): always recompute the nearest
+    /// hit from the passed `(cur_page, cur_norm_y)` — strictly after it for
+    /// `n`, strictly before it for `N` — instead of advancing from a stale
+    /// `active_hit` after manual scrolling. The one refinement: when the
+    /// active hit sits exactly at the viewport anchor (the usual state
+    /// right after a search jump), step past it in list order so further
+    /// hits sharing its `(page, norm_y)` are not skipped.
     pub fn step_relative(
         &mut self,
         cur_page: u32,
@@ -195,57 +249,94 @@ impl SearchState {
             return None;
         }
 
+        let at_anchor = |idx: usize, hits: &[SearchHit]| {
+            hits.get(idx)
+                .is_some_and(|h| h.page_idx == cur_page && h.norm_y == cur_norm_y)
+        };
+
         if forward {
-            if let Some(cur) = self.active_hit {
-                let next = (cur + 1) % self.hits.len();
-                let wrapped = cur + 1 >= self.hits.len();
-                self.active_hit = Some(next);
-                return Some((next, wrapped));
-            }
-            if let Some(pos) = self.hits.iter().position(|h| {
-                h.page_idx > cur_page
-                    || (h.page_idx == cur_page && h.norm_y >= cur_norm_y - 0.005)
-            }) {
-                self.active_hit = Some(pos);
-                Some((pos, false))
-            } else {
-                self.active_hit = Some(0);
-                Some((0, true))
+            let after_viewport = self.hits.iter().position(|h| {
+                h.page_idx > cur_page || (h.page_idx == cur_page && h.norm_y > cur_norm_y)
+            });
+            let after_active = self.active_hit.and_then(|idx| {
+                (at_anchor(idx, &self.hits) && idx + 1 < self.hits.len()).then_some(idx + 1)
+            });
+            let target = match (after_active, after_viewport) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, b) => b,
+            };
+            match target {
+                Some(pos) => {
+                    self.active_hit = Some(pos);
+                    Some((pos, false))
+                }
+                None => {
+                    self.active_hit = Some(0);
+                    Some((0, true))
+                }
             }
         } else {
-            if let Some(cur) = self.active_hit {
-                let wrapped = cur == 0;
-                let prev = if cur == 0 {
-                    self.hits.len() - 1
-                } else {
-                    cur - 1
-                };
-                self.active_hit = Some(prev);
-                return Some((prev, wrapped));
-            }
-            if let Some(pos) = self.hits.iter().rposition(|h| {
-                h.page_idx < cur_page
-                    || (h.page_idx == cur_page && h.norm_y <= cur_norm_y + 0.005)
-            }) {
-                self.active_hit = Some(pos);
-                Some((pos, false))
-            } else {
-                let last = self.hits.len() - 1;
-                self.active_hit = Some(last);
-                Some((last, true))
+            let before_viewport = self.hits.iter().rposition(|h| {
+                h.page_idx < cur_page || (h.page_idx == cur_page && h.norm_y < cur_norm_y)
+            });
+            let before_active = self
+                .active_hit
+                .and_then(|idx| (at_anchor(idx, &self.hits) && idx > 0).then(|| idx - 1));
+            let target = match (before_active, before_viewport) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, b) => b,
+            };
+            match target {
+                Some(pos) => {
+                    self.active_hit = Some(pos);
+                    Some((pos, false))
+                }
+                None => {
+                    let last = self.hits.len() - 1;
+                    self.active_hit = Some(last);
+                    Some((last, true))
+                }
             }
         }
     }
 
     pub fn sort_and_reindex_hits(&mut self) {
-        self.hits.sort_by(|a, b| {
-            a.page_idx
-                .cmp(&b.page_idx)
-                .then_with(|| a.norm_y.total_cmp(&b.norm_y))
-                .then_with(|| a.norm_x.total_cmp(&b.norm_x))
-        });
+        self.hits.sort_by(hit_order);
         for (i, hit) in self.hits.iter_mut().enumerate() {
             hit.hit_idx = i;
+        }
+    }
+
+    /// Append a streamed batch (Q15): workers scan in page order, so the
+    /// combined list stays sorted by appending — only re-sort when the
+    /// batch (or its boundary with existing hits) is out of order, and
+    /// always sort once at `done`.
+    pub fn append_streamed_hits(&mut self, new_hits: Vec<SearchHit>, done: bool) {
+        if new_hits.is_empty() {
+            if done {
+                self.sort_and_reindex_hits();
+            }
+            return;
+        }
+        let mut out_of_order = matches!(
+            (self.hits.last(), new_hits.first()),
+            (Some(last), Some(first)) if hit_order(first, last) == Ordering::Less
+        );
+        if !out_of_order {
+            out_of_order = new_hits
+                .windows(2)
+                .any(|w| hit_order(&w[1], &w[0]) == Ordering::Less);
+        }
+        let start = self.hits.len();
+        self.hits.extend(new_hits);
+        if out_of_order || done {
+            self.sort_and_reindex_hits();
+        } else {
+            for (offset, hit) in self.hits[start..].iter_mut().enumerate() {
+                hit.hit_idx = start + offset;
+            }
         }
     }
 

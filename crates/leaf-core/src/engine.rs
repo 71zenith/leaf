@@ -20,7 +20,7 @@ use crate::error::{LeafError, Result};
 use crate::float::{FloatPayload, FloatSurfaceState, FloatTier, extract_epub_footnote};
 use crate::keymap::{InputRouter, KeyTrie, LinkHintItem, LinkHintState, generate_hint_labels};
 use crate::library::{
-    CalibreBookRecord, CoverCache, CachedCover, LibraryState, build_library_items_and_sections,
+    CachedCover, CalibreBookRecord, CoverCache, LibraryState, build_library_items_and_sections,
     query_calibre_library,
 };
 use crate::notify::{ToastItem, ToastQueue};
@@ -33,9 +33,7 @@ use crate::pane::{
     JumpList, MagnifyState, Pane, PaneContent, PaneId, PaneIdAllocator, ReadingDirection,
     ScrollAnchor, ScrollMode, ShaderMode, SplitLayout, SplitSlot, SpreadMode, ZoomMode,
 };
-use crate::picker::{
-    PickerContext, PickerPayload, PickerSource, PickerState, RecentFileEntry,
-};
+use crate::picker::{PickerContext, PickerPayload, PickerSource, PickerState, RecentFileEntry};
 use crate::pipe::{
     PipeTokens, RegionSelectState, rasterize_page_region_png, spawn_pipe_command,
     sweep_pid_temp_dir,
@@ -45,9 +43,7 @@ use crate::render::{
     VerifyReloadJob, WorkerEvent, WorkerPool, clamp_raster_dimensions,
 };
 use crate::search::SearchState;
-use crate::selection::{
-    SelectionState, hit_test_char, line_bounds_around, word_bounds_around,
-};
+use crate::selection::{SelectionState, hit_test_char, line_bounds_around, word_bounds_around};
 use crate::store::{SavedDocState, StoreHandle, now_unix_secs};
 use crate::text::{PageTextData, extract_page_text, extract_page_text_from_doc};
 
@@ -97,6 +93,10 @@ pub enum EngineEffect {
         seq: u64,
         delay_secs: u64,
     },
+    ScheduleSearchDebounce {
+        seq: u64,
+        delay_ms: u64,
+    },
     PeekLinkTarget {
         source_page: u32,
         target: LinkTarget,
@@ -132,6 +132,8 @@ pub struct AppState {
     pub mru_ex_commands: Vec<String>,
     pub selection: Option<SelectionState>,
     pub search: SearchState,
+    /// Monotonic seq for debounced search starts; stale timers are ignored.
+    pub search_debounce_seq: u64,
     pub yank_ring: Vec<String>,
     pub text_cache: HashMap<(BufferId, u64, u32), PageTextData>,
     pub link_cache: HashMap<(BufferId, u64, u32), Vec<PageLink>>,
@@ -252,6 +254,7 @@ impl AppState {
             mru_ex_commands: Vec::new(),
             selection: None,
             search: SearchState::default(),
+            search_debounce_seq: 0,
             yank_ring: initial_data.yank_ring,
             text_cache: HashMap::new(),
             link_cache: HashMap::new(),
@@ -323,8 +326,8 @@ impl AppState {
         let w = width.max(1.0);
         let h = height.max(1.0);
         let changed = if let Some(pane) = self.layout.pane_by_id_mut(pane_id) {
-            let diff = (pane.last_viewport.0 - w).abs() > 0.5
-                || (pane.last_viewport.1 - h).abs() > 0.5;
+            let diff =
+                (pane.last_viewport.0 - w).abs() > 0.5 || (pane.last_viewport.1 - h).abs() > 0.5;
             pane.last_viewport = (w, h);
             diff
         } else {
@@ -332,6 +335,11 @@ impl AppState {
         };
         if !changed {
             return false;
+        }
+        // B-POS3: `active_page` is derived from layout; refresh it after
+        // the viewport change instead of leaving the pre-resize value.
+        if let Some(slot) = self.slot_for_pane_id(pane_id) {
+            self.refresh_active_page(slot);
         }
         if defer_if_cached
             && let Some(pane) = self.layout.pane_by_id(pane_id)
@@ -465,6 +473,7 @@ impl AppState {
         };
 
         let base_view = self.config.view_settings_for_path(Some(&canonical));
+        let prev_bid = self.layout.active_pane(slot).buffer_id;
         let pane = self.layout.active_pane_mut(slot);
         pane.set_document(buffer_id);
         pane.base_view = base_view;
@@ -480,6 +489,11 @@ impl AppState {
         pane.just_jumped = true;
         pane.stop_smooth_scroll();
         let recorded_page = pane.active_page;
+        if slot == self.active_slot && prev_bid != Some(buffer_id) {
+            // B-S2: hits belong to the previous buffer; invalidate the
+            // search (generation bump drops in-flight batches).
+            self.clear_search();
+        }
 
         if let Some(buf) = self.buffers.get(buffer_id) {
             if let Some(w) = &self.watcher {
@@ -578,7 +592,21 @@ impl AppState {
             if let Some(picker) = &mut self.picker {
                 picker.query = query.clone();
             }
-            self.start_search(query);
+            if query.trim().chars().count() < 2 {
+                // Below the debounce/min-length gate: clear immediately
+                // (also cancels any in-flight scan via generation bump).
+                self.start_search(String::new());
+            } else {
+                // Debounce: typing must not restart a whole-book scan (and
+                // flicker the results) on every keystroke. The previous
+                // results stay on screen until the timer fires; stale
+                // timers are ignored by seq.
+                self.search_debounce_seq += 1;
+                let seq = self.search_debounce_seq;
+                let delay_ms = self.config.raw.general.search_debounce_ms;
+                self.pending_effects
+                    .push(EngineEffect::ScheduleSearchDebounce { seq, delay_ms });
+            }
             return;
         }
         let mut picker = self.picker.take();
@@ -640,7 +668,12 @@ impl AppState {
         {
             let trimmed = picker.query.trim_end_matches(char::is_whitespace);
             let next = match trimmed.rfind(char::is_whitespace) {
-                Some(idx) => trimmed[..=idx].to_owned(),
+                // `idx` is the char's first byte; slice past the whole
+                // char so multibyte whitespace (NBSP, em-space) is safe.
+                Some(idx) => {
+                    let end = idx + trimmed[idx..].chars().next().map_or(1, |c| c.len_utf8());
+                    trimmed.get(..end).unwrap_or_default().to_owned()
+                }
                 None => String::new(),
             };
             self.update_picker_query(next);
@@ -788,11 +821,7 @@ impl AppState {
             }
             PickerPayload::RecentFile(path) => {
                 if let Err(err) = self.open_path_in_active_pane(&path) {
-                    let t = self.push_toast(
-                        NotifySeverity::Error,
-                        "Open failed",
-                        err.to_string(),
-                    );
+                    let t = self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                     effects.push(EngineEffect::Toast(t));
                 }
             }
@@ -859,17 +888,25 @@ impl AppState {
                 page_idx,
                 size,
             } => {
-                let mut updated = false;
+                let mut size_changed = false;
                 if let Some(buf) = self.buffers.get_mut(buffer_id)
                     && buffer_generation(buf.id) == generation
                     && buf.reload_epoch.0 == reload_epoch
                     && let Some(slot) = buf.page_sizes.get_mut(page_idx)
                 {
+                    size_changed = slot.width != size.width || slot.height != size.height;
                     *slot = size;
-                    updated = true;
                 }
-                if updated {
-                    self.schedule_all_pane_renders();
+                if size_changed {
+                    // T2: only panes showing this buffer need re-render.
+                    // A buffer in no pane needs nothing scheduled at all
+                    // (scheduling all panes here was a per-measure storm
+                    // for background buffers).
+                    for pane in self.layout.iter() {
+                        if pane.buffer_id == Some(buffer_id) {
+                            self.schedule_renders_for_pane(pane);
+                        }
+                    }
                 }
                 Vec::new()
             }
@@ -898,22 +935,31 @@ impl AppState {
                 self.search.scanned_pages = scanned_pages;
                 self.search.total_pages = total_pages;
                 self.search.done = done;
-                if !new_hits.is_empty() {
-                    self.search.hits.extend(new_hits);
-                    self.search.sort_and_reindex_hits();
-                    if self.search.active_hit.is_none() {
-                        let pane = self.active_pane();
-                        let cur_p = pane.active_page;
-                        let cur_y = pane.anchor.norm_y;
-                        let _ = self.search.step_relative(cur_p, cur_y, true);
-                    }
+                let had_new_hits = !new_hits.is_empty();
+                let hits_before = self.search.hits.len();
+                self.search.append_streamed_hits(new_hits, done);
+                if had_new_hits && self.search.active_hit.is_none() {
+                    let pane = self.active_pane();
+                    let cur_p = pane.anchor.anchor_page;
+                    let cur_y = pane.anchor.norm_y;
+                    let _ = self.search.step_relative(cur_p, cur_y, true);
                 }
-                let header_note = self.search_picker_header_note();
-                let hits_snapshot = self.search.hits.clone();
-                if let Some(picker) = &mut self.picker
-                    && picker.source == PickerSource::Search
+                // Q15: only clone the hits snapshot when a Search picker
+                // is actually open, and even then only on `done` or when
+                // the hit count crosses a 256-hit boundary — rebuilding
+                // all candidates per batch stalled the UI thread.
+                let refresh_picker = done || hits_before / 256 != self.search.hits.len() / 256;
+                if refresh_picker
+                    && self
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| p.source == PickerSource::Search)
                 {
-                    picker.refresh_search_results(&hits_snapshot, header_note);
+                    let header_note = self.search_picker_header_note();
+                    let hits_snapshot = self.search.hits.clone();
+                    if let Some(picker) = &mut self.picker {
+                        picker.refresh_search_results(&hits_snapshot, header_note);
+                    }
                 }
                 Vec::new()
             }
@@ -962,7 +1008,8 @@ impl AppState {
                 } else if let Some(stdout) = stdout_text {
                     match output_mode.as_str() {
                         "toast" => {
-                            let summary: String = stdout.lines().take(3).collect::<Vec<_>>().join(" ");
+                            let summary: String =
+                                stdout.lines().take(3).collect::<Vec<_>>().join(" ");
                             let _ = self.push_toast(NotifySeverity::Ok, title, summary);
                         }
                         "clipboard" | "replace" => {
@@ -976,8 +1023,7 @@ impl AppState {
                         _ => {
                             let pane = self.active_pane();
                             let (vw, vh) = pane.last_viewport;
-                            let lines: Vec<String> =
-                                stdout.lines().map(str::to_owned).collect();
+                            let lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
                             self.float = Some(FloatSurfaceState {
                                 pane_id: pane.id,
                                 tier: FloatTier::Tier3Focused,
@@ -1082,11 +1128,8 @@ impl AppState {
             "file.open" => {
                 if let Some(path_str) = inv.args.first() {
                     if let Err(err) = self.open_path_in_active_pane(Path::new(path_str)) {
-                        let t = self.push_toast(
-                            NotifySeverity::Error,
-                            "Open failed",
-                            err.to_string(),
-                        );
+                        let t =
+                            self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                         effects.push(EngineEffect::Toast(t));
                     }
                 } else {
@@ -1103,11 +1146,7 @@ impl AppState {
                     effects.push(EngineEffect::Toast(t));
                 }
                 Err(err) => {
-                    let t = self.push_toast(
-                        NotifySeverity::Error,
-                        "Config reload failed",
-                        err,
-                    );
+                    let t = self.push_toast(NotifySeverity::Error, "Config reload failed", err);
                     effects.push(EngineEffect::Toast(t));
                 }
             },
@@ -1348,6 +1387,7 @@ impl AppState {
                 };
                 pane.overrides.spread = Some(next);
                 pane.anchor.anchor_page = pane.active_page;
+                pane.anchor.norm_y = 0.0;
                 pane.just_jumped = true;
                 self.sync_analytics_for_active_pane(false);
                 self.schedule_renders_for_slot(self.active_slot);
@@ -1357,6 +1397,7 @@ impl AppState {
                 let next = !pane.effective_view().spread_offset;
                 pane.overrides.spread_offset = Some(next);
                 pane.anchor.anchor_page = pane.active_page;
+                pane.anchor.norm_y = 0.0;
                 pane.just_jumped = true;
                 self.sync_analytics_for_active_pane(false);
                 self.schedule_renders_for_slot(self.active_slot);
@@ -1402,7 +1443,9 @@ impl AppState {
                 let step = self.config.raw.view.scroll_step_px * count.unwrap_or(1) as f32;
                 let view = self.active_pane().effective_view();
                 match view.scroll_mode {
-                    ScrollMode::Paged => self.turn_row(self.active_slot, count.unwrap_or(1) as isize),
+                    ScrollMode::Paged => {
+                        self.turn_row(self.active_slot, count.unwrap_or(1) as isize)
+                    }
                     ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, step),
                 }
             }
@@ -1689,6 +1732,8 @@ impl AppState {
                 effects.push(EngineEffect::Toast(t));
             }
         }
+        // B-POS3: view changes can move the largest visible page.
+        self.refresh_active_page(self.active_slot);
     }
 
     pub fn split_active(&mut self) {
@@ -1745,8 +1790,16 @@ impl AppState {
         self.text_cache.retain(|&(bid, _, _), _| bid != victim_bid);
         self.link_cache.retain(|&(bid, _, _), _| bid != victim_bid);
         self.main_docs.retain(|&(bid, _), _| bid != victim_bid);
-        if self.selection.as_ref().is_some_and(|s| s.buffer_id == victim_bid) {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.buffer_id == victim_bid)
+        {
             self.selection = None;
+        }
+        if self.active_pane().buffer_id == Some(victim_bid) {
+            // B-S2: search hits belong to the closed buffer.
+            self.clear_search();
         }
         self.tiles.evict_buffer(victim_bid);
         self.pool.mailbox().remove_buffer(victim_bid);
@@ -1820,8 +1873,10 @@ impl AppState {
         pane_mut.active_page = new_layout.active_page;
         pane_mut.just_jumped = false;
         if view.smooth_scroll && view.scroll_mode == ScrollMode::Continuous {
-            pane_mut.smooth_offset_x = (old_disp_sx - new_layout.scroll_x).clamp(-vw * 2.5, vw * 2.5);
-            pane_mut.smooth_offset_y = (old_disp_sy - new_layout.scroll_y).clamp(-vh * 2.5, vh * 2.5);
+            pane_mut.smooth_offset_x =
+                (old_disp_sx - new_layout.scroll_x).clamp(-vw * 2.5, vw * 2.5);
+            pane_mut.smooth_offset_y =
+                (old_disp_sy - new_layout.scroll_y).clamp(-vh * 2.5, vh * 2.5);
         } else {
             pane_mut.stop_smooth_scroll();
         }
@@ -1840,7 +1895,10 @@ impl AppState {
     }
 
     pub fn any_pane_smooth_animating(&self) -> bool {
-        self.layout.iter().into_iter().any(|p| p.is_smooth_animating())
+        self.layout
+            .iter()
+            .into_iter()
+            .any(|p| p.is_smooth_animating())
     }
 
     pub fn step_smooth_scroll(&mut self, dt_secs: f32) -> bool {
@@ -1909,12 +1967,25 @@ impl AppState {
         }
         let cur_row = row_index_for_page(&rows, pane.active_page);
         let target_row = (cur_row as isize + row_delta).clamp(0, rows.len() as isize - 1) as usize;
+        if target_row == cur_row {
+            // B-POS7: at the boundary (or zero delta) turning is a no-op;
+            // jumping would snap the anchor back to the row top.
+            return;
+        }
         let target_page = rows[target_row].min_page();
-        let is_seq = row_delta.abs() == 1 && target_row != cur_row;
+        let is_seq = row_delta.abs() == 1;
         self.jump_to_page_inner(slot, target_page, 0.0, false, is_seq);
+        // Q8/B-POS2: paged turns must persist the reading position.
+        self.persist_pane_doc_state(slot);
     }
 
-    pub fn jump_to_page(&mut self, slot: SplitSlot, page_0based: u32, norm_y: f32, record_jump: bool) {
+    pub fn jump_to_page(
+        &mut self,
+        slot: SplitSlot,
+        page_0based: u32,
+        norm_y: f32,
+        record_jump: bool,
+    ) {
         self.jump_to_page_inner(slot, page_0based, norm_y, record_jump, false);
     }
 
@@ -1936,7 +2007,7 @@ impl AppState {
         let clamped_page = page_0based.min(buf.page_count().saturating_sub(1) as u32);
         let origin_entry = JumpTarget::document(
             bid,
-            pane.active_page,
+            pane.anchor.anchor_page,
             None,
             pane.anchor.norm_y,
             pane.anchor.norm_x,
@@ -1987,12 +2058,38 @@ impl AppState {
         self.schedule_renders_for_pane_impl(self.layout.active_pane(slot), false);
     }
 
-    pub fn step_zoom(
-        &mut self,
-        slot: SplitSlot,
-        factor: f32,
-        cursor_pane_pos: Option<(f32, f32)>,
-    ) {
+    /// B-POS3: `active_page` is a layout-derived value; recompute it from
+    /// the pane's current anchor/viewport instead of trusting the stale
+    /// stored page after zoom, resize, or `:set` view changes.
+    fn refresh_active_page(&mut self, slot: SplitSlot) {
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let view = pane.effective_view();
+        let anchor = pane.anchor;
+        let just_jumped = pane.just_jumped;
+        let (vw, vh) = pane.last_viewport;
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let active_page = compute_layout(
+            buf,
+            view.scroll_mode,
+            view.zoom_mode,
+            view.spread,
+            view.direction,
+            view.spread_offset,
+            anchor,
+            just_jumped,
+            vw,
+            vh,
+        )
+        .active_page;
+        self.layout.active_pane_mut(slot).active_page = active_page;
+    }
+
+    pub fn step_zoom(&mut self, slot: SplitSlot, factor: f32, cursor_pane_pos: Option<(f32, f32)>) {
         let pane = self.layout.active_pane(slot);
         let Some(bid) = pane.buffer_id else {
             return;
@@ -2036,6 +2133,7 @@ impl AppState {
         pane_mut.anchor = new_anchor;
         pane_mut.just_jumped = false;
         pane_mut.stop_smooth_scroll();
+        self.refresh_active_page(slot);
         self.persist_pane_doc_state(slot);
         self.schedule_renders_for_slot(slot);
     }
@@ -2048,7 +2146,7 @@ impl AppState {
             } else if let Some(bid) = pane.buffer_id {
                 JumpTarget::document(
                     bid,
-                    pane.active_page,
+                    pane.anchor.anchor_page,
                     None,
                     pane.anchor.norm_y,
                     pane.anchor.norm_x,
@@ -2163,6 +2261,11 @@ impl AppState {
             .collect();
 
         self.pool.mailbox().set_buffer_epoch(buffer_id, new_epoch);
+        // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
+        // they are the zero-flicker fallback until their new-epoch
+        // replacements render (evict_older_epochs_for_page on insert);
+        // LRU pressure reclaims the rest. (B-R6 bulk eviction here would
+        // blank revisited pages during the reload gap.)
         self.text_cache
             .retain(|&(bid, ep, _), _| bid != buffer_id || ep == new_epoch);
         self.link_cache
@@ -2177,6 +2280,12 @@ impl AppState {
             self.selection = None;
         }
         self.hovered_link = None;
+        if self.active_pane().buffer_id == Some(buffer_id) {
+            // B-S2: hits/rects are epoch-specific. `SearchProgress`
+            // carries no epoch, so clearing + bumping the search
+            // generation here drops any in-flight stale batches.
+            self.clear_search();
+        }
 
         for pane in self.layout.iter_mut() {
             if pane.buffer_id == Some(buffer_id) {
@@ -2236,7 +2345,7 @@ impl AppState {
                 .iter()
                 .into_iter()
                 .find(|p| p.buffer_id == Some(bid))
-                .map(|p| (p.active_page as f32 + p.anchor.norm_y) / old_count);
+                .map(|p| (p.anchor.anchor_page as f32 + p.anchor.norm_y) / old_count);
 
             match open_mupdf_document(&path, &epub_cfg) {
                 Ok((doc, snapshot)) => {
@@ -2262,6 +2371,7 @@ impl AppState {
         let gen_id = self.search.generation;
         self.search.active_gen.store(gen_id, Ordering::Relaxed);
         self.search.query = query.clone();
+        self.search.buffer_id = None;
         self.search.hits.clear();
         self.search.active_hit = None;
         self.search.scanned_pages = 0;
@@ -2302,6 +2412,7 @@ impl AppState {
             cbz_remap: buf.cbz_remap.clone(),
         };
 
+        self.search.buffer_id = Some(bid);
         self.search.total_pages = total_pages as u32;
         self.search.done = false;
         self.refresh_selection_or_search_flag();
@@ -2317,17 +2428,39 @@ impl AppState {
     }
 
     pub fn clear_search(&mut self) {
+        // Invalidate any pending debounced search start.
+        self.search_debounce_seq += 1;
         self.search.generation += 1;
         self.search
             .active_gen
             .store(self.search.generation, Ordering::Relaxed);
         self.search.query.clear();
+        self.search.buffer_id = None;
         self.search.hits.clear();
         self.search.active_hit = None;
         self.search.scanned_pages = 0;
         self.search.total_pages = 0;
         self.search.done = true;
         self.refresh_selection_or_search_flag();
+    }
+
+    /// Debounce expiry for search typing: start the scan only for the
+    /// latest seq, only while the Search picker is still open.
+    pub fn on_search_debounce_timer(&mut self, seq: u64) {
+        if seq != self.search_debounce_seq {
+            return;
+        }
+        let Some(picker) = &self.picker else {
+            return;
+        };
+        if picker.source != PickerSource::Search {
+            return;
+        }
+        let query = picker.query.clone();
+        if query.trim().chars().count() < 2 {
+            return;
+        }
+        self.start_search(query);
     }
 
     pub fn clear_search_and_selection(&mut self) {
@@ -2355,8 +2488,16 @@ impl AppState {
     }
 
     pub fn step_search(&mut self, forward: bool, effects: &mut Vec<EngineEffect>) {
+        // Ownership guard: hits belong to the buffer the search started in.
+        // Focus/swap/jumplist switches can change the active buffer without
+        // clearing search — never jump on another buffer's hits.
+        if self.search.buffer_id.is_some() && self.search.buffer_id != self.active_pane().buffer_id
+        {
+            self.clear_search();
+            return;
+        }
         let pane = self.active_pane();
-        let cur_p = pane.active_page;
+        let cur_p = pane.anchor.anchor_page;
         let cur_y = pane.anchor.norm_y;
         let Some((idx, wrapped)) = self.search.step_relative(cur_p, cur_y, forward) else {
             return;
@@ -2366,7 +2507,7 @@ impl AppState {
         }
         if wrapped {
             let t = self.push_toast(
-                NotifySeverity::Warn,
+                NotifySeverity::Info,
                 "Search wrapped",
                 if forward {
                     "Wrapped around to first match"
@@ -2407,8 +2548,7 @@ impl AppState {
                 self.main_docs.insert(doc_key, doc);
                 res
             } else {
-                extract_page_text(&path, format, &self.config.raw.epub, mu_idx)
-                    .unwrap_or_default()
+                extract_page_text(&path, format, &self.config.raw.epub, mu_idx).unwrap_or_default()
             };
             self.text_cache.insert(key, data);
         }
@@ -2417,9 +2557,14 @@ impl AppState {
 
     pub fn ensure_page_links(&mut self, buffer_id: BufferId, page_idx: u32) -> &[PageLink] {
         let maybe_meta = self.buffers.get(buffer_id).and_then(|buf| {
-            (page_idx as usize)
-                .lt(&buf.page_count())
-                .then(|| (buf.path.clone(), buf.format, buf.reload_epoch.0, buf.mupdf_page_index(page_idx as usize)))
+            (page_idx as usize).lt(&buf.page_count()).then(|| {
+                (
+                    buf.path.clone(),
+                    buf.format,
+                    buf.reload_epoch.0,
+                    buf.mupdf_page_index(page_idx as usize),
+                )
+            })
         });
         let Some((path, format, epoch, mu_idx)) = maybe_meta else {
             return &[];
@@ -2441,7 +2586,10 @@ impl AppState {
             };
             self.link_cache.insert(key, links);
         }
-        self.link_cache.get(&key).map(|v| v.as_slice()).unwrap_or(&[])
+        self.link_cache
+            .get(&key)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn page_point_at_pane_pos(
@@ -2526,29 +2674,40 @@ impl AppState {
             return effects;
         }
 
-        let prev_link_uri = self.hovered_link.as_ref().map(|(_, l)| l.uri.clone());
+        let prev_link = self.hovered_link.as_ref().map(|(_, l)| l.clone());
         let link = self.link_at_pane_pos(pane_id, pane_pos);
         self.hovered_link = link.clone().map(|l| (pane_id, l));
 
         // 250ms hover grace bridge over link OR Tier 1 card.
         if let Some(l) = &link {
-            let is_peekable = matches!(l.target, LinkTarget::Internal { .. }) || l.uri.contains('#');
+            let is_peekable =
+                matches!(l.target, LinkTarget::Internal { .. }) || l.uri.contains('#');
             if is_peekable {
-                let same_link = prev_link_uri.as_deref() == Some(l.uri.as_str())
-                    && self.float.as_ref().is_some_and(|f| f.tier == FloatTier::Tier1Hover);
+                // Q14: identity is uri + source page + target + rect, not
+                // uri alone (internal links commonly share `uri == ""`).
+                let same_link = prev_link.as_ref().is_some_and(|p| {
+                    p.uri == l.uri
+                        && p.source_page == l.source_page
+                        && p.target == l.target
+                        && p.rect_norm == l.rect_norm
+                }) && self
+                    .float
+                    .as_ref()
+                    .is_some_and(|f| f.tier == FloatTier::Tier1Hover);
                 if same_link {
                     if let Some(f) = &mut self.float {
                         f.pointer_over_link = true;
                         self.hover_grace_seq += 1;
                         f.hover_seq = self.hover_grace_seq;
                     }
-                } else if self.float.as_ref().is_none_or(|f| f.tier == FloatTier::Tier1Hover) {
-                    let anchor = self.link_pane_rect(pane_id, l).unwrap_or([
-                        pane_pos.0,
-                        pane_pos.1,
-                        20.0,
-                        16.0,
-                    ]);
+                } else if self
+                    .float
+                    .as_ref()
+                    .is_none_or(|f| f.tier == FloatTier::Tier1Hover)
+                {
+                    let anchor = self
+                        .link_pane_rect(pane_id, l)
+                        .unwrap_or([pane_pos.0, pane_pos.1, 20.0, 16.0]);
                     self.open_link_peek_float(pane_id, l, anchor, FloatTier::Tier1Hover);
                 }
             }
@@ -2632,7 +2791,10 @@ impl AppState {
 
         if self.mode == InputMode::RegionSelect {
             self.region_select = Some(RegionSelectState {
-                pipe_name: self.region_select.as_ref().and_then(|r| r.pipe_name.clone()),
+                pipe_name: self
+                    .region_select
+                    .as_ref()
+                    .and_then(|r| r.pipe_name.clone()),
                 pane_id,
                 start_pos: Some(pane_pos),
                 cur_pos: Some(pane_pos),
@@ -2670,7 +2832,8 @@ impl AppState {
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
             return effects;
         };
-        let Some((bid, epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos) else {
+        let Some((bid, epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+        else {
             self.selection = None;
             self.refresh_selection_or_search_flag();
             return effects;
@@ -2767,7 +2930,8 @@ impl AppState {
         }
         self.refresh_selection_or_search_flag();
 
-        if !was_drag && click_count == 1
+        if !was_drag
+            && click_count == 1
             && let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
             && let Some(slot) = self.slot_for_pane_id(pane_id)
         {
@@ -2857,7 +3021,7 @@ impl AppState {
             canonical_path: buf.path.clone(),
             title: buf.title.clone(),
             format: buf.format.as_str().to_owned(),
-            page: pane.active_page,
+            page: pane.anchor.anchor_page,
             norm_y: pane.anchor.norm_y,
             zoom_mode: eff.zoom_mode,
             overrides: pane.overrides,
@@ -2872,6 +3036,26 @@ impl AppState {
     }
 
     pub fn shutdown_flush(&mut self) {
+        // Q8/B-POS2: persist every pane's position (paged turns in a
+        // non-active pane included) before flushing the store.
+        let slots: Vec<SplitSlot> = match &self.layout {
+            SplitLayout::Single(_) => vec![SplitSlot::Primary],
+            SplitLayout::Dual { .. } => vec![SplitSlot::Primary, SplitSlot::Secondary],
+        };
+        // Same-buffer dual: both panes persist to the same store key, so
+        // persisting Secondary after Primary would let a never-scrolled
+        // secondary overwrite the primary's fresher position. Persist only
+        // the primary in that case (scrolls already persist live anyway).
+        let primary_buffer = self.layout.active_pane(SplitSlot::Primary).buffer_id;
+        for slot in slots {
+            if slot == SplitSlot::Secondary
+                && primary_buffer.is_some()
+                && self.layout.active_pane(slot).buffer_id == primary_buffer
+            {
+                continue;
+            }
+            self.persist_pane_doc_state(slot);
+        }
         self.analytics
             .flush_on_shutdown_at(Instant::now(), now_unix_secs(), self.store.as_ref());
         if let Some(d) = &mut self.discord {
@@ -2913,8 +3097,7 @@ impl AppState {
                     buf.title.clone(),
                     buf.format,
                     buf.page_count().max(1) as u32,
-                    crate::buffer::chapter_for_page(&buf.toc, active_page)
-                        .map(|t| t.title.clone()),
+                    crate::buffer::chapter_for_page(&buf.toc, active_page).map(|t| t.title.clone()),
                 )
             })
         else {
@@ -3190,14 +3373,32 @@ impl AppState {
         else {
             return effects;
         };
-        let Some((bid2, _ep2, page2, nx1, ny1)) =
-            self.page_point_at_pane_pos(slot, (x0 + w, y0 + h))
-        else {
+        // The far corner may land in the page margin (or on the next page)
+        // when the drag overshoots the page edge by a few px. Shrink the
+        // rect toward the near corner until the far corner resolves onto
+        // the start page instead of silently discarding the capture.
+        let mut end = (x0 + w, y0 + h);
+        let mut resolved: Option<(f32, f32)> = None;
+        for _ in 0..64 {
+            match self.page_point_at_pane_pos(slot, end) {
+                Some((bid2, _ep2, page2, nx, ny)) if bid2 == bid && page2 == page_idx => {
+                    resolved = Some((nx, ny));
+                    break;
+                }
+                _ => {
+                    end = (x0 + (end.0 - x0) * 0.95, y0 + (end.1 - y0) * 0.95);
+                }
+            }
+        }
+        let Some((nx1, ny1)) = resolved else {
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                "Region select",
+                "Drag must start and end on the same page",
+            );
+            effects.push(EngineEffect::Toast(t));
             return effects;
         };
-        if bid != bid2 || page_idx != page2 {
-            return effects;
-        }
 
         let Some(buf) = self.buffers.get(bid) else {
             return effects;
@@ -3236,11 +3437,8 @@ impl AppState {
                 }
             }
             Err(err) => {
-                let t = self.push_toast(
-                    NotifySeverity::Error,
-                    "Region crop failed",
-                    err.to_string(),
-                );
+                let t =
+                    self.push_toast(NotifySeverity::Error, "Region crop failed", err.to_string());
                 effects.push(EngineEffect::Toast(t));
             }
         }
@@ -3468,9 +3666,7 @@ impl AppState {
                     target_w: tw,
                     target_h: th,
                 };
-                self.pool
-                    .mailbox()
-                    .enqueue_single_visible(job);
+                self.pool.mailbox().enqueue_single_visible(job);
             }
             FloatPayload::PdfLinkPeek {
                 buffer_id: bid,
@@ -3537,12 +3733,17 @@ impl AppState {
     }
 
     pub fn handle_float_jump(&mut self) {
-        let Some(f) = self.float.take() else {
+        let Some(f) = &self.float else {
             return;
         };
-        if let Some((page, ny)) = f.jump_target() {
-            self.jump_to_page(self.active_slot, page, ny, true);
-        }
+        let Some((page, ny)) = f.jump_target() else {
+            // Q18: payloads without a jump target (e.g. `sys.pipe`
+            // cards) are not dismissed by Enter.
+            return;
+        };
+        let slot = self.slot_for_pane_id(f.pane_id).unwrap_or(self.active_slot);
+        self.float = None;
+        self.jump_to_page(slot, page, ny, true);
     }
 
     pub fn handle_float_yank(&mut self, effects: &mut Vec<EngineEffect>) {
@@ -3556,7 +3757,12 @@ impl AppState {
         }
     }
 
-    pub fn selection_line_rects(&self, buffer_id: BufferId, epoch: u64, page_idx: u32) -> Vec<[f32; 4]> {
+    pub fn selection_line_rects(
+        &self,
+        buffer_id: BufferId,
+        epoch: u64,
+        page_idx: u32,
+    ) -> Vec<[f32; 4]> {
         let Some(sel) = &self.selection else {
             return Vec::new();
         };
@@ -3789,18 +3995,21 @@ impl AppState {
                 view.spread_offset,
                 view.direction,
             );
-            let min_vis = visible_rows.iter().copied().min().unwrap_or(layout.active_row);
-            let max_vis = visible_rows.iter().copied().max().unwrap_or(layout.active_row);
+            let min_vis = visible_rows
+                .iter()
+                .copied()
+                .min()
+                .unwrap_or(layout.active_row);
+            let max_vis = visible_rows
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(layout.active_row);
             let prefetch_radius = self.config.raw.render.prefetch_pages;
             let pf_start = min_vis.saturating_sub(prefetch_radius);
             let pf_end = (max_vis + prefetch_radius).min(all_rows.len().saturating_sub(1));
 
-            for (r_idx, row) in all_rows
-                .iter()
-                .enumerate()
-                .take(pf_end + 1)
-                .skip(pf_start)
-            {
+            for (r_idx, row) in all_rows.iter().enumerate().take(pf_end + 1).skip(pf_start) {
                 if visible_rows.contains(&r_idx) {
                     continue;
                 }
@@ -3879,11 +4088,7 @@ impl AppState {
                 for p in &row.pages {
                     let px = p.doc_x - layout.scroll_x;
                     let py = p.doc_y - layout.scroll_y;
-                    if px + p.width_px >= 0.0
-                        && px <= vw
-                        && py + p.height_px >= 0.0
-                        && py <= vh
-                    {
+                    if px + p.width_px >= 0.0 && px <= vw && py + p.height_px >= 0.0 && py <= vh {
                         pages.push((p.page_idx, px, py, p.width_px, p.height_px));
                     }
                 }
@@ -3976,11 +4181,7 @@ impl AppState {
                     }
                 }
                 LinkTarget::External(url) => {
-                    let t = self.push_toast(
-                        NotifySeverity::Info,
-                        "External link URL",
-                        url.clone(),
-                    );
+                    let t = self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
                     effects.push(EngineEffect::Toast(t));
                 }
             }
@@ -4127,7 +4328,7 @@ impl AppState {
             pane.buffer_id.map(|bid| {
                 JumpTarget::document(
                     bid,
-                    pane.active_page,
+                    pane.anchor.anchor_page,
                     None,
                     pane.anchor.norm_y,
                     pane.anchor.norm_x,
@@ -4189,7 +4390,11 @@ impl AppState {
         effects.push(EngineEffect::Toast(t));
     }
 
-    pub fn set_hovered_link_by_index(&mut self, page_idx: u32, link_idx: usize) -> Option<PageLink> {
+    pub fn set_hovered_link_by_index(
+        &mut self,
+        page_idx: u32,
+        link_idx: usize,
+    ) -> Option<PageLink> {
         let pane_id = self.active_pane().id;
         let bid = self.active_pane().buffer_id?;
         let links = self.ensure_page_links(bid, page_idx).to_vec();
@@ -4245,11 +4450,8 @@ impl AppState {
     pub fn reload_library_in_pane(&mut self, pane_id: PaneId) {
         let lib_path = PathBuf::from(self.config.raw.calibre.library_path.trim());
         if lib_path.as_os_str().is_empty() {
-            let (items, sections) = build_library_items_and_sections(
-                Vec::new(),
-                &self.saved_docs,
-                &self.analytics,
-            );
+            let (items, sections) =
+                build_library_items_and_sections(Vec::new(), &self.saved_docs, &self.analytics);
             for pane in self.layout.iter_mut() {
                 if let Some(lib) = pane.library_mut() {
                     lib.set_data(items.clone(), sections.clone());
@@ -4295,7 +4497,9 @@ impl AppState {
 
         let mut jobs = Vec::new();
         for key in visible_keys {
-            if self.cover_cache.contains(&key) || self.cover_cache.is_in_flight_or_failed(&key) {
+            // get() (not contains()) so requested covers bump LRU recency.
+            if self.cover_cache.get(&key).is_some() || self.cover_cache.is_in_flight_or_failed(&key)
+            {
                 continue;
             }
             let Some(item) = lib.all_items.iter().find(|i| i.key == key) else {
@@ -4366,11 +4570,7 @@ impl AppState {
         self.request_visible_covers_for_pane_id(pid);
     }
 
-    pub fn open_selected_library_item(
-        &mut self,
-        in_split: bool,
-        effects: &mut Vec<EngineEffect>,
-    ) {
+    pub fn open_selected_library_item(&mut self, in_split: bool, effects: &mut Vec<EngineEffect>) {
         let (target_opt, jump_origin_opt) = {
             let pane = self.active_pane();
             let Some(lib) = pane.library() else {
@@ -4383,7 +4583,10 @@ impl AppState {
                 .open_target(&self.config.raw.calibre.format_priority)
                 .map(|(_, path)| path);
             let origin = JumpTarget::library(item.key.clone(), lib.scroll_y);
-            (target, Some((origin, item.title().to_owned(), item.is_missing())))
+            (
+                target,
+                Some((origin, item.title().to_owned(), item.is_missing())),
+            )
         };
 
         let Some(path) = target_opt else {
@@ -4438,7 +4641,8 @@ impl AppState {
             let Some(item) = lib.selected_item() else {
                 return;
             };
-            item.local_path().map(|p| (p.to_path_buf(), item.title().to_owned()))
+            item.local_path()
+                .map(|p| (p.to_path_buf(), item.title().to_owned()))
         };
 
         let Some((path, title)) = local_target else {

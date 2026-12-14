@@ -13,7 +13,10 @@ pub fn notification_stack<'a, M: Clone + 'a>(
     on_dismiss: fn(u64) -> M,
 ) -> Element<'a, M> {
     if toasts.is_empty() {
-        return space::horizontal().width(Length::Shrink).height(Length::Shrink).into();
+        return space::horizontal()
+            .width(Length::Shrink)
+            .height(Length::Shrink)
+            .into();
     }
 
     let p = &theme.palette;
