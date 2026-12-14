@@ -1472,8 +1472,8 @@ pub fn load_or_generate_cover(
     let tw = ((bw * scale).round() as u32).clamp(1, COVER_MAX_W);
     let th = ((bh * scale).round() as u32).clamp(1, COVER_MAX_H);
 
-    let Some(rgba) =
-        rasterize_mupdf_page(&doc, mu_idx, tw, th, &|| false).map_err(|e| e.to_string())?
+    let Some(rgba) = rasterize_mupdf_page(&doc, mu_idx, tw, th, &|| false, &mut None)
+        .map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };

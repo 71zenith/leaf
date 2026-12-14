@@ -5,7 +5,7 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 
 use futures::channel::mpsc::UnboundedSender;
-use mupdf::Document;
+use mupdf::{DisplayList, Document};
 
 use crate::buffer::{
     BufferId, DocFormat, DocumentMetadataSnapshot, PageSizePt, measure_page_size,
@@ -218,6 +218,7 @@ fn worker_loop(
 ) {
     // Thread-local cache of `!Send` `mupdf::Document` handles and extracted text pages.
     let mut doc_cache: HashMap<(BufferId, u32, u64), Document> = HashMap::new();
+    let mut dl_cache: HashMap<(BufferId, u32, u64, usize), Option<DisplayList>> = HashMap::new();
     let mut preopened_docs: HashMap<PathBuf, (EpubConfig, Document)> = HashMap::new();
     let mut text_cache = WorkerTextCache::default();
     let mut seen_removed_seq = 0u64;
@@ -226,6 +227,7 @@ fn worker_loop(
         let removed = mailbox.removed_buffers_since(&mut seen_removed_seq);
         if !removed.is_empty() {
             doc_cache.retain(|&(bid, _, _), _| !removed.contains(&bid));
+            dl_cache.retain(|&(bid, _, _, _), _| !removed.contains(&bid));
             text_cache.prune_removed(&removed);
         }
         match job {
@@ -240,6 +242,7 @@ fn worker_loop(
                     &mailbox,
                     &epub_config,
                     &mut doc_cache,
+                    &mut dl_cache,
                     &mut preopened_docs,
                     &job,
                 );
@@ -523,10 +526,14 @@ fn handle_verify_reload(
 
 type RenderedTileBytes = (u32, u32, Arc<[u8]>);
 
+const DISPLAY_LIST_CACHE_CAP: usize = 32;
+
+#[allow(clippy::too_many_arguments)]
 fn handle_render_job(
     mailbox: &RenderMailbox,
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
+    dl_cache: &mut HashMap<(BufferId, u32, u64, usize), Option<DisplayList>>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document)>,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
@@ -535,6 +542,10 @@ fn handle_render_job(
         job.tile_id.generation,
         job.tile_id.reload_epoch,
     );
+    // Drop display lists from older epochs of this buffer.
+    dl_cache.retain(|&(bid, generation, epoch, _), _| {
+        !(bid == key.0 && generation == key.1 && epoch < key.2)
+    });
     let doc = get_or_open_worker_doc(
         doc_cache,
         preopened_docs,
@@ -543,6 +554,14 @@ fn handle_render_job(
         job.format,
         epub_config,
     )?;
+    let dl_key = (key.0, key.1, key.2, job.mupdf_page_idx);
+    if !dl_cache.contains_key(&dl_key)
+        && dl_cache.len() >= DISPLAY_LIST_CACHE_CAP
+        && let Some(old) = dl_cache.keys().next().copied()
+    {
+        dl_cache.remove(&old);
+    }
+    let slot = dl_cache.entry(dl_key).or_insert(None);
     let abort_check = || mailbox.is_render_stale(job);
     match rasterize_mupdf_page(
         doc,
@@ -550,6 +569,7 @@ fn handle_render_job(
         job.target_w,
         job.target_h,
         &abort_check,
+        slot,
     ) {
         Ok(Some(bytes)) => Ok(Some((job.target_w, job.target_h, Arc::from(bytes)))),
         Ok(None) => Ok(None),

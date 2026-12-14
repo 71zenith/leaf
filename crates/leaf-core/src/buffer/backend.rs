@@ -514,7 +514,9 @@ pub fn open_mupdf_document(
             page_sizes.resize(page_count, fixed);
         }
         DocFormat::Pdf => {
-            let eager = page_count.min(64);
+            // Only the first spread is measured eagerly; the rest fill in
+            // lazily via MeasurePage jobs as they enter the viewport.
+            let eager = page_count.min(16);
             let mut fallback = PageSizePt::default();
             for i in 0..eager {
                 let sz = measure_pdf_page_size(&doc, i)?;
@@ -770,13 +772,16 @@ pub fn chapter_for_page(toc: &[TocEntry], page_idx: u32) -> Option<&TocEntry> {
 }
 
 /// Rasterize a single MuPDF page into tightly packed RGBA8 bytes, honoring
-/// `should_abort` via `mupdf::Cookie`.
+/// `should_abort` via `mupdf::Cookie`. When `list_slot` is given, a display
+/// list is built once and reused across zoom buckets (as in Zathura);
+/// otherwise the page runs directly.
 pub fn rasterize_mupdf_page(
     doc: &Document,
     mupdf_page_idx: usize,
     target_w: u32,
     target_h: u32,
     should_abort: &dyn Fn() -> bool,
+    list_slot: &mut Option<mupdf::DisplayList>,
 ) -> Result<Option<Vec<u8>>> {
     if should_abort() {
         return Ok(None);
@@ -805,12 +810,21 @@ pub fn rasterize_mupdf_page(
     ctm.concat(Matrix::new_scale(sx, sy));
 
     let device = Device::from_pixmap(&pixmap)?;
-    page.run_contents_with_cookie(&device, &ctm, &cookie)?;
-    if should_abort() {
-        drop(device);
-        return Ok(None);
+    if list_slot.is_none()
+        && let Ok(list) = page.to_display_list(true)
+    {
+        *list_slot = Some(list);
     }
-    page.run_annotations_with_cookie(&device, &ctm, &cookie)?;
+    if let Some(list) = list_slot.as_ref() {
+        list.run_with_cookie(&device, &ctm, mupdf::Rect::INF, &cookie)?;
+    } else {
+        page.run_contents_with_cookie(&device, &ctm, &cookie)?;
+        if should_abort() {
+            drop(device);
+            return Ok(None);
+        }
+        page.run_annotations_with_cookie(&device, &ctm, &cookie)?;
+    }
     drop(device);
 
     if should_abort() || cookie.incomplete() {

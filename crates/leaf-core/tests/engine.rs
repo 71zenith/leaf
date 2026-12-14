@@ -192,12 +192,28 @@ fn pdf_open_labels_and_rasterize() {
     assert_eq!(snap.page_labels[1].as_deref(), Some("ii"));
     assert_eq!(snap.page_labels[2].as_deref(), Some("1"));
 
-    let rgba = rasterize_mupdf_page(&doc, 0, 100, 141, &|| false)
+    let rgba = rasterize_mupdf_page(&doc, 0, 100, 141, &|| false, &mut None)
         .unwrap()
         .unwrap();
     assert_eq!(rgba.len(), 100 * 141 * 4);
     // Opaque white background cleared before drawing.
     assert_eq!(rgba[0..4], [255, 255, 255, 255]);
+
+    // Display-list path (shared slot) must match direct rasterization,
+    // including at upscale where a wrong run-area would clip to blank.
+    let mut slot = None;
+    let direct_big = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut None)
+        .unwrap()
+        .unwrap();
+    let via_list1 = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut slot)
+        .unwrap()
+        .unwrap();
+    let via_list2 = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut slot)
+        .unwrap()
+        .unwrap();
+    assert!(slot.is_some(), "display list should be cached in the slot");
+    assert_eq!(via_list1, direct_big);
+    assert_eq!(via_list2, direct_big);
 }
 
 #[test]
@@ -230,7 +246,7 @@ fn cbz_natural_sort_remap_and_rtl_spread_math() {
     assert_eq!(remap.len(), 4);
 
     // Rasterize logical page 0 (1.png = red) and page 1 (2.png = green) through MuPDF.
-    let rgba0 = rasterize_mupdf_page(&doc, remap[0], 16, 16, &|| false)
+    let rgba0 = rasterize_mupdf_page(&doc, remap[0], 16, 16, &|| false, &mut None)
         .unwrap()
         .unwrap();
     assert!(
@@ -238,7 +254,7 @@ fn cbz_natural_sort_remap_and_rtl_spread_math() {
         "logical page 0 must be red 1.png"
     );
 
-    let rgba1 = rasterize_mupdf_page(&doc, remap[1], 16, 16, &|| false)
+    let rgba1 = rasterize_mupdf_page(&doc, remap[1], 16, 16, &|| false, &mut None)
         .unwrap()
         .unwrap();
     assert!(
