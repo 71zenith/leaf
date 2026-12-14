@@ -391,6 +391,7 @@ pub fn visual_word_object(
     pos: usize,
     big: bool,
     around: bool,
+    count: u32,
 ) -> (usize, usize) {
     if text.chars.is_empty() || pos >= text.chars.len() {
         return (pos, pos);
@@ -405,6 +406,28 @@ pub fn visual_word_object(
     }
     while hi + 1 < text.chars.len() && in_line(hi + 1) && same_word(text, hi + 1, cls, big) {
         hi += 1;
+    }
+    // Count N (2iw): extend forward over N-1 more words on this line.
+    for _ in 1..count.max(1) {
+        if hi + 1 >= text.chars.len() || !in_line(hi + 1) {
+            break;
+        }
+        let mut n = hi + 1;
+        if char_class(text, n, big) == 0 {
+            while n + 1 < text.chars.len() && in_line(n + 1) && char_class(text, n + 1, big) == 0 {
+                n += 1;
+            }
+            hi = n;
+            if hi + 1 >= text.chars.len() || !in_line(hi + 1) {
+                break;
+            }
+            n = hi + 1;
+        }
+        let ncls = char_class(text, n, big);
+        while n + 1 < text.chars.len() && in_line(n + 1) && same_word(text, n + 1, ncls, big) {
+            n += 1;
+        }
+        hi = n;
     }
     if around {
         if cls == 0 {

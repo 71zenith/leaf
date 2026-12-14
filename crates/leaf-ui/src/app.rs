@@ -739,7 +739,11 @@ impl LeafApp {
                     picker.move_selection(idx as isize - cur);
                 }
                 let effects = self.engine.commit_picker(false);
-                self.apply_effects(effects)
+                let mut task = self.apply_effects(effects);
+                if self.engine.picker.is_some() {
+                    task = Task::batch([task, operation::focus(PICKER_INPUT_ID)]);
+                }
+                task
             }
             Message::PickerBackdropDismiss => {
                 self.engine.close_picker_and_restore();
@@ -805,7 +809,13 @@ impl LeafApp {
             }
             PickerControlKey::Enter { secondary } => {
                 let effects = self.engine.commit_picker(secondary);
-                self.apply_effects(effects)
+                let mut task = self.apply_effects(effects);
+                // Commit may have opened a fresh picker (e.g. M-x ->
+                // picker.ex): focus its input like the dispatch path.
+                if self.engine.picker.is_some() {
+                    task = Task::batch([task, operation::focus(PICKER_INPUT_ID)]);
+                }
+                task
             }
             PickerControlKey::Tab | PickerControlKey::Down => {
                 self.engine.move_picker_selection(1);
@@ -1309,6 +1319,21 @@ impl LeafApp {
                 self.apply_effects(effs)
             }
             RouteOutcome::FloatScroll { delta_lines } => {
+                // A focused link-peek float has no scroll state: j/k
+                // scrolls the document (and drops the peek) instead of
+                // being swallowed for nothing.
+                if matches!(
+                    self.engine.float.as_ref().map(|f| &f.payload),
+                    Some(leaf_core::float::FloatPayload::PdfLinkPeek { .. })
+                ) {
+                    self.engine.float = None;
+                    let step = self.engine.active_pane().effective_view().scroll_step_px
+                        * delta_lines as f32;
+                    self.engine
+                        .scroll_pane_by(self.engine.active_slot, 0.0, step);
+                    self.stage_missing_gpu_tiles();
+                    return Task::none();
+                }
                 let cols = self
                     .engine
                     .float

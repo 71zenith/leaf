@@ -747,7 +747,9 @@ pub fn open_mupdf_document(
             if doc.is_pdf()
                 && let Ok(pdf_doc) = PdfDocument::try_from(doc.clone())
             {
-                for (i, slot) in page_labels.iter_mut().enumerate() {
+                // Label lookup is per-page MuPDF work; cap the eager
+                // pass (statusline falls back to page numbers beyond).
+                for (i, slot) in page_labels.iter_mut().take(100_000).enumerate() {
                     if let Ok(label) = pdf_doc.page_label(i) {
                         let trimmed = label.trim();
                         if !trimmed.is_empty() {

@@ -729,11 +729,22 @@ impl AppState {
         self.schedule_renders_for_slot(self.active_slot);
     }
 
-    fn visual_select_word(&mut self, big: bool, around: bool, effects: &mut Vec<EngineEffect>) {
+    fn visual_select_word(
+        &mut self,
+        big: bool,
+        around: bool,
+        count: u32,
+        effects: &mut Vec<EngineEffect>,
+    ) {
         let Some(vis) = self.visual.clone() else {
             return;
         };
         let yank = vis.yank_pending;
+        let count = if yank {
+            count.max(1).saturating_mul(vis.yank_count.max(1))
+        } else {
+            count
+        };
         let bid = vis.buffer_id;
         let page = vis.cursor.page;
         if let Some(v) = &mut self.visual {
@@ -745,7 +756,7 @@ impl AppState {
         if text.chars.is_empty() {
             return;
         }
-        let (first, last) = visual_word_object(&text, vis.cursor.idx, big, around);
+        let (first, last) = visual_word_object(&text, vis.cursor.idx, big, around, count);
         if yank {
             let first_pos = VisualPos { page, idx: first };
             self.visual_copy_range(first_pos, VisualPos { page, idx: last }, false, effects);
@@ -949,6 +960,42 @@ impl AppState {
         }
     }
 
+    /// `Ngg` / `NG` in visual mode: move the cursor to the top of
+    /// 1-based page N (mirrors normal-mode count semantics; a yank
+    /// operator keeps the document-edge behavior via the callers).
+    fn visual_goto_page(&mut self, target: u32, effects: &mut Vec<EngineEffect>) {
+        let Some(vis) = self.visual.clone() else {
+            return;
+        };
+        let total = self
+            .buffers
+            .get(vis.buffer_id)
+            .map(|b| b.page_count())
+            .unwrap_or(0) as u32;
+        if total == 0 {
+            return;
+        }
+        let target = target.min(total - 1);
+        let mut guard = 0u32;
+        loop {
+            let Some(v) = &self.visual else { return };
+            let cur = v.cursor.page;
+            if cur == target || guard > total * 2 {
+                break;
+            }
+            let moved = if target > cur {
+                self.visual_cross_page(VisualMotion::Down)
+            } else {
+                self.visual_cross_page(VisualMotion::Up)
+            };
+            if !moved {
+                break;
+            }
+            guard += 1;
+        }
+        self.visual_move(VisualMotion::Top, 1, effects);
+    }
+
     fn visual_take_count(vis: &mut VisualState) -> u32 {
         let c = vis.count.take().unwrap_or(1);
         vis.count = None;
@@ -983,13 +1030,15 @@ impl AppState {
         if let Some(around) = self.visual.as_ref().and_then(|v| v.pending_obj_around) {
             match token {
                 "w" | "W" => {
-                    let count_present = self.visual.as_ref().is_some_and(|v| v.count.is_some());
-                    let _ = count_present;
-                    if let Some(v) = &mut self.visual {
-                        v.pending_obj_around = None;
-                        v.count = None;
-                    }
-                    self.visual_select_word(token == "W", around, effects);
+                    let count = match &mut self.visual {
+                        Some(v) => {
+                            let c = Self::visual_take_count(v);
+                            v.pending_obj_around = None;
+                            c
+                        }
+                        None => 1,
+                    };
+                    self.visual_select_word(token == "W", around, count, effects);
                 }
                 _ => {
                     if let Some(v) = &mut self.visual {
@@ -1014,12 +1063,21 @@ impl AppState {
         }
         // Pending `g`.
         if self.visual.as_ref().is_some_and(|v| v.pending_g) {
-            if let Some(v) = &mut self.visual {
-                v.pending_g = false;
-                v.count = None;
-            }
+            let (count, yank) = match &mut self.visual {
+                Some(v) => {
+                    let c = Self::visual_take_count(v);
+                    let y = v.yank_pending;
+                    v.pending_g = false;
+                    (c, y)
+                }
+                None => (1, false),
+            };
             if token == "g" {
-                self.visual_move(VisualMotion::Top, 1, effects);
+                if count > 1 && !yank {
+                    self.visual_goto_page(count - 1, effects);
+                } else {
+                    self.visual_move(VisualMotion::Top, 1, effects);
+                }
             }
             return;
         }
@@ -1058,6 +1116,15 @@ impl AppState {
                 VisualMotion::Up
             };
             self.visual_move(motion, count.saturating_mul(step as u32), effects);
+            return;
+        }
+        if token == "G" {
+            let yank = self.visual.as_ref().is_some_and(|v| v.yank_pending);
+            if count > 1 && !yank {
+                self.visual_goto_page(count - 1, effects);
+            } else {
+                self.visual_move(VisualMotion::Bottom, 1, effects);
+            }
             return;
         }
         let motion = match token {
