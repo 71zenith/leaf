@@ -1,0 +1,296 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use crate::buffer::BufferId;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TileId {
+    pub buffer_id: BufferId,
+    pub generation: u32,
+    pub reload_epoch: u64,
+    pub page_idx: u32,
+    pub zoom_bucket: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct CachedTile {
+    pub tile_id: TileId,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+    pub byte_len: usize,
+    last_used_seq: u64,
+}
+
+/// CPU-side LRU tile cache whose evictions emit `TileId`s so the GPU `wgpu`
+/// texture/bind-group cache drops VRAM in strict lockstep (`TileEvicted`).
+#[derive(Debug)]
+pub struct TileCache {
+    entries: HashMap<TileId, CachedTile>,
+    total_bytes: usize,
+    budget_bytes: usize,
+    seq: u64,
+    pending_evictions: Vec<TileId>,
+}
+
+impl TileCache {
+    pub fn new(vram_budget_mb: usize, ram_budget_mb: usize) -> Self {
+        let effective_mb = vram_budget_mb.min(ram_budget_mb).max(32);
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            budget_bytes: effective_mb * 1024 * 1024,
+            seq: 0,
+            pending_evictions: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub fn budget_bytes(&self) -> usize {
+        self.budget_bytes
+    }
+
+    pub fn contains(&self, id: &TileId) -> bool {
+        self.entries.contains_key(id)
+    }
+
+    pub fn get_readonly(&self, id: &TileId) -> Option<&CachedTile> {
+        self.entries.get(id)
+    }
+
+    pub fn best_available_readonly(
+        &self,
+        buffer_id: BufferId,
+        generation: u32,
+        reload_epoch: u64,
+        page_idx: u32,
+        target_bucket: u16,
+    ) -> Option<TileId> {
+        let exact = TileId {
+            buffer_id,
+            generation,
+            reload_epoch,
+            page_idx,
+            zoom_bucket: target_bucket,
+        };
+        if self.entries.contains_key(&exact) {
+            return Some(exact);
+        }
+        let mut best: Option<(u16, TileId)> = None;
+        for &id in self.entries.keys() {
+            if id.buffer_id == buffer_id
+                && id.generation == generation
+                && id.reload_epoch == reload_epoch
+                && id.page_idx == page_idx
+            {
+                let dist = id.zoom_bucket.abs_diff(target_bucket);
+                if best.is_none_or(|(best_dist, _)| dist < best_dist) {
+                    best = Some((dist, id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// Prefer the best tile at `reload_epoch`; if none exists yet (during a zero-flicker
+    /// disk reload or EPUB reflow), fall back to the highest previous epoch tile for this page.
+    pub fn best_available_with_epoch_fallback_readonly(
+        &self,
+        buffer_id: BufferId,
+        generation: u32,
+        reload_epoch: u64,
+        page_idx: u32,
+        target_bucket: u16,
+    ) -> Option<TileId> {
+        if let Some(exact_epoch) =
+            self.best_available_readonly(buffer_id, generation, reload_epoch, page_idx, target_bucket)
+        {
+            return Some(exact_epoch);
+        }
+        let mut best: Option<(u64, u16, TileId)> = None;
+        for &id in self.entries.keys() {
+            if id.buffer_id == buffer_id
+                && id.generation == generation
+                && id.reload_epoch < reload_epoch
+                && id.page_idx == page_idx
+            {
+                let dist = id.zoom_bucket.abs_diff(target_bucket);
+                if best.is_none_or(|(be, bd, _)| {
+                    id.reload_epoch > be || (id.reload_epoch == be && dist < bd)
+                }) {
+                    best = Some((id.reload_epoch, dist, id));
+                }
+            }
+        }
+        best.map(|(_, _, id)| id)
+    }
+
+    pub fn get(&mut self, id: &TileId) -> Option<&CachedTile> {
+        self.seq += 1;
+        let seq = self.seq;
+        let entry = self.entries.get_mut(id)?;
+        entry.last_used_seq = seq;
+        Some(entry)
+    }
+
+    /// Return the exact tile if cached, or the closest cached `zoom_bucket` for the
+    /// same `(buffer_id, generation, reload_epoch, page_idx)` for instant progressive zoom.
+    pub fn best_available(
+        &mut self,
+        buffer_id: BufferId,
+        generation: u32,
+        reload_epoch: u64,
+        page_idx: u32,
+        target_bucket: u16,
+    ) -> Option<TileId> {
+        let exact = TileId {
+            buffer_id,
+            generation,
+            reload_epoch,
+            page_idx,
+            zoom_bucket: target_bucket,
+        };
+        if let Some(entry) = self.entries.get_mut(&exact) {
+            self.seq += 1;
+            entry.last_used_seq = self.seq;
+            return Some(exact);
+        }
+
+        let mut best: Option<(u16, TileId)> = None;
+        for &id in self.entries.keys() {
+            if id.buffer_id == buffer_id
+                && id.generation == generation
+                && id.reload_epoch == reload_epoch
+                && id.page_idx == page_idx
+            {
+                let dist = id.zoom_bucket.abs_diff(target_bucket);
+                if best.is_none_or(|(best_dist, _)| dist < best_dist) {
+                    best = Some((dist, id));
+                }
+            }
+        }
+        if let Some((_, best_id)) = best {
+            self.seq += 1;
+            if let Some(entry) = self.entries.get_mut(&best_id) {
+                entry.last_used_seq = self.seq;
+            }
+            Some(best_id)
+        } else {
+            None
+        }
+    }
+
+    pub fn insert(&mut self, tile_id: TileId, width: u32, height: u32, rgba: Arc<[u8]>) {
+        let byte_len = rgba.len();
+        if let Some(prev) = self.entries.remove(&tile_id) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.byte_len);
+        }
+        self.seq += 1;
+        self.total_bytes = self.total_bytes.saturating_add(byte_len);
+        self.entries.insert(
+            tile_id,
+            CachedTile {
+                tile_id,
+                width,
+                height,
+                rgba,
+                byte_len,
+                last_used_seq: self.seq,
+            },
+        );
+        self.evict_over_budget(Some(tile_id));
+    }
+
+    fn evict_over_budget(&mut self, protect: Option<TileId>) {
+        while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|&(id, _)| Some(*id) != protect)
+                .min_by_key(|(_, entry)| entry.last_used_seq)
+                .map(|(id, _)| *id);
+            let Some(victim) = oldest else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
+                self.pending_evictions.push(victim);
+            }
+        }
+    }
+
+    pub fn evict_buffer(&mut self, buffer_id: BufferId) {
+        let victims: Vec<TileId> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|id| id.buffer_id == buffer_id)
+            .collect();
+        for victim in victims {
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
+                self.pending_evictions.push(victim);
+            }
+        }
+    }
+
+    pub fn evict_older_epochs_for_page(
+        &mut self,
+        buffer_id: BufferId,
+        page_idx: u32,
+        keep_epoch: u64,
+    ) {
+        let victims: Vec<TileId> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|id| {
+                id.buffer_id == buffer_id && id.page_idx == page_idx && id.reload_epoch < keep_epoch
+            })
+            .collect();
+        for victim in victims {
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
+                self.pending_evictions.push(victim);
+            }
+        }
+    }
+
+    pub fn evict_older_epochs(&mut self, buffer_id: BufferId, keep_epoch: u64) {
+        let victims: Vec<TileId> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|id| id.buffer_id == buffer_id && id.reload_epoch < keep_epoch)
+            .collect();
+        for victim in victims {
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
+                self.pending_evictions.push(victim);
+            }
+        }
+    }
+
+    pub fn evict_all(&mut self) {
+        for id in self.entries.keys().copied() {
+            self.pending_evictions.push(id);
+        }
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    pub fn take_evictions(&mut self) -> Vec<TileId> {
+        std::mem::take(&mut self.pending_evictions)
+    }
+}

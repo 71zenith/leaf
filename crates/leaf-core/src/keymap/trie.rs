@@ -1,0 +1,353 @@
+use std::collections::BTreeMap;
+
+use crate::command::CommandInvocation;
+use crate::config::{BindingValue, ConfigFile};
+use crate::engine::InputMode;
+
+#[derive(Debug, Clone)]
+pub struct WhichKeyEntry {
+    pub key: String,
+    pub label: String,
+    pub is_group: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TrieNode {
+    pub action: Option<Vec<CommandInvocation>>,
+    pub label: Option<String>,
+    pub children: BTreeMap<String, TrieNode>,
+}
+
+impl TrieNode {
+    pub fn insert_sequence(
+        &mut self,
+        tokens: &[&str],
+        action: Vec<CommandInvocation>,
+        label: String,
+    ) {
+        let Some((&first, rest)) = tokens.split_first() else {
+            self.action = Some(action);
+            self.label = Some(label);
+            return;
+        };
+        let child = self.children.entry(first.to_owned()).or_default();
+        if rest.is_empty() {
+            child.action = Some(action);
+            child.label = Some(label);
+        } else {
+            child.insert_sequence(rest, action, label);
+        }
+    }
+
+    pub fn which_key_entries(&self) -> Vec<WhichKeyEntry> {
+        self.children
+            .iter()
+            .map(|(k, node)| {
+                let is_group = !node.children.is_empty() && node.action.is_none();
+                let label = if is_group {
+                    group_label(k)
+                } else {
+                    node.label
+                        .clone()
+                        .unwrap_or_else(|| "+prefix".to_owned())
+                };
+                WhichKeyEntry {
+                    key: k.clone(),
+                    label,
+                    is_group,
+                }
+            })
+            .collect()
+    }
+}
+
+fn group_label(key: &str) -> String {
+    match key {
+        "SPC" => "+leader".to_owned(),
+        "w" => "+window".to_owned(),
+        "f" => "+file".to_owned(),
+        "t" => "+toggle".to_owned(),
+        "s" => "+search/yank".to_owned(),
+        "q" => "+quit".to_owned(),
+        "g" => "+goto".to_owned(),
+        _ => format!("+{key}"),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct KeyTrie {
+    pub normal: TrieNode,
+    pub magnify: TrieNode,
+    pub library: TrieNode,
+}
+
+impl KeyTrie {
+    pub fn from_config(cfg: &ConfigFile) -> Self {
+        let mut normal = TrieNode::default();
+        for (seq, val) in &cfg.keymap.normal {
+            if let Some((invocations, label)) = resolve_binding(val, &cfg.chains) {
+                let tokens: Vec<&str> = seq.split_whitespace().collect();
+                if !tokens.is_empty() {
+                    normal.insert_sequence(&tokens, invocations, label);
+                }
+            }
+        }
+
+        let mut magnify = TrieNode::default();
+        for (seq, val) in &cfg.keymap.magnify {
+            if let Some((invocations, label)) = resolve_binding(val, &cfg.chains) {
+                let tokens: Vec<&str> = seq.split_whitespace().collect();
+                if !tokens.is_empty() {
+                    magnify.insert_sequence(&tokens, invocations, label);
+                }
+            }
+        }
+
+        let mut library = TrieNode::default();
+        for (seq, val) in &cfg.keymap.library {
+            if let Some((invocations, label)) = resolve_binding(val, &cfg.chains) {
+                let tokens: Vec<&str> = seq.split_whitespace().collect();
+                if !tokens.is_empty() {
+                    library.insert_sequence(&tokens, invocations, label);
+                }
+            }
+        }
+
+        Self {
+            normal,
+            magnify,
+            library,
+        }
+    }
+
+    pub fn root_for_mode(&self, mode: InputMode) -> &TrieNode {
+        match mode {
+            InputMode::Magnify => &self.magnify,
+            InputMode::Library => &self.library,
+            _ => &self.normal,
+        }
+    }
+}
+
+fn resolve_binding(
+    val: &BindingValue,
+    chains: &BTreeMap<String, Vec<String>>,
+) -> Option<(Vec<CommandInvocation>, String)> {
+    match val {
+        BindingValue::Command(cmd) => {
+            let chain_key = cmd.strip_prefix("chain:").unwrap_or(cmd);
+            if let Some(chain_cmds) = chains.get(chain_key) {
+                let invs = parse_chain(chain_cmds);
+                return Some((invs, chain_key.to_owned()));
+            }
+            let inv = parse_cmd_string(cmd)?;
+            let label = inv.name.clone();
+            Some((vec![inv], label))
+        }
+        BindingValue::Chain(cmds) => {
+            let invs = parse_chain(cmds);
+            if invs.is_empty() {
+                None
+            } else {
+                let label = cmds.join(" -> ");
+                Some((invs, label))
+            }
+        }
+        BindingValue::Detailed {
+            cmd,
+            args,
+            chain,
+            desc,
+            unbind,
+        } => {
+            if *unbind {
+                return None;
+            }
+            if !chain.is_empty() {
+                let invs = parse_chain(chain);
+                if invs.is_empty() {
+                    return None;
+                }
+                let lbl = desc.clone().unwrap_or_else(|| chain.join(" -> "));
+                return Some((invs, lbl));
+            }
+            let c = cmd.as_deref()?;
+            let inv = CommandInvocation::new(c).with_args(args.clone());
+            let lbl = desc.clone().unwrap_or_else(|| c.to_owned());
+            Some((vec![inv], lbl))
+        }
+    }
+}
+
+fn parse_chain(cmds: &[String]) -> Vec<CommandInvocation> {
+    cmds.iter().filter_map(|c| parse_cmd_string(c)).collect()
+}
+
+pub fn parse_cmd_string(raw: &str) -> Option<CommandInvocation> {
+    let mut parts = raw.split_whitespace();
+    let name = parts.next()?;
+    let args: Vec<String> = parts.map(str::to_owned).collect();
+    Some(CommandInvocation::new(name).with_args(args))
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingChord {
+    pub tokens: Vec<String>,
+    pub entries: Vec<WhichKeyEntry>,
+    pub seq_id: u64,
+    pub show_which_key: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum KeyResolution {
+    /// Numeric digit accumulated or prefix chord entered; optionally schedule `which-key`.
+    Pending {
+        start_which_key_seq: Option<u64>,
+    },
+    /// Leaf sequence matched; execute commands with optional count.
+    Matched {
+        commands: Vec<CommandInvocation>,
+        count: Option<u32>,
+    },
+    /// Unbound key cleared pending state (`redraw_dirty = true` ensures `which-key` hides).
+    Unbound {
+        redraw_dirty: bool,
+    },
+}
+
+#[derive(Debug, Default)]
+pub struct KeyResolver {
+    pending_count: Option<u32>,
+    pending_tokens: Vec<String>,
+    pending_entries: Vec<WhichKeyEntry>,
+    seq_id: u64,
+    which_key_visible: bool,
+    pub redraw_dirty: bool,
+}
+
+impl KeyResolver {
+    pub fn pending_count(&self) -> Option<u32> {
+        self.pending_count
+    }
+
+    pub fn is_pending(&self) -> bool {
+        !self.pending_tokens.is_empty() || self.pending_count.is_some()
+    }
+
+    pub fn active_which_key(&self) -> Option<(&[String], &[WhichKeyEntry])> {
+        if self.which_key_visible && !self.pending_entries.is_empty() {
+            Some((&self.pending_tokens, &self.pending_entries))
+        } else {
+            None
+        }
+    }
+
+    pub fn pending_display(&self) -> Option<String> {
+        let chord = if self.pending_tokens.is_empty() {
+            None
+        } else {
+            Some(self.pending_tokens.join(" "))
+        };
+        match (self.pending_count, chord) {
+            (Some(c), Some(ch)) => Some(format!("{c} {ch}")),
+            (Some(c), None) => Some(c.to_string()),
+            (None, Some(ch)) => Some(ch),
+            (None, None) => None,
+        }
+    }
+
+    pub fn clear(&mut self) -> bool {
+        let had = self.is_pending() || self.which_key_visible;
+        self.pending_count = None;
+        self.pending_tokens.clear();
+        self.pending_entries.clear();
+        self.which_key_visible = false;
+        self.seq_id += 1;
+        if had {
+            self.redraw_dirty = true;
+        }
+        had
+    }
+
+    pub fn on_which_key_timer(&mut self, seq_id: u64) -> bool {
+        if seq_id == self.seq_id && !self.pending_entries.is_empty() {
+            self.which_key_visible = true;
+            self.redraw_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn feed(&mut self, token: &str, trie: &KeyTrie, mode: InputMode) -> KeyResolution {
+        // Numeric count prefix before entering a chord.
+        if self.pending_tokens.is_empty()
+            && token.len() == 1
+            && let Some(ch) = token.chars().next()
+            && ch.is_ascii_digit()
+            && (ch != '0' || self.pending_count.is_some())
+        {
+            let digit = (ch as u8 - b'0') as u32;
+            let next = self
+                .pending_count
+                .unwrap_or(0)
+                .saturating_mul(10)
+                .saturating_add(digit)
+                .min(99_999);
+            self.pending_count = Some(next);
+            return KeyResolution::Pending {
+                start_which_key_seq: None,
+            };
+        }
+
+        let root = trie.root_for_mode(mode);
+        let mut cursor = root;
+        for prev in &self.pending_tokens {
+            let Some(next) = cursor.children.get(prev) else {
+                self.clear();
+                return KeyResolution::Unbound { redraw_dirty: true };
+            };
+            cursor = next;
+        }
+
+        let Some(target) = cursor.children.get(token) else {
+            let had_pending = self.clear();
+            return KeyResolution::Unbound {
+                redraw_dirty: had_pending,
+            };
+        };
+
+        if let Some(cmds) = &target.action {
+            let count = self.pending_count.take();
+            let cmds_cloned = cmds.clone();
+            self.pending_tokens.clear();
+            self.pending_entries.clear();
+            self.which_key_visible = false;
+            self.seq_id += 1;
+            self.redraw_dirty = true;
+            return KeyResolution::Matched {
+                commands: cmds_cloned,
+                count,
+            };
+        }
+
+        if !target.children.is_empty() {
+            self.pending_tokens.push(token.to_owned());
+            self.pending_entries = target.which_key_entries();
+            self.seq_id += 1;
+            let seq = self.seq_id;
+            // If `which-key` was already visible for an earlier prefix in this chord, keep it updated immediately.
+            if self.which_key_visible {
+                self.redraw_dirty = true;
+            }
+            return KeyResolution::Pending {
+                start_which_key_seq: if self.which_key_visible { None } else { Some(seq) },
+            };
+        }
+
+        let had_pending = self.clear();
+        KeyResolution::Unbound {
+            redraw_dirty: had_pending,
+        }
+    }
+}

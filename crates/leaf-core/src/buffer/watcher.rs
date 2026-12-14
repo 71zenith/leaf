@@ -1,0 +1,148 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::UnboundedSender;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+
+use crate::render::WorkerEvent;
+
+enum WatcherMsg {
+    Watch(PathBuf),
+    Unwatch(PathBuf),
+    FsEvent(Vec<PathBuf>),
+    Shutdown,
+}
+
+/// Watches parent directories of open buffers via `notify` (catching atomic
+/// save-and-rename writes) and emits debounced `WorkerEvent::FileChangedOnDisk` events.
+pub struct DocumentWatcher {
+    tx: Sender<WatcherMsg>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl DocumentWatcher {
+    pub fn spawn(debounce_ms: u64, events_tx: UnboundedSender<WorkerEvent>) -> Option<Self> {
+        let (tx, rx) = mpsc::channel::<WatcherMsg>();
+        let fs_tx = tx.clone();
+
+        let mut watcher: RecommendedWatcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if let Ok(ev) = res
+                    && matches!(
+                        ev.kind,
+                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any
+                    )
+                    && !ev.paths.is_empty()
+                {
+                    let _ = fs_tx.send(WatcherMsg::FsEvent(ev.paths));
+                }
+            })
+            .ok()?;
+
+        let debounce = Duration::from_millis(debounce_ms.clamp(50, 2000));
+        let handle = thread::Builder::new()
+            .name("leaf-doc-watcher".to_owned())
+            .spawn(move || {
+                let mut watched_files: HashSet<PathBuf> = HashSet::new();
+                let mut dir_counts: HashMap<PathBuf, usize> = HashMap::new();
+                let mut pending_deadlines: HashMap<PathBuf, Instant> = HashMap::new();
+
+                loop {
+                    let next_timeout = pending_deadlines
+                        .values()
+                        .copied()
+                        .min()
+                        .map(|dl| dl.saturating_duration_since(Instant::now()));
+
+                    let msg = match next_timeout {
+                        Some(wait) => rx.recv_timeout(wait),
+                        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    };
+
+                    match msg {
+                        Ok(WatcherMsg::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
+                        Ok(WatcherMsg::Watch(path)) => {
+                            if watched_files.insert(path.clone())
+                                && let Some(parent) = path.parent()
+                            {
+                                let count = dir_counts.entry(parent.to_path_buf()).or_insert(0);
+                                if *count == 0 {
+                                    let _ = watcher.watch(parent, RecursiveMode::NonRecursive);
+                                }
+                                *count += 1;
+                            }
+                        }
+                        Ok(WatcherMsg::Unwatch(path)) => {
+                            pending_deadlines.remove(&path);
+                            if watched_files.remove(&path)
+                                && let Some(parent) = path.parent()
+                                && let Some(count) = dir_counts.get_mut(parent)
+                            {
+                                *count = count.saturating_sub(1);
+                                if *count == 0 {
+                                    dir_counts.remove(parent);
+                                    let _ = watcher.unwatch(parent);
+                                }
+                            }
+                        }
+                        Ok(WatcherMsg::FsEvent(paths)) => {
+                            let dl = Instant::now() + debounce;
+                            for p in paths {
+                                // Match directly or by file name inside watched parent dir.
+                                if watched_files.contains(&p) {
+                                    pending_deadlines.insert(p, dl);
+                                } else if let Some(parent) = p.parent()
+                                    && let Some(fname) = p.file_name()
+                                {
+                                    let candidate = parent.join(fname);
+                                    if watched_files.contains(&candidate) {
+                                        pending_deadlines.insert(candidate, dl);
+                                    }
+                                }
+                            }
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                    }
+
+                    let now = Instant::now();
+                    let ready: Vec<PathBuf> = pending_deadlines
+                        .iter()
+                        .filter(|&(_, &dl)| now >= dl)
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    for p in ready {
+                        pending_deadlines.remove(&p);
+                        if watched_files.contains(&p) {
+                            let _ = events_tx.unbounded_send(WorkerEvent::FileChangedOnDisk(p));
+                        }
+                    }
+                }
+            })
+            .ok()?;
+
+        Some(Self {
+            tx,
+            handle: Some(handle),
+        })
+    }
+
+    pub fn watch(&self, canonical_path: &Path) {
+        let _ = self.tx.send(WatcherMsg::Watch(canonical_path.to_path_buf()));
+    }
+
+    pub fn unwatch(&self, canonical_path: &Path) {
+        let _ = self.tx.send(WatcherMsg::Unwatch(canonical_path.to_path_buf()));
+    }
+}
+
+impl Drop for DocumentWatcher {
+    fn drop(&mut self) {
+        let _ = self.tx.send(WatcherMsg::Shutdown);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}

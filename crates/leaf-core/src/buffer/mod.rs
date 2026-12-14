@@ -1,0 +1,189 @@
+pub mod backend;
+pub mod cbz;
+pub mod watcher;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use slotmap::{Key, SlotMap};
+
+pub use backend::{
+    DocFormat, DocumentMetadataSnapshot, LinkTarget, PageLink, PageSizePt, TocEntry,
+    chapter_for_page, extract_page_links, extract_page_links_from_doc, measure_page_size,
+    open_doc_with_epub_cfg, open_mupdf_document, rasterize_mupdf_page, save_rgba_png,
+};
+pub use cbz::build_cbz_page_remap;
+pub use watcher::DocumentWatcher;
+
+slotmap::new_key_type! {
+    pub struct BufferId;
+}
+
+/// Extract the 32-bit slotmap generation for `TileId`.
+pub fn buffer_generation(id: BufferId) -> u32 {
+    (id.data().as_ffi() >> 32) as u32
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ReloadEpoch(pub u64);
+
+impl Default for ReloadEpoch {
+    fn default() -> Self {
+        Self(1)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Buffer {
+    pub id: BufferId,
+    pub path: PathBuf,
+    pub format: DocFormat,
+    pub title: String,
+    pub reload_epoch: ReloadEpoch,
+    pub page_sizes: Vec<PageSizePt>,
+    pub page_labels: Vec<Option<String>>,
+    pub toc: Vec<TocEntry>,
+    pub cbz_remap: Option<Vec<usize>>,
+}
+
+impl Buffer {
+    pub fn page_count(&self) -> usize {
+        self.page_sizes.len()
+    }
+
+    pub fn mupdf_page_index(&self, logical_page: usize) -> usize {
+        self.cbz_remap
+            .as_ref()
+            .and_then(|remap| remap.get(logical_page).copied())
+            .unwrap_or(logical_page)
+    }
+
+    pub fn chapter_title(&self, page_idx: u32) -> Option<&str> {
+        chapter_for_page(&self.toc, page_idx).map(|t| t.title.as_str())
+    }
+
+    pub fn page_label(&self, page_idx: usize) -> Option<&str> {
+        self.page_labels
+            .get(page_idx)
+            .and_then(|opt| opt.as_deref())
+    }
+
+    /// Normalized `(0.0..1.0)` chapter boundary tick positions for progress bar rendering.
+    pub fn chapter_ticks(&self) -> Vec<f32> {
+        let total = self.page_count().max(1) as f32;
+        let mut ticks: Vec<f32> = Vec::new();
+        for entry in &self.toc {
+            let t = (entry.page_idx as f32 / total).clamp(0.0, 1.0);
+            if t <= 0.005 || t >= 0.995 {
+                continue;
+            }
+            if ticks.last().is_some_and(|prev| (t - prev).abs() < 0.004) {
+                continue;
+            }
+            ticks.push(t);
+        }
+        ticks
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct BufferManager {
+    buffers: SlotMap<BufferId, Buffer>,
+    by_path: HashMap<PathBuf, BufferId>,
+    mru: Vec<BufferId>,
+}
+
+impl BufferManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn find_by_canonical_path(&self, canonical_path: &Path) -> Option<BufferId> {
+        self.by_path.get(canonical_path).copied()
+    }
+
+    pub fn insert_or_replace(
+        &mut self,
+        canonical_path: PathBuf,
+        snapshot: DocumentMetadataSnapshot,
+    ) -> BufferId {
+        if let Some(&existing) = self.by_path.get(&canonical_path) {
+            if let Some(buf) = self.buffers.get_mut(existing) {
+                buf.format = snapshot.format;
+                buf.title = snapshot.title;
+                buf.page_sizes = snapshot.page_sizes;
+                buf.page_labels = snapshot.page_labels;
+                buf.toc = snapshot.toc;
+                buf.cbz_remap = snapshot.cbz_remap;
+            }
+            self.touch_mru(existing);
+            return existing;
+        }
+
+        let id = self.buffers.insert_with_key(|id| Buffer {
+            id,
+            path: canonical_path.clone(),
+            format: snapshot.format,
+            title: snapshot.title,
+            reload_epoch: ReloadEpoch::default(),
+            page_sizes: snapshot.page_sizes,
+            page_labels: snapshot.page_labels,
+            toc: snapshot.toc,
+            cbz_remap: snapshot.cbz_remap,
+        });
+        self.by_path.insert(canonical_path, id);
+        self.touch_mru(id);
+        id
+    }
+
+    pub fn apply_reload_snapshot(
+        &mut self,
+        id: BufferId,
+        snapshot: DocumentMetadataSnapshot,
+    ) -> Option<u64> {
+        let buf = self.buffers.get_mut(id)?;
+        buf.reload_epoch.0 += 1;
+        buf.format = snapshot.format;
+        buf.title = snapshot.title;
+        buf.page_sizes = snapshot.page_sizes;
+        buf.page_labels = snapshot.page_labels;
+        buf.toc = snapshot.toc;
+        buf.cbz_remap = snapshot.cbz_remap;
+        Some(buf.reload_epoch.0)
+    }
+
+    pub fn get(&self, id: BufferId) -> Option<&Buffer> {
+        self.buffers.get(id)
+    }
+
+    pub fn get_mut(&mut self, id: BufferId) -> Option<&mut Buffer> {
+        self.buffers.get_mut(id)
+    }
+
+    pub fn remove(&mut self, id: BufferId) -> Option<Buffer> {
+        let removed = self.buffers.remove(id)?;
+        self.by_path.remove(&removed.path);
+        self.mru.retain(|&b| b != id);
+        Some(removed)
+    }
+
+    pub fn touch_mru(&mut self, id: BufferId) {
+        if !self.buffers.contains_key(id) {
+            return;
+        }
+        self.mru.retain(|&b| b != id);
+        self.mru.insert(0, id);
+    }
+
+    pub fn mru_ids(&self) -> &[BufferId] {
+        &self.mru
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buffers.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.buffers.len()
+    }
+}

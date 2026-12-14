@@ -1,0 +1,401 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, RwLock};
+use std::thread::{self, JoinHandle};
+
+use futures::channel::mpsc::UnboundedSender;
+use mupdf::Document;
+
+use crate::buffer::{
+    BufferId, DocFormat, DocumentMetadataSnapshot, PageSizePt, measure_page_size,
+    open_doc_with_epub_cfg, open_mupdf_document, rasterize_mupdf_page,
+};
+use crate::config::EpubConfig;
+use crate::library::{CalibreBookRecord, load_or_generate_cover};
+use crate::pane::PaneId;
+use crate::render::{
+    RenderMailbox, RenderPageJob, SearchDocumentJob, TileId, VerifyReloadJob, WorkerJob,
+};
+use crate::search::{SearchHit, normalize_search_query, search_page_normalized};
+use crate::text::extract_page_text_from_doc;
+
+#[derive(Debug, Clone)]
+pub enum WorkerEvent {
+    TileRendered {
+        pane_id: PaneId,
+        tile_id: TileId,
+        width: u32,
+        height: u32,
+        rgba: Arc<[u8]>,
+    },
+    PageMeasured {
+        buffer_id: BufferId,
+        generation: u32,
+        reload_epoch: u64,
+        page_idx: usize,
+        size: PageSizePt,
+    },
+    RenderFailed {
+        pane_id: PaneId,
+        tile_id: TileId,
+        error: String,
+    },
+    SearchProgress {
+        buffer_id: BufferId,
+        search_gen: u64,
+        scanned_pages: u32,
+        total_pages: u32,
+        new_hits: Vec<SearchHit>,
+        done: bool,
+    },
+    FileChangedOnDisk(PathBuf),
+    ReloadVerified {
+        buffer_id: BufferId,
+        generation: u32,
+        expected_epoch: u64,
+        snapshot: DocumentMetadataSnapshot,
+    },
+    PipeFinished {
+        name: String,
+        title: String,
+        output_mode: String,
+        source_page: u32,
+        stdout_text: Option<String>,
+        error_msg: Option<String>,
+        temp_crop: Option<PathBuf>,
+    },
+    LibraryLoaded {
+        pane_id: PaneId,
+        calibre_books: Vec<CalibreBookRecord>,
+        error: Option<String>,
+    },
+    CoverReady {
+        item_key: String,
+        width: u32,
+        height: u32,
+        rgba: Arc<[u8]>,
+    },
+    CoverFailed {
+        item_key: String,
+    },
+}
+
+struct WorkerDocKey {
+    buffer_id: BufferId,
+    generation: u32,
+    reload_epoch: u64,
+}
+
+impl WorkerDocKey {
+    fn as_tuple(&self) -> (BufferId, u32, u64) {
+        (self.buffer_id, self.generation, self.reload_epoch)
+    }
+}
+
+pub struct WorkerPool {
+    mailbox: Arc<RenderMailbox>,
+    epub_config: Arc<RwLock<EpubConfig>>,
+    handles: Vec<JoinHandle<()>>,
+}
+
+impl WorkerPool {
+    pub fn spawn(
+        worker_count: usize,
+        epub_config: EpubConfig,
+        events_tx: UnboundedSender<WorkerEvent>,
+    ) -> Self {
+        let count = worker_count.clamp(1, 4);
+        let mailbox = Arc::new(RenderMailbox::new());
+        let epub_cfg = Arc::new(RwLock::new(epub_config));
+        let mut handles = Vec::with_capacity(count);
+
+        for idx in 0..count {
+            let mb = Arc::clone(&mailbox);
+            let cfg = Arc::clone(&epub_cfg);
+            let tx = events_tx.clone();
+            let handle = thread::Builder::new()
+                .name(format!("mupdf-worker-{idx}"))
+                .spawn(move || worker_loop(mb, cfg, tx))
+                .expect("failed to spawn mupdf worker thread");
+            handles.push(handle);
+        }
+
+        Self {
+            mailbox,
+            epub_config: epub_cfg,
+            handles,
+        }
+    }
+
+    pub fn mailbox(&self) -> &Arc<RenderMailbox> {
+        &self.mailbox
+    }
+
+    pub fn update_epub_config(&self, cfg: EpubConfig) {
+        let mut guard = self.epub_config.write().expect("epub config lock poisoned");
+        *guard = cfg;
+    }
+
+    pub fn shutdown(mut self) {
+        self.mailbox.shutdown();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for WorkerPool {
+    fn drop(&mut self) {
+        self.mailbox.shutdown();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn worker_loop(
+    mailbox: Arc<RenderMailbox>,
+    epub_config: Arc<RwLock<EpubConfig>>,
+    tx: UnboundedSender<WorkerEvent>,
+) {
+    // Thread-local cache of `!Send` `mupdf::Document` handles.
+    let mut doc_cache: HashMap<(BufferId, u32, u64), Document> = HashMap::new();
+
+    while let Some(job) = mailbox.pop_blocking() {
+        match job {
+            WorkerJob::RenderPage { priority: _, job } => {
+                let tile_id = job.tile_id;
+                if mailbox.is_render_stale(&job) {
+                    mailbox.finish_in_flight(&tile_id);
+                    continue;
+                }
+
+                let res = handle_render_job(
+                    &mailbox,
+                    &epub_config,
+                    &mut doc_cache,
+                    &job,
+                );
+                mailbox.finish_in_flight(&tile_id);
+
+                match res {
+                    Ok(Some((w, h, rgba))) => {
+                        let _ = tx.unbounded_send(WorkerEvent::TileRendered {
+                            pane_id: job.pane_id,
+                            tile_id,
+                            width: w,
+                            height: h,
+                            rgba,
+                        });
+                    }
+                    Ok(None) => {
+                        // Cancelled cleanly via Cookie.
+                    }
+                    Err(err) => {
+                        let _ = tx.unbounded_send(WorkerEvent::RenderFailed {
+                            pane_id: job.pane_id,
+                            tile_id,
+                            error: err,
+                        });
+                    }
+                }
+            }
+            WorkerJob::MeasurePage(mjob) => {
+                let key = WorkerDocKey {
+                    buffer_id: mjob.buffer_id,
+                    generation: mjob.generation,
+                    reload_epoch: mjob.reload_epoch,
+                };
+                if let Ok(doc) = get_or_open_worker_doc(
+                    &mut doc_cache,
+                    key.as_tuple(),
+                    &mjob.path,
+                    mjob.format,
+                    &epub_config,
+                ) && let Ok(size) = measure_page_size(
+                    doc,
+                    mjob.format,
+                    None, // mjob carries exact mupdf_page_idx
+                    mjob.mupdf_page_idx,
+                ) {
+                    let _ = tx.unbounded_send(WorkerEvent::PageMeasured {
+                        buffer_id: mjob.buffer_id,
+                        generation: mjob.generation,
+                        reload_epoch: mjob.reload_epoch,
+                        page_idx: mjob.logical_page,
+                        size,
+                    });
+                }
+            }
+            WorkerJob::SearchDocument(sjob) => {
+                handle_search_job(&epub_config, &mut doc_cache, &sjob, &tx);
+            }
+            WorkerJob::VerifyReload(rjob) => {
+                handle_verify_reload(&epub_config, &rjob, &tx);
+            }
+            WorkerJob::RenderCover(cjob) => {
+                let cfg = epub_config.read().expect("epub config lock poisoned").clone();
+                let doc_fallback = cjob.doc_fallback.as_ref().map(|(f, p)| (*f, p.as_path()));
+                match load_or_generate_cover(
+                    &cjob.item_key,
+                    cjob.calibre_cover.as_deref(),
+                    doc_fallback,
+                    &cjob.covers_dir,
+                    &cfg,
+                ) {
+                    Ok(Some(cov)) => {
+                        let _ = tx.unbounded_send(WorkerEvent::CoverReady {
+                            item_key: cjob.item_key,
+                            width: cov.width,
+                            height: cov.height,
+                            rgba: cov.rgba,
+                        });
+                    }
+                    _ => {
+                        let _ = tx.unbounded_send(WorkerEvent::CoverFailed {
+                            item_key: cjob.item_key,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn handle_search_job(
+    epub_config: &Arc<RwLock<EpubConfig>>,
+    doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
+    job: &SearchDocumentJob,
+    tx: &UnboundedSender<WorkerEvent>,
+) {
+    let norm_query = normalize_search_query(&job.query);
+    if norm_query.is_empty() || job.total_pages == 0 {
+        let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
+            buffer_id: job.buffer_id,
+            search_gen: job.search_gen,
+            scanned_pages: 0,
+            total_pages: job.total_pages as u32,
+            new_hits: Vec::new(),
+            done: true,
+        });
+        return;
+    }
+
+    let key = (job.buffer_id, job.generation, job.reload_epoch);
+    let Ok(doc) = get_or_open_worker_doc(doc_cache, key, &job.path, job.format, epub_config) else {
+        let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
+            buffer_id: job.buffer_id,
+            search_gen: job.search_gen,
+            scanned_pages: 0,
+            total_pages: job.total_pages as u32,
+            new_hits: Vec::new(),
+            done: true,
+        });
+        return;
+    };
+
+    let mut batch_hits: Vec<SearchHit> = Vec::new();
+    for page_idx in 0..job.total_pages {
+        if job.active_search_gen.load(Ordering::Relaxed) != job.search_gen {
+            return;
+        }
+        let mu_idx = job
+            .cbz_remap
+            .as_ref()
+            .and_then(|r| r.get(page_idx).copied())
+            .unwrap_or(page_idx);
+        if let Ok(page_text) = extract_page_text_from_doc(doc, mu_idx) {
+            batch_hits.extend(search_page_normalized(page_idx as u32, &page_text, &norm_query));
+        }
+
+        let scanned = (page_idx + 1) as u32;
+        if (page_idx + 1) % 4 == 0 || !batch_hits.is_empty() {
+            let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
+                buffer_id: job.buffer_id,
+                search_gen: job.search_gen,
+                scanned_pages: scanned,
+                total_pages: job.total_pages as u32,
+                new_hits: std::mem::take(&mut batch_hits),
+                done: false,
+            });
+        }
+    }
+
+    if job.active_search_gen.load(Ordering::Relaxed) == job.search_gen {
+        let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
+            buffer_id: job.buffer_id,
+            search_gen: job.search_gen,
+            scanned_pages: job.total_pages as u32,
+            total_pages: job.total_pages as u32,
+            new_hits: batch_hits,
+            done: true,
+        });
+    }
+}
+
+fn handle_verify_reload(
+    epub_config: &Arc<RwLock<EpubConfig>>,
+    job: &VerifyReloadJob,
+    tx: &UnboundedSender<WorkerEvent>,
+) {
+    let cfg = epub_config.read().expect("epub config lock poisoned").clone();
+    // Partial/corrupt writes fail cleanly here without disturbing the active document.
+    if let Ok((_doc, snapshot)) = open_mupdf_document(&job.path, &cfg) {
+        let _ = tx.unbounded_send(WorkerEvent::ReloadVerified {
+            buffer_id: job.buffer_id,
+            generation: job.generation,
+            expected_epoch: job.expected_epoch,
+            snapshot,
+        });
+    }
+}
+
+type RenderedTileBytes = (u32, u32, Arc<[u8]>);
+
+fn handle_render_job(
+    mailbox: &RenderMailbox,
+    epub_config: &Arc<RwLock<EpubConfig>>,
+    doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
+    job: &RenderPageJob,
+) -> std::result::Result<Option<RenderedTileBytes>, String> {
+    let key = (
+        job.tile_id.buffer_id,
+        job.tile_id.generation,
+        job.tile_id.reload_epoch,
+    );
+    let doc = get_or_open_worker_doc(doc_cache, key, &job.path, job.format, epub_config)?;
+    let abort_check = || mailbox.is_render_stale(job);
+    match rasterize_mupdf_page(
+        doc,
+        job.mupdf_page_idx,
+        job.target_w,
+        job.target_h,
+        &abort_check,
+    ) {
+        Ok(Some(bytes)) => Ok(Some((job.target_w, job.target_h, Arc::from(bytes)))),
+        Ok(None) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn get_or_open_worker_doc<'a>(
+    doc_cache: &'a mut HashMap<(BufferId, u32, u64), Document>,
+    key: (BufferId, u32, u64),
+    path: &Path,
+    format: DocFormat,
+    epub_config: &Arc<RwLock<EpubConfig>>,
+) -> std::result::Result<&'a Document, String> {
+    // Drop any older reload_epoch handle for this same buffer so worker RAM stays bounded.
+    doc_cache.retain(|&(bid, generation, epoch), _| {
+        !(bid == key.0 && generation == key.1 && epoch < key.2)
+    });
+
+    if let std::collections::hash_map::Entry::Vacant(entry) = doc_cache.entry(key) {
+        let cfg = epub_config.read().expect("epub config lock poisoned").clone();
+        let opened = open_doc_with_epub_cfg(path, format, &cfg).map_err(|e| e.to_string())?;
+        entry.insert(opened);
+    }
+
+    Ok(doc_cache.get(&key).expect("just inserted"))
+}

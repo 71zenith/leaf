@@ -1,0 +1,159 @@
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_BASE16_MONO_TOML: &str =
+    include_str!("../../../../defaults/themes/base16_mono.toml");
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RgbColor {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+impl RgbColor {
+    pub const fn from_rgb8(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+        }
+    }
+
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        let hex = hex.strip_prefix('#').unwrap_or(hex).trim();
+        if hex.len() != 6 {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some(Self::from_rgb8(r, g, b))
+    }
+
+    pub const fn to_array(self) -> [f32; 4] {
+        [self.r, self.g, self.b, 1.0]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Base16ThemeRaw {
+    pub name: String,
+    pub base00: String,
+    pub base01: String,
+    pub base02: String,
+    pub base03: String,
+    pub base04: String,
+    pub base05: String,
+    pub base06: String,
+    pub base07: String,
+    pub base08: String,
+    pub base09: String,
+    #[serde(rename = "base0A")]
+    pub base0a: String,
+    #[serde(rename = "base0B")]
+    pub base0b: String,
+    #[serde(rename = "base0C")]
+    pub base0c: String,
+    #[serde(rename = "base0D")]
+    pub base0d: String,
+    #[serde(rename = "base0E")]
+    pub base0e: String,
+    #[serde(rename = "base0F")]
+    pub base0f: String,
+    pub border_strong: String,
+    pub page_frame: String,
+    pub dark_paper: String,
+}
+
+impl Default for Base16ThemeRaw {
+    fn default() -> Self {
+        Self {
+            name: "base16_mono".to_owned(),
+            base00: "#0c0c0c".to_owned(),
+            base01: "#141414".to_owned(),
+            base02: "#222222".to_owned(),
+            base03: "#242424".to_owned(),
+            base04: "#888888".to_owned(),
+            base05: "#d8d8d8".to_owned(),
+            base06: "#ededed".to_owned(),
+            base07: "#ffffff".to_owned(),
+            base08: "#c46b6b".to_owned(),
+            base09: "#c9a86a".to_owned(),
+            base0a: "#c9a86a".to_owned(),
+            base0b: "#7ea883".to_owned(),
+            base0c: "#6c95b8".to_owned(),
+            base0d: "#6c95b8".to_owned(),
+            base0e: "#888888".to_owned(),
+            base0f: "#5e5e5e".to_owned(),
+            border_strong: "#2e2e2e".to_owned(),
+            page_frame: "#1e1e1e".to_owned(),
+            dark_paper: "#0f0f0f".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ThemePalette {
+    pub name: String,
+    pub base00: RgbColor,
+    pub base01: RgbColor,
+    pub base02: RgbColor,
+    pub base03: RgbColor,
+    pub base04: RgbColor,
+    pub base05: RgbColor,
+    pub base06: RgbColor,
+    pub base07: RgbColor,
+    pub base08: RgbColor,
+    pub base09: RgbColor,
+    pub base0a: RgbColor,
+    pub base0b: RgbColor,
+    pub base0c: RgbColor,
+    pub base0d: RgbColor,
+    pub base0e: RgbColor,
+    pub base0f: RgbColor,
+    pub border_strong: RgbColor,
+    pub page_frame: RgbColor,
+    pub dark_paper: RgbColor,
+}
+
+impl Default for ThemePalette {
+    fn default() -> Self {
+        let raw: Base16ThemeRaw =
+            toml::from_str(DEFAULT_BASE16_MONO_TOML).unwrap_or_default();
+        Self::from_raw(&raw)
+    }
+}
+
+impl ThemePalette {
+    pub fn from_raw(raw: &Base16ThemeRaw) -> Self {
+        let d = Base16ThemeRaw::default();
+        let parse = |s: &str, fb: &str| {
+            RgbColor::from_hex(s)
+                .or_else(|| RgbColor::from_hex(fb))
+                .unwrap_or(RgbColor::from_rgb8(0x14, 0x14, 0x14))
+        };
+        Self {
+            name: raw.name.clone(),
+            base00: parse(&raw.base00, &d.base00),
+            base01: parse(&raw.base01, &d.base01),
+            base02: parse(&raw.base02, &d.base02),
+            base03: parse(&raw.base03, &d.base03),
+            base04: parse(&raw.base04, &d.base04),
+            base05: parse(&raw.base05, &d.base05),
+            base06: parse(&raw.base06, &d.base06),
+            base07: parse(&raw.base07, &d.base07),
+            base08: parse(&raw.base08, &d.base08),
+            base09: parse(&raw.base09, &d.base09),
+            base0a: parse(&raw.base0a, &d.base0a),
+            base0b: parse(&raw.base0b, &d.base0b),
+            base0c: parse(&raw.base0c, &d.base0c),
+            base0d: parse(&raw.base0d, &d.base0d),
+            base0e: parse(&raw.base0e, &d.base0e),
+            base0f: parse(&raw.base0f, &d.base0f),
+            border_strong: parse(&raw.border_strong, &d.border_strong),
+            page_frame: parse(&raw.page_frame, &d.page_frame),
+            dark_paper: parse(&raw.dark_paper, &d.dark_paper),
+        }
+    }
+}

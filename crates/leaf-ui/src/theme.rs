@@ -1,0 +1,146 @@
+use std::sync::{Mutex, OnceLock};
+
+use iced::font::{Family, Weight};
+use iced::{Border, Color, Font, Shadow};
+
+use leaf_core::config::{FontSizes, RgbColor, ThemePalette};
+
+pub const DEFAULT_FONT_FAMILY: &str = "monospace";
+
+pub fn intern_font_family(name: &str) -> &'static str {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(DEFAULT_FONT_FAMILY) {
+        return DEFAULT_FONT_FAMILY;
+    }
+    static INTERNED: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+    let pool = INTERNED.get_or_init(|| Mutex::new(Vec::new()));
+    let mut guard = pool.lock().expect("font interner poisoned");
+    if let Some(&existing) = guard.iter().find(|&&s| s == trimmed) {
+        return existing;
+    }
+    if guard.len() >= 64 {
+        return DEFAULT_FONT_FAMILY;
+    }
+    let leaked: &'static str = Box::leak(trimmed.to_owned().into_boxed_str());
+    guard.push(leaked);
+    leaked
+}
+
+pub fn font_for_family(family_name: &str, bold: bool) -> Font {
+    let trimmed = family_name.trim();
+    let family = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("monospace") {
+        Family::Monospace
+    } else {
+        Family::Name(intern_font_family(trimmed))
+    };
+    Font {
+        family,
+        weight: if bold { Weight::Bold } else { Weight::Normal },
+        stretch: iced::font::Stretch::Normal,
+        style: iced::font::Style::Normal,
+    }
+}
+
+#[allow(dead_code)]
+pub const SPACING_XS: f32 = 4.0;
+pub const SPACING_SM: f32 = 6.0;
+pub const SPACING_MD: f32 = 10.0;
+#[allow(dead_code)]
+pub const SPACING_LG: f32 = 14.0;
+
+#[inline]
+pub fn to_iced(c: RgbColor) -> Color {
+    Color::from_rgb(c.r, c.g, c.b)
+}
+
+#[allow(dead_code)]
+#[inline]
+pub fn to_iced_alpha(c: RgbColor, a: f32) -> Color {
+    Color::from_rgba(c.r, c.g, c.b, a)
+}
+
+#[inline]
+pub fn hairline_px(scale_factor: f32) -> f32 {
+    1.0 / scale_factor.clamp(1.0, 3.0)
+}
+
+#[inline]
+pub fn sharp_border(color: Color, width: f32) -> Border {
+    Border {
+        color,
+        width,
+        radius: 0.0.into(),
+    }
+}
+
+#[allow(dead_code)]
+#[inline]
+pub fn no_shadow() -> Shadow {
+    Shadow::default()
+}
+
+pub fn build_iced_theme(palette: &ThemePalette) -> iced::Theme {
+    iced::Theme::custom(
+        palette.name.clone(),
+        iced::theme::Palette {
+            background: to_iced(palette.base00),
+            text: to_iced(palette.base05),
+            primary: to_iced(palette.base0d),
+            success: to_iced(palette.base0b),
+            warning: to_iced(palette.base0a),
+            danger: to_iced(palette.base08),
+        },
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct UiTheme {
+    pub palette: ThemePalette,
+    pub font_family: String,
+    pub sizes: FontSizes,
+    pub scale_factor: f32,
+}
+
+impl UiTheme {
+    pub fn hairline(&self) -> f32 {
+        hairline_px(self.scale_factor)
+    }
+
+    pub fn font(&self) -> Font {
+        font_for_family(&self.font_family, false)
+    }
+
+    pub fn font_bold(&self) -> Font {
+        font_for_family(&self.font_family, true)
+    }
+
+    pub fn char_advance(&self, px: f32) -> f32 {
+        (px * 0.62).max(4.0)
+    }
+
+    pub fn header_height(&self) -> f32 {
+        (self.sizes.header_title.max(self.sizes.header_chapter) * 1.9).round().max(22.0)
+    }
+
+    pub fn statusline_height(&self) -> f32 {
+        (self.sizes.statusline * 1.95).round().max(20.0)
+    }
+
+    pub fn progress_bar_height(&self) -> f32 {
+        (self.hairline() * 4.0).round().max(4.0)
+    }
+
+    pub fn picker_row_height(&self) -> f32 {
+        (self.sizes.picker_label.max(self.sizes.picker_marginalia) * 1.95)
+            .round()
+            .max(24.0)
+    }
+
+    pub fn float_header_height(&self) -> f32 {
+        (self.sizes.which_key * 1.95).round().max(24.0)
+    }
+
+    pub fn float_footer_height(&self) -> f32 {
+        (self.sizes.float_footer * 1.9).round().max(20.0)
+    }
+}

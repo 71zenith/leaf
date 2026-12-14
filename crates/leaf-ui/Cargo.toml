@@ -1,0 +1,18 @@
+[package]
+name = "leaf-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "leaf"
+path = "src/main.rs"
+
+[dependencies]
+leaf-core = { path = "../leaf-core" }
+iced = { version = "0.14.0", features = ["advanced", "image"] }
+bytemuck = { version = "1.0", features = ["derive"] }
+rustc-hash = "2.0"
+rfd = "0.18.0"
+futures = "0.3"
+tracing = "0.1.44"

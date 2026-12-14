@@ -1,0 +1,351 @@
+use std::io::Read;
+use std::path::Path;
+
+use zip::ZipArchive;
+
+use crate::analytics::AnalyticsSnapshot;
+use crate::buffer::BufferId;
+use crate::pane::PaneId;
+
+pub const FLOAT_VISIBLE_PIPE_LINES: usize = 24;
+pub const EPUB_FOOTNOTE_MAX_CHARS: usize = 1500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatTier {
+    /// Tier 1 passive preview while hovering a link or within the 250ms grace bridge.
+    Tier1Hover,
+    /// Tier 3 scoped focus float (receives `j`/`k`/`y`/`RET`; `Esc` unwinds at step 2).
+    Tier3Focused,
+}
+
+#[derive(Debug, Clone)]
+pub enum FloatPayload {
+    PdfLinkPeek {
+        buffer_id: BufferId,
+        target_page: u32,
+        norm_x: f32,
+        norm_y: f32,
+    },
+    EpubFootnote {
+        title: String,
+        plain_text: String,
+        target_page: u32,
+        norm_y: f32,
+        scroll_line: usize,
+    },
+    PipeOutput {
+        title: String,
+        source_page: u32,
+        lines: Vec<String>,
+        scroll_line: usize,
+        full_text: String,
+    },
+    Analytics {
+        snapshot: AnalyticsSnapshot,
+        selected_idx: usize,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct FloatSurfaceState {
+    pub pane_id: PaneId,
+    pub tier: FloatTier,
+    /// `[x, y, w, h]` anchor rect in pane-local coordinates (used for auto-flip).
+    pub anchor_pane_rect: [f32; 4],
+    pub preferred_w: f32,
+    pub preferred_h: f32,
+    pub hover_seq: u64,
+    pub pointer_over_link: bool,
+    pub pointer_over_card: bool,
+    pub payload: FloatPayload,
+}
+
+impl FloatSurfaceState {
+    pub fn dismiss_on_unhandled(&self) -> bool {
+        !matches!(
+            self.payload,
+            FloatPayload::PipeOutput { .. } | FloatPayload::Analytics { .. }
+        )
+    }
+
+    pub fn title(&self) -> String {
+        match &self.payload {
+            FloatPayload::PdfLinkPeek { target_page, .. } => {
+                format!("Link peek · p.{}", target_page + 1)
+            }
+            FloatPayload::EpubFootnote { title, .. } => title.clone(),
+            FloatPayload::PipeOutput { title, .. } => title.clone(),
+            FloatPayload::Analytics { .. } => "Reading Analytics".to_owned(),
+        }
+    }
+
+    pub fn footer_text(&self) -> String {
+        match &self.payload {
+            FloatPayload::PdfLinkPeek { target_page, .. } => {
+                format!("p.{}  ·  RET jump  ·  Esc close", target_page + 1)
+            }
+            FloatPayload::EpubFootnote { target_page, .. } => {
+                format!("p.{}  ·  y yank  ·  RET jump  ·  Esc close", target_page + 1)
+            }
+            FloatPayload::PipeOutput {
+                source_page,
+                lines,
+                scroll_line,
+                ..
+            } => {
+                let total = lines.len().max(1);
+                let start = (scroll_line + 1).min(total);
+                let end = (scroll_line + FLOAT_VISIBLE_PIPE_LINES).min(total);
+                format!(
+                    "{start}–{end} / {}  ·  From p.{}  ·  y yank  ·  Esc close",
+                    lines.len(),
+                    source_page + 1
+                )
+            }
+            FloatPayload::Analytics { .. } => "j/k select · Enter jump · Esc close".to_owned(),
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: isize) {
+        match &mut self.payload {
+            FloatPayload::PipeOutput {
+                lines, scroll_line, ..
+            } => {
+                let max_scroll = lines.len().saturating_sub(FLOAT_VISIBLE_PIPE_LINES);
+                let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
+                *scroll_line = next;
+            }
+            FloatPayload::EpubFootnote {
+                plain_text,
+                scroll_line,
+                ..
+            } => {
+                let total = plain_text.lines().count();
+                let max_scroll = total.saturating_sub(14);
+                let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
+                *scroll_line = next;
+            }
+            FloatPayload::Analytics {
+                snapshot,
+                selected_idx,
+            } => {
+                let len = snapshot
+                    .active_book
+                    .as_ref()
+                    .map(|b| b.high_dwell_pages.len())
+                    .unwrap_or(0);
+                if len > 0 {
+                    let next = (*selected_idx as isize + delta).clamp(0, len as isize - 1) as usize;
+                    *selected_idx = next;
+                }
+            }
+            FloatPayload::PdfLinkPeek { .. } => {}
+        }
+    }
+
+    pub fn yank_text(&self) -> Option<String> {
+        match &self.payload {
+            FloatPayload::EpubFootnote { plain_text, .. } => Some(plain_text.clone()),
+            FloatPayload::PipeOutput { full_text, .. } => Some(full_text.clone()),
+            FloatPayload::PdfLinkPeek { .. } | FloatPayload::Analytics { .. } => None,
+        }
+    }
+
+    pub fn jump_target(&self) -> Option<(u32, f32)> {
+        match &self.payload {
+            FloatPayload::PdfLinkPeek {
+                target_page,
+                norm_y,
+                ..
+            }
+            | FloatPayload::EpubFootnote {
+                target_page,
+                norm_y,
+                ..
+            } => Some((*target_page, *norm_y)),
+            FloatPayload::Analytics {
+                snapshot,
+                selected_idx,
+            } => snapshot
+                .active_book
+                .as_ref()
+                .and_then(|b| b.high_dwell_pages.get(*selected_idx))
+                .map(|p| (p.page_idx, 0.0)),
+            FloatPayload::PipeOutput { .. } => None,
+        }
+    }
+
+    /// Auto-flip floating card cleanly inside `[8..pane_w-8, 8..pane_h-8]` so it
+    /// never crosses pane edges or overlaps header/statusline chrome.
+    pub fn compute_rect_in_pane(&self, pane_w: f32, pane_h: f32) -> [f32; 4] {
+        let margin = 8.0_f32;
+        let max_w = (pane_w - margin * 2.0).max(120.0);
+        let max_h = (pane_h - margin * 2.0).max(96.0);
+        let w = self.preferred_w.min(max_w);
+        let h = self.preferred_h.min(max_h);
+
+        if matches!(self.payload, FloatPayload::Analytics { .. }) {
+            let x = ((pane_w - w) * 0.5).max(margin);
+            let y = ((pane_h - h) * 0.35).max(margin);
+            return [x, y, w, h];
+        }
+
+        let [ax, ay, aw, ah] = self.anchor_pane_rect;
+        let gap = 6.0_f32;
+
+        // Horizontal: align with anchor left edge, clamped/flipped inside pane.
+        let mut x = ax;
+        if x + w > pane_w - margin {
+            x = (ax + aw - w).max(margin);
+        }
+        x = x.clamp(margin, (pane_w - margin - w).max(margin));
+
+        // Vertical: prefer below anchor; auto-flip above anchor if bottom overflows.
+        let below_y = ay + ah + gap;
+        let above_y = ay - gap - h;
+        let y = if below_y + h <= pane_h - margin {
+            below_y
+        } else if above_y >= margin {
+            above_y
+        } else {
+            (pane_h - margin - h).max(margin)
+        };
+
+        [x, y, w, h]
+    }
+}
+
+/// Extract clean plain text from an EPUB XHTML `#fragment_id` container (`aside`,
+/// `li`, `dd`, `p`, `div`) using `roxmltree`, capped cleanly at `1500` chars.
+pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> {
+    let (file_part, frag_raw) = raw_uri.split_once('#')?;
+    let frag_id = percent_decode_simple(frag_raw.trim());
+    if frag_id.is_empty() {
+        return None;
+    }
+
+    let file = std::fs::File::open(epub_path).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
+
+    let clean_target = percent_decode_simple(file_part.trim().trim_start_matches("./"));
+    let entry_name = resolve_epub_entry_name(&archive, &clean_target)?;
+
+    let mut xml_bytes = String::new();
+    archive
+        .by_name(&entry_name)
+        .ok()?
+        .read_to_string(&mut xml_bytes)
+        .ok()?;
+
+    let doc = roxmltree::Document::parse(&xml_bytes).ok()?;
+    let target_node = doc
+        .descendants()
+        .find(|n| n.attribute("id") == Some(frag_id.as_str()))?;
+
+    let container = find_footnote_container(target_node);
+    let mut raw_text = String::new();
+    collect_node_text(container, &mut raw_text);
+    let normalized = collapse_footnote_whitespace(&raw_text);
+    if normalized.is_empty() {
+        return None;
+    }
+
+    if normalized.chars().count() > EPUB_FOOTNOTE_MAX_CHARS {
+        let head: String = normalized.chars().take(EPUB_FOOTNOTE_MAX_CHARS - 1).collect();
+        Some(format!("{}…", head.trim_end()))
+    } else {
+        Some(normalized)
+    }
+}
+
+fn resolve_epub_entry_name<R: std::io::Read + std::io::Seek>(
+    archive: &ZipArchive<R>,
+    target: &str,
+) -> Option<String> {
+    let names: Vec<String> = archive
+        .file_names()
+        .filter_map(|r| r.ok().map(|s| s.into_owned()))
+        .collect();
+    if target.is_empty() {
+        return names
+            .into_iter()
+            .find(|n| n.ends_with(".xhtml") || n.ends_with(".html"));
+    }
+    if let Some(exact) = names.iter().find(|n| n.as_str() == target) {
+        return Some(exact.clone());
+    }
+    let suffix = format!("/{target}");
+    names
+        .iter()
+        .find(|n| n.ends_with(&suffix) || n.ends_with(target))
+        .cloned()
+}
+
+fn find_footnote_container<'a>(node: roxmltree::Node<'a, 'a>) -> roxmltree::Node<'a, 'a> {
+    let is_block = |n: roxmltree::Node<'a, 'a>| {
+        matches!(
+            n.tag_name().name().to_ascii_lowercase().as_str(),
+            "aside" | "li" | "dd" | "div" | "p" | "blockquote" | "section"
+        )
+    };
+    if is_block(node) {
+        return node;
+    }
+    for anc in node.ancestors() {
+        if is_block(anc) {
+            return anc;
+        }
+    }
+    node
+}
+
+fn collect_node_text(node: roxmltree::Node<'_, '_>, out: &mut String) {
+    if node.is_text()
+        && let Some(t) = node.text()
+    {
+        out.push_str(t);
+        return;
+    }
+    let tag = node.tag_name().name().to_ascii_lowercase();
+    if matches!(tag.as_str(), "script" | "style") {
+        return;
+    }
+    let is_block_sep = matches!(
+        tag.as_str(),
+        "p" | "br" | "li" | "div" | "aside" | "dd" | "blockquote" | "h1" | "h2" | "h3" | "h4"
+    );
+    for child in node.children() {
+        collect_node_text(child, out);
+    }
+    if is_block_sep && !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+fn collapse_footnote_whitespace(raw: &str) -> String {
+    raw.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn percent_decode_simple(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}

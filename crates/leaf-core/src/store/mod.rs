@@ -1,0 +1,683 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, params};
+
+use crate::bookmarks::BookmarkEntry;
+use crate::config::WindowOverrides;
+use crate::pane::ZoomMode;
+use crate::picker::RecentFileEntry;
+
+#[derive(Debug, Clone)]
+pub struct SavedDocState {
+    pub canonical_path: PathBuf,
+    pub title: String,
+    pub format: String,
+    pub page: u32,
+    pub norm_y: f32,
+    pub zoom_mode: ZoomMode,
+    pub overrides: WindowOverrides,
+    pub last_opened: i64,
+    pub total_pages: u32,
+    pub pace_samples: Vec<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PageDwellRecord {
+    pub file_path: PathBuf,
+    pub page: u32,
+    pub total_secs: f32,
+    pub visits: u32,
+    pub last_ts: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReadingSessionRecord {
+    pub file_path: PathBuf,
+    pub format: String,
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub active_secs: i64,
+    pub unique_pages_added: u32,
+}
+
+#[derive(Debug, Default)]
+pub struct InitialStoreData {
+    pub docs: HashMap<PathBuf, SavedDocState>,
+    pub recent_files: Vec<RecentFileEntry>,
+    pub yank_ring: Vec<String>,
+    pub bookmarks: Vec<BookmarkEntry>,
+    pub page_dwell: Vec<PageDwellRecord>,
+    pub reading_sessions: Vec<ReadingSessionRecord>,
+}
+
+enum StoreMsg {
+    SaveDoc(SavedDocState),
+    PushYank {
+        content: String,
+        source_path: Option<PathBuf>,
+        page: u32,
+    },
+    UpsertBookmark(BookmarkEntry),
+    DeleteBookmark {
+        scope_path: Option<PathBuf>,
+        register: char,
+    },
+    RecordPageDwell {
+        file_path: PathBuf,
+        page: u32,
+        delta_secs: f32,
+        delta_visits: u32,
+        last_ts: i64,
+    },
+    RecordSession(ReadingSessionRecord),
+    UpdatePaceSamples {
+        file_path: PathBuf,
+        pace_samples_json: String,
+    },
+    DeleteDocState(PathBuf),
+    Flush(SyncSender<()>),
+    Shutdown(SyncSender<()>),
+}
+
+/// Asynchronous SQLite `WAL` persistence writer (`busy_timeout = 5000ms`),
+/// debouncing document scroll saves (`500ms`) with synchronous exit flushing.
+pub struct StoreHandle {
+    tx: Sender<StoreMsg>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl StoreHandle {
+    pub fn open_and_load(db_path: &Path) -> std::result::Result<(Self, InitialStoreData), String> {
+        let initial = load_initial_sync(db_path).unwrap_or_default();
+        let db = db_path.to_path_buf();
+        let (tx, rx) = mpsc::channel::<StoreMsg>();
+
+        let handle = thread::Builder::new()
+            .name("leaf-sqlite-store".to_owned())
+            .spawn(move || {
+                let conn = match open_configured_conn(&db) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::error!(path = %db.display(), %e, "sqlite open failed");
+                        return;
+                    }
+                };
+                let debounce = Duration::from_millis(500);
+                let mut pending_docs: HashMap<PathBuf, (Instant, SavedDocState)> = HashMap::new();
+
+                loop {
+                    let next_timeout = pending_docs
+                        .values()
+                        .map(|(dl, _)| dl.saturating_duration_since(Instant::now()))
+                        .min();
+
+                    let msg = match next_timeout {
+                        Some(wait) => rx.recv_timeout(wait),
+                        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    };
+
+                    match msg {
+                        Ok(StoreMsg::SaveDoc(doc)) => {
+                            pending_docs
+                                .insert(doc.canonical_path.clone(), (Instant::now() + debounce, doc));
+                        }
+                        Ok(StoreMsg::PushYank {
+                            content,
+                            source_path,
+                            page,
+                        }) => {
+                            let _ = write_yank(&conn, &content, source_path.as_deref(), page);
+                        }
+                        Ok(StoreMsg::UpsertBookmark(entry)) => {
+                            let _ = write_bookmark(&conn, &entry);
+                        }
+                        Ok(StoreMsg::DeleteBookmark {
+                            scope_path,
+                            register,
+                        }) => {
+                            let _ = delete_bookmark_row(&conn, scope_path.as_deref(), register);
+                        }
+                        Ok(StoreMsg::RecordPageDwell {
+                            file_path,
+                            page,
+                            delta_secs,
+                            delta_visits,
+                            last_ts,
+                        }) => {
+                            let _ = write_page_dwell(
+                                &conn,
+                                &file_path,
+                                page,
+                                delta_secs,
+                                delta_visits,
+                                last_ts,
+                            );
+                        }
+                        Ok(StoreMsg::RecordSession(rec)) => {
+                            let _ = write_reading_session(&conn, &rec);
+                        }
+                        Ok(StoreMsg::UpdatePaceSamples {
+                            file_path,
+                            pace_samples_json,
+                        }) => {
+                            let _ = write_pace_samples(&conn, &file_path, &pace_samples_json);
+                        }
+                        Ok(StoreMsg::DeleteDocState(file_path)) => {
+                            pending_docs.remove(&file_path);
+                            let _ = delete_doc_state_row(&conn, &file_path);
+                        }
+                        Ok(StoreMsg::Flush(ack)) => {
+                            flush_all_pending(&conn, &mut pending_docs);
+                            let _ = ack.send(());
+                        }
+                        Ok(StoreMsg::Shutdown(ack)) => {
+                            flush_all_pending(&conn, &mut pending_docs);
+                            let _ = ack.send(());
+                            break;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => {
+                            flush_all_pending(&conn, &mut pending_docs);
+                            break;
+                        }
+                        Err(RecvTimeoutError::Timeout) => {}
+                    }
+
+                    let now = Instant::now();
+                    let ready: Vec<PathBuf> = pending_docs
+                        .iter()
+                        .filter(|&(_, (dl, _))| now >= *dl)
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    for path in ready {
+                        if let Some((_, doc)) = pending_docs.remove(&path) {
+                            let _ = write_doc_state(&conn, &doc);
+                        }
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        Ok((
+            Self {
+                tx,
+                handle: Some(handle),
+            },
+            initial,
+        ))
+    }
+
+    pub fn save_doc_debounced(&self, doc: SavedDocState) {
+        let _ = self.tx.send(StoreMsg::SaveDoc(doc));
+    }
+
+    pub fn push_yank(&self, content: String, source_path: Option<PathBuf>, page: u32) {
+        let _ = self.tx.send(StoreMsg::PushYank {
+            content,
+            source_path,
+            page,
+        });
+    }
+
+    pub fn upsert_bookmark(&self, entry: BookmarkEntry) {
+        let _ = self.tx.send(StoreMsg::UpsertBookmark(entry));
+    }
+
+    pub fn delete_bookmark(&self, scope_path: Option<PathBuf>, register: char) {
+        let _ = self.tx.send(StoreMsg::DeleteBookmark {
+            scope_path,
+            register,
+        });
+    }
+
+    pub fn record_page_dwell(
+        &self,
+        file_path: PathBuf,
+        page: u32,
+        delta_secs: f32,
+        delta_visits: u32,
+        last_ts: i64,
+    ) {
+        let _ = self.tx.send(StoreMsg::RecordPageDwell {
+            file_path,
+            page,
+            delta_secs,
+            delta_visits,
+            last_ts,
+        });
+    }
+
+    pub fn record_session(&self, rec: ReadingSessionRecord) {
+        let _ = self.tx.send(StoreMsg::RecordSession(rec));
+    }
+
+    pub fn update_pace_samples(&self, file_path: PathBuf, pace_samples_json: String) {
+        let _ = self.tx.send(StoreMsg::UpdatePaceSamples {
+            file_path,
+            pace_samples_json,
+        });
+    }
+
+    pub fn delete_doc_state(&self, file_path: PathBuf) {
+        let _ = self.tx.send(StoreMsg::DeleteDocState(file_path));
+    }
+
+    pub fn flush_sync(&self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.send(StoreMsg::Flush(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+impl Drop for StoreHandle {
+    fn drop(&mut self) {
+        let (ack_tx, ack_rx) = mpsc::sync_channel(1);
+        if self.tx.send(StoreMsg::Shutdown(ack_tx)).is_ok() {
+            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+pub fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS document_state (
+            canonical_path TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            format TEXT NOT NULL,
+            page INTEGER NOT NULL,
+            norm_y REAL NOT NULL,
+            zoom_json TEXT NOT NULL,
+            overrides_json TEXT NOT NULL,
+            last_opened INTEGER NOT NULL,
+            total_pages INTEGER NOT NULL DEFAULT 0,
+            pace_samples_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE IF NOT EXISTS yank_ring (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content TEXT NOT NULL,
+            source_path TEXT,
+            page INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS bookmarks (
+            scope_path TEXT NOT NULL,
+            register TEXT NOT NULL,
+            target_path TEXT NOT NULL,
+            title TEXT NOT NULL,
+            label TEXT NOT NULL,
+            page INTEGER NOT NULL,
+            norm_y REAL NOT NULL,
+            norm_x REAL NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (scope_path, register)
+        );
+        CREATE TABLE IF NOT EXISTS reading_sessions (
+            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+            file_path          TEXT NOT NULL,
+            format             TEXT NOT NULL,
+            start_ts           INTEGER NOT NULL,
+            end_ts             INTEGER NOT NULL,
+            active_secs        INTEGER NOT NULL,
+            unique_pages_added INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_sessions_start ON reading_sessions(start_ts);
+        CREATE TABLE IF NOT EXISTS page_dwell (
+            file_path  TEXT NOT NULL,
+            page       INTEGER NOT NULL,
+            total_secs REAL NOT NULL DEFAULT 0.0,
+            visits     INTEGER NOT NULL DEFAULT 0,
+            last_ts    INTEGER NOT NULL,
+            PRIMARY KEY (file_path, page)
+        );",
+    )?;
+    ensure_document_state_columns(&conn)?;
+    Ok(conn)
+}
+
+fn ensure_document_state_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let mut stmt = conn.prepare("PRAGMA table_info(document_state)")?;
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .flatten()
+        .collect();
+    if !cols.iter().any(|c| c == "total_pages") {
+        conn.execute(
+            "ALTER TABLE document_state ADD COLUMN total_pages INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    if !cols.iter().any(|c| c == "pace_samples_json") {
+        conn.execute(
+            "ALTER TABLE document_state ADD COLUMN pace_samples_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn load_initial_sync(db_path: &Path) -> rusqlite::Result<InitialStoreData> {
+    let conn = open_configured_conn(db_path)?;
+    let mut out = InitialStoreData::default();
+
+    let mut stmt = conn.prepare(
+        "SELECT canonical_path, title, format, page, norm_y, zoom_json, overrides_json, last_opened, total_pages, pace_samples_json
+         FROM document_state
+         ORDER BY last_opened DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let path_s: String = row.get(0)?;
+        let title: String = row.get(1)?;
+        let format: String = row.get(2)?;
+        let page: i64 = row.get(3)?;
+        let norm_y: f64 = row.get(4)?;
+        let zoom_json: String = row.get(5)?;
+        let overrides_json: String = row.get(6)?;
+        let last_opened: i64 = row.get(7)?;
+        let total_pages: i64 = row.get(8)?;
+        let pace_samples_json: String = row.get(9)?;
+        let zoom_mode: ZoomMode = serde_json::from_str(&zoom_json).unwrap_or(ZoomMode::FitWidth);
+        let overrides: WindowOverrides = serde_json::from_str(&overrides_json).unwrap_or_default();
+        let pace_samples: Vec<f32> = serde_json::from_str(&pace_samples_json).unwrap_or_default();
+        Ok(SavedDocState {
+            canonical_path: PathBuf::from(path_s),
+            title,
+            format,
+            page: page.max(0) as u32,
+            norm_y: (norm_y as f32).clamp(0.0, 1.0),
+            zoom_mode,
+            overrides,
+            last_opened,
+            total_pages: total_pages.max(0) as u32,
+            pace_samples,
+        })
+    })?;
+
+    for item in rows.flatten() {
+        if out.recent_files.len() < 100 {
+            out.recent_files.push(RecentFileEntry {
+                path: item.canonical_path.clone(),
+                title: item.title.clone(),
+                page: item.page,
+                format: item.format.clone(),
+            });
+        }
+        out.docs.insert(item.canonical_path.clone(), item);
+    }
+
+    let mut y_stmt =
+        conn.prepare("SELECT content FROM yank_ring ORDER BY id DESC LIMIT 200")?;
+    let y_rows = y_stmt.query_map([], |row| row.get::<_, String>(0))?;
+    for y in y_rows.flatten() {
+        out.yank_ring.push(y);
+    }
+
+    let mut b_stmt = conn.prepare(
+        "SELECT scope_path, register, target_path, title, label, page, norm_y, norm_x, updated_at
+         FROM bookmarks
+         ORDER BY updated_at DESC",
+    )?;
+    let b_rows = b_stmt.query_map([], |row| {
+        let scope_s: String = row.get(0)?;
+        let reg_s: String = row.get(1)?;
+        let target_s: String = row.get(2)?;
+        let title: String = row.get(3)?;
+        let label: String = row.get(4)?;
+        let page: i64 = row.get(5)?;
+        let norm_y: f64 = row.get(6)?;
+        let norm_x: f64 = row.get(7)?;
+        let updated_at: i64 = row.get(8)?;
+        let register = reg_s.chars().next().unwrap_or('a');
+        Ok(BookmarkEntry {
+            scope_path: (!scope_s.is_empty()).then(|| PathBuf::from(scope_s)),
+            register,
+            target_path: PathBuf::from(target_s),
+            title,
+            label,
+            page: page.max(0) as u32,
+            norm_y: (norm_y as f32).clamp(0.0, 1.0),
+            norm_x: (norm_x as f32).clamp(0.0, 1.0),
+            updated_at,
+        })
+    })?;
+    for b in b_rows.flatten() {
+        out.bookmarks.push(b);
+    }
+
+    let mut pd_stmt = conn.prepare(
+        "SELECT file_path, page, total_secs, visits, last_ts
+         FROM page_dwell",
+    )?;
+    let pd_rows = pd_stmt.query_map([], |row| {
+        let path_s: String = row.get(0)?;
+        let page: i64 = row.get(1)?;
+        let total_secs: f64 = row.get(2)?;
+        let visits: i64 = row.get(3)?;
+        let last_ts: i64 = row.get(4)?;
+        Ok(PageDwellRecord {
+            file_path: PathBuf::from(path_s),
+            page: page.max(0) as u32,
+            total_secs: total_secs as f32,
+            visits: visits.max(0) as u32,
+            last_ts,
+        })
+    })?;
+    for pd in pd_rows.flatten() {
+        out.page_dwell.push(pd);
+    }
+
+    let mut rs_stmt = conn.prepare(
+        "SELECT file_path, format, start_ts, end_ts, active_secs, unique_pages_added
+         FROM reading_sessions
+         ORDER BY start_ts ASC",
+    )?;
+    let rs_rows = rs_stmt.query_map([], |row| {
+        let path_s: String = row.get(0)?;
+        let format: String = row.get(1)?;
+        let start_ts: i64 = row.get(2)?;
+        let end_ts: i64 = row.get(3)?;
+        let active_secs: i64 = row.get(4)?;
+        let unique_pages_added: i64 = row.get(5)?;
+        Ok(ReadingSessionRecord {
+            file_path: PathBuf::from(path_s),
+            format,
+            start_ts,
+            end_ts,
+            active_secs: active_secs.max(0),
+            unique_pages_added: unique_pages_added.max(0) as u32,
+        })
+    })?;
+    for rs in rs_rows.flatten() {
+        out.reading_sessions.push(rs);
+    }
+
+    Ok(out)
+}
+
+fn flush_all_pending(conn: &Connection, pending: &mut HashMap<PathBuf, (Instant, SavedDocState)>) {
+    for (_, (_, doc)) in pending.drain() {
+        let _ = write_doc_state(conn, &doc);
+    }
+}
+
+fn write_doc_state(conn: &Connection, doc: &SavedDocState) -> rusqlite::Result<()> {
+    let zoom_json = serde_json::to_string(&doc.zoom_mode).unwrap_or_else(|_| "\"fit_width\"".to_owned());
+    let overrides_json = serde_json::to_string(&doc.overrides).unwrap_or_else(|_| "{}".to_owned());
+    let pace_samples_json = serde_json::to_string(&doc.pace_samples).unwrap_or_else(|_| "[]".to_owned());
+    conn.execute(
+        "INSERT INTO document_state (canonical_path, title, format, page, norm_y, zoom_json, overrides_json, last_opened, total_pages, pace_samples_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(canonical_path) DO UPDATE SET
+            title = excluded.title,
+            format = excluded.format,
+            page = excluded.page,
+            norm_y = excluded.norm_y,
+            zoom_json = excluded.zoom_json,
+            overrides_json = excluded.overrides_json,
+            last_opened = excluded.last_opened,
+            total_pages = CASE WHEN excluded.total_pages > 0 THEN excluded.total_pages ELSE document_state.total_pages END",
+        params![
+            doc.canonical_path.to_string_lossy().as_ref(),
+            doc.title,
+            doc.format,
+            doc.page as i64,
+            doc.norm_y as f64,
+            zoom_json,
+            overrides_json,
+            doc.last_opened,
+            doc.total_pages as i64,
+            pace_samples_json,
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_yank(
+    conn: &Connection,
+    content: &str,
+    source_path: Option<&Path>,
+    page: u32,
+) -> rusqlite::Result<()> {
+    let ts = now_unix_secs();
+    let src = source_path.map(|p| p.to_string_lossy().into_owned());
+    conn.execute(
+        "INSERT INTO yank_ring (content, source_path, page, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![content, src, page as i64, ts],
+    )?;
+    conn.execute(
+        "DELETE FROM yank_ring WHERE id NOT IN (SELECT id FROM yank_ring ORDER BY id DESC LIMIT 200)",
+        [],
+    )?;
+    Ok(())
+}
+
+fn write_bookmark(conn: &Connection, entry: &BookmarkEntry) -> rusqlite::Result<()> {
+    let scope_s = entry
+        .scope_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let reg_s = entry.register.to_string();
+    conn.execute(
+        "INSERT INTO bookmarks (scope_path, register, target_path, title, label, page, norm_y, norm_x, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(scope_path, register) DO UPDATE SET
+            target_path = excluded.target_path,
+            title = excluded.title,
+            label = excluded.label,
+            page = excluded.page,
+            norm_y = excluded.norm_y,
+            norm_x = excluded.norm_x,
+            updated_at = excluded.updated_at",
+        params![
+            scope_s,
+            reg_s,
+            entry.target_path.to_string_lossy().as_ref(),
+            entry.title,
+            entry.label,
+            entry.page as i64,
+            entry.norm_y as f64,
+            entry.norm_x as f64,
+            entry.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn delete_bookmark_row(
+    conn: &Connection,
+    scope_path: Option<&Path>,
+    register: char,
+) -> rusqlite::Result<()> {
+    let scope_s = scope_path
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let reg_s = register.to_string();
+    conn.execute(
+        "DELETE FROM bookmarks WHERE scope_path = ?1 AND register = ?2",
+        params![scope_s, reg_s],
+    )?;
+    Ok(())
+}
+
+fn write_page_dwell(
+    conn: &Connection,
+    file_path: &Path,
+    page: u32,
+    delta_secs: f32,
+    delta_visits: u32,
+    last_ts: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO page_dwell (file_path, page, total_secs, visits, last_ts)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(file_path, page) DO UPDATE SET
+            total_secs = page_dwell.total_secs + excluded.total_secs,
+            visits = page_dwell.visits + excluded.visits,
+            last_ts = MAX(page_dwell.last_ts, excluded.last_ts)",
+        params![
+            file_path.to_string_lossy().as_ref(),
+            page as i64,
+            delta_secs as f64,
+            delta_visits as i64,
+            last_ts,
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_reading_session(conn: &Connection, rec: &ReadingSessionRecord) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO reading_sessions (file_path, format, start_ts, end_ts, active_secs, unique_pages_added)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            rec.file_path.to_string_lossy().as_ref(),
+            rec.format,
+            rec.start_ts,
+            rec.end_ts,
+            rec.active_secs,
+            rec.unique_pages_added as i64,
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_pace_samples(
+    conn: &Connection,
+    file_path: &Path,
+    pace_samples_json: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE document_state SET pace_samples_json = ?2 WHERE canonical_path = ?1",
+        params![file_path.to_string_lossy().as_ref(), pace_samples_json],
+    )?;
+    Ok(())
+}
+
+fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result<()> {
+    let path_s = file_path.to_string_lossy().into_owned();
+    conn.execute("DELETE FROM document_state WHERE canonical_path = ?1", params![path_s])?;
+    conn.execute("DELETE FROM page_dwell WHERE file_path = ?1", params![path_s])?;
+    conn.execute("DELETE FROM reading_sessions WHERE file_path = ?1", params![path_s])?;
+    Ok(())
+}

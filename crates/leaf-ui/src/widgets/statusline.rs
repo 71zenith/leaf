@@ -1,0 +1,271 @@
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{column, container, row, space, text};
+use iced::{Background, Element, Length};
+
+use crate::theme::{SPACING_MD, UiTheme, to_iced};
+
+#[derive(Debug, Clone)]
+pub struct StatuslineData<'a> {
+    pub mode_label: String,
+    pub search_counter: Option<String>,
+    pub filter_label: Option<String>,
+    pub selection_active: bool,
+    pub pipe_label: Option<String>,
+    pub format_label: Option<&'a str>,
+    pub scroll_flags: Vec<&'a str>,
+    pub shader_label: Option<&'a str>,
+    pub eta_label: Option<String>,
+    pub hovered_link: Option<String>,
+    pub pending_keys: Option<String>,
+    pub zoom_label: String,
+    pub physical_page_label: String,
+    pub logical_page_label: Option<String>,
+}
+
+pub fn statusline<'a, M: 'a>(
+    theme: &UiTheme,
+    data: &StatuslineData<'a>,
+    window_width: f32,
+) -> Element<'a, M> {
+    let p = &theme.palette;
+    let size = theme.sizes.statusline;
+    let hairline = theme.hairline();
+    let font = theme.font();
+    let font_bold = theme.font_bold();
+    let adv = theme.char_advance(size);
+    let bg = to_iced(p.base01);
+    let border_col = to_iced(p.base03);
+
+    // 1. Build and measure non-truncatable right-aligned numeric section first.
+    let mut right_row = row![].spacing(12.0).align_y(Vertical::Center);
+    let mut right_chars = 0usize;
+    let mut right_gaps = 0usize;
+
+    if let Some(pending) = &data.pending_keys
+        && !pending.is_empty()
+    {
+        right_chars += pending.chars().count();
+        right_gaps += 1;
+        right_row = right_row.push(
+            text(pending.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0d))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+    if !data.zoom_label.is_empty() {
+        right_chars += data.zoom_label.chars().count();
+        right_gaps += 1;
+        right_row = right_row.push(
+            text(data.zoom_label.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base04))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    let mut page_str = data.physical_page_label.clone();
+    if let Some(logical) = &data.logical_page_label
+        && !logical.is_empty()
+    {
+        page_str.push(' ');
+        page_str.push_str(logical);
+    }
+    if !page_str.is_empty() {
+        right_chars += page_str.chars().count();
+        right_gaps += 1;
+        right_row = right_row.push(
+            container(
+                text(page_str)
+                    .font(font)
+                    .size(size)
+                    .color(to_iced(p.base05))
+                    .wrapping(text::Wrapping::None),
+            )
+            .align_x(Horizontal::Right),
+        );
+    }
+
+    let right_px = (right_chars as f32) * adv + (right_gaps.saturating_sub(1) as f32) * 12.0;
+    let left_budget_px = (window_width - SPACING_MD * 2.0 - right_px - 20.0).max(0.0);
+    let mut rem_chars = (left_budget_px / adv).floor() as usize;
+
+    // 2. Pack left section strictly inside remaining width budget, truncating/dropping
+    // secondary flags and hovered links so right-side numeric metrics NEVER overflow.
+    let mut left_row = row![].spacing(10.0).align_y(Vertical::Center);
+
+    let mode_chars = data.mode_label.chars().count();
+    rem_chars = rem_chars.saturating_sub(mode_chars + 2);
+    left_row = left_row.push(
+        text(data.mode_label.clone())
+            .font(font_bold)
+            .size(size)
+            .color(to_iced(p.base06))
+            .wrapping(text::Wrapping::None),
+    );
+
+    // Search match counter (`M/N` only) on left side right next to mode.
+    if let Some(counter) = &data.search_counter
+        && !counter.is_empty()
+        && rem_chars >= counter.chars().count()
+    {
+        rem_chars = rem_chars.saturating_sub(counter.chars().count() + 2);
+        left_row = left_row.push(
+            text(counter.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0a))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    if let Some(filter) = &data.filter_label
+        && !filter.is_empty()
+        && rem_chars >= filter.chars().count()
+    {
+        rem_chars = rem_chars.saturating_sub(filter.chars().count() + 2);
+        left_row = left_row.push(
+            text(filter.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0d))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    if let Some(pipe_lbl) = &data.pipe_label
+        && rem_chars >= pipe_lbl.chars().count()
+    {
+        rem_chars = rem_chars.saturating_sub(pipe_lbl.chars().count() + 2);
+        left_row = left_row.push(
+            text(pipe_lbl.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0a))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    if data.selection_active && rem_chars >= 3 {
+        rem_chars = rem_chars.saturating_sub(5);
+        left_row = left_row.push(
+            text("SEL")
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0d))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    if let Some(fmt) = data.format_label
+        && rem_chars >= fmt.chars().count() + 2
+    {
+        rem_chars = rem_chars.saturating_sub(fmt.chars().count() + 2);
+        left_row = left_row.push(
+            text(fmt.to_owned())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base04))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    if !data.scroll_flags.is_empty() {
+        let joined = data.scroll_flags.join(" ");
+        let n = joined.chars().count();
+        if rem_chars >= n + 2 {
+            rem_chars = rem_chars.saturating_sub(n + 2);
+            left_row = left_row.push(
+                text(joined)
+                    .font(font)
+                    .size(size)
+                    .color(to_iced(p.base04))
+                    .wrapping(text::Wrapping::None),
+            );
+        }
+    }
+
+    if let Some(sh) = data.shader_label
+        && rem_chars >= sh.chars().count() + 2
+    {
+        rem_chars = rem_chars.saturating_sub(sh.chars().count() + 2);
+        left_row = left_row.push(
+            text(sh.to_owned())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base04))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    if let Some(eta) = &data.eta_label
+        && !eta.is_empty()
+        && rem_chars >= eta.chars().count() + 2
+    {
+        rem_chars = rem_chars.saturating_sub(eta.chars().count() + 2);
+        left_row = left_row.push(
+            text(eta.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base04))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    if let Some(uri) = &data.hovered_link
+        && !uri.is_empty()
+        && rem_chars >= 8
+    {
+        let link_str = truncate_ellipsis(uri, rem_chars);
+        left_row = left_row.push(
+            text(link_str)
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0d))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    let top_rule = container(space::horizontal().height(Length::Fixed(hairline)))
+        .width(Length::Fill)
+        .height(Length::Fixed(hairline))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(border_col)),
+            ..Default::default()
+        });
+
+    let bar_row = row![
+        container(left_row).width(Length::Fill).clip(true),
+        right_row
+    ]
+    .width(Length::Fill)
+    .spacing(8.0)
+    .align_y(Vertical::Center);
+
+    let bar = container(bar_row)
+        .width(Length::Fill)
+        .height(Length::Fixed(theme.statusline_height()))
+        .padding([0.0, SPACING_MD])
+        .align_y(Vertical::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(bg)),
+            ..Default::default()
+        });
+
+    column![top_rule, bar].width(Length::Fill).into()
+}
+
+fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_owned();
+    }
+    if max_chars <= 1 {
+        return "…".to_owned();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}

@@ -1,0 +1,842 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use bytemuck::{Pod, Zeroable};
+use iced::mouse;
+use iced::wgpu;
+use iced::widget::shader::{self, Pipeline, Primitive, Viewport};
+use iced::{Rectangle, event::Status};
+use rustc_hash::FxHashMap;
+
+static NEXT_PRIMITIVE_ID: AtomicU64 = AtomicU64::new(1);
+
+use leaf_core::config::RgbColor;
+use leaf_core::pane::{PaneId, ShaderMode};
+use leaf_core::render::TileId;
+
+#[derive(Debug, Clone)]
+pub struct PendingTextureUpload {
+    pub tile_id: TileId,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<[u8]>,
+}
+
+#[derive(Debug, Default)]
+pub struct GpuSyncQueue {
+    pub uploads: Vec<PendingTextureUpload>,
+    pub evictions: Vec<TileId>,
+}
+
+pub type SharedGpuSync = Arc<Mutex<GpuSyncQueue>>;
+
+#[derive(Debug, Clone)]
+pub struct DrawPageQuad {
+    pub tile_id: Option<TileId>,
+    /// Logical coordinates relative to the Shader widget's top-left corner.
+    pub rect: Rectangle,
+    pub uv_rect: [f32; 4],
+    pub shader_mode: ShaderMode,
+}
+
+#[derive(Debug, Clone)]
+pub struct DrawSolidRect {
+    /// Logical coordinates relative to the Shader widget's top-left corner.
+    pub rect: Rectangle,
+    pub color: [f32; 4],
+    pub border_color: Option<[f32; 4]>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ViewportInteraction {
+    FocusPane(PaneId),
+    PointerMoved {
+        pane_id: PaneId,
+        pos: (f32, f32),
+    },
+    PointerDown {
+        pane_id: PaneId,
+        pos: (f32, f32),
+    },
+    PointerUp {
+        pane_id: PaneId,
+        pos: (f32, f32),
+    },
+    WheelScroll {
+        pane_id: PaneId,
+        dx: f32,
+        dy: f32,
+    },
+    WheelZoom {
+        pane_id: PaneId,
+        factor: f32,
+        cursor_pane_pos: (f32, f32),
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ViewportProgram<M> {
+    pub pane_id: PaneId,
+    pub interactive: bool,
+    pub is_focused: bool,
+    pub over_link: bool,
+    pub is_region_select: bool,
+    pub void_color: RgbColor,
+    pub dark_paper: RgbColor,
+    pub dark_ink: RgbColor,
+    pub pages: Vec<DrawPageQuad>,
+    pub frame_rects: Vec<DrawSolidRect>,
+    pub overlay_rects: Vec<DrawSolidRect>,
+    pub gpu_sync: SharedGpuSync,
+    pub modifiers: iced::keyboard::Modifiers,
+    pub on_interaction: fn(ViewportInteraction) -> M,
+}
+
+impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
+    type State = ();
+    type Primitive = ViewportPrimitive;
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if !self.interactive || !cursor.is_over(bounds) || !self.is_focused {
+            return mouse::Interaction::None;
+        }
+        if self.is_region_select {
+            mouse::Interaction::Crosshair
+        } else if self.over_link {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
+        }
+    }
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &iced::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<shader::Action<M>> {
+        if !self.interactive {
+            return None;
+        }
+        match event {
+            iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(pos) = cursor.position_in(bounds) {
+                    if !self.is_focused {
+                        // Split click resilience: clicking an unfocused pane focuses only.
+                        return Some(
+                            shader::Action::publish((self.on_interaction)(
+                                ViewportInteraction::FocusPane(self.pane_id),
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                    return Some(
+                        shader::Action::publish((self.on_interaction)(
+                            ViewportInteraction::PointerDown {
+                                pane_id: self.pane_id,
+                                pos: (pos.x, pos.y),
+                            },
+                        ))
+                        .and_capture(),
+                    );
+                }
+            }
+            iced::Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if self.is_focused
+                    && let Some(pos) = cursor.position_in(bounds)
+                {
+                    return Some(shader::Action::publish((self.on_interaction)(
+                        ViewportInteraction::PointerMoved {
+                            pane_id: self.pane_id,
+                            pos: (pos.x, pos.y),
+                        },
+                    )));
+                }
+            }
+            iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if self.is_focused
+                    && let Some(pos) = cursor.position_in(bounds)
+                {
+                    return Some(
+                        shader::Action::publish((self.on_interaction)(
+                            ViewportInteraction::PointerUp {
+                                pane_id: self.pane_id,
+                                pos: (pos.x, pos.y),
+                            },
+                        ))
+                        .and_capture(),
+                    );
+                }
+            }
+            iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if let Some(pos) = cursor.position_in(bounds) {
+                    let (dx, dy) = match *delta {
+                        mouse::ScrollDelta::Lines { x, y } => (-x * 48.0, -y * 48.0),
+                        mouse::ScrollDelta::Pixels { x, y } => (-x, -y),
+                    };
+                    if self.modifiers.control() || self.modifiers.command() {
+                        let factor: f32 = if dy < 0.0 {
+                            1.10
+                        } else if dy > 0.0 {
+                            1.0 / 1.10
+                        } else {
+                            1.0
+                        };
+                        if (factor - 1.0).abs() > 1e-4 {
+                            return Some(
+                                shader::Action::publish((self.on_interaction)(
+                                    ViewportInteraction::WheelZoom {
+                                        pane_id: self.pane_id,
+                                        factor,
+                                        cursor_pane_pos: (pos.x, pos.y),
+                                    },
+                                ))
+                                .and_capture(),
+                            );
+                        }
+                    } else {
+                        return Some(
+                            shader::Action::publish((self.on_interaction)(
+                                ViewportInteraction::WheelScroll {
+                                    pane_id: self.pane_id,
+                                    dx,
+                                    dy,
+                                },
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+        let _ = Status::Ignored;
+        None
+    }
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        _cursor: mouse::Cursor,
+        _bounds: Rectangle,
+    ) -> Self::Primitive {
+        ViewportPrimitive {
+            primitive_id: NEXT_PRIMITIVE_ID.fetch_add(1, Ordering::Relaxed),
+            void_color: self.void_color,
+            dark_paper: self.dark_paper,
+            dark_ink: self.dark_ink,
+            pages: self.pages.clone(),
+            frame_rects: self.frame_rects.clone(),
+            overlay_rects: self.overlay_rects.clone(),
+            gpu_sync: Arc::clone(&self.gpu_sync),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct ViewportPrimitive {
+    pub primitive_id: u64,
+    pub void_color: RgbColor,
+    pub dark_paper: RgbColor,
+    pub dark_ink: RgbColor,
+    pub pages: Vec<DrawPageQuad>,
+    pub frame_rects: Vec<DrawSolidRect>,
+    pub overlay_rects: Vec<DrawSolidRect>,
+    pub gpu_sync: SharedGpuSync,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GlobalsUniform {
+    target_size: [f32; 2],
+    target_is_srgb: u32,
+    _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PageUniform {
+    rect_phys: [f32; 4],
+    uv_rect: [f32; 4],
+    dark_bg: [f32; 4],
+    dark_fg: [f32; 4],
+    shader_mode: u32,
+    _pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SolidUniform {
+    rect_phys: [f32; 4],
+    color: [f32; 4],
+}
+
+struct GpuTile {
+    _texture: wgpu::Texture,
+    _view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
+struct PreparedPageCall {
+    tile_id: TileId,
+    group0_bg: wgpu::BindGroup,
+}
+
+struct PreparedSolidCall {
+    group0_bg: wgpu::BindGroup,
+}
+
+#[derive(Default)]
+struct FramePrepared {
+    skip: bool,
+    target_w: u32,
+    target_h: u32,
+    scissor: [u32; 4],
+    solids_before: Vec<PreparedSolidCall>,
+    pages: Vec<PreparedPageCall>,
+    solids_after: Vec<PreparedSolidCall>,
+}
+
+pub struct ViewportPipeline {
+    target_is_srgb: u32,
+    globals_buffer: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    dummy_page_buf: wgpu::Buffer,
+    dummy_solid_buf: wgpu::Buffer,
+    group0_layout: wgpu::BindGroupLayout,
+    tex_layout: wgpu::BindGroupLayout,
+    page_pipeline: wgpu::RenderPipeline,
+    solid_pipeline: wgpu::RenderPipeline,
+    textures: FxHashMap<TileId, GpuTile>,
+    prepared: Mutex<FxHashMap<u64, FramePrepared>>,
+}
+
+impl Pipeline for ViewportPipeline {
+    fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let target_is_srgb = u32::from(format.is_srgb());
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("leaf.viewport.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("leaf.viewport.sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("leaf.viewport.globals"),
+            size: std::mem::size_of::<GlobalsUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let dummy_page_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("leaf.viewport.dummy_page"),
+            size: std::mem::size_of::<PageUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let dummy_solid_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("leaf.viewport.dummy_solid"),
+            size: std::mem::size_of::<SolidUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let group0_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("leaf.viewport.group0_layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+
+        let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("leaf.viewport.tex_layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+
+        let page_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("leaf.viewport.page_pipeline_layout"),
+            bind_group_layouts: &[&group0_layout, &tex_layout],
+            push_constant_ranges: &[],
+        });
+
+        let solid_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("leaf.viewport.solid_pipeline_layout"),
+                bind_group_layouts: &[&group0_layout],
+                push_constant_ranges: &[],
+            });
+
+        let page_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("leaf.viewport.page_pipeline"),
+            layout: Some(&page_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("page_vs"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("page_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        let solid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("leaf.viewport.solid_pipeline"),
+            layout: Some(&solid_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("solid_vs"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("solid_fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
+        Self {
+            target_is_srgb,
+            globals_buffer,
+            sampler,
+            dummy_page_buf,
+            dummy_solid_buf,
+            group0_layout,
+            tex_layout,
+            page_pipeline,
+            solid_pipeline,
+            textures: FxHashMap::default(),
+            prepared: Mutex::new(FxHashMap::default()),
+        }
+    }
+
+    fn trim(&mut self) {
+        if let Ok(mut prep) = self.prepared.lock() {
+            prep.clear();
+        }
+    }
+}
+
+impl ViewportPipeline {
+    fn make_solid_call(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        rect_phys: [f32; 4],
+        color: [f32; 4],
+    ) -> PreparedSolidCall {
+        let uniform = SolidUniform { rect_phys, color };
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("leaf.viewport.solid_u"),
+            size: std::mem::size_of::<SolidUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buf, 0, bytemuck::bytes_of(&uniform));
+        let group0_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("leaf.viewport.solid_group0_bg"),
+            layout: &self.group0_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.globals_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.dummy_page_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: buf.as_entire_binding(),
+                },
+            ],
+        });
+        PreparedSolidCall { group0_bg }
+    }
+}
+
+impl Primitive for ViewportPrimitive {
+    type Pipeline = ViewportPipeline;
+
+    fn prepare(
+        &self,
+        pipeline: &mut Self::Pipeline,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &Viewport,
+    ) {
+        // 1. Drain GPU evictions + texture uploads in strict lockstep with CPU LRU.
+        {
+            let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
+            for evicted in sync.evictions.drain(..) {
+                pipeline.textures.remove(&evicted);
+            }
+            for upload in sync.uploads.drain(..) {
+                if upload.width == 0 || upload.height == 0 {
+                    continue;
+                }
+                let size = wgpu::Extent3d {
+                    width: upload.width,
+                    height: upload.height,
+                    depth_or_array_layers: 1,
+                };
+                let texture = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("leaf.page_tex"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &upload.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(upload.width * 4),
+                        rows_per_image: Some(upload.height),
+                    },
+                    size,
+                );
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("leaf.page_tex_bg"),
+                    layout: &pipeline.tex_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    }],
+                });
+                pipeline.textures.insert(
+                    upload.tile_id,
+                    GpuTile {
+                        _texture: texture,
+                        _view: view,
+                        bind_group,
+                    },
+                );
+            }
+        }
+
+        // 2. Clamp scissor strictly to (0, 0, target_w, target_h).
+        let target_w = viewport.physical_width();
+        let target_h = viewport.physical_height();
+        let scale = viewport.scale_factor();
+
+        let phys_x0 = (bounds.x * scale).floor() as i64;
+        let phys_y0 = (bounds.y * scale).floor() as i64;
+        let phys_x1 = ((bounds.x + bounds.width) * scale).ceil() as i64;
+        let phys_y1 = ((bounds.y + bounds.height) * scale).ceil() as i64;
+
+        let sx0 = phys_x0.clamp(0, target_w as i64) as u32;
+        let sy0 = phys_y0.clamp(0, target_h as i64) as u32;
+        let sx1 = phys_x1.clamp(0, target_w as i64) as u32;
+        let sy1 = phys_y1.clamp(0, target_h as i64) as u32;
+        let sw = sx1.saturating_sub(sx0);
+        let sh = sy1.saturating_sub(sy0);
+
+        if target_w == 0 || target_h == 0 || sw == 0 || sh == 0 {
+            let mut prep = pipeline.prepared.lock().expect("prepared lock");
+            prep.insert(
+                self.primitive_id,
+                FramePrepared {
+                    skip: true,
+                    ..Default::default()
+                },
+            );
+            return;
+        }
+
+        let globals = GlobalsUniform {
+            target_size: [target_w as f32, target_h as f32],
+            target_is_srgb: pipeline.target_is_srgb,
+            _pad: 0,
+        };
+        queue.write_buffer(&pipeline.globals_buffer, 0, bytemuck::bytes_of(&globals));
+
+        let mut solids_before = Vec::new();
+        let mut pages = Vec::new();
+        let mut solids_after = Vec::new();
+
+        // Viewport void background for this pane.
+        solids_before.push(pipeline.make_solid_call(
+            device,
+            queue,
+            [
+                bounds.x * scale,
+                bounds.y * scale,
+                bounds.width * scale,
+                bounds.height * scale,
+            ],
+            self.void_color.to_array(),
+        ));
+
+        for page in &self.pages {
+            let rx = ((bounds.x + page.rect.x) * scale).round();
+            let ry = ((bounds.y + page.rect.y) * scale).round();
+            let rw = (page.rect.width * scale).round().max(1.0);
+            let rh = (page.rect.height * scale).round().max(1.0);
+
+            if let Some(tid) = page.tile_id
+                && pipeline.textures.contains_key(&tid)
+            {
+                    let uniform = PageUniform {
+                        rect_phys: [rx, ry, rw, rh],
+                        uv_rect: page.uv_rect,
+                        dark_bg: self.dark_paper.to_array(),
+                        dark_fg: self.dark_ink.to_array(),
+                        shader_mode: page.shader_mode.as_u32(),
+                        _pad: [0; 3],
+                    };
+                    let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("leaf.viewport.page_u"),
+                        size: std::mem::size_of::<PageUniform>() as u64,
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    queue.write_buffer(&ubuf, 0, bytemuck::bytes_of(&uniform));
+                    let group0_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("leaf.viewport.page_group0_bg"),
+                        layout: &pipeline.group0_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: pipeline.globals_buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: ubuf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: pipeline.dummy_solid_buf.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    pages.push(PreparedPageCall {
+                        tile_id: tid,
+                        group0_bg,
+                    });
+                    continue;
+            }
+
+            // Placeholder paper quad while tile rasterizes on worker pool.
+            let paper = match page.shader_mode {
+                ShaderMode::None => [1.0, 1.0, 1.0, 1.0],
+                ShaderMode::Dark => self.dark_paper.to_array(),
+                ShaderMode::Sepia => [0.9569, 0.9255, 0.8471, 1.0],
+            };
+            solids_before.push(pipeline.make_solid_call(device, queue, [rx, ry, rw, rh], paper));
+        }
+
+        // Crisp 1px physical outer perimeter frames (#1e1e1e) around single/spread rows.
+        for frame in &self.frame_rects {
+            let fx = ((bounds.x + frame.rect.x) * scale).round();
+            let fy = ((bounds.y + frame.rect.y) * scale).round();
+            let fw = (frame.rect.width * scale).round().max(1.0);
+            let fh = (frame.rect.height * scale).round().max(1.0);
+            push_perimeter_frame(&mut solids_after, pipeline, device, queue, [fx, fy, fw, fh], frame.color);
+        }
+
+        for ov in &self.overlay_rects {
+            let ox = (bounds.x + ov.rect.x) * scale;
+            let oy = (bounds.y + ov.rect.y) * scale;
+            let ow = (ov.rect.width * scale).max(1.0);
+            let oh = (ov.rect.height * scale).max(1.0);
+            solids_after.push(pipeline.make_solid_call(
+                device,
+                queue,
+                [ox, oy, ow, oh],
+                ov.color,
+            ));
+            if let Some(bcol) = ov.border_color {
+                push_perimeter_frame(
+                    &mut solids_after,
+                    pipeline,
+                    device,
+                    queue,
+                    [ox.round(), oy.round(), ow.round().max(1.0), oh.round().max(1.0)],
+                    bcol,
+                );
+            }
+        }
+
+        let mut prep = pipeline.prepared.lock().expect("prepared lock");
+        prep.insert(
+            self.primitive_id,
+            FramePrepared {
+                skip: false,
+                target_w,
+                target_h,
+                scissor: [sx0, sy0, sw, sh],
+                solids_before,
+                pages,
+                solids_after,
+            },
+        );
+    }
+
+    fn draw(&self, pipeline: &Self::Pipeline, render_pass: &mut wgpu::RenderPass<'_>) -> bool {
+        let mut prep_map = pipeline.prepared.lock().expect("prepared lock");
+        let Some(prep) = prep_map.remove(&self.primitive_id) else {
+            return true;
+        };
+        if prep.skip {
+            return true;
+        }
+
+        render_pass.set_viewport(
+            0.0,
+            0.0,
+            prep.target_w as f32,
+            prep.target_h as f32,
+            0.0,
+            1.0,
+        );
+        render_pass.set_scissor_rect(
+            prep.scissor[0],
+            prep.scissor[1],
+            prep.scissor[2],
+            prep.scissor[3],
+        );
+
+        render_pass.set_pipeline(&pipeline.solid_pipeline);
+        for solid in &prep.solids_before {
+            render_pass.set_bind_group(0, &solid.group0_bg, &[]);
+            render_pass.draw(0..6, 0..1);
+        }
+
+        if !prep.pages.is_empty() {
+            render_pass.set_pipeline(&pipeline.page_pipeline);
+            for page in &prep.pages {
+                if let Some(gpu_tile) = pipeline.textures.get(&page.tile_id) {
+                    render_pass.set_bind_group(0, &page.group0_bg, &[]);
+                    render_pass.set_bind_group(1, &gpu_tile.bind_group, &[]);
+                    render_pass.draw(0..6, 0..1);
+                }
+            }
+        }
+
+        if !prep.solids_after.is_empty() {
+            render_pass.set_pipeline(&pipeline.solid_pipeline);
+            for solid in &prep.solids_after {
+                render_pass.set_bind_group(0, &solid.group0_bg, &[]);
+                render_pass.draw(0..6, 0..1);
+            }
+        }
+
+        true
+    }
+}
+
+fn push_perimeter_frame(
+    solids: &mut Vec<PreparedSolidCall>,
+    pipeline: &ViewportPipeline,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    rect_phys: [f32; 4],
+    col: [f32; 4],
+) {
+    let [fx, fy, fw, fh] = rect_phys;
+    solids.push(pipeline.make_solid_call(device, queue, [fx, fy, fw, 1.0], col));
+    solids.push(pipeline.make_solid_call(device, queue, [fx, fy + fh - 1.0, fw, 1.0], col));
+    solids.push(pipeline.make_solid_call(device, queue, [fx, fy, 1.0, fh], col));
+    solids.push(pipeline.make_solid_call(device, queue, [fx + fw - 1.0, fy, 1.0, fh], col));
+}

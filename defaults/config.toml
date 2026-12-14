@@ -1,0 +1,202 @@
+[general]
+which_key_delay_ms = 250
+search_debounce_ms = 50
+reload_debounce_ms = 200
+hover_grace_ms = 250
+macos_option_as_alt = false
+
+[view]
+scroll_mode = "continuous"
+zoom_mode = "fit_width"
+spread = "single"
+direction = "ltr"
+spread_offset = false
+shader = "none"
+zen_mode = false
+scroll_step_px = 64.0
+smooth_scroll = true
+
+[epub]
+page_width = 480.0
+page_height = 680.0
+margin = 36.0
+font_size = 11.5
+line_height = 1.55
+paragraph_spacing = 0.5
+
+[render]
+worker_threads = 2
+vram_budget_mb = 384
+ram_budget_mb = 512
+max_texture_edge = 2816
+prefetch_pages = 12
+
+[theme]
+name = "base16_mono"
+font_family = ""
+
+[theme.font_sizes]
+header_title = 15.0
+header_chapter = 14.5
+statusline = 14.0
+float_footer = 13.5
+which_key = 15.0
+notify_title = 15.0
+notify_body = 14.5
+picker_prompt = 17.5
+picker_label = 16.0
+picker_marginalia = 14.5
+
+[calibre]
+library_path = ""
+default_mode = "grid"
+card_width = 160.0
+format_priority = ["epub", "pdf", "cbz"]
+
+[discord]
+enabled = false
+client_id = ""
+hide_title = false
+show_library = false
+debounce_secs = 15
+ignore_paths = []
+
+[analytics]
+enabled = true
+statusline_eta = true
+ignore_paths = []
+
+[keymap.normal]
+"j" = "nav.scroll_down"
+"k" = "nav.scroll_up"
+"h" = "nav.scroll_left"
+"l" = "nav.scroll_right"
+"Down" = "nav.scroll_down"
+"Up" = "nav.scroll_up"
+"Left" = "nav.scroll_left"
+"Right" = "nav.scroll_right"
+"PageDown" = "nav.next_page"
+"PageUp" = "nav.prev_page"
+"d" = "nav.half_page_down"
+"u" = "nav.half_page_up"
+"C-d" = "nav.half_page_down"
+"C-u" = "nav.half_page_up"
+"]" = "nav.next_page"
+"[" = "nav.prev_page"
+"g g" = "nav.goto_first"
+"G" = "nav.goto_last"
+"g t" = "picker.toc"
+"0" = "view.zoom_fit_width"
+"=" = "view.zoom_fit_page"
+"+" = "view.zoom_in"
+"-" = "view.zoom_out"
+"C-o" = "nav.jump_back"
+"C-i" = "nav.jump_forward"
+"y" = "selection.yank"
+"C-c" = "selection.yank"
+"/" = "picker.search"
+"n" = "search.next"
+"N" = "search.prev"
+"f" = "link.follow"
+"F" = "link.peek"
+"m" = "mark.set_prompt"
+"'" = "mark.jump_prompt"
+"`" = "mark.jump_prompt"
+":" = "picker.ex"
+"M-x" = "picker.commands"
+"SPC SPC" = "picker.commands"
+"SPC ," = "picker.buffers"
+"SPC b" = "picker.bookmarks"
+"SPC f f" = "file.open_dialog"
+"SPC f r" = "picker.recent"
+"SPC f l" = { cmd = "library.open", desc = "library" }
+"SPC t z" = "view.toggle_zen"
+"SPC t d" = "view.toggle_dark"
+"SPC t m" = "view.toggle_smooth_scroll"
+"c i" = "view.toggle_shader"
+"SPC t s" = "view.toggle_spread"
+"SPC t o" = "view.toggle_spread_offset"
+"SPC t p" = "view.toggle_scroll_mode"
+"SPC t r" = "view.toggle_direction"
+"SPC t t" = "picker.toc"
+"SPC s y" = "picker.yanks"
+"SPC s s" = { cmd = "analytics.open", desc = "reading stats" }
+"SPC m" = "mode.magnify"
+"SPC r" = "mode.region_select"
+"SPC w v" = "pane.split_vertical"
+"SPC w w" = "pane.focus_next"
+"SPC w h" = "pane.focus_left"
+"SPC w l" = "pane.focus_right"
+"SPC w x" = "pane.swap"
+"SPC w <" = "pane.shrink"
+"SPC w >" = "pane.grow"
+"SPC w q" = "pane.close"
+"SPC q q" = "app.quit"
+
+[keymap.magnify]
+"h" = "magnify.left"
+"j" = "magnify.down"
+"k" = "magnify.up"
+"l" = "magnify.right"
+"H" = "magnify.narrow"
+"J" = "magnify.taller"
+"K" = "magnify.shorter"
+"L" = "magnify.wider"
+"+" = "magnify.zoom_in"
+"-" = "magnify.zoom_out"
+"SPC m" = "magnify.exit"
+
+[keymap.library]
+"h" = "library.left"
+"j" = "library.down"
+"k" = "library.up"
+"l" = "library.right"
+"Left" = "library.left"
+"Down" = "library.down"
+"Up" = "library.up"
+"Right" = "library.right"
+"{" = "library.prev_section"
+"}" = "library.next_section"
+"g g" = "library.first"
+"G" = "library.last"
+"C-d" = "library.half_page_down"
+"C-u" = "library.half_page_up"
+"v" = "library.toggle_view"
+"TAB" = "library.toggle_view"
+"/" = "library.filter"
+"n" = "library.filter_next"
+"N" = "library.filter_prev"
+"RET" = "library.open_selected"
+"C-RET" = "library.open_selected_split"
+"R" = "library.reload"
+"d d" = "library.delete_local"
+"C-o" = "nav.jump_back"
+"C-i" = "nav.jump_forward"
+"q" = "pane.close"
+":" = "picker.ex"
+"M-x" = "picker.commands"
+"SPC SPC" = "picker.commands"
+"SPC ," = "picker.buffers"
+"SPC b" = "picker.bookmarks"
+"SPC f f" = "file.open_dialog"
+"SPC f r" = "picker.recent"
+"SPC s s" = { cmd = "analytics.open", desc = "reading stats" }
+"SPC w v" = "pane.split_vertical"
+"SPC w w" = "pane.focus_next"
+"SPC w h" = "pane.focus_left"
+"SPC w l" = "pane.focus_right"
+"SPC w q" = "pane.close"
+"SPC q q" = "app.quit"
+
+[chains]
+
+[pipes]
+
+[[rules]]
+pattern = "*.cbz"
+scroll_mode = "paged"
+zoom_mode = "fit_page"
+spread = "dual"
+direction = "rtl"
+spread_offset = true
+shader = "none"
