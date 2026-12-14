@@ -135,12 +135,22 @@ pub fn match_picker_control_key(
     key: &Key,
     modifiers: keyboard::Modifiers,
 ) -> Option<PickerControlKey> {
+    // Alt/Super-modified keys belong to the text input, not the picker.
+    if modifiers.alt() || modifiers.logo() {
+        return None;
+    }
     match key {
         Key::Named(Named::Escape) => Some(PickerControlKey::Esc),
         Key::Named(Named::Enter) => Some(PickerControlKey::Enter {
-            secondary: modifiers.shift(),
+            secondary: modifiers.shift() || modifiers.control(),
         }),
-        Key::Named(Named::Tab) => Some(PickerControlKey::Tab),
+        Key::Named(Named::Tab) => {
+            if modifiers.shift() {
+                Some(PickerControlKey::Up)
+            } else {
+                Some(PickerControlKey::Tab)
+            }
+        }
         Key::Named(Named::ArrowUp) => Some(PickerControlKey::Up),
         Key::Named(Named::ArrowDown) => Some(PickerControlKey::Down),
         Key::Named(Named::Space) if modifiers.control() => {

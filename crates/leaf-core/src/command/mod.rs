@@ -56,7 +56,18 @@ impl CommandRegistry {
     }
 
     pub fn get(&self, name: &str) -> Option<&CommandSpec> {
-        self.commands.get(name)
+        self.commands
+            .get(name)
+            .or_else(|| self.commands.values().find(|s| s.aliases.contains(&name)))
+    }
+
+    /// Canonical spec for a name or alias (linear scan over the static
+    /// builtin table; used at keymap-build time, not per keypress).
+    pub fn canonical_name(name: &str) -> Option<&'static str> {
+        BUILTIN_COMMANDS
+            .iter()
+            .find(|s| s.name == name || s.aliases.contains(&name))
+            .map(|s| s.name)
     }
 
     pub fn all(&self) -> impl Iterator<Item = &CommandSpec> {
@@ -82,6 +93,12 @@ impl CommandQueue {
 
     pub fn pop_capped(&mut self, processed_this_tick: usize) -> Option<CommandInvocation> {
         if processed_this_tick >= COMMAND_QUEUE_TICK_CAP {
+            if !self.queue.is_empty() {
+                tracing::warn!(
+                    dropped = self.queue.len(),
+                    "command queue tick cap reached; dropping remaining commands"
+                );
+            }
             self.queue.clear();
             return None;
         }
@@ -475,6 +492,66 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "search.prev",
         description: "Jump to previous search match",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "search.clear",
+        description: "Clear search highlights and selection",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.exit",
+        description: "Exit magnify mode",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.left",
+        description: "Nudge magnifier left",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.right",
+        description: "Nudge magnifier right",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.up",
+        description: "Nudge magnifier up",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.down",
+        description: "Nudge magnifier down",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.narrow",
+        description: "Shrink magnifier width",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.wider",
+        description: "Grow magnifier width",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.shorter",
+        description: "Shrink magnifier height",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.taller",
+        description: "Grow magnifier height",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.zoom_in",
+        description: "Zoom magnifier lens in",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "magnify.zoom_out",
+        description: "Zoom magnifier lens out",
         aliases: &[],
     },
     CommandSpec {

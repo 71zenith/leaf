@@ -22,7 +22,14 @@ impl AppState {
         if let Some(vis) = &self.visual
             && vis.has_selection()
         {
-            self.visual_last = Some(vis.clone());
+            let mut snap = vis.clone();
+            snap.yank_pending = false;
+            snap.pending_find = None;
+            snap.pending_g = false;
+            snap.pending_obj_around = None;
+            snap.count = None;
+            snap.flash = None;
+            self.visual_last = Some(snap);
         }
     }
 
@@ -178,10 +185,10 @@ impl AppState {
 
     fn visual_swap(&mut self) {
         let Some(vis) = &mut self.visual else { return };
+        vis.yank_pending = false;
         if !vis.has_selection() {
             return;
         }
-        vis.yank_pending = false;
         std::mem::swap(&mut vis.cursor, &mut vis.anchor);
         vis.curswant = -1.0;
     }
@@ -459,7 +466,7 @@ impl AppState {
         if text.chars.is_empty() {
             return;
         }
-        let total = vis.yank_count.max(1) * count.max(1);
+        let total = vis.yank_count.max(1).saturating_mul(count.max(1));
         let (first_idx, last_idx) = visual_lines(&text, vis.cursor.idx, total);
         let first = VisualPos {
             page: vis.cursor.page,
@@ -576,7 +583,8 @@ impl AppState {
     }
 
     fn visual_apply_motion(&mut self, motion: VisualMotion, count: u32) {
-        for _ in 0..count.max(1) {
+        let mut remaining = count.max(1);
+        while remaining > 0 {
             let Some(vis) = self.visual.clone() else {
                 return;
             };
@@ -592,16 +600,29 @@ impl AppState {
                 }
                 continue;
             }
+            // Apply all remaining motions on this page against the one
+            // cloned text (no per-step reload); reload only on page change.
+            let mut pos = vis.cursor.idx;
             let mut cw = vis.curswant;
-            let pos = visual_motion(&text, vis.cursor.idx, motion, &mut cw);
+            let mut moved = false;
+            while remaining > 0 {
+                let next = visual_motion(&text, pos, motion, &mut cw);
+                if next == pos {
+                    break;
+                }
+                pos = next;
+                moved = true;
+                remaining -= 1;
+            }
             if let Some(v) = &mut self.visual {
                 v.curswant = cw;
+                v.cursor.idx = pos;
             }
-            if pos != vis.cursor.idx {
-                if let Some(v) = &mut self.visual {
-                    v.cursor.idx = pos;
-                }
-            } else if !self.visual_cross_page(motion) {
+            if remaining == 0 {
+                break;
+            }
+            let _ = moved;
+            if !self.visual_cross_page(motion) {
                 break;
             }
         }
@@ -620,7 +641,7 @@ impl AppState {
         let origin = vis.cursor;
         let mut count = count.max(1);
         if yank {
-            count *= vis.yank_count.max(1);
+            count = count.saturating_mul(vis.yank_count.max(1));
             if let Some(v) = &mut self.visual {
                 v.yank_pending = false;
             }
@@ -662,7 +683,7 @@ impl AppState {
         let origin = vis.cursor;
         let mut count = count.max(1);
         if yank {
-            count *= vis.yank_count.max(1);
+            count = count.saturating_mul(vis.yank_count.max(1));
         }
         if let Some(v) = &mut self.visual {
             v.yank_pending = false;
@@ -915,6 +936,19 @@ impl AppState {
         (rects, caret)
     }
 
+    /// Drop every pending visual sub-state (operator, find, chord, count)
+    /// without exiting visual mode. Used for keys the router ignores so
+    /// pendings cannot leak across an intervening cancelled chord.
+    pub fn clear_visual_pendings(&mut self) {
+        if let Some(v) = &mut self.visual {
+            v.yank_pending = false;
+            v.pending_find = None;
+            v.pending_g = false;
+            v.pending_obj_around = None;
+            v.count = None;
+        }
+    }
+
     fn visual_take_count(vis: &mut VisualState) -> u32 {
         let c = vis.count.take().unwrap_or(1);
         vis.count = None;
@@ -937,8 +971,13 @@ impl AppState {
                     Self::visual_take_count(v)
                 };
                 self.visual_find_char(ch, fwd, till, count, effects);
+                return;
             }
-            return;
+            // Non-character key cancels the find (and its count); fall
+            // through so arrows etc. still act as motions.
+            if let Some(v) = &mut self.visual {
+                v.count = None;
+            }
         }
         // Pending text-object prefix (i/a).
         if let Some(around) = self.visual.as_ref().and_then(|v| v.pending_obj_around) {
@@ -956,6 +995,7 @@ impl AppState {
                     if let Some(v) = &mut self.visual {
                         v.pending_obj_around = None;
                         v.count = None;
+                        v.yank_pending = false;
                     }
                 }
             }
@@ -968,7 +1008,7 @@ impl AppState {
             if digit == 0 && vis.count.is_none() {
                 self.visual_move(VisualMotion::LineStart, 1, effects);
             } else {
-                vis.count = Some((vis.count.unwrap_or(0) * 10 + digit).min(999_999));
+                vis.count = Some((vis.count.unwrap_or(0) * 10 + digit).min(9_999));
             }
             return;
         }
@@ -976,6 +1016,7 @@ impl AppState {
         if self.visual.as_ref().is_some_and(|v| v.pending_g) {
             if let Some(v) = &mut self.visual {
                 v.pending_g = false;
+                v.count = None;
             }
             if token == "g" {
                 self.visual_move(VisualMotion::Top, 1, effects);
@@ -986,8 +1027,41 @@ impl AppState {
             let v = self.visual.as_mut().expect("visual");
             Self::visual_take_count(v)
         };
+        // Page / half-page scrolls extend the selection like j/k x N.
+        if let Some((down, full)) = match token {
+            "PageDown" | "C-f" => Some((true, true)),
+            "PageUp" | "C-b" => Some((false, true)),
+            "C-d" => Some((true, false)),
+            "C-u" => Some((false, false)),
+            _ => None,
+        } {
+            let lines = match self.visual.as_ref().map(|v| (v.buffer_id, v.cursor.page)) {
+                Some((bid, page)) => self
+                    .ensure_page_text(bid, page)
+                    .map(|t| {
+                        let mut seen: Vec<(usize, usize)> = Vec::new();
+                        for c in &t.chars {
+                            let k = (c.block_idx, c.line_idx);
+                            if !seen.contains(&k) {
+                                seen.push(k);
+                            }
+                        }
+                        seen.len().max(1)
+                    })
+                    .unwrap_or(1),
+                None => 1,
+            };
+            let step = if full { lines } else { (lines / 2).max(1) };
+            let motion = if down {
+                VisualMotion::Down
+            } else {
+                VisualMotion::Up
+            };
+            self.visual_move(motion, count.saturating_mul(step as u32), effects);
+            return;
+        }
         let motion = match token {
-            "h" | "Left" => Some(VisualMotion::Left),
+            "h" | "Left" | "BS" => Some(VisualMotion::Left),
             "l" | "Right" => Some(VisualMotion::Right),
             "j" | "Down" => Some(VisualMotion::Down),
             "k" | "Up" => Some(VisualMotion::Up),
@@ -1050,7 +1124,13 @@ impl AppState {
                     v.count = Some(count);
                 }
             }
-            _ => {}
+            _ => {
+                // An invalid key cancels a pending yank operator (the count
+                // was already taken above, so it clears too).
+                if let Some(v) = &mut self.visual {
+                    v.yank_pending = false;
+                }
+            }
         }
         self.refresh_selection_or_search_flag();
     }

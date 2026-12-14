@@ -180,7 +180,7 @@ pub struct AppState {
     worker_events_tx: UnboundedSender<WorkerEvent>,
     hover_grace_seq: u64,
     last_pane_cursor_pos: Option<(f32, f32)>,
-    click_state: Option<(Instant, (f32, f32), u8)>,
+    click_state: Option<(Instant, PaneId, (f32, f32), u8)>,
     pointer_drag_moved: bool,
     pointer_drag_origin: Option<(f32, f32)>,
     pending_open_seq: u64,
@@ -1449,7 +1449,11 @@ impl AppState {
     pub fn exit_submode_to_base(&mut self) {
         if self.mode == InputMode::Visual
             && let Some(vis) = &mut self.visual
-            && vis.yank_pending
+            && (vis.yank_pending
+                || vis.pending_find.is_some()
+                || vis.pending_g
+                || vis.pending_obj_around.is_some()
+                || vis.count.is_some())
         {
             vis.yank_pending = false;
             vis.count = None;
@@ -1458,6 +1462,7 @@ impl AppState {
             vis.pending_g = false;
             return;
         }
+        self.input_router.resolver.clear();
         if self.visual.is_some() {
             self.save_visual_last();
         }

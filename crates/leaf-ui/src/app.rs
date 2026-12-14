@@ -68,6 +68,7 @@ pub enum Message {
     SmoothScrollFrame(Instant),
     FontLoaded(std::result::Result<(), iced::font::Error>),
     WhichKeyTimer(u64),
+    WhichKeyHideTimer(u64),
     HoverGraceTimer(u64),
     DiscordDebounce(u64),
     SearchDebounceTimer(u64),
@@ -631,7 +632,20 @@ impl LeafApp {
             }
             Message::FontLoaded(_) => Task::none(),
             Message::WhichKeyTimer(seq) => {
-                let _ = self.engine.input_router.resolver.on_which_key_timer(seq);
+                if self.engine.input_router.resolver.on_which_key_timer(seq) {
+                    Task::perform(
+                        async move {
+                            async_sleep(Duration::from_millis(3000)).await;
+                            seq
+                        },
+                        Message::WhichKeyHideTimer,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
+            Message::WhichKeyHideTimer(seq) => {
+                self.engine.input_router.resolver.hide_which_key(seq);
                 Task::none()
             }
             Message::HoverGraceTimer(seq) => {
@@ -945,6 +959,18 @@ impl LeafApp {
                     if status == iced::event::Status::Captured {
                         return Task::none();
                     }
+                    // Autorepeat of a key that just opened/closed a modal
+                    // must not re-fire through the router (typing repeats
+                    // inside pickers are captured by the widget above).
+                    if repeat
+                        && self
+                            .engine
+                            .input_router
+                            .release_guard
+                            .should_ignore_repeat(physical_key_to_code(&physical_key))
+                    {
+                        return Task::none();
+                    }
                     self.engine.analytics.on_input_at(
                         Instant::now(),
                         now_unix_secs(),
@@ -957,10 +983,22 @@ impl LeafApp {
                     {
                         match &modified_key {
                             keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                if let Some(code) = physical_key_to_code(&physical_key) {
+                                    self.engine
+                                        .input_router
+                                        .release_guard
+                                        .suppress_on_transition([code]);
+                                }
                                 self.engine.handle_library_filter_cancel();
                                 return Task::none();
                             }
                             keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                if let Some(code) = physical_key_to_code(&physical_key) {
+                                    self.engine
+                                        .input_router
+                                        .release_guard
+                                        .suppress_on_transition([code]);
+                                }
                                 self.engine.handle_library_filter_submit();
                                 return Task::none();
                             }
@@ -1000,7 +1038,20 @@ impl LeafApp {
                                 }
                                 return Task::none();
                             }
-                            _ => {}
+                            // While editing, keys are ours: swallow
+                            // everything except list navigation arrows,
+                            // which fall through to the library trie.
+                            _ => {
+                                if !matches!(
+                                    &modified_key,
+                                    keyboard::Key::Named(
+                                        keyboard::key::Named::ArrowUp
+                                            | keyboard::key::Named::ArrowDown
+                                    )
+                                ) {
+                                    return Task::none();
+                                }
+                            }
                         }
                     }
                     let raw = to_raw_key_input(
@@ -1142,8 +1193,8 @@ impl LeafApp {
                 )
             }
             RouteOutcome::DispatchCommands { commands, count } => {
-                for mut inv in commands {
-                    if inv.count.is_none() {
+                for (i, mut inv) in commands.into_iter().enumerate() {
+                    if i == 0 && inv.count.is_none() {
                         inv.count = count;
                     }
                     self.engine.enqueue_command(inv);
@@ -1156,35 +1207,43 @@ impl LeafApp {
                 }
                 self.process_engine_commands()
             }
-            RouteOutcome::Esc(action) => match action {
-                EscAction::ClosePickerAndRestore => {
-                    self.engine.close_picker_and_restore();
-                    Task::none()
+            RouteOutcome::Esc(action) => {
+                if let Some(code) = physical_code {
+                    self.engine
+                        .input_router
+                        .release_guard
+                        .suppress_on_transition([code]);
                 }
-                EscAction::CloseFocusedFloat => {
-                    self.engine.float = None;
-                    Task::none()
-                }
-                EscAction::ExitSubmodeToNormal => {
-                    self.engine.exit_submode_to_base();
-                    Task::none()
-                }
-                EscAction::ClearSearchOrSelection => {
-                    if self.engine.float.is_some() {
-                        self.engine.float = None;
-                    } else {
-                        self.engine.clear_search_and_selection();
+                match action {
+                    EscAction::ClosePickerAndRestore => {
+                        self.engine.close_picker_and_restore();
+                        Task::none()
                     }
-                    Task::none()
-                }
-                EscAction::NoOp => {
-                    if self.engine.float.is_some() {
+                    EscAction::CloseFocusedFloat => {
                         self.engine.float = None;
+                        Task::none()
                     }
-                    Task::none()
+                    EscAction::ExitSubmodeToNormal => {
+                        self.engine.exit_submode_to_base();
+                        Task::none()
+                    }
+                    EscAction::ClearSearchOrSelection => {
+                        if self.engine.float.is_some() {
+                            self.engine.float = None;
+                        } else {
+                            self.engine.clear_search_and_selection();
+                        }
+                        Task::none()
+                    }
+                    EscAction::NoOp => {
+                        if self.engine.float.is_some() {
+                            self.engine.float = None;
+                        }
+                        Task::none()
+                    }
+                    EscAction::CancelPendingChord => Task::none(),
                 }
-                EscAction::CancelPendingChord => Task::none(),
-            },
+            }
             RouteOutcome::LinkHintBackspace => {
                 self.engine.on_link_hint_backspace();
                 Task::none()
@@ -1221,6 +1280,12 @@ impl LeafApp {
             }
             RouteOutcome::FloatJump => {
                 self.engine.handle_float_jump();
+                Task::none()
+            }
+            RouteOutcome::Ignored => {
+                if self.engine.mode == leaf_core::InputMode::Visual {
+                    self.engine.clear_visual_pendings();
+                }
                 Task::none()
             }
             _ => Task::none(),
@@ -1584,6 +1649,7 @@ impl LeafApp {
                 self.engine.buffers.touch_mru(bid);
             }
             if changed {
+                self.engine.input_router.resolver.clear();
                 self.engine.sync_mode_for_active_pane();
                 self.engine.sync_analytics_for_active_pane(false);
                 self.engine.sync_discord_immediate();

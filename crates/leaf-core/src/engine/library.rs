@@ -196,6 +196,7 @@ impl AppState {
             && lib.filter_editing
         {
             lib.filter_editing = false;
+            lib.filter_saved = None;
             lib.filter_locked = !lib.filter_query.trim().is_empty();
         }
         self.refresh_selection_or_search_flag();
@@ -204,7 +205,17 @@ impl AppState {
     pub fn handle_library_filter_cancel(&mut self) {
         let pid = self.active_pane().id;
         if let Some(lib) = self.active_pane_mut().library_mut() {
-            lib.clear_filter();
+            // Esc reverts to the locked filter from before editing
+            // started; only an unedited empty state clears outright.
+            match lib.filter_saved.take() {
+                Some((query, locked)) if locked || !query.is_empty() => {
+                    lib.filter_query = query;
+                    lib.filter_locked = locked;
+                    lib.filter_editing = false;
+                    lib.apply_filter();
+                }
+                _ => lib.clear_filter(),
+            }
         }
         self.refresh_selection_or_search_flag();
         self.request_visible_covers_for_pane_id(pid);

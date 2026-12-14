@@ -716,6 +716,12 @@ impl AppState {
 
     pub fn jump_bookmark(&mut self, reg: char, effects: &mut Vec<EngineEffect>) {
         if !is_valid_mark_register(reg) {
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                "Invalid mark",
+                "Use a-z (local) or A-Z / 0-9 (global bookmark)",
+            );
+            effects.push(EngineEffect::Toast(t));
             return;
         }
         let active_path = self

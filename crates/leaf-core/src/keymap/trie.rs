@@ -183,6 +183,7 @@ fn resolve_binding(
                 return Some((invs, lbl));
             }
             let c = cmd.as_deref()?;
+            let c = crate::command::CommandRegistry::canonical_name(c).unwrap_or(c);
             let inv = CommandInvocation::new(c).with_args(args.clone());
             let lbl = desc.clone().unwrap_or_else(|| c.to_owned());
             Some((vec![inv], lbl))
@@ -197,6 +198,13 @@ fn parse_chain(cmds: &[String]) -> Vec<CommandInvocation> {
 pub fn parse_cmd_string(raw: &str) -> Option<CommandInvocation> {
     let mut parts = raw.split_whitespace();
     let name = parts.next()?;
+    // Aliases resolve to canonical names so keymap/chain bindings using
+    // an alias actually execute (picker-only translation is not enough).
+    let canonical = crate::command::CommandRegistry::canonical_name(name);
+    if canonical.is_none() {
+        tracing::warn!(cmd = name, "keymap binding names unknown command");
+    }
+    let name = canonical.unwrap_or(name);
     let args: Vec<String> = parts.map(str::to_owned).collect();
     Some(CommandInvocation::new(name).with_args(args))
 }
@@ -266,6 +274,13 @@ impl KeyResolver {
             self.redraw_dirty = true;
         }
         had
+    }
+
+    pub fn hide_which_key(&mut self, seq_id: u64) {
+        if seq_id == self.seq_id && self.which_key_visible {
+            self.which_key_visible = false;
+            self.redraw_dirty = true;
+        }
     }
 
     pub fn on_which_key_timer(&mut self, seq_id: u64) -> bool {

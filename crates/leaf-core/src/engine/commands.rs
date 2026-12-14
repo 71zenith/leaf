@@ -213,6 +213,9 @@ impl AppState {
             }
             "library.filter" => {
                 if let Some(lib) = self.active_pane_mut().library_mut() {
+                    if !lib.filter_editing {
+                        lib.filter_saved = Some((lib.filter_query.clone(), lib.filter_locked));
+                    }
                     lib.filter_editing = true;
                     lib.filter_locked = false;
                 }
@@ -365,11 +368,15 @@ impl AppState {
             }
             "view.zoom_in" => {
                 let factor = self.config.raw.view.zoom_step;
-                self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
+                for _ in 0..count.unwrap_or(1).min(50) {
+                    self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
+                }
             }
             "view.zoom_out" => {
                 let factor = 1.0 / self.config.raw.view.zoom_step.max(1.01);
-                self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
+                for _ in 0..count.unwrap_or(1).min(50) {
+                    self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
+                }
             }
             "nav.scroll_down" => {
                 let view = self.active_pane().effective_view();
@@ -401,10 +408,11 @@ impl AppState {
                 let vh = self.active_pane().last_viewport.1;
                 let view = self.active_pane().effective_view();
                 let ratio = self.config.raw.view.half_page_ratio;
+                let n = count.unwrap_or(1) as isize;
                 match view.scroll_mode {
-                    ScrollMode::Paged => self.turn_row(self.active_slot, 1),
+                    ScrollMode::Paged => self.turn_row(self.active_slot, n),
                     ScrollMode::Continuous => {
-                        self.scroll_pane_by(self.active_slot, 0.0, vh * ratio)
+                        self.scroll_pane_by(self.active_slot, 0.0, vh * ratio * n as f32)
                     }
                 }
             }
@@ -412,10 +420,11 @@ impl AppState {
                 let vh = self.active_pane().last_viewport.1;
                 let view = self.active_pane().effective_view();
                 let ratio = self.config.raw.view.half_page_ratio;
+                let n = count.unwrap_or(1) as isize;
                 match view.scroll_mode {
-                    ScrollMode::Paged => self.turn_row(self.active_slot, -1),
+                    ScrollMode::Paged => self.turn_row(self.active_slot, -n),
                     ScrollMode::Continuous => {
-                        self.scroll_pane_by(self.active_slot, 0.0, -(vh * ratio))
+                        self.scroll_pane_by(self.active_slot, 0.0, -(vh * ratio * n as f32))
                     }
                 }
             }
@@ -453,10 +462,14 @@ impl AppState {
                 self.jump_forward_in_active_pane();
             }
             "search.next" => {
-                self.step_search(true, effects);
+                for _ in 0..count.unwrap_or(1).min(1000) {
+                    self.step_search(true, effects);
+                }
             }
             "search.prev" => {
-                self.step_search(false, effects);
+                for _ in 0..count.unwrap_or(1).min(1000) {
+                    self.step_search(false, effects);
+                }
             }
             "search.clear" => {
                 self.clear_search_and_selection();
@@ -615,7 +628,7 @@ impl AppState {
                 self.sync_discord_immediate();
             }
             _ => {
-                tracing::debug!(cmd = %inv.name, "command not handled in current milestone");
+                tracing::warn!(cmd = %inv.name, "unknown command dispatched");
             }
         }
     }

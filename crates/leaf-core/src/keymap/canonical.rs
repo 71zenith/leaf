@@ -30,6 +30,8 @@ pub enum NamedKey {
     Home,
     End,
     Delete,
+    Insert,
+    Function(u8),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +44,11 @@ pub struct RawKeyInput {
 
 /// Canonicalize a keyboard input into normalized chord token (`SPC`, `G`, `:`, `C-o`, `M-x`, ...).
 pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
+    // Super/logo chords are never ours (compositor owns them); acting on
+    // the plain key underneath would execute unintended bindings.
+    if input.modifiers.logo {
+        return None;
+    }
     let base = match &input.key {
         LogicalKey::Named(named) => match named {
             NamedKey::Space => "SPC".to_owned(),
@@ -58,6 +65,8 @@ pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
             NamedKey::Home => "Home".to_owned(),
             NamedKey::End => "End".to_owned(),
             NamedKey::Delete => "Del".to_owned(),
+            NamedKey::Insert => "Ins".to_owned(),
+            NamedKey::Function(n) => format!("F{n}"),
         },
         LogicalKey::Character(s) => {
             if s.is_empty() {
@@ -89,7 +98,10 @@ pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
     let alpha_char = matches!(input.key, LogicalKey::Character(_))
         && base.chars().count() == 1
         && base.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
-    let shift_marker = if shift && (named_or_spc || alpha_char) {
+    // With Ctrl/Alt, shifted punctuation keeps its S- marker so C-S-: and
+    // C-: stay distinct (unshifted path still yields the bare char).
+    let punct_with_mod = (input.modifiers.control || alt) && base.chars().count() == 1;
+    let shift_marker = if shift && (named_or_spc || alpha_char || punct_with_mod) {
         "S-"
     } else {
         ""
@@ -129,6 +141,12 @@ pub struct PressedKeyGuard {
 impl PressedKeyGuard {
     pub fn suppress_on_transition(&mut self, active_codes: impl IntoIterator<Item = u32>) {
         self.suppressed_codes.extend(active_codes);
+    }
+
+    /// True while `code` is still held from a modal transition: OS
+    /// autorepeat events for it must not re-fire (open/close again).
+    pub fn should_ignore_repeat(&self, code: Option<u32>) -> bool {
+        code.is_some_and(|c| self.suppressed_codes.contains(&c))
     }
 
     pub fn should_ignore_release(&mut self, code: Option<u32>) -> bool {
@@ -239,10 +257,16 @@ mod tests {
             logo: true,
             ..Default::default()
         };
-        // Super/logo alone is a plain key (no M- mapping on Linux).
+        // Super/logo chords are ignored entirely (compositor's keys).
+        assert_eq!(canonicalize_key(&input(ch("x"), logo)), None);
+        let ctrl_shift = ModifiersState {
+            control: true,
+            shift: true,
+            ..Default::default()
+        };
         assert_eq!(
-            canonicalize_key(&input(ch("x"), logo)).as_deref(),
-            Some("x")
+            canonicalize_key(&input(ch(":"), ctrl_shift)).as_deref(),
+            Some("C-S-:")
         );
         // Real Alt maps to M-.
         let alt = ModifiersState {

@@ -325,6 +325,15 @@ impl AppState {
         if self.mode == InputMode::Magnify {
             return effects;
         }
+        // Pointer input must not spawn a mouse selection (or follow
+        // links) underneath keyboard submodes: stale hint rects and a
+        // parallel selection would corrupt both interactions.
+        if matches!(
+            self.mode,
+            InputMode::Visual | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
+        ) {
+            return effects;
+        }
 
         // Dismiss `dismiss_on_unhandled` Tier 3 float when clicking document outside it.
         if self
@@ -337,15 +346,16 @@ impl AppState {
 
         let now = Instant::now();
         let click_count = match self.click_state {
-            Some((prev_t, prev_pos, prev_cnt))
-                if now.duration_since(prev_t) <= Duration::from_millis(380)
+            Some((prev_t, prev_pane, prev_pos, prev_cnt))
+                if prev_pane == pane_id
+                    && now.duration_since(prev_t) <= Duration::from_millis(380)
                     && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1) <= 6.0 =>
             {
                 (prev_cnt % 3) + 1
             }
             _ => 1,
         };
-        self.click_state = Some((now, pane_pos, click_count));
+        self.click_state = Some((now, pane_id, pane_pos, click_count));
         self.pointer_drag_moved = false;
         self.pointer_drag_origin = None;
 
@@ -433,6 +443,14 @@ impl AppState {
         if self.mode == InputMode::Magnify {
             return effects;
         }
+        if matches!(
+            self.mode,
+            InputMode::Visual | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
+        ) {
+            self.pointer_drag_origin.take();
+            self.pointer_drag_moved = false;
+            return effects;
+        }
 
         let was_drag = self.pointer_drag_moved;
         let had_press = self.pointer_drag_origin.take().is_some();
@@ -440,8 +458,8 @@ impl AppState {
 
         let valid_single_click = self
             .click_state
-            .is_some_and(|(t, _, c)| c == 1 && t.elapsed() <= Duration::from_secs(10));
-        let click_count = self.click_state.map(|(_, _, c)| c).unwrap_or(1);
+            .is_some_and(|(t, _, _, c)| c == 1 && t.elapsed() <= Duration::from_millis(800));
+        let click_count = self.click_state.map(|(_, _, _, c)| c).unwrap_or(1);
 
         if let Some(sel) = &mut self.selection
             && sel.is_dragging

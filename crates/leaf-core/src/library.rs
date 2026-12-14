@@ -654,6 +654,8 @@ pub struct LibraryState {
     pub filter_query: String,
     pub filter_editing: bool,
     pub filter_locked: bool,
+    /// (query, locked) captured when editing began; Esc restores it.
+    pub filter_saved: Option<(String, bool)>,
     pub loading: bool,
     key_to_idx: HashMap<String, usize>,
     visible_pos_by_idx: Vec<Option<(usize, usize)>>,
@@ -675,6 +677,7 @@ impl LibraryState {
             filter_query: String::new(),
             filter_editing: false,
             filter_locked: false,
+            filter_saved: None,
             loading: true,
             key_to_idx: HashMap::new(),
             visible_pos_by_idx: Vec::new(),
@@ -814,6 +817,7 @@ impl LibraryState {
         self.filter_query.clear();
         self.filter_editing = false;
         self.filter_locked = false;
+        self.filter_saved = None;
         self.apply_filter();
     }
 

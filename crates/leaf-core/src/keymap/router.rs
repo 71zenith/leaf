@@ -117,8 +117,16 @@ impl InputRouter {
         }
 
         let Some(token) = canonicalize_key(input) else {
+            // Unbindable keys (F-keys now canonicalize; Super chords and
+            // empty chars land here) must not leak pending chord state.
+            self.resolver.clear();
             return RouteOutcome::Ignored;
         };
+        // Held ESC must unwind exactly one tier, not autorepeat through
+        // picker -> chord -> submode -> selection in one physical hold.
+        if input.is_repeat && token == "ESC" {
+            return RouteOutcome::Ignored;
+        }
 
         if token == "ESC" {
             let esc = self.resolve_escape(tier, mode);
@@ -153,7 +161,18 @@ impl InputRouter {
                     if token.chars().count() == 1
                         || matches!(
                             token.as_str(),
-                            "Up" | "Down" | "Left" | "Right" | "Home" | "End"
+                            "Up" | "Down"
+                                | "Left"
+                                | "Right"
+                                | "Home"
+                                | "End"
+                                | "BS"
+                                | "PageUp"
+                                | "PageDown"
+                                | "C-d"
+                                | "C-u"
+                                | "C-f"
+                                | "C-b"
                         )
                     {
                         RouteOutcome::VisualKey(token)
@@ -165,12 +184,9 @@ impl InputRouter {
                     if token == "BS" {
                         RouteOutcome::LinkHintBackspace
                     } else if token.chars().count() == 1 {
-                        let ch = token.chars().next().unwrap();
-                        if ch.is_ascii_lowercase() {
-                            RouteOutcome::LinkHintChar(ch)
-                        } else {
-                            RouteOutcome::Ignored
-                        }
+                        // Any single char the hint alphabet may contain
+                        // (uppercase/digits are legal hint_chars values).
+                        RouteOutcome::LinkHintChar(token.chars().next().unwrap())
                     } else {
                         RouteOutcome::Ignored
                     }
@@ -180,7 +196,8 @@ impl InputRouter {
                         let ch = token.chars().next().unwrap();
                         RouteOutcome::MarkRegisterKey(ch)
                     } else {
-                        RouteOutcome::Esc(EscAction::ExitSubmodeToNormal)
+                        // Arrows/BS/etc. are ignored, not a silent cancel.
+                        RouteOutcome::Ignored
                     }
                 }
                 _ => match self.resolver.feed(&token, trie, mode) {
