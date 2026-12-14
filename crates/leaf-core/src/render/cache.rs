@@ -243,6 +243,24 @@ impl TileCache {
         }
     }
 
+    /// Drop every cached raster of one page (any bucket/epoch): used
+    /// when a late measurement changes the page aspect, making the
+    /// anisotropically-resampled texture permanently distorted.
+    pub fn evict_page(&mut self, buffer_id: BufferId, page_idx: u32) {
+        let victims: Vec<TileId> = self
+            .entries
+            .keys()
+            .copied()
+            .filter(|id| id.buffer_id == buffer_id && id.page_idx == page_idx)
+            .collect();
+        for victim in victims {
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
+                self.pending_evictions.push(victim);
+            }
+        }
+    }
+
     pub fn evict_older_epochs_for_page(
         &mut self,
         buffer_id: BufferId,

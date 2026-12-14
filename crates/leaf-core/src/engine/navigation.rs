@@ -234,7 +234,7 @@ impl AppState {
         }
         let target_page = rows[target_row].min_page();
         let is_seq = row_delta.abs() == 1;
-        self.jump_to_page_inner(slot, target_page, 0.0, false, is_seq);
+        self.jump_to_page_inner(slot, target_page, 0.0, 0.0, false, is_seq);
         // Q8/B-POS2: paged turns must persist the reading position.
         self.persist_pane_doc_state(slot);
     }
@@ -246,13 +246,104 @@ impl AppState {
         norm_y: f32,
         record_jump: bool,
     ) {
-        self.jump_to_page_inner(slot, page_0based, norm_y, record_jump, false);
+        self.jump_to_page_inner(slot, page_0based, 0.0, norm_y, record_jump, false);
+    }
+
+    /// Jump carrying a page-relative horizontal position (search hits,
+    /// links, bookmarks) that plain `jump_to_page` used to discard.
+    pub fn jump_to_page_xy(
+        &mut self,
+        slot: SplitSlot,
+        page_0based: u32,
+        norm_x: f32,
+        norm_y: f32,
+        record_jump: bool,
+    ) {
+        self.jump_to_page_inner(slot, page_0based, norm_x, norm_y, record_jump, false);
+    }
+
+    /// Convert a page-relative (norm_x, norm_y) into the anchor's
+    /// row-relative fractions (layout anchors are row-relative; in
+    /// single-page rows this is the identity).
+    pub(super) fn row_norm_for_page(
+        &self,
+        slot: SplitSlot,
+        page_idx: u32,
+        norm_x: f32,
+        norm_y: f32,
+    ) -> (f32, f32) {
+        let pane = self.layout.active_pane(slot);
+        let Some(buf) = pane.buffer_id.and_then(|bid| self.buffers.get(bid)) else {
+            return (norm_x, norm_y);
+        };
+        let view = pane.effective_view();
+        let rows = build_spread_rows_cached(
+            buf.id,
+            buf.sizes_version,
+            &buf.page_sizes,
+            view.spread,
+            view.spread_offset,
+            view.direction,
+        );
+        for row in rows.iter() {
+            if let Some(s) = row.slots.iter().find(|s| s.page_idx == page_idx) {
+                let rx = if row.width_pt > 0.0 {
+                    ((s.x_pt + norm_x * s.size_pt.width) / row.width_pt).clamp(0.0, 1.0)
+                } else {
+                    norm_x
+                };
+                let ry = if row.height_pt > 0.0 {
+                    ((s.y_pt + norm_y * s.size_pt.height) / row.height_pt).clamp(0.0, 1.0)
+                } else {
+                    norm_y
+                };
+                return (rx, ry);
+            }
+        }
+        (norm_x, norm_y)
+    }
+
+    /// Inverse of `row_norm_for_page` for the pane's current anchor:
+    /// page-relative (norm_x, norm_y) of the anchor point.
+    pub(super) fn page_norm_for_anchor(&self, slot: SplitSlot) -> (f32, f32) {
+        let pane = self.layout.active_pane(slot);
+        let page_idx = pane.anchor.anchor_page;
+        let (rx, ry) = (pane.anchor.norm_x, pane.anchor.norm_y);
+        let Some(buf) = pane.buffer_id.and_then(|bid| self.buffers.get(bid)) else {
+            return (rx, ry);
+        };
+        let view = pane.effective_view();
+        let rows = build_spread_rows_cached(
+            buf.id,
+            buf.sizes_version,
+            &buf.page_sizes,
+            view.spread,
+            view.spread_offset,
+            view.direction,
+        );
+        for row in rows.iter() {
+            if let Some(s) = row.slots.iter().find(|s| s.page_idx == page_idx) {
+                let px = if s.size_pt.width > 0.0 {
+                    ((rx * row.width_pt - s.x_pt) / s.size_pt.width).clamp(0.0, 1.0)
+                } else {
+                    rx
+                };
+                let py = if s.size_pt.height > 0.0 {
+                    ((ry * row.height_pt - s.y_pt) / s.size_pt.height).clamp(0.0, 1.0)
+                } else {
+                    ry
+                };
+                return (px, py);
+            }
+        }
+        (rx, ry)
     }
 
     pub(super) fn jump_to_page_inner(
         &mut self,
         slot: SplitSlot,
         page_0based: u32,
+        norm_x: f32,
         norm_y: f32,
         record_jump: bool,
         is_sequential: bool,
@@ -273,14 +364,15 @@ impl AppState {
             pane.anchor.norm_x,
         );
 
+        let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, norm_x, norm_y);
         let pane_mut = self.layout.active_pane_mut(slot);
         if record_jump {
             pane_mut.jumplist.push(origin_entry);
         }
         pane_mut.anchor = ScrollAnchor {
             anchor_page: clamped_page,
-            norm_y: norm_y.clamp(0.0, 1.0),
-            norm_x: 0.0,
+            norm_y: row_y,
+            norm_x: row_x,
         };
         pane_mut.active_page = clamped_page;
         pane_mut.just_jumped = true;
@@ -311,11 +403,12 @@ impl AppState {
             return;
         };
         let clamped_page = page_0based.min(buf.page_count().saturating_sub(1) as u32);
+        let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, 0.0, norm_y);
         let pane_mut = self.layout.active_pane_mut(slot);
         pane_mut.anchor = ScrollAnchor {
             anchor_page: clamped_page,
-            norm_y: norm_y.clamp(0.0, 1.0),
-            norm_x: 0.0,
+            norm_y: row_y,
+            norm_x: row_x,
         };
         pane_mut.active_page = clamped_page;
         pane_mut.just_jumped = true;
@@ -449,6 +542,14 @@ impl AppState {
                 if switched {
                     self.buffers.touch_mru(buffer_id);
                     self.prune_inactive_main_docs();
+                    // Selection/search from the previous document must
+                    // not survive a cross-buffer jump (yank would copy
+                    // text from a document that is not displayed).
+                    self.selection = None;
+                    self.hovered_link = None;
+                    if self.search.buffer_id != Some(buffer_id) {
+                        self.clear_search();
+                    }
                 }
                 self.sync_mode_for_active_pane();
                 self.sync_analytics_for_active_pane(false);
@@ -623,11 +724,19 @@ impl AppState {
                     effects.extend(self.launch_external_url(&url));
                 }
                 LinkTarget::Internal {
-                    page_idx, norm_y, ..
+                    page_idx,
+                    norm_x,
+                    norm_y,
                 } => {
                     if let Some(slot) = self.slot_for_pane_id(pane_id) {
                         self.float = None;
-                        self.jump_to_page(slot, page_idx, norm_y.unwrap_or(0.0), true);
+                        self.jump_to_page_xy(
+                            slot,
+                            page_idx,
+                            norm_x.unwrap_or(0.0),
+                            norm_y.unwrap_or(0.0),
+                            true,
+                        );
                     }
                 }
             }
@@ -757,7 +866,13 @@ impl AppState {
             .map(|b| b.path.clone());
 
         if cur_path.as_deref() == Some(entry.target_path.as_path()) {
-            self.jump_to_page(self.active_slot, entry.page, entry.norm_y, true);
+            self.jump_to_page_xy(
+                self.active_slot,
+                entry.page,
+                entry.norm_x,
+                entry.norm_y,
+                true,
+            );
             return;
         }
 
@@ -780,7 +895,13 @@ impl AppState {
                 if let Some(origin) = origin_jump {
                     self.active_pane_mut().jumplist.push(origin);
                 }
-                self.jump_to_page(self.active_slot, entry.page, entry.norm_y, false);
+                self.jump_to_page_xy(
+                    self.active_slot,
+                    entry.page,
+                    entry.norm_x,
+                    entry.norm_y,
+                    false,
+                );
             }
             Err(err) => {
                 let t = self.push_toast(

@@ -117,6 +117,9 @@ impl BufferManager {
     ) -> BufferId {
         if let Some(&existing) = self.by_path.get(&canonical_path) {
             if let Some(buf) = self.buffers.get_mut(existing) {
+                // Replacement content under the same epoch would leave
+                // epoch-keyed tile/text/link caches serving stale data.
+                buf.reload_epoch.0 += 1;
                 buf.format = snapshot.format;
                 buf.title = snapshot.title;
                 buf.page_sizes = snapshot.page_sizes;

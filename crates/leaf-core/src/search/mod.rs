@@ -7,7 +7,7 @@ use crate::config::SearchCaseMode;
 use crate::text::{PageTextData, merge_line_union_rects, push_expanded_char};
 
 pub const MAX_SEARCH_QUERY_CHARS: usize = 512;
-pub const MAX_SEARCH_HITS: usize = 5_000;
+pub const MAX_SEARCH_HITS: usize = 20_000;
 
 /// Trim whitespace and cap query length so pathological inputs do not stall workers.
 pub fn clamp_search_query(raw: &str) -> String {
@@ -96,10 +96,13 @@ pub fn search_page_with_case(
                 .map(|c| c.ch);
             // Mirrors text.rs: lowercase continuations drop the hyphen,
             // uppercase keep it and join directly; U+00AD always drops.
-            let is_soft_hyphen = same_block
-                && (trimmed.ends_with('-')
-                    || trimmed.ends_with('\u{00AD}')
-                    || trimmed.ends_with('\u{2010}'))
+            // No same-block requirement: text.rs joins across blocks,
+            // so search must too or hyphenated words at block
+            // boundaries (one block per line) are unfindable.
+            let _ = same_block;
+            let is_soft_hyphen = (trimmed.ends_with('-')
+                || trimmed.ends_with('\u{00AD}')
+                || trimmed.ends_with('\u{2010}'))
                 && next_non_ws.is_some();
             // Computed before any pops below borrow `hay` mutably.
             let keep_hyphen =
@@ -172,22 +175,23 @@ pub fn search_page_with_case(
             let hi = c_end.max(c_start).min(chars.len() - 1);
             let line_rects = merge_line_union_rects(&chars[lo..=hi]);
             if let Some(first) = line_rects.first() {
-                let snip_lo = start_b.saturating_sub(24);
-                let snip_hi = (end_b + 36).min(hay.len());
-                // Snap slice bounds safely to UTF-8 char boundaries.
-                let mut a = snip_lo;
-                while a > 0 && !hay.is_char_boundary(a) {
-                    a -= 1;
-                }
-                let mut b = snip_hi;
-                while b < hay.len() && !hay.is_char_boundary(b) {
-                    b += 1;
+                // Snippet from the *source* chars (original case and
+                // ligatures), not the case-folded haystack.
+                let snip_lo = lo.saturating_sub(24);
+                let snip_hi = (hi + 36).min(chars.len().saturating_sub(1));
+                let mut snip = String::new();
+                for c in &chars[snip_lo..=snip_hi] {
+                    if c.ch.is_whitespace() {
+                        snip.push(' ');
+                    } else {
+                        snip.push(c.ch);
+                    }
                 }
                 let snippet = format!(
                     "{}{}{}",
-                    if a > 0 { "…" } else { "" },
-                    hay[a..b].trim(),
-                    if b < hay.len() { "…" } else { "" },
+                    if snip_lo > 0 { "…" } else { "" },
+                    snip.trim(),
+                    if hi + 36 < chars.len() { "…" } else { "" },
                 );
                 // B-S4: ligature expansion maps several hay bytes onto the
                 // same source char. A later match starting at that same
@@ -204,12 +208,9 @@ pub fn search_page_with_case(
                 }
             }
         }
-        search_from = start_b
-            + hay[start_b..]
-                .chars()
-                .next()
-                .map(|c| c.len_utf8())
-                .unwrap_or(1);
+        // Non-overlapping matches: resume past this match's end so
+        // "aa" in "aaaa" yields 2 hits, not 3.
+        search_from = end_b.max(start_b + 1);
     }
 
     hits
@@ -250,21 +251,26 @@ impl Default for SearchState {
     }
 }
 
+/// Hits arrive in scan (reading) order within each page; the only
+/// ordering invariant the stream needs is ascending page. A stable
+/// sort by page therefore preserves reading order (columns stay
+/// together), unlike a geometric (y, x) sort which interleaves them.
 fn hit_order(a: &SearchHit, b: &SearchHit) -> Ordering {
-    a.page_idx
-        .cmp(&b.page_idx)
-        .then_with(|| a.norm_y.total_cmp(&b.norm_y))
-        .then_with(|| a.norm_x.total_cmp(&b.norm_x))
+    a.page_idx.cmp(&b.page_idx)
 }
 
 impl SearchState {
-    /// Viewport-relative stepping (B-S1/B-S5): binary-searches sorted hits
-    /// from `(cur_page, cur_norm_y)` — strictly after it for `forward = true`,
-    /// strictly before it for `forward = false`. Respects `wrap`.
+    /// Viewport-relative stepping: finds the next/previous hit in
+    /// reading order relative to the anchor `(cur_page, cur_norm_y,
+    /// cur_norm_x)` (page-space fractions). Same-line hits compare on
+    /// x with a small tolerance (anchor equality is never bit-exact
+    /// after zoom/resize recompute), so stepping from a hit does not
+    /// skip the rest of its line.
     pub fn step_relative_with_wrap(
         &mut self,
         cur_page: u32,
         cur_norm_y: f32,
+        cur_norm_x: f32,
         forward: bool,
         wrap: bool,
     ) -> Option<(usize, bool)> {
@@ -272,17 +278,19 @@ impl SearchState {
             self.active_hit = None;
             return None;
         }
-
+        const EPS: f32 = 2e-3;
         let at_anchor = |idx: usize, hits: &[SearchHit]| {
             hits.get(idx)
-                .is_some_and(|h| h.page_idx == cur_page && h.norm_y == cur_norm_y)
+                .is_some_and(|h| h.page_idx == cur_page && (h.norm_y - cur_norm_y).abs() <= EPS)
         };
-
         if forward {
-            let vp_pos = self.hits.partition_point(|h| {
-                h.page_idx < cur_page || (h.page_idx == cur_page && h.norm_y <= cur_norm_y)
+            let after_viewport = self.hits.iter().position(|h| {
+                h.page_idx > cur_page
+                    || (h.page_idx == cur_page
+                        && (h.norm_y > cur_norm_y + EPS
+                            || ((h.norm_y - cur_norm_y).abs() <= EPS
+                                && h.norm_x > cur_norm_x + EPS)))
             });
-            let after_viewport = (vp_pos < self.hits.len()).then_some(vp_pos);
             let after_active = self.active_hit.and_then(|idx| {
                 (at_anchor(idx, &self.hits) && idx + 1 < self.hits.len()).then_some(idx + 1)
             });
@@ -303,10 +311,13 @@ impl SearchState {
                 None => None,
             }
         } else {
-            let vp_pos = self.hits.partition_point(|h| {
-                h.page_idx < cur_page || (h.page_idx == cur_page && h.norm_y < cur_norm_y)
+            let before_viewport = self.hits.iter().rposition(|h| {
+                h.page_idx < cur_page
+                    || (h.page_idx == cur_page
+                        && (h.norm_y < cur_norm_y - EPS
+                            || ((h.norm_y - cur_norm_y).abs() <= EPS
+                                && h.norm_x < cur_norm_x - EPS)))
             });
-            let before_viewport = vp_pos.checked_sub(1);
             let before_active = self
                 .active_hit
                 .and_then(|idx| (at_anchor(idx, &self.hits) && idx > 0).then(|| idx - 1));
@@ -331,10 +342,36 @@ impl SearchState {
     }
 
     pub fn sort_and_reindex_hits(&mut self) {
+        // Remap active_hit across the resort by hit identity
+        // (page + coordinates), counting duplicates so the same
+        // occurrence is selected again.
+        let active_key = self.active_hit.and_then(|i| {
+            self.hits.get(i).map(|h| {
+                let rank = self.hits[..i]
+                    .iter()
+                    .filter(|o| {
+                        o.page_idx == h.page_idx && o.norm_x == h.norm_x && o.norm_y == h.norm_y
+                    })
+                    .count();
+                (h.page_idx, h.norm_x, h.norm_y, rank)
+            })
+        });
         self.hits.sort_by(hit_order);
         for (i, hit) in self.hits.iter_mut().enumerate() {
             hit.hit_idx = i;
         }
+        self.active_hit = active_key.and_then(|(page, nx, ny, rank)| {
+            let mut seen = 0usize;
+            self.hits.iter().position(|h| {
+                if h.page_idx == page && h.norm_x == nx && h.norm_y == ny {
+                    let hit_rank = seen;
+                    seen += 1;
+                    hit_rank == rank
+                } else {
+                    false
+                }
+            })
+        });
     }
 
     /// Append a streamed batch (Q15): workers scan in page order, so the

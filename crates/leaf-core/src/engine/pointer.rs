@@ -484,10 +484,18 @@ impl AppState {
                     effects.extend(self.launch_external_url(&url));
                 }
                 LinkTarget::Internal {
-                    page_idx, norm_y, ..
+                    page_idx,
+                    norm_x,
+                    norm_y,
                 } => {
                     self.float = None;
-                    self.jump_to_page(slot, page_idx, norm_y.unwrap_or(0.0), true);
+                    self.jump_to_page_xy(
+                        slot,
+                        page_idx,
+                        norm_x.unwrap_or(0.0),
+                        norm_y.unwrap_or(0.0),
+                        true,
+                    );
                 }
             }
         }
@@ -527,6 +535,17 @@ impl AppState {
         let Some(sel) = self.selection.clone() else {
             return;
         };
+        if self.active_pane().buffer_id != Some(sel.buffer_id) {
+            self.selection = None;
+            self.refresh_selection_or_search_flag();
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                "Selection cleared",
+                "Selection belonged to another document",
+            );
+            effects.push(EngineEffect::Toast(t));
+            return;
+        }
         let Some(text) = self.ensure_page_text(sel.buffer_id, sel.page_idx) else {
             return;
         };

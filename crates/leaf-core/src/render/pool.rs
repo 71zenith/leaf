@@ -91,6 +91,7 @@ pub enum WorkerEvent {
     SearchProgress {
         buffer_id: BufferId,
         search_gen: u64,
+        reload_epoch: u64,
         scanned_pages: u32,
         total_pages: u32,
         new_hits: Vec<SearchHit>,
@@ -326,7 +327,7 @@ fn worker_loop(
                     handle_open_document(&epub_config, &mut preopened_docs, &ojob, &tx);
                 }
                 WorkerJob::VerifyReload(rjob) => {
-                    handle_verify_reload(&epub_config, &mut preopened_docs, &rjob, &tx);
+                    handle_verify_reload(&mailbox, &epub_config, &mut preopened_docs, &rjob, &tx);
                 }
                 WorkerJob::RenderCover(cjob) => {
                     let cfg = epub_config
@@ -388,6 +389,7 @@ fn handle_search_job(
         let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
             buffer_id: job.buffer_id,
             search_gen: job.search_gen,
+            reload_epoch: job.reload_epoch,
             scanned_pages: 0,
             total_pages: job.total_pages as u32,
             new_hits: Vec::new(),
@@ -408,6 +410,7 @@ fn handle_search_job(
         let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
             buffer_id: job.buffer_id,
             search_gen: job.search_gen,
+            reload_epoch: job.reload_epoch,
             scanned_pages: 0,
             total_pages: job.total_pages as u32,
             new_hits: Vec::new(),
@@ -454,6 +457,7 @@ fn handle_search_job(
             let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
                 buffer_id: job.buffer_id,
                 search_gen: job.search_gen,
+                reload_epoch: job.reload_epoch,
                 scanned_pages: scanned,
                 total_pages: job.total_pages as u32,
                 new_hits: batch_hits,
@@ -469,6 +473,7 @@ fn handle_search_job(
             let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
                 buffer_id: job.buffer_id,
                 search_gen: job.search_gen,
+                reload_epoch: job.reload_epoch,
                 scanned_pages: scanned,
                 total_pages: job.total_pages as u32,
                 new_hits: std::mem::take(&mut batch_hits),
@@ -481,6 +486,7 @@ fn handle_search_job(
         let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
             buffer_id: job.buffer_id,
             search_gen: job.search_gen,
+            reload_epoch: job.reload_epoch,
             scanned_pages: job.total_pages as u32,
             total_pages: job.total_pages as u32,
             new_hits: batch_hits,
@@ -521,6 +527,7 @@ fn handle_open_document(
 }
 
 fn handle_verify_reload(
+    mailbox: &RenderMailbox,
     epub_config: &Arc<RwLock<EpubConfig>>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant)>,
     job: &VerifyReloadJob,
@@ -545,6 +552,11 @@ fn handle_verify_reload(
             expected_epoch: job.expected_epoch,
             snapshot,
         });
+    } else {
+        // No event will ever arrive for this job: unregister it from
+        // the mailbox's in-flight reload list so later verifies are
+        // not mistaken for "newer" than a ghost entry.
+        mailbox.finish_reload(job.buffer_id, job.expected_epoch);
     }
 }
 

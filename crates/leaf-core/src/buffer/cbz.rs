@@ -23,16 +23,18 @@ pub struct CbzIndex {
 /// mirror MuPDF's internal `mucbz.c` index order, filter `__MACOSX` / `._*` junk
 /// and non-image entries, and sort logical pages using `natord`.
 pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
-    let file = File::open(path)?;
-    let archive = ZipArchive::new(file)?;
+    // Validate as a zip the way the zip crate would (error parity).
+    let _archive = ZipArchive::new(File::open(path)?)?;
 
-    // Raw central-directory names: MuPDF compares the raw CD bytes, so
-    // invalid-UTF-8 / CP437 names must neither be dropped (`file_names()`
-    let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(archive.len());
-    for raw in archive.file_names_raw() {
-        let name = String::from_utf8_lossy(raw).into_owned();
+    // Entry names exactly as MuPDF's unzip.c decodes them (see
+    // read_mupdf_entry_names): MuPDF sorts/pages by the *decoded*
+    // name, so raw CD bytes would misorder legacy-encoded archives.
+    let mu_names = read_mupdf_entry_names(path)?;
+    let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(mu_names.len());
+    for raw in mu_names {
+        let name = String::from_utf8_lossy(&raw).into_owned();
         if has_cbz_image_ext(&name) {
-            mupdf_entries.push((raw.to_vec(), name));
+            mupdf_entries.push((raw, name));
         }
     }
 
@@ -64,6 +66,169 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
         page_remap,
         logical_names,
     })
+}
+
+/// Decode one raw CD entry name the way MuPDF's `unzip.c` does:
+/// without the UTF-8 gp flag, Info-ZIP `#Uxxxx` / `#Lxxxxxx` escapes are
+/// unescaped to UTF-8 and stray high bytes are re-encoded as
+/// U+0080..U+00FF; with the flag the name is taken as-is.
+fn unescape_mupdf_name(raw: &[u8]) -> Vec<u8> {
+    fn unhex(c: u8) -> Option<u32> {
+        match c {
+            b'0'..=b'9' => Some((c - b'0') as u32),
+            b'a'..=b'f' => Some((c - b'a' + 10) as u32),
+            b'A'..=b'F' => Some((c - b'A' + 10) as u32),
+            _ => None,
+        }
+    }
+    fn hex_at(raw: &[u8], at: usize, n: usize) -> Option<u32> {
+        let mut v: u32 = 0;
+        for k in 0..n {
+            v = v * 16 + unhex(*raw.get(at + k)?)?;
+        }
+        Some(v)
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < raw.len() {
+        let c = raw[i];
+        if c == b'#' && raw.get(i + 1) == Some(&b'U') && i + 6 <= raw.len() {
+            if let Some(uni) = hex_at(raw, i + 2, 4)
+                && let Some(ch) = char::from_u32(uni)
+            {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                i += 6;
+                continue;
+            }
+        }
+        if c == b'#' && raw.get(i + 1) == Some(&b'L') && i + 8 <= raw.len() {
+            if let Some(uni) = hex_at(raw, i + 2, 6) {
+                if uni <= 0x10FFFF
+                    && let Some(ch) = char::from_u32(uni)
+                {
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    i += 8;
+                    continue;
+                }
+                // Illegal codepoint: MuPDF leaves the escape literal.
+                out.extend_from_slice(&raw[i..i + 8]);
+                i += 8;
+                continue;
+            }
+        }
+        if c >= 0x80 {
+            // Codepoint U+0080..=U+00FF re-encoded as UTF-8.
+            out.push(0xC0 | (c >> 6));
+            out.push(0x80 | (c & 0x3F));
+            i += 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Read central-directory entry names decoded exactly as MuPDF does:
+/// gp-flag `#U` unescape, then an unconditional 0x7075 (Unicode Path)
+/// extra field override when its version byte is 1.
+fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
+    use std::io::{Read, Seek, SeekFrom};
+    pub(crate) fn unsupported(path: &Path) -> crate::error::LeafError {
+        LeafError::UnsupportedDocument(format!("Invalid ZIP archive: {}", path.display()))
+    }
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    if len < 22 {
+        return Err(unsupported(path));
+    }
+    // Locate EOCD by scanning the tail for its signature.
+    let tail_len = len.min(22 + 65_536);
+    let mut tail = vec![0u8; tail_len as usize];
+    f.seek(SeekFrom::End(-(tail_len as i64)))?;
+    f.read_exact(&mut tail)?;
+    let sig: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    let Some(eocd_rel) = tail.windows(4).rposition(|w| w == sig) else {
+        return Err(unsupported(path));
+    };
+    let eocd = eocd_rel as u64 + (len - tail_len);
+    let u16_at = |f: &mut File, off: u64| -> Result<u16> {
+        let mut b = [0u8; 2];
+        f.seek(SeekFrom::Start(off))?;
+        f.read_exact(&mut b)?;
+        Ok(u16::from_le_bytes(b))
+    };
+    let u32_at = |f: &mut File, off: u64| -> Result<u32> {
+        let mut b = [0u8; 4];
+        f.seek(SeekFrom::Start(off))?;
+        f.read_exact(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    };
+    let u64_at = |f: &mut File, off: u64| -> Result<u64> {
+        let mut b = [0u8; 8];
+        f.seek(SeekFrom::Start(off))?;
+        f.read_exact(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    };
+    let mut count = u16_at(&mut f, eocd + 10)? as u64;
+    let mut cd_offset = u32_at(&mut f, eocd + 16)? as u64;
+    if count == 0xFFFF || cd_offset == 0xFFFF_FFFF {
+        // ZIP64 locator sits 20 bytes before the EOCD.
+        let loc = eocd - 20;
+        if u32_at(&mut f, loc)? != 0x0706_4b50 {
+            return Err(unsupported(path));
+        }
+        let rec = u64_at(&mut f, loc + 8)?;
+        if u32_at(&mut f, rec)? != 0x0606_4b50 {
+            return Err(unsupported(path));
+        }
+        if count == 0xFFFF {
+            count = u64_at(&mut f, rec + 32)?;
+        }
+        if cd_offset == 0xFFFF_FFFF {
+            cd_offset = u64_at(&mut f, rec + 48)?;
+        }
+    }
+    let mut names = Vec::new();
+    f.seek(SeekFrom::Start(cd_offset))?;
+    for _ in 0..count {
+        let mut hdr = [0u8; 46];
+        if f.read_exact(&mut hdr).is_err()
+            || u32::from_le_bytes(hdr[0..4].try_into().unwrap()) != 0x0201_4b50
+        {
+            break;
+        }
+        let gp = u16::from_le_bytes([hdr[8], hdr[9]]);
+        let name_len = u16::from_le_bytes([hdr[28], hdr[29]]) as usize;
+        let extra_len = u16::from_le_bytes([hdr[30], hdr[31]]) as usize;
+        let comment_len = u16::from_le_bytes([hdr[32], hdr[33]]) as usize;
+        let mut name = vec![0u8; name_len];
+        f.read_exact(&mut name)?;
+        let mut extra = vec![0u8; extra_len];
+        f.read_exact(&mut extra)?;
+        let mut sink = vec![0u8; comment_len];
+        f.read_exact(&mut sink)?;
+        if gp & (1 << 11) == 0 {
+            name = unescape_mupdf_name(&name);
+        }
+        // 0x7075 Unicode Path: MuPDF applies it unconditionally
+        // (version byte 1, CRC value read but never compared).
+        let mut at = 0usize;
+        while at + 4 <= extra.len() {
+            let id = u16::from_le_bytes([extra[at], extra[at + 1]]);
+            let size = u16::from_le_bytes([extra[at + 2], extra[at + 3]]) as usize;
+            let data_start = at + 4;
+            let data_end = (data_start + size).min(extra.len());
+            if id == 0x7075 && size > 5 && extra.get(data_start) == Some(&1) {
+                name = extra[data_start + 5..data_end].to_vec();
+            }
+            at = data_start + size;
+        }
+        names.push(name);
+    }
+    Ok(names)
 }
 
 fn has_cbz_image_ext(name: &str) -> bool {
@@ -187,6 +352,27 @@ mod tests {
         assert!(is_junk_cbz_entry("dir\\__MACOSX\\._1.png"));
         assert!(!is_junk_cbz_entry("dir\\1.png"));
         assert!(!is_junk_cbz_entry("dir/1.png"));
+    }
+
+    #[test]
+    fn mupdf_unescape_hash_u_and_high_bytes() {
+        // Info-ZIP #U00E9 = U+00E9 (é) as UTF-8.
+        assert_eq!(
+            unescape_mupdf_name(b"caf#U00E9 1.png"),
+            "caf\u{e9} 1.png".as_bytes()
+        );
+        // Literal high byte 0xE9 becomes U+00E9 UTF-8.
+        assert_eq!(
+            unescape_mupdf_name(b"caf\xe9.png"),
+            "caf\u{e9}.png".as_bytes()
+        );
+        // #L with an illegal codepoint stays literal (MuPDF leaves it).
+        assert_eq!(
+            unescape_mupdf_name(b"a#L110000.png"),
+            b"a#L110000.png".as_slice()
+        );
+        // Plain ASCII untouched; a lone '#' untouched.
+        assert_eq!(unescape_mupdf_name(b"a#b 1.png"), b"a#b 1.png".as_slice());
     }
 
     #[test]

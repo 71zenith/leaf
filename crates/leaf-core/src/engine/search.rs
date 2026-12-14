@@ -159,10 +159,10 @@ impl AppState {
         let wrap = self.config.raw.search.wrap;
         let pane = self.active_pane();
         let cur_p = pane.anchor.anchor_page;
-        let cur_y = pane.anchor.norm_y;
+        let (cur_x, cur_y) = self.page_norm_for_anchor(self.active_slot);
         let Some((idx, wrapped)) =
             self.search
-                .step_relative_with_wrap(cur_p, cur_y, eff_forward, wrap)
+                .step_relative_with_wrap(cur_p, cur_y, cur_x, eff_forward, wrap)
         else {
             if !self.search.hits.is_empty() {
                 let t = self.push_toast(
@@ -179,7 +179,7 @@ impl AppState {
             return;
         };
         if let Some(hit) = self.search.hits.get(idx).cloned() {
-            self.jump_to_page(self.active_slot, hit.page_idx, hit.norm_y, true);
+            self.jump_to_page_xy(self.active_slot, hit.page_idx, hit.norm_x, hit.norm_y, true);
         }
         if wrapped {
             let t = self.push_toast(

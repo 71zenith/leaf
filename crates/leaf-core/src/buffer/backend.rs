@@ -125,6 +125,10 @@ fn load_named_entry_with(
 /// only to test glyph coverage when resolving fallback fonts.
 fn script_sample(script: u32) -> Option<char> {
     Some(match script {
+        // COMMON covers digits/punctuation/symbols; a Latin sample
+        // resolves to a broad-coverage face (DejaVu-class) that also
+        // covers most symbols books actually contain.
+        0 => 'a',
         1 => 'a',
         2 => '\u{03b1}',
         3 => '\u{0430}',
@@ -152,6 +156,8 @@ fn script_sample(script: u32) -> Option<char> {
         25 => '\u{1200}',
         26 => '\u{13a0}',
         27 => '\u{1400}',
+        28 => '\u{1681}',
+        29 => '\u{16a0}',
         30 => '\u{1780}',
         31 => '\u{1820}',
         32 => '\u{3042}',
@@ -159,6 +165,23 @@ fn script_sample(script: u32) -> Option<char> {
         34 => '\u{3105}',
         35 => '\u{4e2d}',
         36 => '\u{a000}',
+        37 => '\u{10300}',
+        38 => '\u{10330}',
+        41 => '\u{1700}',
+        42 => '\u{1720}',
+        43 => '\u{1740}',
+        44 => '\u{1760}',
+        45 => '\u{1940}',
+        52 => '\u{2801}',
+        54 => '\u{2c80}',
+        55 => '\u{1a20}',
+        56 => '\u{2c00}',
+        61 => '\u{1b00}',
+        64 => '\u{a840}',
+        65 => '\u{07c1}',
+        66 => '\u{1b80}',
+        81 => '\u{0800}',
+        84 => '\u{a980}',
         _ => return None,
     })
 }
@@ -182,26 +205,34 @@ fn all_families() -> &'static [String] {
 fn entry_with_glyph(
     sample: char,
     serif: bool,
+    bold: bool,
+    italic: bool,
     tokens: &[&str],
     allow_large: bool,
 ) -> Option<FontEntry> {
-    FONT_SOURCE.with(|src| entry_with_glyph_using(src, sample, serif, tokens, allow_large))
+    FONT_SOURCE
+        .with(|src| entry_with_glyph_using(src, sample, serif, bold, italic, tokens, allow_large))
 }
 
 fn entry_with_glyph_using(
     src: &font_kit::source::SystemSource,
     sample: char,
     serif: bool,
+    bold: bool,
+    italic: bool,
     tokens: &[&str],
     allow_large: bool,
 ) -> Option<FontEntry> {
     use font_kit::family_name::FamilyName;
-    use font_kit::properties::Properties;
+    use font_kit::properties::{Properties, Style, Weight};
+    let style_props = *Properties::new()
+        .weight(if bold { Weight::BOLD } else { Weight::NORMAL })
+        .style(if italic { Style::Italic } else { Style::Normal });
     const SMALL: u64 = 16_000_000;
     let families = all_families();
     let covers = |family: &str, max_size: u64| -> Option<FontEntry> {
         let handle = src
-            .select_best_match(&[FamilyName::Title(family.to_owned())], &Properties::new())
+            .select_best_match(&[FamilyName::Title(family.to_owned())], &style_props)
             .ok()?;
         if let font_kit::handle::Handle::Path { path, .. } = &handle
             && std::fs::metadata(path)
@@ -232,8 +263,7 @@ fn entry_with_glyph_using(
         ]
     };
     for generic in generics {
-        let Ok(handle) = src.select_best_match(std::slice::from_ref(generic), &Properties::new())
-        else {
+        let Ok(handle) = src.select_best_match(std::slice::from_ref(generic), &style_props) else {
             continue;
         };
         if let font_kit::handle::Handle::Path { path, .. } = &handle
@@ -262,7 +292,12 @@ fn entry_with_glyph_using(
         .collect();
     ranked.sort_by_key(|f| {
         let low = f.to_ascii_lowercase();
-        (!serif || low.contains("serif")) as u8
+        let is_serif = low.contains("serif");
+        if serif {
+            (!is_serif) as u8
+        } else {
+            is_serif as u8
+        }
     });
     // Small faces first; giant collections only when nothing else covers
     // and the script genuinely needs them (CJK).
@@ -325,10 +360,17 @@ fn script_tokens(script: u32) -> &'static [&'static str] {
     }
 }
 
-type LoadKey = (String, bool, bool, bool);
+type LoadKey = (String, bool, bool, bool, bool);
 #[derive(Default)]
 struct CachingFontLoader {
     cache: Mutex<HashMap<LoadKey, Option<FontEntry>>>,
+    // Fallback resolution rescans fontconfig families per call when
+    // uncached (seconds on script-heavy EPUBs). Cache the resolved
+    // entry per (script, serif, bold, italic): FontEntry clones share
+    // one Arc of bytes, and MuPDF's own font cache keyed on that same
+    // buffer avoids re-copying collection bytes per call.
+    fallback_cache: Mutex<HashMap<(u32, bool, bool, bool), Option<FontEntry>>>,
+    cjk_cache: Mutex<HashMap<(String, u32, bool), Option<FontEntry>>>,
 }
 
 impl MupdfFontLoader for CachingFontLoader {
@@ -337,6 +379,7 @@ impl MupdfFontLoader for CachingFontLoader {
             name.to_owned(),
             hints.bold,
             hints.italic,
+            hints.serif,
             hints.needs_exact_metrics,
         );
         if let Some(hit) = self
@@ -356,28 +399,76 @@ impl MupdfFontLoader for CachingFontLoader {
     }
 
     fn load_fallback_font(&self, script: u32, _language: u32, hints: FontHints) -> Option<Font> {
-        // No retention here: MuPDF caches the returned font itself, and
-        // CJK collections are tens of megabytes per face.
+        let key = (script, hints.serif, hints.bold, hints.italic);
+        if let Some(hit) = self
+            .fallback_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return hit.as_ref().and_then(FontEntry::font);
+        }
         let allow_large = matches!(script, 24 | 32 | 33 | 34 | 35 | 36);
-        let entry = script_sample(script)
-            .and_then(|s| entry_with_glyph(s, hints.serif, script_tokens(script), allow_large));
+        let entry = script_sample(script).and_then(|s| {
+            entry_with_glyph(
+                s,
+                hints.serif,
+                hints.bold,
+                hints.italic,
+                script_tokens(script),
+                allow_large,
+            )
+        });
+        let mut guard = self
+            .fallback_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() < 256 {
+            guard.insert(key, entry.clone());
+        }
         entry.and_then(|e| e.font())
     }
 
     fn load_cjk_font(
         &self,
-        _name: &str,
+        name: &str,
         ordering: mupdf::CjkFontOrdering,
         serif: bool,
     ) -> Option<Font> {
         use mupdf::CjkFontOrdering;
-        let sample = match ordering {
-            CjkFontOrdering::AdobeJapan => '\u{3042}',
-            CjkFontOrdering::AdobeKorea => '\u{d55c}',
-            _ => '\u{4e2d}',
+        let key = (
+            format!("{name}:{ordering:?}"),
+            cjk_script_id(ordering),
+            serif,
+        );
+        if let Some(hit) = self
+            .cjk_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return hit.as_ref().and_then(FontEntry::font);
+        }
+        // Region-correct ranking per ordering (GB1 -> SC faces first,
+        // CNS1 -> TC first, Japan/Korea their own), not a generic CJK.
+        let (sample, tokens): (char, &[&str]) = match ordering {
+            CjkFontOrdering::AdobeJapan => (
+                '\u{3042}',
+                &["noto sans jp", "noto serif jp", "japan", "cjk"],
+            ),
+            CjkFontOrdering::AdobeKorea => (
+                '\u{d55c}',
+                &["noto sans kr", "noto serif kr", "korea", "cjk"],
+            ),
+            CjkFontOrdering::AdobeGb => ('\u{4e2d}', &["noto sans sc", "noto serif sc", "cjk"]),
+            CjkFontOrdering::AdobeCns => ('\u{4e2d}', &["noto sans tc", "noto serif tc", "cjk"]),
         };
-        entry_with_glyph(sample, serif, script_tokens(cjk_script_id(ordering)), true)
-            .and_then(|e| e.font())
+        let entry = entry_with_glyph(sample, serif, false, false, tokens, true);
+        let mut guard = self.cjk_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() < 64 {
+            guard.insert(key, entry.clone());
+        }
+        entry.and_then(|e| e.font())
     }
 }
 
@@ -414,6 +505,43 @@ impl DocFormat {
     }
 
     pub fn detect(path: &Path) -> Result<Self> {
+        // Content wins over extension (a reload-overwritten file keeps
+        // its old name): sniff magic bytes first, fall back to ext.
+        if let Ok(mut f) = std::fs::File::open(path) {
+            use std::io::Read;
+            let mut magic = [0u8; 5];
+            if f.read_exact(&mut magic).is_ok() {
+                let sniffed = if magic[..4] == *b"%PDF" {
+                    Some(DocFormat::Pdf)
+                } else if magic[..4] == [0x50, 0x4b, 0x03, 0x04] {
+                    // ZIP container: EPUB carries mimetype/container
+                    // entries; anything else zipped is a CBZ.
+                    let is_epub = zip::ZipArchive::new(std::fs::File::open(path)?)
+                        .map(|mut a| {
+                            (0..a.len()).any(|i| {
+                                a.by_index_raw(i)
+                                    .map(|e| {
+                                        e.name().is_ok_and(|n| {
+                                            n == "mimetype" || n == "META-INF/container.xml"
+                                        })
+                                    })
+                                    .unwrap_or(false)
+                            })
+                        })
+                        .unwrap_or(false);
+                    Some(if is_epub {
+                        DocFormat::Epub
+                    } else {
+                        DocFormat::Cbz
+                    })
+                } else {
+                    None
+                };
+                if let Some(fmt) = sniffed {
+                    return Ok(fmt);
+                }
+            }
+        }
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
@@ -480,16 +608,13 @@ pub fn open_doc_with_epub_cfg(
         // Hold `EPUB_LAYOUT_LOCK` across CSS check, Document::open, AND Document::layout
         // so concurrent callers never interleave global MuPDF `fz_user_css` state.
         let _guard = EPUB_LAYOUT_LOCK.lock().expect("EPUB layout lock poisoned");
-        thread_local! {
-            static LAST_APPLIED_CSS: RefCell<Option<String>> = const { RefCell::new(None) };
-        }
-        let needs_css =
-            LAST_APPLIED_CSS.with(|slot| slot.borrow().as_deref() != Some(css.as_str()));
-        if needs_css {
+        // fz_user_css is process-global shared state, so a per-thread
+        // "already applied" cache is unsound (another thread may have
+        // changed it since). Re-apply on every EPUB open (AGENTS.md).
+        {
             let mut ctx = Context::get();
             ctx.set_use_document_css(true);
             ctx.set_user_css(&css)?;
-            LAST_APPLIED_CSS.with(|slot| *slot.borrow_mut() = Some(css));
         }
         let mut d = Document::open(path)?;
         d.layout(
@@ -590,7 +715,20 @@ pub fn open_mupdf_document(
             let eager = page_count.min(16);
             let mut fallback = PageSizePt::default();
             for i in 0..eager {
-                let sz = measure_pdf_page_size(&doc, i)?;
+                // One corrupt early page must not make the whole PDF
+                // unopenable: degrade to the fallback size (retried
+                // lazily as a measure job later if it stays unmeasured).
+                let sz = match measure_pdf_page_size(&doc, i) {
+                    Ok(sz) => sz,
+                    Err(_) if i == 0 => PageSizePt::default(),
+                    Err(_) => {
+                        page_sizes.push(PageSizePt {
+                            measured: false,
+                            ..fallback
+                        });
+                        continue;
+                    }
+                };
                 if i == 0 {
                     fallback = PageSizePt {
                         measured: false,
@@ -718,13 +856,11 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
         // measurement retries this page (B-CBZ7).
         return Ok(PageSizePt::default());
     };
-    let bounds_landscape = raw_bounds.width() > raw_bounds.height();
-    let img_landscape = px_w > px_h;
-    let (eff_w, eff_h) = if bounds_landscape == img_landscape {
-        (px_w, px_h)
-    } else {
-        (px_h, px_w)
-    };
+    // Do NOT swap dims to match bounds aspect: MuPDF bounds fold in
+    // anisotropic DPI (pHYs xres != yres) as well as EXIF rotation,
+    // so a landscape-bounds portrait PNG would be wrongly swapped.
+    // The decoded pixel dimensions are the honest aspect.
+    let (eff_w, eff_h) = (px_w, px_h);
     // Normalize all CBZ pages to uniform virtual 144 DPI (72 / 144 = 0.5).
     Ok(PageSizePt {
         width: (eff_w as f32 * 0.5).max(1.0),
@@ -746,10 +882,12 @@ pub fn extract_toc_with_format(
     // Memoised per-page dest bounds: outlines often have many entries per page.
     let mut bounds_cache: std::collections::HashMap<usize, Option<(f32, f32)>> =
         std::collections::HashMap::new();
+    let mut outline_budget: usize = 10_000;
     flatten_outlines(
         doc,
         &outlines,
         0,
+        &mut outline_budget,
         page_sizes,
         page_count,
         format == DocFormat::Epub,
@@ -768,13 +906,23 @@ fn flatten_outlines(
     doc: &Document,
     outlines: &[Outline],
     depth: usize,
+    budget: &mut usize,
     page_sizes: &[PageSizePt],
     page_count: usize,
     skip_page_bounds: bool,
     out: &mut Vec<TocEntry>,
     bounds_cache: &mut std::collections::HashMap<usize, Option<(f32, f32)>>,
 ) {
+    // Hostile PDFs can nest outlines 10^5 deep: cap both depth and
+    // total entries so open can never stack-overflow or balloon.
+    if depth > 32 || *budget == 0 {
+        return;
+    }
     for item in outlines {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
         let title = item.title.trim();
         if let Some(dest) = &item.dest {
             let page_idx = (dest.loc.page_number as usize).min(page_count.saturating_sub(1));
@@ -803,8 +951,10 @@ fn flatten_outlines(
                 | mupdf::DestinationKind::FitBH { top: Some(t) } => {
                     ((t - origin_y) / eff_h).clamp(0.0, 1.0)
                 }
-                mupdf::DestinationKind::FitR { top, .. } => {
-                    ((top - origin_y) / eff_h).clamp(0.0, 1.0)
+                // MuPDF maps the rect's first y to `bottom` (min-Y);
+                // in page space that is the visual top edge.
+                mupdf::DestinationKind::FitR { bottom, .. } => {
+                    ((bottom - origin_y) / eff_h).clamp(0.0, 1.0)
                 }
                 _ => 0.0,
             };
@@ -823,6 +973,7 @@ fn flatten_outlines(
                 doc,
                 &item.down,
                 depth + 1,
+                budget,
                 page_sizes,
                 page_count,
                 skip_page_bounds,
@@ -994,9 +1145,9 @@ pub fn extract_page_links_from_doc(
                 DestinationKind::FitV { left } | DestinationKind::FitBV { left } => {
                     (left.map(|x| ((x - tb_x0) / tb_w).clamp(0.0, 1.0)), None)
                 }
-                DestinationKind::FitR { left, top, .. } => (
+                DestinationKind::FitR { left, bottom, .. } => (
                     Some(((left - tb_x0) / tb_w).clamp(0.0, 1.0)),
-                    Some(((top - tb_y0) / tb_h).clamp(0.0, 1.0)),
+                    Some(((bottom - tb_y0) / tb_h).clamp(0.0, 1.0)),
                 ),
                 DestinationKind::Fit | DestinationKind::FitB => (None, None),
             };

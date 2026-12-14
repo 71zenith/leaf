@@ -13,6 +13,9 @@ enum WatcherMsg {
     Watch(PathBuf),
     Unwatch(PathBuf),
     FsEvent(Vec<PathBuf>),
+    /// Paths removed from disk (a watched dir being deleted kills its
+    /// inotify watch; a recreated dir needs a fresh watch() call).
+    FsRemove(Vec<PathBuf>),
     Shutdown,
 }
 
@@ -31,13 +34,20 @@ impl DocumentWatcher {
         let mut watcher: RecommendedWatcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 if let Ok(ev) = res
-                    && matches!(
-                        ev.kind,
-                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any
-                    )
                     && !ev.paths.is_empty()
                 {
-                    let _ = fs_tx.send(WatcherMsg::FsEvent(ev.paths));
+                    match &ev.kind {
+                        // Metadata-only changes (touch/chmod) must not cycle
+                        // the whole reload pipeline.
+                        EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {}
+                        EventKind::Remove(_) => {
+                            let _ = fs_tx.send(WatcherMsg::FsRemove(ev.paths));
+                        }
+                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any => {
+                            let _ = fs_tx.send(WatcherMsg::FsEvent(ev.paths));
+                        }
+                        _ => {}
+                    }
                 }
             })
             .ok()?;
@@ -85,6 +95,30 @@ impl DocumentWatcher {
                                 if *count == 0 {
                                     dir_counts.remove(parent);
                                     let _ = watcher.unwatch(parent);
+                                }
+                            }
+                        }
+                        Ok(WatcherMsg::FsRemove(paths)) => {
+                            for p in paths {
+                                if dir_counts.contains_key(&p) {
+                                    // The inotify watch died with the old
+                                    // directory inode. Re-watch: if the
+                                    // dir was recreated this installs a
+                                    // fresh watch; refcount recomputed
+                                    // from the surviving watched files.
+                                    let n = watched_files
+                                        .iter()
+                                        .filter(|f| f.parent() == Some(p.as_path()))
+                                        .count();
+                                    let _ = watcher.unwatch(&p);
+                                    if n > 0 {
+                                        let _ = watcher.watch(&p, RecursiveMode::NonRecursive);
+                                    }
+                                    if n == 0 {
+                                        dir_counts.remove(&p);
+                                    } else {
+                                        dir_counts.insert(p, n);
+                                    }
                                 }
                             }
                         }

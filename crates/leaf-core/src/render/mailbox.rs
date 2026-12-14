@@ -112,6 +112,9 @@ struct MailboxState {
     /// aborted mid-run from any thread.
     cookie_ptrs: HashMap<TileId, usize>,
     cancel_requeues: HashMap<TileId, u32>,
+    /// Verify-reload jobs popped by workers but not yet applied by the
+    /// engine, in pop order: (buffer_id, expected_epoch).
+    reload_in_flight: Vec<(BufferId, u64)>,
     removed_seq: u64,
     removed_buffers: VecDeque<(u64, BufferId)>,
 }
@@ -446,6 +449,8 @@ impl RenderMailbox {
                 .position(|job| allow_epub || job.format != DocFormat::Epub)
                 && let Some(job) = st.background_reload.remove(pos)
             {
+                st.reload_in_flight
+                    .push((job.buffer_id, job.expected_epoch));
                 return Some(WorkerJob::VerifyReload(job));
             }
 
@@ -564,6 +569,42 @@ impl RenderMailbox {
         !st.wanted_by_pane
             .values()
             .any(|wanted| wanted.contains(&job.tile_id))
+    }
+
+    /// True when a *newer* verify for this buffer is queued or in
+    /// flight behind the one being applied: the older snapshot must be
+    /// dropped or the newer one (same expected epoch) is then rejected
+    /// as stale and the buffer sticks on the older content forever.
+    pub fn has_newer_reload(&self, buffer_id: BufferId, expected_epoch: u64) -> bool {
+        let st = self.inner.lock().expect("mailbox lock poisoned");
+        let queued_newer = st
+            .background_reload
+            .iter()
+            .any(|j| j.buffer_id == buffer_id);
+        if queued_newer {
+            return true;
+        }
+        match st
+            .reload_in_flight
+            .iter()
+            .position(|&(b, e)| b == buffer_id && e == expected_epoch)
+        {
+            Some(pos) => st.reload_in_flight[pos + 1..]
+                .iter()
+                .any(|&(b, _)| b == buffer_id),
+            None => false,
+        }
+    }
+
+    pub fn finish_reload(&self, buffer_id: BufferId, expected_epoch: u64) {
+        let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        if let Some(pos) = st
+            .reload_in_flight
+            .iter()
+            .position(|&(b, e)| b == buffer_id && e == expected_epoch)
+        {
+            st.reload_in_flight.remove(pos);
+        }
     }
 
     pub fn shutdown(&self) {

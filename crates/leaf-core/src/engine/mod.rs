@@ -583,19 +583,24 @@ impl AppState {
             let generation = buffer_generation(id);
             let format = buf.format;
             let path = buf.path.clone();
+            let unmeasured_pages: Vec<usize> = buf
+                .page_sizes
+                .iter()
+                .enumerate()
+                .filter(|(_, sz)| !sz.measured)
+                .map(|(lp, _)| lp)
+                .collect();
             let mut measure_jobs = Vec::new();
-            for (logical_page, sz) in buf.page_sizes.iter().enumerate() {
-                if !sz.measured {
-                    measure_jobs.push(MeasurePageJob {
-                        buffer_id: id,
-                        generation,
-                        reload_epoch: epoch,
-                        path: path.clone(),
-                        format,
-                        logical_page,
-                        mupdf_page_idx: buf.mupdf_page_index(logical_page),
-                    });
-                }
+            for logical_page in self.capped_measure_pages(id, &unmeasured_pages) {
+                measure_jobs.push(MeasurePageJob {
+                    buffer_id: id,
+                    generation,
+                    reload_epoch: epoch,
+                    path: path.clone(),
+                    format,
+                    logical_page,
+                    mupdf_page_idx: buf.mupdf_page_index(logical_page),
+                });
             }
             self.pool.mailbox().enqueue_measure_jobs(measure_jobs);
         }
@@ -652,8 +657,11 @@ impl AppState {
         let recorded_page = pane.active_page;
         if slot == self.active_slot && prev_bid != Some(buffer_id) {
             // B-S2: hits belong to the previous buffer; invalidate the
-            // search (generation bump drops in-flight batches).
+            // search (generation bump drops in-flight batches). The
+            // mouse selection does too (it would yank invisible text).
             self.clear_search();
+            self.selection = None;
+            self.hovered_link = None;
         }
         if slot == self.active_slot
             && let Some(z) = self.config.zen_override_for_path(Some(canonical))
@@ -724,17 +732,32 @@ impl AppState {
                 page_idx,
                 size,
             } => {
+                // A failed probe reports the unmeasured default: never
+                // overwrite the seed with it (it would never retry).
+                if !size.measured {
+                    return Vec::new();
+                }
                 let mut size_changed = false;
+                let mut aspect_changed = false;
                 if let Some(buf) = self.buffers.get_mut(buffer_id)
                     && buffer_generation(buf.id) == generation
                     && buf.reload_epoch.0 == reload_epoch
                     && let Some(slot) = buf.page_sizes.get_mut(page_idx)
                 {
                     size_changed = slot.width != size.width || slot.height != size.height;
+                    let old_aspect = slot.width / slot.height.max(1.0);
+                    let new_aspect = size.width / size.height.max(1.0);
+                    aspect_changed =
+                        old_aspect > 0.0 && (new_aspect - old_aspect).abs() / old_aspect > 0.02;
                     *slot = size;
                     if size_changed {
                         buf.sizes_version = crate::buffer::next_sizes_version();
                     }
+                }
+                if aspect_changed {
+                    // Cached rasters were resampled to the old aspect:
+                    // the same TileId would keep the distortion forever.
+                    self.tiles.evict_page(buffer_id, page_idx as u32);
                 }
                 if size_changed {
                     // T2: only panes showing this buffer need re-render.
@@ -745,7 +768,7 @@ impl AppState {
                         }
                     }
                 }
-                Vec::new()
+                self.tiles.take_evictions()
             }
             WorkerEvent::RenderFailed {
                 pane_id: _,
@@ -759,12 +782,22 @@ impl AppState {
             WorkerEvent::SearchProgress {
                 buffer_id,
                 search_gen,
+                reload_epoch,
                 scanned_pages,
                 total_pages,
                 new_hits,
                 done,
             } => {
                 if search_gen != self.search.generation {
+                    return Vec::new();
+                }
+                // Batches streamed by a pre-reload scan must never mix
+                // into post-reload hits (positions refer to old content).
+                if self
+                    .buffers
+                    .get(buffer_id)
+                    .is_some_and(|b| b.reload_epoch.0 != reload_epoch)
+                {
                     return Vec::new();
                 }
                 if self.search.buffer_id != Some(buffer_id) {
@@ -777,9 +810,10 @@ impl AppState {
                 let hits_before = self.search.hits.len();
                 self.search.append_streamed_hits(new_hits, done);
                 if self.active_pane().buffer_id == Some(buffer_id) {
-                    let (cur_p, cur_y) = {
+                    let (cur_p, cur_y, cur_x) = {
                         let pane = self.active_pane();
-                        (pane.anchor.anchor_page, pane.anchor.norm_y)
+                        let (px, py) = self.page_norm_for_anchor(self.active_slot);
+                        (pane.anchor.anchor_page, py, px)
                     };
                     if self.search.pending_jump {
                         let forward = !self.search.backward;
@@ -801,10 +835,16 @@ impl AppState {
                             let wrap = self.config.raw.search.wrap;
                             if let Some((idx, _wrapped)) = self
                                 .search
-                                .step_relative_with_wrap(cur_p, cur_y, forward, wrap)
+                                .step_relative_with_wrap(cur_p, cur_y, cur_x, forward, wrap)
                                 && let Some(hit) = self.search.hits.get(idx).cloned()
                             {
-                                self.jump_to_page(self.active_slot, hit.page_idx, hit.norm_y, true);
+                                self.jump_to_page_xy(
+                                    self.active_slot,
+                                    hit.page_idx,
+                                    hit.norm_x,
+                                    hit.norm_y,
+                                    true,
+                                );
                                 self.search.pending_jump = false;
                             } else if done {
                                 self.search.pending_jump = false;
@@ -814,6 +854,7 @@ impl AppState {
                         let _ = self.search.step_relative_with_wrap(
                             cur_p,
                             cur_y,
+                            cur_x,
                             !self.search.backward,
                             self.config.raw.search.wrap,
                         );
@@ -851,6 +892,18 @@ impl AppState {
                 expected_epoch,
                 snapshot,
             } => {
+                // A newer verify (queued or in flight on another worker)
+                // supersedes this snapshot: applying ours first would
+                // bump the epoch and get the newer one rejected as
+                // stale, sticking the buffer on old content.
+                let newer_pending = self
+                    .pool
+                    .mailbox()
+                    .has_newer_reload(buffer_id, expected_epoch);
+                self.pool.mailbox().finish_reload(buffer_id, expected_epoch);
+                if newer_pending {
+                    return Vec::new();
+                }
                 let matches = self.buffers.get(buffer_id).is_some_and(|b| {
                     buffer_generation(b.id) == generation && b.reload_epoch.0 == expected_epoch
                 });
@@ -858,7 +911,7 @@ impl AppState {
                     return Vec::new();
                 }
                 if let Some(new_epoch) = self.buffers.apply_reload_snapshot(buffer_id, snapshot) {
-                    self.finish_buffer_reload(buffer_id, new_epoch, None);
+                    self.finish_buffer_reload(buffer_id, new_epoch, 0);
                 }
                 self.tiles.take_evictions()
             }
@@ -1017,11 +1070,34 @@ impl AppState {
         }
     }
 
+    /// Cap attach/reload measurement fan-out: the first 128 unmeasured
+    /// pages plus a window around every pane anchor showing the buffer.
+    /// (Enqueueing a job per page for a 100k-page PDF at open is pure
+    /// waste; remaining pages measure when approached... they are
+    /// covered by the anchor window as the reader moves.)
+    fn capped_measure_pages(&self, buffer_id: BufferId, pages: &[usize]) -> Vec<usize> {
+        let anchors: Vec<u32> = self
+            .layout
+            .iter()
+            .iter()
+            .filter(|p| p.buffer_id == Some(buffer_id))
+            .map(|p| p.anchor.anchor_page)
+            .collect();
+        pages
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                *i < 128 || anchors.iter().any(|a| (**p as i64 - *a as i64).abs() <= 16)
+            })
+            .map(|(_, p)| *p)
+            .collect()
+    }
+
     pub fn finish_buffer_reload(
         &mut self,
         buffer_id: BufferId,
         new_epoch: u64,
-        proportional_progress: Option<f32>,
+        old_page_count: usize,
     ) {
         let Some(buf) = self.buffers.get(buffer_id) else {
             return;
@@ -1060,16 +1136,24 @@ impl AppState {
             self.selection = None;
         }
         self.hovered_link = None;
-        if self.active_pane().buffer_id == Some(buffer_id) {
-            // B-S2: hits/rects are epoch-specific. `SearchProgress`
-            // carries no epoch, so clearing + bumping the search
-            // generation here drops any in-flight stale batches.
+        if self.active_pane().buffer_id == Some(buffer_id)
+            || self.search.buffer_id == Some(buffer_id)
+        {
+            // Hits/rects are epoch-specific: clear when the reloaded
+            // buffer is the one being searched, whichever pane is
+            // active (in-flight batches also die on the epoch check).
             self.clear_search();
         }
 
         for pane in self.layout.iter_mut() {
             if pane.buffer_id == Some(buffer_id) {
-                if let Some(frac) = proportional_progress {
+                if old_page_count > 0 {
+                    // Per-pane proportional progress: each pane keeps
+                    // its own chapter (a single shared fraction would
+                    // overwrite the secondary pane's position with the
+                    // primary's on every EPUB reflow).
+                    let frac = (pane.anchor.anchor_page as f32 + pane.anchor.norm_y)
+                        / old_page_count as f32;
                     let f = frac.clamp(0.0, 0.9999) * page_count as f32;
                     let target_p = (f.floor() as usize).min(page_count - 1) as u32;
                     let ny = f.fract().clamp(0.0, 1.0);
@@ -1077,7 +1161,7 @@ impl AppState {
                     pane.anchor = ScrollAnchor {
                         anchor_page: target_p,
                         norm_y: ny,
-                        norm_x: 0.0,
+                        norm_x: pane.anchor.norm_x,
                     };
                     pane.just_jumped = true;
                 } else {
@@ -1089,8 +1173,16 @@ impl AppState {
         }
 
         if !unmeasured.is_empty() {
+            let keep: std::collections::HashSet<usize> = self
+                .capped_measure_pages(
+                    buffer_id,
+                    &unmeasured.iter().map(|(lp, _)| *lp).collect::<Vec<_>>(),
+                )
+                .into_iter()
+                .collect();
             let jobs = unmeasured
                 .into_iter()
+                .filter(|(lp, _)| keep.contains(lp))
                 .map(|(lp, mu)| MeasurePageJob {
                     buffer_id,
                     generation,
@@ -1119,19 +1211,13 @@ impl AppState {
                 continue;
             }
             let path = buf.path.clone();
-            let old_count = buf.page_count().max(1) as f32;
-            let prog = self
-                .layout
-                .iter()
-                .into_iter()
-                .find(|p| p.buffer_id == Some(bid))
-                .map(|p| (p.anchor.anchor_page as f32 + p.anchor.norm_y) / old_count);
+            let old_count = buf.page_count().max(1);
 
             match open_mupdf_document(&path, &epub_cfg) {
                 Ok((doc, snapshot)) => {
                     if let Some(new_epoch) = self.buffers.apply_reload_snapshot(bid, snapshot) {
                         self.main_docs.insert((bid, new_epoch), doc);
-                        self.finish_buffer_reload(bid, new_epoch, prog);
+                        self.finish_buffer_reload(bid, new_epoch, old_count);
                     }
                 }
                 Err(err) => {
