@@ -69,11 +69,10 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let body: Element<'a, M> = match &float_state.payload {
         FloatPayload::PdfLinkPeek { norm_x, norm_y, .. } => {
             // Crop window must match the card rect's aspect in page space,
-            // otherwise the texture is stretched. Start from a 36%-height
-            // window; widen/narrow it (clamped to the page) to fit.
+            // otherwise the texture is stretched. Start from a 20%-height
             let rect_aspect = (inner_w / body_h.max(1.0)).max(0.01);
             let page_aspect = peek_page_aspect.unwrap_or(1.0).max(0.01);
-            let mut uv_h = 0.36_f32;
+            let mut uv_h = 0.20_f32;
             let mut uv_w = uv_h * rect_aspect / page_aspect;
             if uv_w > 1.0 {
                 uv_w = 1.0;
@@ -450,9 +449,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let start = (*scroll_line).min(max_scroll);
             let end = (start + FLOAT_VISIBLE_DICT_LINES).min(lines.len());
 
-            let footer_text = float_state.footer_text();
-            let footer_h = (ui.sizes.float_footer + 10.0).ceil();
-            let scroll_area_max_h = (body_h - footer_h - hairline).max(24.0);
+            // No footer in any float popup: the card ends at the content.
+            let scroll_area_max_h = body_h;
 
             let mut list_col = column![].spacing(3.0).width(Length::Fill);
             for line in &lines[start..end] {
@@ -596,32 +594,12 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 }
             }
 
-            let scroll_body = container(list_col)
+            container(list_col)
                 .width(Length::Fill)
                 .height(Length::Shrink)
                 .max_height(scroll_area_max_h)
                 .clip(true)
-                .padding([body_pad_v, body_pad_h]);
-
-            let footer_div = super::hairline_h(sep_col, hairline);
-
-            let footer_str = super::truncate_ellipsis(&footer_text, wrap_cols.max(24));
-            let footer_bar = container(
-                text(footer_str)
-                    .font(font)
-                    .size(ui.sizes.float_footer)
-                    .color(muted_col)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(footer_h))
-            .padding([0.0, body_pad_h])
-            .align_y(Vertical::Center)
-            .clip(true);
-
-            column![scroll_body, footer_div, footer_bar]
-                .width(Length::Fill)
-                .height(Length::Shrink)
+                .padding([body_pad_v, body_pad_h])
                 .into()
         }
     };

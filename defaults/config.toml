@@ -54,13 +54,10 @@ visible_rows = 18                  # visible candidate rows in Unified Picker
 max_width = 680.0                  # maximum picker card width (px)
 
 [epub]
-enabled = true                     # inject Leaf typography CSS; false = publisher CSS
 page_width = 480.0                 # virtual EPUB page width (pt)
 page_height = 680.0                # virtual EPUB page height (pt)
 margin = 36.0                      # virtual EPUB margin (pt)
 font_size = 11.5                   # base font size (pt)
-line_height = 1.55                 # line-height multiplier
-paragraph_spacing = 0.5            # paragraph bottom margin (em)
 
 [render]
 worker_threads = 2                 # MuPDF worker threads (1..4)

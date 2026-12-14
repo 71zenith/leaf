@@ -190,7 +190,6 @@ impl AppState {
         config: Config,
         worker_events_tx: UnboundedSender<WorkerEvent>,
     ) -> Self {
-        crate::buffer::init_mupdf_font_loader();
         let mut pane_ids = PaneIdAllocator::default();
         let primary_id = pane_ids.alloc();
         let base_view = config.view_settings_for_path(None);
@@ -353,14 +352,8 @@ impl AppState {
         Vec::new()
     }
 
-    pub fn set_pane_viewport(&mut self, pane_id: PaneId, width: f32, height: f32) {
-        let _ = self.set_pane_viewport_ex(pane_id, width, height, false);
-    }
-
     /// Updates `pane.last_viewport` and, when `defer_if_cached` is true during interactive
     /// resize, avoids flooding workers with intermediate zoom-bucket re-rasters when
-    /// a fallback tile is already cached for the pane's active page.
-    /// Returns `true` if a render was NOT scheduled immediately and should run on resize settle.
     pub fn set_pane_viewport_ex(
         &mut self,
         pane_id: PaneId,
@@ -734,8 +727,6 @@ impl AppState {
                 if size_changed {
                     // T2: only panes showing this buffer need re-render.
                     // A buffer in no pane needs nothing scheduled at all
-                    // (scheduling all panes here was a per-measure storm
-                    // for background buffers).
                     for pane in self.layout.iter() {
                         if pane.buffer_id == Some(buffer_id) {
                             self.schedule_renders_for_pane(pane);
@@ -817,8 +808,6 @@ impl AppState {
                 }
                 // Q15: only clone the hits snapshot when a Search picker
                 // is actually open, and even then only on `done` or when
-                // the hit count crosses a 256-hit boundary — rebuilding
-                // all candidates per batch stalled the UI thread.
                 let refresh_picker = done || hits_before / 256 != self.search.hits.len() / 256;
                 if refresh_picker && self.picker.as_ref().is_some_and(|p| p.source.is_search()) {
                     let header_note = self.search_picker_header_note();
@@ -1039,9 +1028,6 @@ impl AppState {
         self.pool.mailbox().set_buffer_epoch(buffer_id, new_epoch);
         // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
         // they are the zero-flicker fallback until their new-epoch
-        // replacements render (evict_older_epochs_for_page on insert);
-        // LRU pressure reclaims the rest. (B-R6 bulk eviction here would
-        // blank revisited pages during the reload gap.)
         self.text_cache
             .retain(|&(bid, ep, _), _| bid != buffer_id || ep == new_epoch);
         self.text_cache_order

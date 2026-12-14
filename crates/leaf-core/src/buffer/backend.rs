@@ -4,76 +4,72 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use mupdf::font_loader::{FontHints, FontLoader};
 use mupdf::pdf::PdfDocument;
 use mupdf::{
     Colorspace, Context, Cookie, DestinationKind, Device, Document, Font, Image, ImageFormat,
     Matrix, NativeDevice, Outline, Pixmap,
 };
 
+// Font loading: upstream font-kit matching plus a cache (upstream's own
+// loader rescans fontconfig per call, so the system-fonts feature stays
+// off), and coverage-based fallback/CJK hooks upstream lacks on Linux.
+use mupdf::font_loader::{FontHints, FontLoader as MupdfFontLoader};
+
+thread_local! {
+    // One fontconfig source per thread: creating one per lookup rescans
+    // every installed font (the EPUB-open stall).
+    static FONT_SOURCE: font_kit::source::SystemSource =
+        font_kit::source::SystemSource::new();
+}
+
 #[derive(Clone)]
-struct CachedFontEntry {
+struct FontEntry {
     family: String,
     font_index: i32,
     data: Arc<Vec<u8>>,
 }
 
-type FontCacheKey = (String, bool, bool, bool);
-
-#[derive(Default)]
-struct CachedSystemFontLoader {
-    cache: Mutex<HashMap<FontCacheKey, Option<CachedFontEntry>>>,
-}
-
-impl FontLoader for CachedSystemFontLoader {
-    fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
-        let key = (
-            name.to_owned(),
-            hints.bold,
-            hints.italic,
-            hints.needs_exact_metrics,
-        );
-        {
-            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(hit) = guard.get(&key) {
-                return hit.as_ref().and_then(|entry| {
-                    Font::from_bytes_with_index(&entry.family, entry.font_index, &entry.data).ok()
-                });
-            }
-        }
-
-        let resolved = resolve_system_font_uncached(name, hints);
-        let font = resolved.as_ref().and_then(|entry| {
-            Font::from_bytes_with_index(&entry.family, entry.font_index, &entry.data).ok()
-        });
-        let cached = font.as_ref().and(resolved);
-
-        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() < 2048 {
-            guard.insert(key, cached);
-        }
-        font
+impl FontEntry {
+    fn font(&self) -> Option<Font> {
+        Font::from_bytes_with_index(&self.family, self.font_index, &self.data).ok()
     }
 }
 
-fn resolve_system_font_uncached(name: &str, hints: FontHints) -> Option<CachedFontEntry> {
-    use font_kit::family_name::FamilyName;
+fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
     use font_kit::handle::Handle;
-    use font_kit::properties::{Properties, Style, Weight};
-    use font_kit::source::SystemSource;
+    let font_index = match handle {
+        Handle::Path { font_index, .. } | Handle::Memory { font_index, .. } => *font_index as i32,
+    };
+    let loaded = handle.load().ok()?;
+    Some(FontEntry {
+        family: loaded.family_name(),
+        font_index,
+        data: loaded.copy_font_data()?,
+    })
+}
 
-    let mut query_name = name;
-    let font_source = SystemSource::new();
-    let handle = match font_source.select_by_postscript_name(query_name) {
-        Ok(handle) => handle,
+fn load_named_entry(name: &str, hints: FontHints) -> Option<FontEntry> {
+    FONT_SOURCE.with(|src| load_named_entry_with(src, name, hints))
+}
+
+fn load_named_entry_with(
+    src: &font_kit::source::SystemSource,
+    name: &str,
+    hints: FontHints,
+) -> Option<FontEntry> {
+    use font_kit::family_name::FamilyName;
+    use font_kit::properties::{Properties, Style, Weight};
+    let handle = match src.select_by_postscript_name(name) {
+        Ok(h) => h,
         Err(_) => {
+            let mut stripped = name;
             for suffix in ["MT", "PS", "IdentityH"] {
-                if let Some(stripped) = query_name.strip_suffix(suffix) {
-                    query_name = stripped;
+                if let Some(s) = stripped.strip_suffix(suffix) {
+                    stripped = s;
                 }
             }
             let mut props = Properties::new();
-            let props = props
+            props = *props
                 .weight(if hints.bold {
                     Weight::BOLD
                 } else {
@@ -84,39 +80,241 @@ fn resolve_system_font_uncached(name: &str, hints: FontHints) -> Option<CachedFo
                 } else {
                     Style::Normal
                 });
-            font_source
-                .select_best_match(&[FamilyName::Title(query_name.to_owned())], props)
+            src.select_best_match(&[FamilyName::Title(stripped.to_owned())], &props)
                 .ok()?
         }
     };
-
-    let font_index = match handle {
-        Handle::Path { font_index, .. } => font_index as i32,
-        Handle::Memory { font_index, .. } => font_index as i32,
-    };
-    let loaded = handle.load().ok()?;
-    let font_data = loaded.copy_font_data()?;
-    let family = loaded.family_name();
-    let font = Font::from_bytes_with_index(&family, font_index, &font_data).ok()?;
+    let entry = entry_from_handle(&handle)?;
     if hints.needs_exact_metrics
+        && let Some(font) = entry.font()
         && ((hints.bold && !font.is_bold()) || (hints.italic && !font.is_italic()))
     {
         return None;
     }
-    Some(CachedFontEntry {
-        family,
-        font_index,
-        data: font_data,
+    Some(entry)
+}
+
+/// One representative codepoint per Unicode script (MuPDF ucdn ids), used
+/// only to test glyph coverage when resolving fallback fonts.
+fn script_sample(script: u32) -> Option<char> {
+    Some(match script {
+        1 => 'a',
+        2 => '\u{03b1}',
+        3 => '\u{0430}',
+        4 => '\u{0561}',
+        5 => '\u{05d0}',
+        6 => '\u{0627}',
+        7 => '\u{0710}',
+        8 => '\u{0780}',
+        9 => '\u{0905}',
+        10 => '\u{0985}',
+        11 => '\u{0a05}',
+        12 => '\u{0a85}',
+        13 => '\u{0b05}',
+        14 => '\u{0b85}',
+        15 => '\u{0c05}',
+        16 => '\u{0c85}',
+        17 => '\u{0d05}',
+        18 => '\u{0d85}',
+        19 => '\u{0e01}',
+        20 => '\u{0e81}',
+        21 => '\u{0f00}',
+        22 => '\u{1000}',
+        23 => '\u{10d0}',
+        24 => '\u{d55c}',
+        25 => '\u{1200}',
+        26 => '\u{13a0}',
+        27 => '\u{1400}',
+        30 => '\u{1780}',
+        31 => '\u{1820}',
+        32 => '\u{3042}',
+        33 => '\u{30a2}',
+        34 => '\u{3105}',
+        35 => '\u{4e2d}',
+        36 => '\u{a000}',
+        _ => return None,
     })
+}
+
+fn cjk_script_id(ordering: mupdf::CjkFontOrdering) -> u32 {
+    use mupdf::CjkFontOrdering;
+    match ordering {
+        CjkFontOrdering::AdobeJapan => 32,
+        CjkFontOrdering::AdobeKorea => 24,
+        _ => 35,
+    }
+}
+
+static ALL_FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
+
+fn all_families() -> &'static [String] {
+    use font_kit::source::SystemSource;
+    ALL_FAMILIES.get_or_init(|| SystemSource::new().all_families().unwrap_or_default())
+}
+
+fn entry_with_glyph(sample: char, serif: bool, tokens: &[&str]) -> Option<FontEntry> {
+    FONT_SOURCE.with(|src| entry_with_glyph_using(src, sample, serif, tokens))
+}
+
+fn entry_with_glyph_using(
+    src: &font_kit::source::SystemSource,
+    sample: char,
+    serif: bool,
+    tokens: &[&str],
+) -> Option<FontEntry> {
+    use font_kit::family_name::FamilyName;
+    use font_kit::properties::Properties;
+    let families = all_families();
+    let covers = |family: &str| -> Option<FontEntry> {
+        let handle = src
+            .select_best_match(&[FamilyName::Title(family.to_owned())], &Properties::new())
+            .ok()?;
+        let loaded = handle.load().ok()?;
+        // Glyph 0 is .notdef: this font does not cover the codepoint.
+        match loaded.glyph_for_char(sample) {
+            Some(0) | None => None,
+            Some(_) => entry_from_handle(&handle),
+        }
+    };
+    // Rank families mentioning this script first (coverage still decides),
+    // serif-named families earlier when serif was requested.
+    let mut ranked: Vec<&String> = families
+        .iter()
+        .filter(|f| {
+            let low = f.to_ascii_lowercase();
+            tokens.iter().any(|t| low.contains(t))
+        })
+        .collect();
+    ranked.sort_by_key(|f| {
+        let low = f.to_ascii_lowercase();
+        (!serif || low.contains("serif")) as u8
+    });
+    for family in ranked {
+        if let Some(entry) = covers(family) {
+            return Some(entry);
+        }
+    }
+    // Last resort: any installed font with the glyph.
+    families.iter().filter_map(|f| covers(f)).next()
+}
+
+/// Family-name tokens used only to rank fallback candidates per script.
+fn script_tokens(script: u32) -> &'static [&'static str] {
+    match script {
+        24 => &["noto sans kr", "noto serif kr", "cjk", "korea"],
+        32 | 33 => &["noto sans jp", "noto serif jp", "cjk", "japan"],
+        34 => &["noto sans tc", "cjk"],
+        35 => &[
+            "cjk",
+            "noto sans sc",
+            "noto serif sc",
+            "noto sans tc",
+            "han",
+        ],
+        36 => &["cjk", "yi"],
+        5 => &["hebrew"],
+        6 => &["arab", "naskh", "amiri", "nastaliq"],
+        9 => &["devanagari"],
+        10 => &["bengali"],
+        11 => &["gurmukhi"],
+        12 => &["gujarati"],
+        13 => &["oriya", "odia"],
+        14 => &["tamil"],
+        15 => &["telugu"],
+        16 => &["kannada"],
+        17 => &["malayalam"],
+        18 => &["sinhala"],
+        19 => &["thai"],
+        20 => &["lao"],
+        21 => &["tibetan"],
+        22 => &["myanmar", "burmese"],
+        23 => &["georgian"],
+        25 => &["ethiopic", "abyssinian"],
+        26 => &["cherokee"],
+        27 => &["canadian", "aboriginal"],
+        30 => &["khmer"],
+        31 => &["mongolian"],
+        _ => &["noto"],
+    }
+}
+
+type LoadKey = (String, bool, bool, bool);
+type FallbackKey = (u32, bool, bool, bool);
+
+#[derive(Default)]
+struct CachingFontLoader {
+    cache: Mutex<HashMap<LoadKey, Option<FontEntry>>>,
+    fallback_cache: Mutex<HashMap<FallbackKey, Option<FontEntry>>>,
+}
+
+impl MupdfFontLoader for CachingFontLoader {
+    fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
+        let key: LoadKey = (
+            name.to_owned(),
+            hints.bold,
+            hints.italic,
+            hints.needs_exact_metrics,
+        );
+        if let Some(hit) = self
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return hit.as_ref().and_then(FontEntry::font);
+        }
+        let entry = load_named_entry(name, hints);
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() < 2048 {
+            guard.insert(key, entry.clone());
+        }
+        entry.and_then(|e| e.font())
+    }
+
+    fn load_fallback_font(&self, script: u32, _language: u32, hints: FontHints) -> Option<Font> {
+        let key = (script, hints.serif, hints.bold, hints.italic);
+        if let Some(hit) = self
+            .fallback_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+        {
+            return hit.as_ref().and_then(FontEntry::font);
+        }
+        let entry = script_sample(script)
+            .and_then(|s| entry_with_glyph(s, hints.serif, script_tokens(script)));
+        let mut guard = self
+            .fallback_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() < 256 {
+            guard.insert(key, entry.clone());
+        }
+        entry.and_then(|e| e.font())
+    }
+
+    fn load_cjk_font(
+        &self,
+        _name: &str,
+        ordering: mupdf::CjkFontOrdering,
+        serif: bool,
+    ) -> Option<Font> {
+        use mupdf::CjkFontOrdering;
+        let sample = match ordering {
+            CjkFontOrdering::AdobeJapan => '\u{3042}',
+            CjkFontOrdering::AdobeKorea => '\u{d55c}',
+            _ => '\u{4e2d}',
+        };
+        entry_with_glyph(sample, serif, script_tokens(cjk_script_id(ordering)))
+            .and_then(|e| e.font())
+    }
 }
 
 static FONT_LOADER_INIT: OnceLock<()> = OnceLock::new();
 
-/// Register Leaf's caching font loader before opening any EPUB/PDF so repeated
-/// uncached fontconfig queries (e.g. per-paragraph HTML styles) do not stall layout.
-pub fn init_mupdf_font_loader() {
+fn init_mupdf_font_loader() {
     FONT_LOADER_INIT.get_or_init(|| {
-        mupdf::font_loader::set_font_loader(CachedSystemFontLoader::default());
+        mupdf::font_loader::set_font_loader(CachingFontLoader::default());
     });
 }
 
@@ -462,10 +660,6 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
     })
 }
 
-pub fn extract_toc(doc: &Document, page_sizes: &[PageSizePt], page_count: usize) -> Vec<TocEntry> {
-    extract_toc_with_format(doc, page_sizes, page_count, DocFormat::Pdf)
-}
-
 pub fn extract_toc_with_format(
     doc: &Document,
     page_sizes: &[PageSizePt],
@@ -518,8 +712,6 @@ fn flatten_outlines(
                 .max(1.0);
             // Subtract the target page's bounds origin, like the link code
             // does; fall back to the recorded size when bounds are unavailable
-            // (B-CBZ8). EPUBs share uniform page bounds anchored at (0, 0), so
-            // querying every target page via `load_page` adds unnecessary work.
             let (origin_y, eff_h) = if skip_page_bounds {
                 (0.0, page_h)
             } else {

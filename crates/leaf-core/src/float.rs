@@ -20,8 +20,6 @@ const EPUB_FOOTNOTE_CACHE_MAX: usize = 64;
 thread_local! {
     // `(epub path, raw uri incl. file + fragment, mtime_nanos, len)` ->
     // extracted plain text. The metadata in the key invalidates entries
-    // when the EPUB file is replaced on disk (one stat per hover, far
-    // cheaper than re-opening/re-parsing the zip).
     static EPUB_FOOTNOTE_CACHE: RefCell<HashMap<(PathBuf, String, u128, u64), String>> =
         RefCell::new(HashMap::new());
 }
@@ -200,39 +198,6 @@ impl FloatSurfaceState {
                 .first()
                 .map(|e| e.matched_surface.clone())
                 .unwrap_or_else(|| "Dictionary".to_owned()),
-        }
-    }
-
-    pub fn footer_text(&self) -> String {
-        match &self.payload {
-            FloatPayload::PdfLinkPeek { target_page, .. } => {
-                format!("p.{}  ·  RET jump  ·  Esc close", target_page + 1)
-            }
-            FloatPayload::EpubFootnote { target_page, .. } => {
-                format!(
-                    "p.{}  ·  y yank  ·  RET jump  ·  Esc close",
-                    target_page + 1
-                )
-            }
-            FloatPayload::PipeOutput {
-                source_page,
-                lines,
-                scroll_line,
-                ..
-            } => {
-                let total = lines.len().max(1);
-                let start = (scroll_line + 1).min(total);
-                let end = (scroll_line + FLOAT_VISIBLE_PIPE_LINES).min(total);
-                format!(
-                    "{start}–{end} / {}  ·  From p.{}  ·  y yank  ·  Esc close",
-                    lines.len(),
-                    source_page + 1
-                )
-            }
-            FloatPayload::Analytics { .. } => "j/k select · Enter jump · Esc close".to_owned(),
-            FloatPayload::Dictionary { .. } => {
-                "j/k scroll · n/p entry · y yank · Esc close".to_owned()
-            }
         }
     }
 

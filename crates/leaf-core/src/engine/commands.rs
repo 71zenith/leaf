@@ -683,32 +683,7 @@ impl AppState {
                     self.config.raw.theme.font_family = family;
                 }
             }
-            "epub.enabled" => {
-                let parsed = match val {
-                    "true" | "on" | "1" => Some(true),
-                    "false" | "off" | "0" => Some(false),
-                    "toggle" => Some(!self.config.raw.epub.enabled),
-                    _ => None,
-                };
-                if let Some(enabled) = parsed {
-                    self.config.raw.epub.enabled = enabled;
-                    self.reflow_open_epubs(effects);
-                } else {
-                    let t = self.push_toast(
-                        NotifySeverity::Warn,
-                        "Invalid boolean",
-                        format!("Expected true|false for '{key}', got '{val}'"),
-                    );
-                    effects.push(EngineEffect::Toast(t));
-                    return;
-                }
-            }
-            "epub.font_size"
-            | "epub.page_width"
-            | "epub.page_height"
-            | "epub.line_height"
-            | "epub.margin"
-            | "epub.paragraph_spacing" => {
+            "epub.font_size" | "epub.page_width" | "epub.page_height" | "epub.margin" => {
                 let Ok(v) = val.parse::<f32>() else {
                     let t = self.push_toast(
                         NotifySeverity::Warn,
@@ -722,9 +697,7 @@ impl AppState {
                     "epub.font_size" => self.config.raw.epub.font_size = v,
                     "epub.page_width" => self.config.raw.epub.page_width = v,
                     "epub.page_height" => self.config.raw.epub.page_height = v,
-                    "epub.line_height" => self.config.raw.epub.line_height = v,
                     "epub.margin" => self.config.raw.epub.margin = v,
-                    "epub.paragraph_spacing" => self.config.raw.epub.paragraph_spacing = v,
                     _ => {}
                 }
                 self.config.raw.sanitize();

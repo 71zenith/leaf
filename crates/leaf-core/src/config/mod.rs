@@ -201,48 +201,35 @@ impl From<ZoomModeSetting> for ZoomMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EpubConfig {
-    pub enabled: bool,
     pub page_width: f32,
     pub page_height: f32,
     pub margin: f32,
     pub font_size: f32,
-    pub line_height: f32,
-    pub paragraph_spacing: f32,
 }
 
 impl Default for EpubConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
             page_width: 480.0,
             page_height: 680.0,
             margin: 36.0,
             font_size: 11.5,
-            line_height: 1.55,
-            paragraph_spacing: 0.5,
         }
     }
 }
 
 impl EpubConfig {
+    // Minimal user CSS (as in Zathura: publisher CSS otherwise wins).
+    // Only the fixed-page margin and the white-paper baseline the dark
+    // shader inverts from.
     pub fn build_user_css(&self) -> String {
-        if !self.enabled {
-            return String::new();
-        }
         format!(
             "@page {{ margin: {margin}pt; }}\n\
-             html, body {{\n\
+             html, body {{\
                background-color: #ffffff !important;\n\
                color: #000000 !important;\n\
-               line-height: {lh};\n\
-             }}\n\
-             p {{\n\
-               margin-top: 0;\n\
-               margin-bottom: {ps}em;\n\
              }}\n",
             margin = self.margin.max(0.0),
-            lh = self.line_height.max(1.0),
-            ps = self.paragraph_spacing.max(0.0),
         )
     }
 }
@@ -561,8 +548,6 @@ impl ConfigFile {
         self.epub.page_height = clamp_finite(self.epub.page_height, 680.0, 100.0, 4000.0);
         self.epub.margin = clamp_finite(self.epub.margin, 36.0, 0.0, 200.0);
         self.epub.font_size = clamp_finite(self.epub.font_size, 11.5, 4.0, 128.0);
-        self.epub.line_height = clamp_finite(self.epub.line_height, 1.55, 0.8, 4.0);
-        self.epub.paragraph_spacing = clamp_finite(self.epub.paragraph_spacing, 0.5, 0.0, 8.0);
 
         self.render.worker_threads = self.render.worker_threads.clamp(1, 4);
         self.render.max_texture_edge = self.render.max_texture_edge.clamp(2560, 3072);
@@ -806,9 +791,6 @@ impl Config {
 
         // First matching rule wins *per field*: a partial user [[rules]]
         // entry must not shadow the remaining fields of a later matching
-        // built-in rule (e.g. the cbz paged/dual/rtl defaults). Keep
-        // scanning until every field is set or rules are exhausted;
-        // unset fields keep the global [view] defaults above.
         let mut scroll_mode = None;
         let mut zoom_mode = None;
         let mut spread = None;
