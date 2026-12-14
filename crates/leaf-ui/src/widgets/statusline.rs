@@ -1,5 +1,5 @@
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, row, text};
 use iced::{Background, Element, Length};
 
 use crate::theme::{SPACING_MD, UiTheme, to_iced};
@@ -37,15 +37,67 @@ pub fn statusline<'a, M: 'a>(
     let border_col = to_iced(p.base03);
 
     // 1. Build and measure non-truncatable right-aligned numeric section first.
+    // Enforce a narrow-window budget so lower-priority right tokens (search_counter,
+    // eta_label) drop cleanly before zoom / page_str ever get clipped on tiny panes.
+    let mode_reserve_px = (data.mode_label.chars().count() as f32) * adv + 24.0;
+    let right_max_px = (window_width - SPACING_MD * 2.0 - mode_reserve_px - 16.0).max(0.0);
+
+    let page_str = {
+        let mut s = data.physical_page_label.clone();
+        if let Some(logical) = &data.logical_page_label
+            && !logical.is_empty()
+        {
+            s.push(' ');
+            s.push_str(logical);
+        }
+        s
+    };
+
+    let item_width = |chars: usize, current_gaps: usize| -> f32 {
+        (chars as f32) * adv + if current_gaps > 0 { 12.0 } else { 0.0 }
+    };
+
+    let mut mandatory_chars = 0usize;
+    let mut mandatory_gaps = 0usize;
+    if !page_str.is_empty() {
+        mandatory_chars += page_str.chars().count();
+        mandatory_gaps += 1;
+    }
+    if !data.zoom_label.is_empty() {
+        mandatory_chars += data.zoom_label.chars().count();
+        mandatory_gaps += 1;
+    }
+    if let Some(pending) = &data.pending_keys
+        && !pending.is_empty()
+    {
+        mandatory_chars += pending.chars().count();
+        mandatory_gaps += 1;
+    }
+
+    let mut used_px =
+        (mandatory_chars as f32) * adv + (mandatory_gaps.saturating_sub(1) as f32) * 12.0;
+
+    let mut include_eta = false;
+    if let Some(eta) = &data.eta_label
+        && !eta.is_empty()
+    {
+        let extra = item_width(eta.chars().count(), mandatory_gaps);
+        if used_px + extra <= right_max_px {
+            include_eta = true;
+            used_px += extra;
+            mandatory_chars += eta.chars().count();
+            mandatory_gaps += 1;
+        }
+    }
+    let _ = used_px;
+
     let mut right_row = row![].spacing(12.0).align_y(Vertical::Center);
-    let mut right_chars = 0usize;
-    let mut right_gaps = 0usize;
+    let right_chars = mandatory_chars;
+    let right_gaps = mandatory_gaps;
 
     if let Some(pending) = &data.pending_keys
         && !pending.is_empty()
     {
-        right_chars += pending.chars().count();
-        right_gaps += 1;
         right_row = right_row.push(
             text(pending.clone())
                 .font(font)
@@ -54,27 +106,9 @@ pub fn statusline<'a, M: 'a>(
                 .wrapping(text::Wrapping::None),
         );
     }
-    // Search match counter: numeric, right-aligned with the other counters.
-    if let Some(counter) = &data.search_counter
-        && !counter.is_empty()
-    {
-        right_chars += counter.chars().count();
-        right_gaps += 1;
-        right_row = right_row.push(
-            text(counter.clone())
-                .font(font)
-                .size(size)
-                .color(to_iced(p.base0a))
-                .wrapping(text::Wrapping::None),
-        );
-    }
 
     // Analytics ETA indicator: numeric, right-aligned with the other counters.
-    if let Some(eta) = &data.eta_label
-        && !eta.is_empty()
-    {
-        right_chars += eta.chars().count();
-        right_gaps += 1;
+    if include_eta && let Some(eta) = &data.eta_label {
         right_row = right_row.push(
             text(eta.clone())
                 .font(font)
@@ -85,8 +119,6 @@ pub fn statusline<'a, M: 'a>(
     }
 
     if !data.zoom_label.is_empty() {
-        right_chars += data.zoom_label.chars().count();
-        right_gaps += 1;
         right_row = right_row.push(
             text(data.zoom_label.clone())
                 .font(font)
@@ -96,16 +128,7 @@ pub fn statusline<'a, M: 'a>(
         );
     }
 
-    let mut page_str = data.physical_page_label.clone();
-    if let Some(logical) = &data.logical_page_label
-        && !logical.is_empty()
-    {
-        page_str.push(' ');
-        page_str.push_str(logical);
-    }
     if !page_str.is_empty() {
-        right_chars += page_str.chars().count();
-        right_gaps += 1;
         right_row = right_row.push(
             container(
                 text(page_str)
@@ -135,6 +158,20 @@ pub fn statusline<'a, M: 'a>(
             .color(to_iced(p.base06))
             .wrapping(text::Wrapping::None),
     );
+
+    if let Some(counter) = &data.search_counter
+        && !counter.is_empty()
+        && rem_chars >= counter.chars().count()
+    {
+        rem_chars = rem_chars.saturating_sub(counter.chars().count() + 2);
+        left_row = left_row.push(
+            text(counter.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0a))
+                .wrapping(text::Wrapping::None),
+        );
+    }
 
     if let Some(filter) = &data.filter_label
         && !filter.is_empty()
@@ -219,7 +256,7 @@ pub fn statusline<'a, M: 'a>(
         && !uri.is_empty()
         && rem_chars >= 8
     {
-        let link_str = truncate_ellipsis(uri, rem_chars);
+        let link_str = super::truncate_ellipsis(uri, rem_chars);
         left_row = left_row.push(
             text(link_str)
                 .font(font)
@@ -229,13 +266,7 @@ pub fn statusline<'a, M: 'a>(
         );
     }
 
-    let top_rule = container(space::horizontal().height(Length::Fixed(hairline)))
-        .width(Length::Fill)
-        .height(Length::Fixed(hairline))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(border_col)),
-            ..Default::default()
-        });
+    let top_rule = super::hairline_h(border_col, hairline);
 
     let bar_row = row![
         container(left_row).width(Length::Fill).clip(true),
@@ -256,17 +287,4 @@ pub fn statusline<'a, M: 'a>(
         });
 
     column![top_rule, bar].width(Length::Fill).into()
-}
-
-fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        return s.to_owned();
-    }
-    if max_chars <= 1 {
-        return "…".to_owned();
-    }
-    let mut out: String = s.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
 }

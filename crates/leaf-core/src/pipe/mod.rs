@@ -42,6 +42,17 @@ pub struct PipeTokens {
     pub page_1based: String,
 }
 
+pub fn default_tesseract_ocr_pipe() -> PipeConfig {
+    PipeConfig {
+        program: "tesseract".to_owned(),
+        args: vec!["{region_png}".to_owned(), "stdout".to_owned()],
+        stdin: None,
+        title: Some("OCR (Tesseract)".to_owned()),
+        output: Some("float".to_owned()),
+        region: true,
+    }
+}
+
 /// Strictly substitute complete `argv` tokens (never shell-string interpolation).
 pub fn build_pipe_argv(cfg: &PipeConfig, tokens: &PipeTokens) -> Vec<String> {
     cfg.args
@@ -70,12 +81,37 @@ pub fn build_pipe_stdin(cfg: &PipeConfig, tokens: &PipeTokens) -> Option<String>
 }
 
 pub fn pid_temp_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("leaf-{}", std::process::id()))
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    base.join(format!("leaf-{}", std::process::id()))
+}
+
+fn ensure_private_temp_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        if !dir.exists() {
+            let mut b = std::fs::DirBuilder::new();
+            b.recursive(true).mode(0o700);
+            b.create(dir)?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
 }
 
 pub fn sweep_pid_temp_dir() {
     let dir = pid_temp_dir();
-    if dir.exists() {
+    if let Ok(meta) = std::fs::symlink_metadata(&dir)
+        && meta.is_dir()
+        && !meta.file_type().is_symlink()
+    {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -119,7 +155,7 @@ pub fn rasterize_page_region_png(
     }
 
     let dir = pid_temp_dir();
-    std::fs::create_dir_all(&dir)?;
+    ensure_private_temp_dir(&dir)?;
     let seq = CROP_SEQ.fetch_add(1, Ordering::Relaxed);
     let out_path = dir.join(format!("crop-{seq}.png"));
     save_rgba_png(&out_path, crop_w, crop_h, &crop_rgba)?;

@@ -14,14 +14,27 @@ pub struct MagnifyState {
 
 impl MagnifyState {
     pub fn centered_in(pane_w: f32, pane_h: f32, initial_pos: Option<(f32, f32)>) -> Self {
+        Self::centered_in_with_config(pane_w, pane_h, initial_pos, 3.0, (280.0, 180.0))
+    }
+
+    pub fn centered_in_with_config(
+        pane_w: f32,
+        pane_h: f32,
+        initial_pos: Option<(f32, f32)>,
+        default_zoom: f32,
+        box_size: (f32, f32),
+    ) -> Self {
         let pos = initial_pos.unwrap_or((pane_w * 0.5, pane_h * 0.5));
         Self {
-            zoom_factor: 3.0,
+            zoom_factor: default_zoom.clamp(MAGNIFY_MIN_ZOOM, MAGNIFY_MAX_ZOOM),
             center_pane_pos: (
                 pos.0.clamp(0.0, pane_w.max(1.0)),
                 pos.1.clamp(0.0, pane_h.max(1.0)),
             ),
-            box_size_px: (280.0, 180.0),
+            box_size_px: (
+                box_size.0.clamp(120.0, 900.0),
+                box_size.1.clamp(80.0, 700.0),
+            ),
             keyboard_reticle: false,
             reticle_anchor_mouse: None,
         }
@@ -71,13 +84,15 @@ impl MagnifyState {
     }
 
     pub fn step_zoom(&mut self, zoom_in: bool) {
-        let delta = if zoom_in {
-            MAGNIFY_ZOOM_STEP
-        } else {
-            -MAGNIFY_ZOOM_STEP
-        };
+        self.step_zoom_with_step(zoom_in, MAGNIFY_ZOOM_STEP);
+    }
+
+    pub fn step_zoom_with_step(&mut self, zoom_in: bool, step: f32) {
+        let s = step.clamp(0.1, 2.0);
+        let delta = if zoom_in { s } else { -s };
         let next = self.zoom_factor + delta;
-        let snapped = (next * 2.0).round() * 0.5;
+        let inv = (1.0 / s).round().max(1.0);
+        let snapped = (next * inv).round() / inv;
         self.zoom_factor = snapped.clamp(MAGNIFY_MIN_ZOOM, MAGNIFY_MAX_ZOOM);
     }
 

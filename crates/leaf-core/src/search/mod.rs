@@ -3,7 +3,24 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use crate::buffer::BufferId;
+use crate::config::SearchCaseMode;
 use crate::text::{PageTextData, merge_line_union_rects, push_expanded_char};
+
+pub const MAX_SEARCH_QUERY_CHARS: usize = 512;
+pub const MAX_SEARCH_HITS: usize = 5_000;
+
+/// Trim whitespace and cap query length so pathological inputs do not stall workers.
+pub fn clamp_search_query(raw: &str) -> String {
+    raw.trim().chars().take(MAX_SEARCH_QUERY_CHARS).collect()
+}
+
+pub fn is_query_case_sensitive(raw: &str, mode: SearchCaseMode) -> bool {
+    match mode {
+        SearchCaseMode::Insensitive => false,
+        SearchCaseMode::Sensitive => true,
+        SearchCaseMode::Smart => raw.chars().any(char::is_uppercase),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SearchHit {
@@ -15,8 +32,13 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-/// Normalize a user query string identically to the document haystack.
+/// Normalize a user query string case-insensitively identically to the document haystack.
 pub fn normalize_search_query(raw: &str) -> String {
+    normalize_search_query_with_case(raw, false)
+}
+
+/// Normalize a user query string identically to the document haystack.
+pub fn normalize_search_query_with_case(raw: &str, case_sensitive: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut prev_space = true;
     for ch in raw.chars() {
@@ -27,7 +49,7 @@ pub fn normalize_search_query(raw: &str) -> String {
             }
         } else {
             prev_space = false;
-            push_expanded_char(&mut out, ch, true);
+            push_expanded_char(&mut out, ch, !case_sensitive);
         }
     }
     if out.ends_with(' ') {
@@ -36,12 +58,22 @@ pub fn normalize_search_query(raw: &str) -> String {
     out
 }
 
-/// Search `PageTextData` for normalized `norm_query`, handling case folding,
-/// ligature expansion, whitespace collapsing, and soft line-break de-hyphenation.
+/// Search `PageTextData` for normalized `norm_query` (case-insensitive), handling
+/// case folding, ligature expansion, whitespace collapsing, and soft line-break de-hyphenation.
 pub fn search_page_normalized(
     page_idx: u32,
     text: &PageTextData,
     norm_query: &str,
+) -> Vec<SearchHit> {
+    search_page_with_case(page_idx, text, norm_query, false)
+}
+
+/// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
+pub fn search_page_with_case(
+    page_idx: u32,
+    text: &PageTextData,
+    norm_query: &str,
+    case_sensitive: bool,
 ) -> Vec<SearchHit> {
     if norm_query.is_empty() || text.chars.is_empty() {
         return Vec::new();
@@ -122,7 +154,7 @@ pub fn search_page_normalized(
         joining_hyphen = false;
         prev_space = false;
         let before = hay.len();
-        push_expanded_char(&mut hay, box_ch.ch, true);
+        push_expanded_char(&mut hay, box_ch.ch, !case_sensitive);
         let added = hay.len() - before;
         for _ in 0..added {
             byte_to_char_idx.push(idx);
@@ -195,6 +227,8 @@ pub fn search_page_normalized(
 #[derive(Debug)]
 pub struct SearchState {
     pub query: String,
+    pub backward: bool,
+    pub pending_jump: bool,
     /// Buffer the current hits belong to; stepping in a different active
     /// buffer clears the search instead of jumping on stale hits.
     pub buffer_id: Option<BufferId>,
@@ -211,6 +245,8 @@ impl Default for SearchState {
     fn default() -> Self {
         Self {
             query: String::new(),
+            backward: false,
+            pending_jump: false,
             buffer_id: None,
             generation: 0,
             active_gen: Arc::new(AtomicU64::new(0)),
@@ -231,18 +267,24 @@ fn hit_order(a: &SearchHit, b: &SearchHit) -> Ordering {
 }
 
 impl SearchState {
-    /// Viewport-relative stepping (B-S1/B-S5): always recompute the nearest
-    /// hit from the passed `(cur_page, cur_norm_y)` — strictly after it for
-    /// `n`, strictly before it for `N` — instead of advancing from a stale
-    /// `active_hit` after manual scrolling. The one refinement: when the
-    /// active hit sits exactly at the viewport anchor (the usual state
-    /// right after a search jump), step past it in list order so further
-    /// hits sharing its `(page, norm_y)` are not skipped.
+    /// Viewport-relative stepping (B-S1/B-S5): binary-searches sorted hits
+    /// from `(cur_page, cur_norm_y)` — strictly after it for `forward = true`,
+    /// strictly before it for `forward = false`. Respects `wrap`.
     pub fn step_relative(
         &mut self,
         cur_page: u32,
         cur_norm_y: f32,
         forward: bool,
+    ) -> Option<(usize, bool)> {
+        self.step_relative_with_wrap(cur_page, cur_norm_y, forward, true)
+    }
+
+    pub fn step_relative_with_wrap(
+        &mut self,
+        cur_page: u32,
+        cur_norm_y: f32,
+        forward: bool,
+        wrap: bool,
     ) -> Option<(usize, bool)> {
         if self.hits.is_empty() {
             self.active_hit = None;
@@ -255,9 +297,10 @@ impl SearchState {
         };
 
         if forward {
-            let after_viewport = self.hits.iter().position(|h| {
-                h.page_idx > cur_page || (h.page_idx == cur_page && h.norm_y > cur_norm_y)
+            let vp_pos = self.hits.partition_point(|h| {
+                h.page_idx < cur_page || (h.page_idx == cur_page && h.norm_y <= cur_norm_y)
             });
+            let after_viewport = (vp_pos < self.hits.len()).then_some(vp_pos);
             let after_active = self.active_hit.and_then(|idx| {
                 (at_anchor(idx, &self.hits) && idx + 1 < self.hits.len()).then_some(idx + 1)
             });
@@ -271,15 +314,17 @@ impl SearchState {
                     self.active_hit = Some(pos);
                     Some((pos, false))
                 }
-                None => {
+                None if wrap => {
                     self.active_hit = Some(0);
                     Some((0, true))
                 }
+                None => None,
             }
         } else {
-            let before_viewport = self.hits.iter().rposition(|h| {
+            let vp_pos = self.hits.partition_point(|h| {
                 h.page_idx < cur_page || (h.page_idx == cur_page && h.norm_y < cur_norm_y)
             });
+            let before_viewport = vp_pos.checked_sub(1);
             let before_active = self
                 .active_hit
                 .and_then(|idx| (at_anchor(idx, &self.hits) && idx > 0).then(|| idx - 1));
@@ -293,11 +338,12 @@ impl SearchState {
                     self.active_hit = Some(pos);
                     Some((pos, false))
                 }
-                None => {
+                None if wrap => {
                     let last = self.hits.len() - 1;
                     self.active_hit = Some(last);
                     Some((last, true))
                 }
+                None => None,
             }
         }
     }
@@ -313,7 +359,17 @@ impl SearchState {
     /// combined list stays sorted by appending — only re-sort when the
     /// batch (or its boundary with existing hits) is out of order, and
     /// always sort once at `done`.
-    pub fn append_streamed_hits(&mut self, new_hits: Vec<SearchHit>, done: bool) {
+    pub fn append_streamed_hits(&mut self, mut new_hits: Vec<SearchHit>, done: bool) {
+        if self.hits.len() >= MAX_SEARCH_HITS {
+            if done {
+                self.sort_and_reindex_hits();
+            }
+            return;
+        }
+        let room = MAX_SEARCH_HITS - self.hits.len();
+        if new_hits.len() > room {
+            new_hits.truncate(room);
+        }
         if new_hits.is_empty() {
             if done {
                 self.sort_and_reindex_hits();

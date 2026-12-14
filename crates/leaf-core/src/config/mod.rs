@@ -11,7 +11,7 @@ use crate::error::Result;
 use crate::pane::{ReadingDirection, ScrollMode, ShaderMode, SpreadMode, ZoomMode};
 
 pub use theme::{Base16ThemeRaw, RgbColor, ThemePalette};
-pub use xdg::{XdgDirs, init_logging};
+pub use xdg::{XdgDirs, init_logging, install_panic_hook, prune_old_logs};
 
 pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.toml");
 
@@ -22,6 +22,9 @@ pub struct GeneralConfig {
     pub search_debounce_ms: u64,
     pub reload_debounce_ms: u64,
     pub hover_grace_ms: u64,
+    pub toast_duration_ms: u64,
+    pub toast_error_duration_ms: u64,
+    pub hint_chars: String,
 }
 
 impl Default for GeneralConfig {
@@ -31,6 +34,9 @@ impl Default for GeneralConfig {
             search_debounce_ms: 50,
             reload_debounce_ms: 200,
             hover_grace_ms: 250,
+            toast_duration_ms: 3500,
+            toast_error_duration_ms: 5000,
+            hint_chars: "asdfghjklweruiop".to_owned(),
         }
     }
 }
@@ -47,6 +53,19 @@ pub struct ViewConfig {
     pub zen_mode: bool,
     pub scroll_step_px: f32,
     pub smooth_scroll: bool,
+    pub wheel_scroll_px: f32,
+    pub smooth_scroll_speed: f32,
+    pub half_page_ratio: f32,
+    pub zoom_step: f32,
+    pub wheel_zoom_step: f32,
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+    pub page_gap_px: f32,
+    pub pane_padding_px: f32,
+    pub overscroll_ratio: f32,
+    pub show_header: bool,
+    pub show_statusline: bool,
+    pub show_progress_bar: bool,
 }
 
 impl Default for ViewConfig {
@@ -61,6 +80,104 @@ impl Default for ViewConfig {
             zen_mode: false,
             scroll_step_px: 64.0,
             smooth_scroll: true,
+            wheel_scroll_px: 48.0,
+            smooth_scroll_speed: 22.0,
+            half_page_ratio: 0.5,
+            zoom_step: 1.15,
+            wheel_zoom_step: 1.10,
+            min_zoom: 0.10,
+            max_zoom: 8.0,
+            page_gap_px: 12.0,
+            pane_padding_px: 24.0,
+            overscroll_ratio: 0.35,
+            show_header: true,
+            show_statusline: true,
+            show_progress_bar: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchCaseMode {
+    #[default]
+    Smart,
+    Insensitive,
+    Sensitive,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchConfig {
+    pub case_mode: SearchCaseMode,
+    pub incremental: bool,
+    pub wrap: bool,
+    pub debounce_ms: u64,
+    pub max_hits: usize,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            case_mode: SearchCaseMode::Smart,
+            incremental: true,
+            wrap: true,
+            debounce_ms: 50,
+            max_hits: 5_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MagnifyConfig {
+    pub default_zoom: f32,
+    pub zoom_step: f32,
+    pub width: f32,
+    pub height: f32,
+    pub nudge_px: f32,
+}
+
+impl Default for MagnifyConfig {
+    fn default() -> Self {
+        Self {
+            default_zoom: 3.0,
+            zoom_step: 0.5,
+            width: 280.0,
+            height: 180.0,
+            nudge_px: 24.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PickerConfig {
+    pub visible_rows: usize,
+    pub max_width: f32,
+}
+
+impl Default for PickerConfig {
+    fn default() -> Self {
+        Self {
+            visible_rows: 18,
+            max_width: 680.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowConfig {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            width: 1280.0,
+            height: 820.0,
         }
     }
 }
@@ -84,6 +201,7 @@ impl From<ZoomModeSetting> for ZoomMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EpubConfig {
+    pub enabled: bool,
     pub page_width: f32,
     pub page_height: f32,
     pub margin: f32,
@@ -95,6 +213,7 @@ pub struct EpubConfig {
 impl Default for EpubConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             page_width: 480.0,
             page_height: 680.0,
             margin: 36.0,
@@ -107,6 +226,9 @@ impl Default for EpubConfig {
 
 impl EpubConfig {
     pub fn build_user_css(&self) -> String {
+        if !self.enabled {
+            return String::new();
+        }
         format!(
             "@page {{ margin: {margin}pt; }}\n\
              html, body {{\n\
@@ -165,16 +287,16 @@ pub struct FontSizes {
 impl Default for FontSizes {
     fn default() -> Self {
         Self {
-            header_title: 12.0,
-            header_chapter: 11.5,
-            statusline: 11.0,
-            float_footer: 10.5,
-            which_key: 12.0,
-            notify_title: 12.0,
-            notify_body: 11.5,
-            picker_prompt: 14.5,
-            picker_label: 13.0,
-            picker_marginalia: 11.5,
+            header_title: 15.0,
+            header_chapter: 14.5,
+            statusline: 14.0,
+            float_footer: 13.5,
+            which_key: 15.0,
+            notify_title: 15.0,
+            notify_body: 14.5,
+            picker_prompt: 17.5,
+            picker_label: 16.0,
+            picker_marginalia: 14.5,
         }
     }
 }
@@ -224,6 +346,7 @@ pub enum BindingValue {
 #[serde(default)]
 pub struct KeymapConfig {
     pub normal: BTreeMap<String, BindingValue>,
+    pub welcome: BTreeMap<String, BindingValue>,
     pub magnify: BTreeMap<String, BindingValue>,
     pub library: BTreeMap<String, BindingValue>,
 }
@@ -298,6 +421,38 @@ impl Default for AnalyticsConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DictScanModifier {
+    #[default]
+    Shift,
+    Alt,
+    Ctrl,
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DictConfig {
+    pub enabled: bool,
+    pub scan_modifier: DictScanModifier,
+    pub max_phrase_words: usize,
+    pub float_max_width: f32,
+    pub float_max_height: f32,
+}
+
+impl Default for DictConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            scan_modifier: DictScanModifier::Shift,
+            max_phrase_words: 4,
+            float_max_width: 460.0,
+            float_max_height: 360.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct PipeConfig {
@@ -320,6 +475,8 @@ pub struct RuleConfig {
     pub spread_offset: Option<bool>,
     pub shader: Option<ShaderMode>,
     pub smooth_scroll: Option<bool>,
+    pub zen_mode: Option<bool>,
+    pub scroll_step_px: Option<f32>,
     pub discord_private: Option<bool>,
     pub analytics_ignore: Option<bool>,
 }
@@ -328,17 +485,109 @@ pub struct RuleConfig {
 #[serde(default)]
 pub struct ConfigFile {
     pub general: GeneralConfig,
+    pub window: WindowConfig,
     pub view: ViewConfig,
+    pub search: SearchConfig,
+    pub magnify: MagnifyConfig,
+    pub picker: PickerConfig,
     pub epub: EpubConfig,
     pub render: RenderConfig,
     pub theme: ThemeConfig,
     pub calibre: CalibreConfig,
     pub discord: DiscordConfig,
     pub analytics: AnalyticsConfig,
+    pub dict: DictConfig,
     pub keymap: KeymapConfig,
     pub chains: BTreeMap<String, Vec<String>>,
     pub pipes: BTreeMap<String, PipeConfig>,
     pub rules: Vec<RuleConfig>,
+}
+
+fn clamp_finite(val: f32, default: f32, min: f32, max: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(min, max)
+    } else {
+        default
+    }
+}
+
+impl ConfigFile {
+    /// Clamp / reset non-finite (`NaN`/`inf`) or extreme numeric fields at config load
+    /// so untrusted/typo values cannot poison scroll anchors, MuPDF layout, or sleep timers.
+    pub fn sanitize(&mut self) {
+        self.general.which_key_delay_ms = self.general.which_key_delay_ms.min(10_000);
+        self.general.search_debounce_ms = self.general.search_debounce_ms.min(10_000);
+        self.general.reload_debounce_ms = self.general.reload_debounce_ms.min(10_000);
+        self.general.hover_grace_ms = self.general.hover_grace_ms.min(10_000);
+        self.general.toast_duration_ms = self.general.toast_duration_ms.clamp(250, 30_000);
+        self.general.toast_error_duration_ms =
+            self.general.toast_error_duration_ms.clamp(500, 60_000);
+        if self.general.hint_chars.trim().chars().count() < 4 {
+            self.general.hint_chars = "asdfghjklweruiop".to_owned();
+        }
+
+        self.window.width = clamp_finite(self.window.width, 1280.0, 320.0, 7680.0);
+        self.window.height = clamp_finite(self.window.height, 820.0, 240.0, 4320.0);
+
+        self.view.scroll_step_px = clamp_finite(self.view.scroll_step_px, 64.0, 1.0, 2000.0);
+        self.view.wheel_scroll_px = clamp_finite(self.view.wheel_scroll_px, 48.0, 1.0, 2000.0);
+        self.view.smooth_scroll_speed =
+            clamp_finite(self.view.smooth_scroll_speed, 22.0, 4.0, 120.0);
+        self.view.half_page_ratio = clamp_finite(self.view.half_page_ratio, 0.5, 0.1, 1.0);
+        self.view.zoom_step = clamp_finite(self.view.zoom_step, 1.15, 1.01, 3.0);
+        self.view.wheel_zoom_step = clamp_finite(self.view.wheel_zoom_step, 1.10, 1.01, 3.0);
+        self.view.min_zoom = clamp_finite(self.view.min_zoom, 0.10, 0.05, 1.0);
+        self.view.max_zoom = clamp_finite(self.view.max_zoom, 8.0, 1.5, 16.0);
+        if self.view.max_zoom < self.view.min_zoom {
+            self.view.max_zoom = (self.view.min_zoom * 2.0).max(1.5);
+        }
+        self.view.page_gap_px = clamp_finite(self.view.page_gap_px, 12.0, 0.0, 120.0);
+        self.view.pane_padding_px = clamp_finite(self.view.pane_padding_px, 24.0, 0.0, 200.0);
+        self.view.overscroll_ratio = clamp_finite(self.view.overscroll_ratio, 0.35, 0.0, 0.9);
+
+        self.search.debounce_ms = self.search.debounce_ms.min(10_000);
+        self.search.max_hits = self.search.max_hits.clamp(50, 20_000);
+
+        self.magnify.default_zoom = clamp_finite(self.magnify.default_zoom, 3.0, 1.5, 6.0);
+        self.magnify.zoom_step = clamp_finite(self.magnify.zoom_step, 0.5, 0.1, 2.0);
+        self.magnify.width = clamp_finite(self.magnify.width, 280.0, 120.0, 900.0);
+        self.magnify.height = clamp_finite(self.magnify.height, 180.0, 80.0, 700.0);
+        self.magnify.nudge_px = clamp_finite(self.magnify.nudge_px, 24.0, 1.0, 200.0);
+
+        self.picker.visible_rows = self.picker.visible_rows.clamp(4, 48);
+        self.picker.max_width = clamp_finite(self.picker.max_width, 680.0, 320.0, 1600.0);
+
+        self.epub.page_width = clamp_finite(self.epub.page_width, 480.0, 100.0, 4000.0);
+        self.epub.page_height = clamp_finite(self.epub.page_height, 680.0, 100.0, 4000.0);
+        self.epub.margin = clamp_finite(self.epub.margin, 36.0, 0.0, 200.0);
+        self.epub.font_size = clamp_finite(self.epub.font_size, 11.5, 4.0, 128.0);
+        self.epub.line_height = clamp_finite(self.epub.line_height, 1.55, 0.8, 4.0);
+        self.epub.paragraph_spacing = clamp_finite(self.epub.paragraph_spacing, 0.5, 0.0, 8.0);
+
+        self.render.worker_threads = self.render.worker_threads.clamp(1, 4);
+        self.render.max_texture_edge = self.render.max_texture_edge.clamp(2560, 3072);
+        self.render.prefetch_pages = self.render.prefetch_pages.min(64);
+        self.render.vram_budget_mb = self.render.vram_budget_mb.clamp(32, 8192);
+        self.render.ram_budget_mb = self.render.ram_budget_mb.clamp(32, 8192);
+
+        self.calibre.card_width = clamp_finite(self.calibre.card_width, 160.0, 100.0, 320.0);
+        self.discord.debounce_secs = self.discord.debounce_secs.clamp(1, 300);
+        self.dict.max_phrase_words = self.dict.max_phrase_words.clamp(1, 8);
+        self.dict.float_max_width = clamp_finite(self.dict.float_max_width, 460.0, 220.0, 1000.0);
+        self.dict.float_max_height = clamp_finite(self.dict.float_max_height, 360.0, 160.0, 900.0);
+
+        let fs = &mut self.theme.font_sizes;
+        fs.header_title = clamp_finite(fs.header_title, 15.0, 6.0, 64.0);
+        fs.header_chapter = clamp_finite(fs.header_chapter, 14.5, 6.0, 64.0);
+        fs.statusline = clamp_finite(fs.statusline, 14.0, 6.0, 64.0);
+        fs.float_footer = clamp_finite(fs.float_footer, 13.5, 6.0, 64.0);
+        fs.which_key = clamp_finite(fs.which_key, 15.0, 6.0, 64.0);
+        fs.notify_title = clamp_finite(fs.notify_title, 15.0, 6.0, 64.0);
+        fs.notify_body = clamp_finite(fs.notify_body, 14.5, 6.0, 64.0);
+        fs.picker_prompt = clamp_finite(fs.picker_prompt, 17.5, 6.0, 64.0);
+        fs.picker_label = clamp_finite(fs.picker_label, 16.0, 6.0, 64.0);
+        fs.picker_marginalia = clamp_finite(fs.picker_marginalia, 14.5, 6.0, 64.0);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -356,6 +605,7 @@ pub struct PaneViewSettings {
     pub spread_offset: bool,
     pub shader: ShaderMode,
     pub smooth_scroll: bool,
+    pub scroll_step_px: f32,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -380,6 +630,7 @@ impl PaneViewSettings {
             spread_offset: overrides.spread_offset.unwrap_or(self.spread_offset),
             shader: overrides.shader.unwrap_or(self.shader),
             smooth_scroll: overrides.smooth_scroll.unwrap_or(self.smooth_scroll),
+            scroll_step_px: self.scroll_step_px,
         }
     }
 }
@@ -412,10 +663,29 @@ impl Config {
 
     pub fn from_toml_str(user_toml: Option<&str>, config_dir: Option<&Path>) -> Result<Self> {
         let mut base_val: toml::Value = toml::from_str(DEFAULT_CONFIG_TOML)?;
+        let mut raw_user_palette: Option<toml::map::Map<String, toml::Value>> = None;
+        let mut user_set_general_debounce = false;
+        let mut user_set_search_debounce = false;
         if let Some(user_str) = user_toml
             && !user_str.trim().is_empty()
         {
             let mut user_val: toml::Value = toml::from_str(user_str)?;
+            if let Some(tbl) = user_val.as_table() {
+                raw_user_palette = tbl
+                    .get("theme")
+                    .and_then(|v| v.as_table())
+                    .and_then(|t| t.get("palette"))
+                    .and_then(|p| p.as_table())
+                    .cloned();
+                user_set_general_debounce = tbl
+                    .get("general")
+                    .and_then(|v| v.as_table())
+                    .is_some_and(|g| g.contains_key("search_debounce_ms"));
+                user_set_search_debounce = tbl
+                    .get("search")
+                    .and_then(|v| v.as_table())
+                    .is_some_and(|s| s.contains_key("debounce_ms"));
+            }
             // Support both `[keys.*]` and `[keymap.*]` table names.
             if let toml::Value::Table(ref mut user_tbl) = user_val
                 && let Some(keys_val) = user_tbl.remove("keys")
@@ -429,6 +699,12 @@ impl Config {
         }
 
         let mut raw: ConfigFile = base_val.try_into()?;
+        if user_set_general_debounce && !user_set_search_debounce {
+            raw.search.debounce_ms = raw.general.search_debounce_ms;
+        } else if user_set_search_debounce && !user_set_general_debounce {
+            raw.general.search_debounce_ms = raw.search.debounce_ms;
+        }
+        raw.sanitize();
         // Resolve palette: user overrides on top of defaults/themes/base16_mono.toml (or custom theme file).
         let mut palette_val: toml::Value = toml::from_str(theme::DEFAULT_BASE16_MONO_TOML)?;
         if let Some(dir) = config_dir {
@@ -440,20 +716,13 @@ impl Config {
                 deep_merge_toml(&mut palette_val, theme_toml);
             }
         }
-        // Apply inline `[theme.palette]` if customized in config.toml.
-        let default_palette_raw = Base16ThemeRaw::default();
-        let user_palette_toml = toml::Value::try_from(&raw.theme.palette)?;
-        let default_palette_toml = toml::Value::try_from(&default_palette_raw)?;
-        if let (
-            toml::Value::Table(mut merged),
-            toml::Value::Table(user_t),
-            toml::Value::Table(def_t),
-        ) = (palette_val.clone(), user_palette_toml, default_palette_toml)
+        // Apply explicit `[theme.palette]` entries from user's config.toml verbatim,
+        // even if a color matches `base16_mono` defaults (overriding custom theme files cleanly).
+        if let (Some(user_pal), toml::Value::Table(mut merged)) =
+            (raw_user_palette, palette_val.clone())
         {
-            for (k, v) in user_t {
-                if def_t.get(&k) != Some(&v) {
-                    merged.insert(k, v);
-                }
+            for (k, v) in user_pal {
+                merged.insert(k, v);
             }
             palette_val = toml::Value::Table(merged);
         }
@@ -525,6 +794,7 @@ impl Config {
             spread_offset: self.raw.view.spread_offset,
             shader: self.raw.view.shader,
             smooth_scroll: self.raw.view.smooth_scroll,
+            scroll_step_px: self.raw.view.scroll_step_px,
         };
 
         let Some(path) = path else {
@@ -546,6 +816,7 @@ impl Config {
         let mut spread_offset = None;
         let mut shader = None;
         let mut smooth_scroll = None;
+        let mut scroll_step_px = None;
         for compiled in &self.compiled_rules {
             if compiled.matcher.is_match(file_name) || compiled.matcher.is_match(full_str.as_ref())
             {
@@ -571,6 +842,11 @@ impl Config {
                 if smooth_scroll.is_none() {
                     smooth_scroll = r.smooth_scroll;
                 }
+                if scroll_step_px.is_none() {
+                    scroll_step_px = r
+                        .scroll_step_px
+                        .map(|v| clamp_finite(v, settings.scroll_step_px, 1.0, 2000.0));
+                }
                 if scroll_mode.is_some()
                     && zoom_mode.is_some()
                     && spread.is_some()
@@ -578,6 +854,7 @@ impl Config {
                     && spread_offset.is_some()
                     && shader.is_some()
                     && smooth_scroll.is_some()
+                    && scroll_step_px.is_some()
                 {
                     break;
                 }
@@ -604,8 +881,26 @@ impl Config {
         if let Some(v) = smooth_scroll {
             settings.smooth_scroll = v;
         }
+        if let Some(v) = scroll_step_px {
+            settings.scroll_step_px = v;
+        }
 
         settings
+    }
+
+    pub fn zen_override_for_path(&self, path: Option<&Path>) -> Option<bool> {
+        let path = path?;
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let full_str = path.to_string_lossy();
+        for compiled in &self.compiled_rules {
+            if (compiled.matcher.is_match(file_name)
+                || compiled.matcher.is_match(full_str.as_ref()))
+                && let Some(zen) = compiled.rule.zen_mode
+            {
+                return Some(zen);
+            }
+        }
+        None
     }
 }
 

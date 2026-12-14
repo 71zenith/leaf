@@ -1,0 +1,957 @@
+use super::*;
+
+impl AppState {
+    pub fn ensure_page_text(
+        &mut self,
+        buffer_id: BufferId,
+        page_idx: u32,
+    ) -> Option<&PageTextData> {
+        let (path, format, epoch, mu_idx) = {
+            let buf = self.buffers.get(buffer_id)?;
+            if page_idx as usize >= buf.page_count() {
+                return None;
+            }
+            (
+                buf.path.clone(),
+                buf.format,
+                buf.reload_epoch.0,
+                buf.mupdf_page_index(page_idx as usize),
+            )
+        };
+        let key = (buffer_id, epoch, page_idx);
+        if !self.text_cache.contains_key(&key) {
+            let doc_key = (buffer_id, epoch);
+            let data = if let Some(doc) = self.main_docs.get(&doc_key) {
+                extract_page_text_from_doc(doc, mu_idx).unwrap_or_default()
+            } else if let Ok(doc) =
+                crate::buffer::open_doc_with_epub_cfg(&path, format, &self.config.raw.epub)
+            {
+                let res = extract_page_text_from_doc(&doc, mu_idx).unwrap_or_default();
+                self.main_docs.insert(doc_key, doc);
+                res
+            } else {
+                PageTextData::default()
+            };
+            while self.text_cache.len() >= MAX_TEXT_CACHE_PAGES {
+                let Some(old) = self.text_cache_order.pop_front() else {
+                    break;
+                };
+                self.text_cache.remove(&old);
+            }
+            self.text_cache.insert(key, data);
+            self.text_cache_order.push_back(key);
+        }
+        self.text_cache.get(&key)
+    }
+
+    pub fn ensure_page_links(&mut self, buffer_id: BufferId, page_idx: u32) -> &[PageLink] {
+        let maybe_meta = self.buffers.get(buffer_id).and_then(|buf| {
+            (page_idx as usize).lt(&buf.page_count()).then(|| {
+                (
+                    buf.path.clone(),
+                    buf.format,
+                    buf.reload_epoch.0,
+                    buf.mupdf_page_index(page_idx as usize),
+                )
+            })
+        });
+        let Some((path, format, epoch, mu_idx)) = maybe_meta else {
+            return &[];
+        };
+        let key = (buffer_id, epoch, page_idx);
+        if !self.link_cache.contains_key(&key) {
+            let doc_key = (buffer_id, epoch);
+            let links = if let Some(doc) = self.main_docs.get(&doc_key) {
+                extract_page_links_from_doc(doc, page_idx, mu_idx).unwrap_or_default()
+            } else if let Ok(doc) =
+                crate::buffer::open_doc_with_epub_cfg(&path, format, &self.config.raw.epub)
+            {
+                let res = extract_page_links_from_doc(&doc, page_idx, mu_idx).unwrap_or_default();
+                self.main_docs.insert(doc_key, doc);
+                res
+            } else {
+                Vec::new()
+            };
+            while self.link_cache.len() >= MAX_LINK_CACHE_PAGES {
+                let Some(old) = self.link_cache_order.pop_front() else {
+                    break;
+                };
+                self.link_cache.remove(&old);
+            }
+            self.link_cache.insert(key, links);
+            self.link_cache_order.push_back(key);
+        }
+        self.link_cache
+            .get(&key)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub(super) fn prune_inactive_main_docs(&mut self) {
+        let mut active: SmallVec<[(BufferId, u64); 2]> = SmallVec::new();
+        for pane in self.layout.iter() {
+            if let Some(bid) = pane.buffer_id
+                && let Some(buf) = self.buffers.get(bid)
+            {
+                let key = (bid, buf.reload_epoch.0);
+                if !active.contains(&key) {
+                    active.push(key);
+                }
+            }
+        }
+        self.main_docs.retain(|k, _| active.contains(k));
+    }
+
+    pub fn main_docs_len(&self) -> usize {
+        self.main_docs.len()
+    }
+
+    pub fn page_point_at_pane_pos(
+        &self,
+        slot: SplitSlot,
+        pane_pos: (f32, f32),
+    ) -> Option<(BufferId, u64, u32, f32, f32)> {
+        let pane = self.layout.active_pane(slot);
+        let bid = pane.buffer_id?;
+        let buf = self.buffers.get(bid)?;
+        let view = pane.effective_view();
+        let (vw, vh) = pane.last_viewport;
+        let layout = compute_layout_with_metrics(
+            buf,
+            &view,
+            pane.anchor,
+            pane.just_jumped,
+            vw,
+            vh,
+            self.layout_metrics(),
+        );
+        let (px, py) = pane_pos;
+        for row in &layout.rows {
+            for p in &row.pages {
+                let left = p.doc_x - layout.scroll_x;
+                let top = p.doc_y - layout.scroll_y;
+                if px >= left && px <= left + p.width_px && py >= top && py <= top + p.height_px {
+                    let nx = ((px - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
+                    let ny = ((py - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
+                    return Some((bid, buf.reload_epoch.0, p.page_idx, nx, ny));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn link_at_pane_pos(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> Option<PageLink> {
+        let slot = self.slot_for_pane_id(pane_id)?;
+        let (bid, _epoch, page_idx, nx, ny) = self.page_point_at_pane_pos(slot, pane_pos)?;
+        let links = self.ensure_page_links(bid, page_idx);
+        links
+            .iter()
+            .find(|l| {
+                nx >= l.rect_norm[0]
+                    && nx <= l.rect_norm[2]
+                    && ny >= l.rect_norm[1]
+                    && ny <= l.rect_norm[3]
+            })
+            .cloned()
+    }
+
+    pub fn on_pane_pointer_moved(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) -> Vec<EngineEffect> {
+        self.on_pane_pointer_moved_with_mods(pane_id, pane_pos, (false, false, false))
+    }
+
+    pub fn on_pane_pointer_moved_with_mods(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+        mods: (bool, bool, bool),
+    ) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        self.last_pane_cursor_pos = Some(pane_pos);
+
+        if self.mode == InputMode::Magnify
+            && let Some(slot) = self.slot_for_pane_id(pane_id)
+            && slot == self.active_slot
+        {
+            let (vw, vh) = self.active_pane().last_viewport;
+            if let Some(mag) = &mut self.magnify {
+                mag.on_mouse_move(pane_pos, vw, vh);
+            }
+            self.schedule_renders_for_slot(slot);
+            return effects;
+        }
+
+        if self.mode == InputMode::RegionSelect {
+            if let Some(reg) = &mut self.region_select
+                && reg.pane_id == pane_id
+                && reg.start_pos.is_some()
+            {
+                reg.cur_pos = Some(pane_pos);
+            }
+            return effects;
+        }
+
+        let prev_link = self.hovered_link.as_ref().map(|(_, l)| l.clone());
+        let link = self.link_at_pane_pos(pane_id, pane_pos);
+        self.hovered_link = link.clone().map(|l| (pane_id, l));
+
+        // 250ms hover grace bridge over link OR Tier 1 card.
+        if let Some(l) = &link {
+            let is_peekable =
+                matches!(l.target, LinkTarget::Internal { .. }) || l.uri.contains('#');
+            if is_peekable {
+                // Q14: identity is uri + source page + target + rect, not
+                // uri alone (internal links commonly share `uri == ""`).
+                let same_link = prev_link.as_ref().is_some_and(|p| {
+                    p.uri == l.uri
+                        && p.source_page == l.source_page
+                        && p.target == l.target
+                        && p.rect_norm == l.rect_norm
+                }) && self
+                    .float
+                    .as_ref()
+                    .is_some_and(|f| f.tier == FloatTier::Tier1Hover);
+                if same_link {
+                    if let Some(f) = &mut self.float {
+                        f.pointer_over_link = true;
+                        self.hover_grace_seq += 1;
+                        f.hover_seq = self.hover_grace_seq;
+                    }
+                } else if self
+                    .float
+                    .as_ref()
+                    .is_none_or(|f| f.tier == FloatTier::Tier1Hover)
+                {
+                    let anchor = self
+                        .link_rect_in_pane(pane_id, l)
+                        .unwrap_or([pane_pos.0, pane_pos.1, 20.0, 16.0]);
+                    self.open_link_peek_float(pane_id, l, anchor, FloatTier::Tier1Hover);
+                }
+            }
+        } else if let Some(f) = &mut self.float
+            && f.tier == FloatTier::Tier1Hover
+            && f.pointer_over_link
+        {
+            f.pointer_over_link = false;
+            if !f.pointer_over_card {
+                self.hover_grace_seq += 1;
+                f.hover_seq = self.hover_grace_seq;
+                effects.push(EngineEffect::StartHoverGraceTimer(f.hover_seq));
+            }
+        }
+
+        if link.is_none() && self.selection.as_ref().is_none_or(|s| !s.is_dragging) {
+            self.try_dict_hover_scan(pane_id, pane_pos, mods, &mut effects);
+        }
+
+        if let Some((ox, oy)) = self.pointer_drag_origin
+            && !self.pointer_drag_moved
+        {
+            let dx = pane_pos.0 - ox;
+            let dy = pane_pos.1 - oy;
+            if dx * dx + dy * dy >= 16.0 {
+                self.pointer_drag_moved = true;
+                // Trigger selection guard if user starts dragging on an image/scanned page!
+                if self.selection.as_ref().is_none_or(|s| !s.is_dragging)
+                    && let Some(slot) = self.slot_for_pane_id(pane_id)
+                    && let Some((bid, epoch, page_idx, nx, ny)) =
+                        self.page_point_at_pane_pos(slot, pane_pos)
+                {
+                    if let Some(text) = self.ensure_page_text(bid, page_idx)
+                        && let Some(idx) = hit_test_char(text, nx, ny)
+                    {
+                        self.selection = Some(SelectionState {
+                            buffer_id: bid,
+                            reload_epoch: epoch,
+                            page_idx,
+                            anchor_idx: idx,
+                            head_idx: idx,
+                            is_dragging: true,
+                        });
+                        self.refresh_selection_or_search_flag();
+                    } else {
+                        self.pointer_drag_origin = None;
+                        let t = self.push_toast(
+                            NotifySeverity::Warn,
+                            "No text layer",
+                            "No text layer — use OCR pipe",
+                        );
+                        effects.push(EngineEffect::Toast(t));
+                    }
+                }
+            }
+        }
+
+        if let Some((sel_bid, sel_epoch, sel_page)) = self
+            .selection
+            .as_ref()
+            .filter(|s| s.is_dragging)
+            .map(|s| (s.buffer_id, s.reload_epoch, s.page_idx))
+            && let Some(slot) = self.slot_for_pane_id(pane_id)
+            && let Some((bid, epoch, page_idx, nx, ny)) =
+                self.page_point_at_pane_pos(slot, pane_pos)
+            && bid == sel_bid
+            && epoch == sel_epoch
+            && page_idx == sel_page
+            && let Some(text) = self.ensure_page_text(sel_bid, sel_page)
+            && let Some(idx) = hit_test_char(text, nx, ny)
+            && let Some(s) = &mut self.selection
+        {
+            s.head_idx = idx;
+        }
+        effects
+    }
+
+    pub fn on_pane_pointer_down(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        self.last_pane_cursor_pos = Some(pane_pos);
+
+        if self.mode == InputMode::RegionSelect {
+            self.region_select = Some(RegionSelectState {
+                pipe_name: self
+                    .region_select
+                    .as_ref()
+                    .and_then(|r| r.pipe_name.clone()),
+                pane_id,
+                start_pos: Some(pane_pos),
+                cur_pos: Some(pane_pos),
+            });
+            return effects;
+        }
+
+        if self.mode == InputMode::Magnify {
+            return effects;
+        }
+
+        // Dismiss `dismiss_on_unhandled` Tier 3 float when clicking document outside it.
+        if self
+            .float
+            .as_ref()
+            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && f.dismiss_on_unhandled())
+        {
+            self.float = None;
+        }
+
+        let now = Instant::now();
+        let click_count = match self.click_state {
+            Some((prev_t, prev_pos, prev_cnt))
+                if now.duration_since(prev_t) <= Duration::from_millis(380)
+                    && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1) <= 6.0 =>
+            {
+                (prev_cnt % 3) + 1
+            }
+            _ => 1,
+        };
+        self.click_state = Some((now, pane_pos, click_count));
+        self.pointer_drag_moved = false;
+        self.pointer_drag_origin = None;
+
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return effects;
+        };
+        let Some((bid, epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+        else {
+            self.selection = None;
+            self.refresh_selection_or_search_flag();
+            return effects;
+        };
+
+        if click_count == 2
+            && let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
+            && let LinkTarget::Internal {
+                page_idx: tp,
+                norm_y,
+                ..
+            } = link.target
+        {
+            // Double-clicking an internal link jumps immediately and closes peek float.
+            self.float = None;
+            self.jump_to_page(slot, tp, norm_y.unwrap_or(0.0), true);
+            return effects;
+        }
+
+        self.pointer_drag_origin = Some(pane_pos);
+
+        if click_count >= 2 {
+            if let Some(text) = self.ensure_page_text(bid, page_idx)
+                && let Some(idx) = hit_test_char(text, nx, ny)
+            {
+                let (anchor_idx, head_idx) = if click_count == 2 {
+                    word_bounds_around(text, idx)
+                } else {
+                    line_bounds_around(text, idx)
+                };
+                self.selection = Some(SelectionState {
+                    buffer_id: bid,
+                    reload_epoch: epoch,
+                    page_idx,
+                    anchor_idx,
+                    head_idx,
+                    is_dragging: false,
+                });
+                self.refresh_selection_or_search_flag();
+            } else {
+                let t = self.push_toast(
+                    NotifySeverity::Warn,
+                    "No text layer",
+                    "No text layer — use OCR pipe",
+                );
+                effects.push(EngineEffect::Toast(t));
+            }
+        } else {
+            let over_link = self.link_at_pane_pos(pane_id, pane_pos).is_some();
+            if !over_link
+                && let Some(text) = self.ensure_page_text(bid, page_idx)
+                && !text.chars.is_empty()
+                && let Some(idx) = hit_test_char(text, nx, ny)
+            {
+                self.selection = Some(SelectionState {
+                    buffer_id: bid,
+                    reload_epoch: epoch,
+                    page_idx,
+                    anchor_idx: idx,
+                    head_idx: idx,
+                    is_dragging: true,
+                });
+            }
+        }
+        effects
+    }
+
+    pub fn on_pane_pointer_up(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        if self.mode == InputMode::RegionSelect {
+            return self.finish_region_select(pane_id, pane_pos);
+        }
+        if self.mode == InputMode::Magnify {
+            return effects;
+        }
+
+        let was_drag = self.pointer_drag_moved;
+        let had_press = self.pointer_drag_origin.take().is_some();
+        self.pointer_drag_moved = false;
+
+        let valid_single_click = self
+            .click_state
+            .is_some_and(|(t, _, c)| c == 1 && t.elapsed() <= Duration::from_secs(10));
+        let click_count = self.click_state.map(|(_, _, c)| c).unwrap_or(1);
+
+        if let Some(sel) = &mut self.selection
+            && sel.is_dragging
+        {
+            sel.is_dragging = false;
+            if !was_drag && click_count == 1 && sel.anchor_idx == sel.head_idx {
+                self.selection = None;
+            }
+        } else if !was_drag && click_count == 1 {
+            self.selection = None;
+        }
+        self.refresh_selection_or_search_flag();
+
+        if had_press
+            && !was_drag
+            && valid_single_click
+            && let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
+            && let Some(slot) = self.slot_for_pane_id(pane_id)
+        {
+            match link.target {
+                LinkTarget::External(url) => {
+                    effects.extend(self.launch_external_url(&url));
+                }
+                LinkTarget::Internal {
+                    page_idx, norm_y, ..
+                } => {
+                    self.float = None;
+                    self.jump_to_page(slot, page_idx, norm_y.unwrap_or(0.0), true);
+                }
+            }
+        }
+        effects
+    }
+
+    pub fn launch_external_url(&mut self, url: &str) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        let trimmed = url.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let allowed = lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("mailto:");
+        if !allowed {
+            let t = self.push_toast(NotifySeverity::Warn, "Blocked external URL scheme", trimmed);
+            effects.push(EngineEffect::Toast(t));
+            return effects;
+        }
+        match open::that_detached(trimmed) {
+            Ok(()) => {
+                let t = self.push_toast(NotifySeverity::Info, "Opened external link", trimmed);
+                effects.push(EngineEffect::Toast(t));
+            }
+            Err(err) => {
+                let t = self.push_toast(
+                    NotifySeverity::Error,
+                    "Failed to open link",
+                    format!("{url}: {err}"),
+                );
+                effects.push(EngineEffect::Toast(t));
+            }
+        }
+        effects
+    }
+
+    pub fn yank_selection(&mut self, effects: &mut Vec<EngineEffect>) {
+        let Some(sel) = self.selection.clone() else {
+            return;
+        };
+        let Some(text) = self.ensure_page_text(sel.buffer_id, sel.page_idx) else {
+            return;
+        };
+        let yanked = sel.yank_text(text);
+        if yanked.is_empty() {
+            return;
+        }
+        self.record_yank(yanked.clone());
+        effects.push(EngineEffect::CopyToClipboard(yanked));
+        self.selection = None;
+        self.refresh_selection_or_search_flag();
+        let t = self.push_toast(NotifySeverity::Ok, "Yanked selection", "");
+        effects.push(EngineEffect::Toast(t));
+    }
+
+    pub fn record_yank(&mut self, text: String) {
+        let (src_path, src_page) = {
+            let pane = self.active_pane();
+            (
+                pane.buffer_id
+                    .and_then(|id| self.buffers.get(id))
+                    .map(|b| b.path.clone()),
+                pane.active_page,
+            )
+        };
+        if let Some(store) = &self.store {
+            store.push_yank(text.clone(), src_path, src_page);
+        }
+        self.yank_ring.retain(|s| s != &text);
+        self.yank_ring.insert(0, text);
+        if self.yank_ring.len() > 200 {
+            self.yank_ring.truncate(200);
+        }
+    }
+
+    pub(super) fn toggle_magnify(&mut self, cursor_pos: Option<(f32, f32)>) {
+        if self.mode == InputMode::Magnify {
+            self.exit_submode_to_base();
+        } else {
+            let (vw, vh) = self.active_pane().last_viewport;
+            self.mode = InputMode::Magnify;
+            self.magnify = Some(MagnifyState::centered_in_with_config(
+                vw,
+                vh,
+                cursor_pos.or(self.last_pane_cursor_pos),
+                self.config.raw.magnify.default_zoom,
+                (
+                    self.config.raw.magnify.width,
+                    self.config.raw.magnify.height,
+                ),
+            ));
+            self.schedule_renders_for_slot(self.active_slot);
+        }
+    }
+
+    pub(super) fn nudge_magnify(&mut self, dx: f32, dy: f32) {
+        if self.mode != InputMode::Magnify {
+            return;
+        }
+        let (vw, vh) = self.active_pane().last_viewport;
+        let last_mouse = self.last_pane_cursor_pos.unwrap_or((vw * 0.5, vh * 0.5));
+        if let Some(mag) = &mut self.magnify {
+            mag.move_reticle(dx, dy, vw, vh, last_mouse);
+        }
+        self.schedule_renders_for_slot(self.active_slot);
+    }
+
+    pub(super) fn resize_magnify(&mut self, dw: f32, dh: f32) {
+        if let Some(mag) = &mut self.magnify {
+            mag.resize_box(dw, dh);
+        }
+    }
+
+    pub fn zoom_magnify(&mut self, zoom_in: bool) {
+        let step = self.config.raw.magnify.zoom_step;
+        if let Some(mag) = &mut self.magnify {
+            mag.step_zoom_with_step(zoom_in, step);
+        }
+        self.schedule_renders_for_slot(self.active_slot);
+    }
+
+    pub(super) fn enter_region_select(&mut self, pipe_name: Option<String>) {
+        let pane_id = self.active_pane().id;
+        self.mode = InputMode::RegionSelect;
+        self.region_select = Some(RegionSelectState {
+            pipe_name,
+            pane_id,
+            start_pos: None,
+            cur_pos: None,
+        });
+    }
+
+    pub(super) fn finish_region_select(
+        &mut self,
+        pane_id: PaneId,
+        end_pos: (f32, f32),
+    ) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        if let Some(reg) = &mut self.region_select {
+            reg.cur_pos = Some(end_pos);
+        }
+        let reg_opt = self.region_select.take();
+        self.exit_submode_to_base();
+
+        let Some(reg) = reg_opt else {
+            return effects;
+        };
+        let Some([x0, y0, w, h]) = reg.normalized_pane_rect() else {
+            return effects;
+        };
+        if w <= 12.0 || h <= 12.0 {
+            return effects;
+        }
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return effects;
+        };
+        let Some((bid, _epoch, page_idx, nx0, ny0)) = self.page_point_at_pane_pos(slot, (x0, y0))
+        else {
+            return effects;
+        };
+        // The far corner may land in the page margin (or on the next page)
+        // when the drag overshoots the page edge by a few px. Shrink the
+        // rect toward the near corner until the far corner resolves onto
+        // the start page instead of silently discarding the capture.
+        let mut end = (x0 + w, y0 + h);
+        let mut resolved: Option<(f32, f32)> = None;
+        for _ in 0..64 {
+            match self.page_point_at_pane_pos(slot, end) {
+                Some((bid2, _ep2, page2, nx, ny)) if bid2 == bid && page2 == page_idx => {
+                    resolved = Some((nx, ny));
+                    break;
+                }
+                _ => {
+                    end = (x0 + (end.0 - x0) * 0.95, y0 + (end.1 - y0) * 0.95);
+                }
+            }
+        }
+        let Some((nx1, ny1)) = resolved else {
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                "Region select",
+                "Drag must start and end on the same page",
+            );
+            effects.push(EngineEffect::Toast(t));
+            return effects;
+        };
+
+        let Some(buf) = self.buffers.get(bid) else {
+            return effects;
+        };
+        let path = buf.path.clone();
+        let format = buf.format;
+        let mu_idx = buf.mupdf_page_index(page_idx as usize);
+        let epub_cfg = self.config.raw.epub.clone();
+
+        match rasterize_page_region_png(
+            &path,
+            format,
+            &epub_cfg,
+            mu_idx,
+            [nx0.min(nx1), ny0.min(ny1), nx0.max(nx1), ny0.max(ny1)],
+        ) {
+            Ok(crop_path) => {
+                let target_pipe = reg.pipe_name.or_else(|| {
+                    if self.config.raw.pipes.contains_key("ocr") {
+                        Some("ocr".to_owned())
+                    } else if self.config.raw.pipes.len() == 1 {
+                        self.config.raw.pipes.keys().next().cloned()
+                    } else {
+                        None
+                    }
+                });
+                if let Some(pipe_name) = target_pipe {
+                    self.launch_pipe(&pipe_name, Some(crop_path), effects.as_mut());
+                } else {
+                    let t = self.push_toast(
+                        NotifySeverity::Ok,
+                        "Region captured",
+                        crop_path.display().to_string(),
+                    );
+                    effects.push(EngineEffect::Toast(t));
+                }
+            }
+            Err(err) => {
+                let t =
+                    self.push_toast(NotifySeverity::Error, "Region crop failed", err.to_string());
+                effects.push(EngineEffect::Toast(t));
+            }
+        }
+        effects
+    }
+
+    pub(super) fn page_norm_rect_to_pane(
+        &self,
+        pane_id: PaneId,
+        page_idx: u32,
+        rect_norm: [f32; 4],
+    ) -> Option<[f32; 4]> {
+        let slot = self.slot_for_pane_id(pane_id)?;
+        let pane = self.layout.active_pane(slot);
+        let buf = self.buffers.get(pane.buffer_id?)?;
+        let view = pane.effective_view();
+        let (vw, vh) = pane.last_viewport;
+        let layout = compute_layout_with_metrics(
+            buf,
+            &view,
+            pane.anchor,
+            pane.just_jumped,
+            vw,
+            vh,
+            self.layout_metrics(),
+        );
+        for row in &layout.rows {
+            for p in &row.pages {
+                if p.page_idx == page_idx {
+                    let px = p.doc_x - layout.scroll_x;
+                    let py = p.doc_y - layout.scroll_y;
+                    return Some([
+                        px + rect_norm[0] * p.width_px,
+                        py + rect_norm[1] * p.height_px,
+                        (rect_norm[2] - rect_norm[0]) * p.width_px,
+                        (rect_norm[3] - rect_norm[1]) * p.height_px,
+                    ]);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn open_link_peek_float(
+        &mut self,
+        pane_id: PaneId,
+        link: &PageLink,
+        anchor_pane_rect: [f32; 4],
+        tier: FloatTier,
+    ) {
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return;
+        };
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let (target_page, norm_x, norm_y) = match &link.target {
+            LinkTarget::Internal {
+                page_idx,
+                norm_x,
+                norm_y,
+            } => (*page_idx, norm_x.unwrap_or(0.0), norm_y.unwrap_or(0.0)),
+            LinkTarget::External(_) => return,
+        };
+
+        self.hover_grace_seq += 1;
+        let seq = self.hover_grace_seq;
+
+        let payload = if buf.format == DocFormat::Epub
+            && link.uri.contains('#')
+            && let Some(text) = extract_epub_footnote(&buf.path, &link.uri)
+        {
+            FloatPayload::EpubFootnote {
+                title: format!("Footnote · p.{}", target_page + 1),
+                plain_text: text,
+                target_page,
+                norm_y,
+                scroll_line: 0,
+            }
+        } else {
+            let clamped = target_page.min(buf.page_count().saturating_sub(1) as u32);
+            let sz = buf.page_sizes[clamped as usize];
+            let view = pane.effective_view();
+            let (vw, vh) = pane.last_viewport;
+            let layout = compute_layout_with_metrics(
+                buf,
+                &view,
+                pane.anchor,
+                pane.just_jumped,
+                vw,
+                vh,
+                self.layout_metrics(),
+            );
+            let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
+            let tile_id = TileId {
+                buffer_id: buf.id,
+                generation: buffer_generation(buf.id),
+                reload_epoch: buf.reload_epoch.0,
+                page_idx: clamped,
+                zoom_bucket: bucket,
+            };
+            if !self.tiles.contains(&tile_id) {
+                let (tw, th) = clamp_raster_dimensions(
+                    sz.width,
+                    sz.height,
+                    layout.scale,
+                    self.scale_factor,
+                    self.config.raw.render.max_texture_edge,
+                );
+                let job = RenderPageJob {
+                    pane_id,
+                    pane_seq: 0,
+                    tile_id,
+                    path: buf.path.clone(),
+                    format: buf.format,
+                    mupdf_page_idx: buf.mupdf_page_index(clamped as usize),
+                    target_w: tw,
+                    target_h: th,
+                };
+                self.pool.mailbox().enqueue_single_visible(job);
+            }
+            FloatPayload::PdfLinkPeek {
+                buffer_id: bid,
+                target_page: clamped,
+                norm_x,
+                norm_y,
+            }
+        };
+
+        let (pw, ph) = match payload {
+            FloatPayload::PdfLinkPeek { .. } => (420.0, 240.0),
+            FloatPayload::EpubFootnote { .. } => (440.0, 240.0),
+            FloatPayload::PipeOutput { .. } => (520.0, 360.0),
+            FloatPayload::Analytics { .. } => (560.0, 480.0),
+            FloatPayload::Dictionary { .. } => (
+                self.config.raw.dict.float_max_width,
+                self.config.raw.dict.float_max_height,
+            ),
+        };
+        self.float = Some(FloatSurfaceState {
+            pane_id,
+            tier,
+            anchor_pane_rect,
+            preferred_w: pw,
+            preferred_h: ph,
+            hover_seq: seq,
+            pointer_over_link: tier == FloatTier::Tier1Hover,
+            pointer_over_card: false,
+            payload,
+        });
+    }
+
+    pub fn float_pointer_enter(&mut self) {
+        if let Some(f) = &mut self.float {
+            f.pointer_over_card = true;
+            self.hover_grace_seq += 1;
+            f.hover_seq = self.hover_grace_seq;
+        }
+    }
+
+    pub fn float_pointer_exit(&mut self) -> Option<u64> {
+        if let Some(f) = &mut self.float {
+            f.pointer_over_card = false;
+            if f.tier == FloatTier::Tier1Hover && !f.pointer_over_link {
+                self.hover_grace_seq += 1;
+                f.hover_seq = self.hover_grace_seq;
+                return Some(f.hover_seq);
+            }
+        }
+        None
+    }
+
+    pub fn on_hover_grace_timer(&mut self, seq: u64) {
+        if let Some(f) = &self.float
+            && f.tier == FloatTier::Tier1Hover
+            && f.hover_seq == seq
+            && !f.pointer_over_link
+            && !f.pointer_over_card
+        {
+            self.float = None;
+        }
+    }
+
+    pub fn promote_float_to_focused(&mut self) {
+        if let Some(f) = &mut self.float {
+            f.tier = FloatTier::Tier3Focused;
+        }
+    }
+
+    pub fn handle_float_jump(&mut self) {
+        let Some(f) = &self.float else {
+            return;
+        };
+        let Some((page, ny)) = f.jump_target() else {
+            // Q18: payloads without a jump target (e.g. `sys.pipe`
+            // cards) are not dismissed by Enter.
+            return;
+        };
+        let slot = self.slot_for_pane_id(f.pane_id).unwrap_or(self.active_slot);
+        self.float = None;
+        self.jump_to_page(slot, page, ny, true);
+    }
+
+    pub fn handle_float_yank(&mut self, effects: &mut Vec<EngineEffect>) {
+        if let Some(f) = &self.float
+            && let Some(txt) = f.yank_text()
+        {
+            self.record_yank(txt.clone());
+            effects.push(EngineEffect::CopyToClipboard(txt));
+            let t = self.push_toast(NotifySeverity::Ok, "Yanked float text", "");
+            effects.push(EngineEffect::Toast(t));
+        }
+    }
+
+    pub fn selection_line_rects(
+        &self,
+        buffer_id: BufferId,
+        epoch: u64,
+        page_idx: u32,
+    ) -> Vec<[f32; 4]> {
+        let Some(sel) = &self.selection else {
+            return Vec::new();
+        };
+        if sel.buffer_id != buffer_id || sel.reload_epoch != epoch || sel.page_idx != page_idx {
+            return Vec::new();
+        }
+        if !sel.is_dragging && sel.anchor_idx == sel.head_idx {
+            // Single click candidate before any drag movement; double-click/word could still be 1 char if 1-letter word.
+        }
+        self.text_cache
+            .get(&(buffer_id, epoch, page_idx))
+            .map(|text| sel.line_rects(text))
+            .unwrap_or_default()
+    }
+
+    pub fn set_hovered_link_by_index(
+        &mut self,
+        page_idx: u32,
+        link_idx: usize,
+    ) -> Option<PageLink> {
+        let pane_id = self.active_pane().id;
+        let bid = self.active_pane().buffer_id?;
+        let links = self.ensure_page_links(bid, page_idx).to_vec();
+        let link = links.into_iter().nth(link_idx)?;
+        self.hovered_link = Some((pane_id, link.clone()));
+        Some(link)
+    }
+
+    pub fn link_rect_in_pane(&self, pane_id: PaneId, link: &PageLink) -> Option<[f32; 4]> {
+        self.page_norm_rect_to_pane(pane_id, link.source_page, link.rect_norm)
+    }
+}

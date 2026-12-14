@@ -1,0 +1,825 @@
+use super::*;
+
+impl AppState {
+    pub fn split_active(&mut self) {
+        if self.layout.is_dual() {
+            return;
+        }
+        let SplitLayout::Single(primary) = &self.layout else {
+            return;
+        };
+        let mut secondary = primary.clone();
+        secondary.id = self.pane_ids.alloc();
+        secondary.jumplist = JumpList::new();
+        secondary.stop_smooth_scroll();
+        self.layout = SplitLayout::Dual {
+            primary: primary.clone(),
+            secondary,
+            ratio: 0.5,
+        };
+        self.active_slot = SplitSlot::Secondary;
+        self.schedule_all_pane_renders();
+    }
+
+    pub(super) fn close_active_pane(&mut self, effects: &mut Vec<EngineEffect>) {
+        let active_id = self.active_pane().id;
+        match &self.layout {
+            SplitLayout::Single(_) => {
+                effects.push(EngineEffect::Quit);
+            }
+            SplitLayout::Dual {
+                primary, secondary, ..
+            } => {
+                self.pool.mailbox().clear_pane(active_id);
+                self.pane_ids.free(active_id);
+                let survivor = match self.active_slot {
+                    SplitSlot::Primary => secondary.clone(),
+                    SplitSlot::Secondary => primary.clone(),
+                };
+                self.layout = SplitLayout::Single(survivor);
+                self.active_slot = SplitSlot::Primary;
+                self.pending_open_by_pane.remove(&active_id);
+                self.tiles.clear_pane_protected(active_id);
+                self.prune_inactive_main_docs();
+                self.schedule_all_pane_renders();
+            }
+        }
+    }
+
+    pub(super) fn close_active_buffer(&mut self) {
+        let Some(victim_bid) = self.active_pane().buffer_id else {
+            return;
+        };
+        if let Some(removed) = self.buffers.remove(victim_bid)
+            && let Some(w) = &self.watcher
+        {
+            w.unwatch(&removed.path);
+        }
+        self.text_cache.retain(|&(bid, _, _), _| bid != victim_bid);
+        self.text_cache_order
+            .retain(|&(bid, _, _)| bid != victim_bid);
+        self.link_cache.retain(|&(bid, _, _), _| bid != victim_bid);
+        self.link_cache_order
+            .retain(|&(bid, _, _)| bid != victim_bid);
+        self.main_docs.retain(|&(bid, _), _| bid != victim_bid);
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.buffer_id == victim_bid)
+        {
+            self.selection = None;
+        }
+        if self.active_pane().buffer_id == Some(victim_bid) {
+            // B-S2: search hits belong to the closed buffer.
+            self.clear_search();
+        }
+        self.tiles.evict_buffer(victim_bid);
+        self.pool.mailbox().remove_buffer(victim_bid);
+
+        let next_bid = self.buffers.mru_ids().first().copied();
+        let mut cleared_panes: SmallVec<[PaneId; 2]> = SmallVec::new();
+        for pane in self.layout.iter_mut() {
+            pane.jumplist.remove_buffer(victim_bid);
+            if pane.buffer_id == Some(victim_bid) {
+                if let Some(nbid) = next_bid {
+                    pane.set_document(nbid);
+                    if let Some(buf) = self.buffers.get(nbid) {
+                        pane.base_view = self.config.view_settings_for_path(Some(&buf.path));
+                    }
+                } else {
+                    pane.set_empty();
+                    cleared_panes.push(pane.id);
+                }
+                pane.anchor = ScrollAnchor::default();
+                pane.active_page = 0;
+                pane.overrides = Default::default();
+            }
+        }
+        for pid in cleared_panes {
+            self.tiles.clear_pane_protected(pid);
+        }
+        self.prune_inactive_main_docs();
+        self.sync_mode_for_active_pane();
+        self.schedule_all_pane_renders();
+    }
+
+    pub fn scroll_pane_by(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let view = pane.effective_view();
+        let (vw, vh) = pane.last_viewport;
+        let metrics = self.layout_metrics();
+        let layout =
+            compute_layout_with_metrics(buf, &view, pane.anchor, pane.just_jumped, vw, vh, metrics);
+        let old_page = pane.active_page;
+        let old_disp_sx = layout.scroll_x + pane.smooth_offset_x;
+        let old_disp_sy = layout.scroll_y + pane.smooth_offset_y;
+        let max_sx = (layout.total_width_px - vw).max(0.0);
+        let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
+        let new_sx = (layout.scroll_x + dx).clamp(0.0, max_sx);
+        let new_sy = (layout.scroll_y + dy).clamp(0.0, max_sy);
+
+        let new_anchor = anchor_from_scroll(&layout, view.scroll_mode, new_sx, new_sy, vh);
+        let new_layout =
+            compute_layout_with_metrics(buf, &view, new_anchor, false, vw, vh, metrics);
+
+        let pane_mut = self.layout.active_pane_mut(slot);
+        pane_mut.anchor = new_anchor;
+        pane_mut.active_page = new_layout.active_page;
+        pane_mut.just_jumped = false;
+        if view.smooth_scroll && view.scroll_mode == ScrollMode::Continuous {
+            pane_mut.smooth_offset_x =
+                (old_disp_sx - new_layout.scroll_x).clamp(-vw * 2.5, vw * 2.5);
+            pane_mut.smooth_offset_y =
+                (old_disp_sy - new_layout.scroll_y).clamp(-vh * 2.5, vh * 2.5);
+        } else {
+            pane_mut.stop_smooth_scroll();
+        }
+        if slot == self.active_slot {
+            if old_page != new_layout.active_page {
+                let is_seq = (new_layout.active_page as isize - old_page as isize).abs() <= 2;
+                self.sync_analytics_for_active_pane(is_seq);
+                self.schedule_discord_debounce();
+            } else {
+                self.analytics
+                    .on_input_at(Instant::now(), now_unix_secs(), self.store.as_ref());
+            }
+        }
+        self.persist_pane_doc_state(slot);
+        self.schedule_renders_for_slot(slot);
+    }
+
+    pub fn any_pane_smooth_animating(&self) -> bool {
+        self.layout
+            .iter()
+            .into_iter()
+            .any(|p| p.is_smooth_animating())
+    }
+
+    pub fn step_smooth_scroll(&mut self, dt_secs: f32) -> bool {
+        let speed = self.config.raw.view.smooth_scroll_speed;
+        let mut still = false;
+        for pane in self.layout.iter_mut() {
+            if pane.is_smooth_animating() {
+                still |= pane.step_smooth_scroll_with_speed(dt_secs, speed);
+            }
+        }
+        still
+    }
+
+    pub(super) fn pan_or_turn_horizontal(&mut self, slot: SplitSlot, dir_sign: isize, count: u32) {
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let view = pane.effective_view();
+        let (vw, vh) = pane.last_viewport;
+        let layout = compute_layout_with_metrics(
+            buf,
+            &view,
+            pane.anchor,
+            pane.just_jumped,
+            vw,
+            vh,
+            self.layout_metrics(),
+        );
+
+        let can_pan_h = layout.total_width_px > vw + 1.0;
+        if view.scroll_mode == ScrollMode::Continuous || can_pan_h {
+            let step = view.scroll_step_px * count as f32 * dir_sign as f32;
+            self.scroll_pane_by(slot, step, 0.0);
+        } else {
+            let row_delta = match view.direction {
+                ReadingDirection::Ltr => dir_sign * count as isize,
+                ReadingDirection::Rtl => -dir_sign * count as isize,
+            };
+            self.turn_row(slot, row_delta);
+        }
+    }
+
+    pub fn turn_row(&mut self, slot: SplitSlot, row_delta: isize) {
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let view = pane.effective_view();
+        let rows = build_spread_rows_cached(
+            buf.id,
+            buf.sizes_version,
+            &buf.page_sizes,
+            view.spread,
+            view.spread_offset,
+            view.direction,
+        );
+        if rows.is_empty() {
+            return;
+        }
+        let cur_row = row_index_for_page(&rows, pane.active_page);
+        let target_row = (cur_row as isize + row_delta).clamp(0, rows.len() as isize - 1) as usize;
+        if target_row == cur_row {
+            // B-POS7: at the boundary (or zero delta) turning is a no-op;
+            // jumping would snap the anchor back to the row top.
+            return;
+        }
+        let target_page = rows[target_row].min_page();
+        let is_seq = row_delta.abs() == 1;
+        self.jump_to_page_inner(slot, target_page, 0.0, false, is_seq);
+        // Q8/B-POS2: paged turns must persist the reading position.
+        self.persist_pane_doc_state(slot);
+    }
+
+    pub fn jump_to_page(
+        &mut self,
+        slot: SplitSlot,
+        page_0based: u32,
+        norm_y: f32,
+        record_jump: bool,
+    ) {
+        self.jump_to_page_inner(slot, page_0based, norm_y, record_jump, false);
+    }
+
+    pub(super) fn jump_to_page_inner(
+        &mut self,
+        slot: SplitSlot,
+        page_0based: u32,
+        norm_y: f32,
+        record_jump: bool,
+        is_sequential: bool,
+    ) {
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let clamped_page = page_0based.min(buf.page_count().saturating_sub(1) as u32);
+        let origin_entry = JumpTarget::document(
+            bid,
+            pane.anchor.anchor_page,
+            None,
+            pane.anchor.norm_y,
+            pane.anchor.norm_x,
+        );
+
+        let pane_mut = self.layout.active_pane_mut(slot);
+        if record_jump {
+            pane_mut.jumplist.push(origin_entry);
+        }
+        pane_mut.anchor = ScrollAnchor {
+            anchor_page: clamped_page,
+            norm_y: norm_y.clamp(0.0, 1.0),
+            norm_x: 0.0,
+        };
+        pane_mut.active_page = clamped_page;
+        pane_mut.just_jumped = true;
+        pane_mut.stop_smooth_scroll();
+        if slot == self.active_slot {
+            self.sync_analytics_for_active_pane(is_sequential);
+            self.schedule_discord_debounce();
+        }
+        if record_jump {
+            self.persist_pane_doc_state(slot);
+        }
+        self.schedule_renders_for_slot(slot);
+    }
+
+    /// Transient jump used during Consult live preview (suppresses Jump List,
+    /// SQLite writes, and `AdjacentPrefetch`).
+    pub(super) fn jump_to_page_transient(
+        &mut self,
+        slot: SplitSlot,
+        page_0based: u32,
+        norm_y: f32,
+    ) {
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let clamped_page = page_0based.min(buf.page_count().saturating_sub(1) as u32);
+        let pane_mut = self.layout.active_pane_mut(slot);
+        pane_mut.anchor = ScrollAnchor {
+            anchor_page: clamped_page,
+            norm_y: norm_y.clamp(0.0, 1.0),
+            norm_x: 0.0,
+        };
+        pane_mut.active_page = clamped_page;
+        pane_mut.just_jumped = true;
+        pane_mut.stop_smooth_scroll();
+        self.schedule_renders_for_pane_impl(self.layout.active_pane(slot), false);
+    }
+
+    /// B-POS3: `active_page` is a layout-derived value; recompute it from
+    /// the pane's current anchor/viewport instead of trusting the stale
+    /// stored page after zoom, resize, or `:set` view changes.
+    pub(super) fn refresh_active_page(&mut self, slot: SplitSlot) {
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let view = pane.effective_view();
+        let anchor = pane.anchor;
+        let just_jumped = pane.just_jumped;
+        let (vw, vh) = pane.last_viewport;
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let metrics = self.layout_metrics();
+        let active_page =
+            compute_layout_with_metrics(buf, &view, anchor, just_jumped, vw, vh, metrics)
+                .active_page;
+        self.layout.active_pane_mut(slot).active_page = active_page;
+    }
+
+    pub fn step_zoom(&mut self, slot: SplitSlot, factor: f32, cursor_pane_pos: Option<(f32, f32)>) {
+        let pane = self.layout.active_pane(slot);
+        let Some(bid) = pane.buffer_id else {
+            return;
+        };
+        let Some(buf) = self.buffers.get(bid) else {
+            return;
+        };
+        let view = pane.effective_view();
+        let (vw, vh) = pane.last_viewport;
+        let metrics = self.layout_metrics();
+        let layout =
+            compute_layout_with_metrics(buf, &view, pane.anchor, pane.just_jumped, vw, vh, metrics);
+        let new_scale = (layout.scale * factor).clamp(metrics.min_zoom, metrics.max_zoom);
+        let (cx, cy) = cursor_pane_pos.unwrap_or((vw * 0.5, vh * 0.5));
+        let (new_zoom, new_anchor) = zoom_around_cursor_with_metrics(
+            buf,
+            &view,
+            new_scale,
+            pane.anchor,
+            (vw, vh),
+            (cx, cy),
+            metrics,
+        );
+
+        let pane_mut = self.layout.active_pane_mut(slot);
+        pane_mut.overrides.zoom_mode = Some(new_zoom);
+        pane_mut.anchor = new_anchor;
+        pane_mut.just_jumped = false;
+        pane_mut.stop_smooth_scroll();
+        self.refresh_active_page(slot);
+        self.persist_pane_doc_state(slot);
+        self.schedule_renders_for_slot(slot);
+    }
+
+    pub fn jump_back_in_active_pane(&mut self) -> bool {
+        let cur = {
+            let pane = self.active_pane();
+            if let Some(lib) = pane.library() {
+                JumpTarget::library(lib.selected_key.clone().unwrap_or_default(), lib.scroll_y)
+            } else if let Some(bid) = pane.buffer_id {
+                JumpTarget::document(
+                    bid,
+                    pane.anchor.anchor_page,
+                    None,
+                    pane.anchor.norm_y,
+                    pane.anchor.norm_x,
+                )
+            } else {
+                return false;
+            }
+        };
+        let target = self.active_pane_mut().jumplist.jump_back(cur);
+        if let Some(entry) = target {
+            self.apply_jump_entry(entry);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn jump_forward_in_active_pane(&mut self) -> bool {
+        let target = self.active_pane_mut().jumplist.jump_forward();
+        if let Some(entry) = target {
+            self.apply_jump_entry(entry);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn apply_jump_entry(&mut self, entry: JumpTarget) {
+        match entry {
+            JumpTarget::Document {
+                buffer_id,
+                page,
+                epub_uri: _,
+                norm_y,
+                norm_x,
+            } => {
+                let Some(buf) = self.buffers.get(buffer_id) else {
+                    return;
+                };
+                let max_page = buf.page_count().saturating_sub(1) as u32;
+                let clamped_page = page.min(max_page);
+                let new_base = self.config.view_settings_for_path(Some(&buf.path));
+                let switched = self.active_pane().buffer_id != Some(buffer_id);
+                let pane = self.active_pane_mut();
+                if switched {
+                    pane.set_document(buffer_id);
+                    pane.base_view = new_base;
+                    pane.overrides = Default::default();
+                }
+                pane.anchor = ScrollAnchor {
+                    anchor_page: clamped_page,
+                    norm_y: norm_y.clamp(0.0, 1.0),
+                    norm_x: norm_x.clamp(0.0, 1.0),
+                };
+                pane.active_page = clamped_page;
+                pane.just_jumped = true;
+                pane.stop_smooth_scroll();
+                if switched {
+                    self.buffers.touch_mru(buffer_id);
+                    self.prune_inactive_main_docs();
+                }
+                self.sync_mode_for_active_pane();
+                self.sync_analytics_for_active_pane(false);
+                if switched {
+                    self.sync_discord_immediate();
+                } else {
+                    self.schedule_discord_debounce();
+                }
+                self.schedule_renders_for_slot(self.active_slot);
+            }
+            JumpTarget::Library { item_key, scroll_y } => {
+                let pane_id = self.active_pane().id;
+                let (vw, vh) = self.active_pane().last_viewport;
+                let mut state = LibraryState::from_config(&self.config.raw.calibre);
+                let (items, sections) = build_library_items_and_sections(
+                    self.last_calibre_books.clone(),
+                    &self.saved_docs,
+                    &self.analytics,
+                );
+                state.set_data(items, sections);
+                state.scroll_y = scroll_y.max(0.0);
+                if !item_key.is_empty() {
+                    let _ = state.select_by_key(&item_key, vw, vh);
+                }
+                self.active_pane_mut().set_library(state);
+                self.tiles.clear_pane_protected(pane_id);
+                self.sync_mode_for_active_pane();
+                self.sync_analytics_for_active_pane(false);
+                self.sync_discord_immediate();
+                self.reload_library_in_pane(pane_id);
+            }
+        }
+    }
+
+    pub fn enter_link_hints(&mut self, peek_only: bool, effects: &mut Vec<EngineEffect>) {
+        let (pane_id, bid, vw, vh) = {
+            let p = self.active_pane();
+            (p.id, p.buffer_id, p.last_viewport.0, p.last_viewport.1)
+        };
+        let Some(bid) = bid else {
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                "No open buffer",
+                "Open a document to follow links",
+            );
+            effects.push(EngineEffect::Toast(t));
+            return;
+        };
+
+        let visible_pages = {
+            let Some(buf) = self.buffers.get(bid) else {
+                return;
+            };
+            let pane = self.active_pane();
+            let view = pane.effective_view();
+            let layout = compute_layout_with_metrics(
+                buf,
+                &view,
+                pane.anchor,
+                pane.just_jumped,
+                vw,
+                vh,
+                self.layout_metrics(),
+            );
+            let mut pages = Vec::new();
+            for row in &layout.rows {
+                for p in &row.pages {
+                    let px = p.doc_x - layout.scroll_x;
+                    let py = p.doc_y - layout.scroll_y;
+                    if px + p.width_px >= 0.0 && px <= vw && py + p.height_px >= 0.0 && py <= vh {
+                        pages.push((p.page_idx, px, py, p.width_px, p.height_px));
+                    }
+                }
+            }
+            pages
+        };
+
+        let mut candidates: Vec<(PageLink, [f32; 4])> = Vec::new();
+        for (page_idx, px, py, pw, ph) in visible_pages {
+            let links = self.ensure_page_links(bid, page_idx).to_vec();
+            for link in links {
+                let lx = px + link.rect_norm[0] * pw;
+                let ly = py + link.rect_norm[1] * ph;
+                let lw = ((link.rect_norm[2] - link.rect_norm[0]) * pw).max(4.0);
+                let lh = ((link.rect_norm[3] - link.rect_norm[1]) * ph).max(4.0);
+                if lx + lw >= 0.0 && lx <= vw && ly + lh >= 0.0 && ly <= vh {
+                    candidates.push((link, [lx, ly, lw, lh]));
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            let t = self.push_toast(
+                NotifySeverity::Info,
+                "No visible links",
+                "No hyperlinks found on visible pages",
+            );
+            effects.push(EngineEffect::Toast(t));
+            return;
+        }
+
+        let labels = generate_hint_labels_with_alphabet(
+            candidates.len(),
+            &self.config.raw.general.hint_chars,
+        );
+        let items = candidates
+            .into_iter()
+            .zip(labels)
+            .map(|((link, pane_rect), label)| LinkHintItem {
+                label,
+                link,
+                pane_rect,
+            })
+            .collect();
+
+        self.link_hints = Some(LinkHintState {
+            pane_id,
+            peek_only,
+            typed: String::new(),
+            items,
+        });
+        self.mode = InputMode::LinkHints;
+    }
+
+    pub fn on_link_hint_backspace(&mut self) {
+        if let Some(hints) = &mut self.link_hints {
+            hints.typed.pop();
+        }
+    }
+
+    pub fn on_link_hint_char(&mut self, ch: char) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        let Some(hints) = &mut self.link_hints else {
+            self.exit_submode_to_base();
+            return effects;
+        };
+        let mut next_typed = hints.typed.clone();
+        next_typed.push(ch);
+        if !hints.has_prefix(&next_typed) {
+            return effects;
+        }
+        hints.typed = next_typed;
+        let Some(matched) = hints.exact_match(&hints.typed).cloned() else {
+            return effects;
+        };
+
+        let pane_id = hints.pane_id;
+        let peek_only = hints.peek_only;
+        self.exit_submode_to_base();
+
+        if peek_only {
+            match &matched.link.target {
+                LinkTarget::Internal { .. } => {
+                    self.open_link_peek_float(
+                        pane_id,
+                        &matched.link,
+                        matched.pane_rect,
+                        FloatTier::Tier3Focused,
+                    );
+                    if let Some(slot) = self.slot_for_pane_id(pane_id) {
+                        self.schedule_renders_for_slot(slot);
+                    }
+                }
+                LinkTarget::External(url) => {
+                    let t = self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
+                    effects.push(EngineEffect::Toast(t));
+                }
+            }
+        } else {
+            match matched.link.target {
+                LinkTarget::External(url) => {
+                    effects.extend(self.launch_external_url(&url));
+                }
+                LinkTarget::Internal {
+                    page_idx, norm_y, ..
+                } => {
+                    if let Some(slot) = self.slot_for_pane_id(pane_id) {
+                        self.float = None;
+                        self.jump_to_page(slot, page_idx, norm_y.unwrap_or(0.0), true);
+                    }
+                }
+            }
+        }
+        effects
+    }
+
+    pub fn on_mark_register_key(&mut self, reg: char) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        let mode = self.mode;
+        self.exit_submode_to_base();
+        match mode {
+            InputMode::MarkSet => self.set_bookmark(reg, &mut effects),
+            InputMode::MarkJump => {
+                if reg == '\'' || reg == '`' {
+                    self.jump_back_in_active_pane();
+                } else {
+                    self.jump_bookmark(reg, &mut effects);
+                }
+            }
+            _ => {}
+        }
+        self.sync_mode_for_active_pane();
+        effects
+    }
+
+    pub fn set_bookmark(&mut self, reg: char, effects: &mut Vec<EngineEffect>) {
+        if !is_valid_mark_register(reg) {
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                "Invalid mark",
+                "Use a-z (local) or A-Z / 0-9 (global bookmark)",
+            );
+            effects.push(EngineEffect::Toast(t));
+            return;
+        }
+        let (path, title, label, page, norm_y, norm_x) = {
+            let pane = self.active_pane();
+            let Some(bid) = pane.buffer_id else {
+                return;
+            };
+            let Some(buf) = self.buffers.get(bid) else {
+                return;
+            };
+            let ch_label = buf
+                .chapter_title(pane.anchor.anchor_page)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("Page {}", pane.anchor.anchor_page + 1));
+            (
+                buf.path.clone(),
+                buf.title.clone(),
+                ch_label,
+                pane.anchor.anchor_page,
+                pane.anchor.norm_y,
+                pane.anchor.norm_x,
+            )
+        };
+        let scope_path = is_local_register(reg).then(|| path.clone());
+        let entry = BookmarkEntry {
+            scope_path,
+            register: reg,
+            target_path: path,
+            title,
+            label,
+            page,
+            norm_y,
+            norm_x,
+            updated_at: now_unix_secs(),
+        };
+        self.bookmarks.insert(entry.clone());
+        if let Some(store) = &self.store {
+            store.upsert_bookmark(entry);
+        }
+        let kind = if is_local_register(reg) {
+            "Local bookmark"
+        } else {
+            "Global bookmark"
+        };
+        let t = self.push_toast(
+            NotifySeverity::Ok,
+            format!("{kind} '{reg}' set"),
+            format!("p.{}", page + 1),
+        );
+        effects.push(EngineEffect::Toast(t));
+    }
+
+    pub fn jump_bookmark(&mut self, reg: char, effects: &mut Vec<EngineEffect>) {
+        if !is_valid_mark_register(reg) {
+            return;
+        }
+        let active_path = self
+            .active_pane()
+            .buffer_id
+            .and_then(|bid| self.buffers.get(bid))
+            .map(|b| b.path.clone());
+        let Some(entry) = self
+            .bookmarks
+            .get_for_doc(active_path.as_deref(), reg)
+            .cloned()
+        else {
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                format!("Mark '{reg}' not set"),
+                "Press m <key> to save a bookmark",
+            );
+            effects.push(EngineEffect::Toast(t));
+            return;
+        };
+        self.jump_to_bookmark_entry(&entry, effects);
+    }
+
+    pub fn jump_to_bookmark_entry(
+        &mut self,
+        entry: &BookmarkEntry,
+        effects: &mut Vec<EngineEffect>,
+    ) {
+        let cur_path = self
+            .active_pane()
+            .buffer_id
+            .and_then(|bid| self.buffers.get(bid))
+            .map(|b| b.path.clone());
+
+        if cur_path.as_deref() == Some(entry.target_path.as_path()) {
+            self.jump_to_page(self.active_slot, entry.page, entry.norm_y, true);
+            return;
+        }
+
+        // Record current position before switching document so `C-o` can return across buffers.
+        let origin_jump = {
+            let pane = self.active_pane();
+            pane.buffer_id.map(|bid| {
+                JumpTarget::document(
+                    bid,
+                    pane.anchor.anchor_page,
+                    None,
+                    pane.anchor.norm_y,
+                    pane.anchor.norm_x,
+                )
+            })
+        };
+
+        match self.open_path_in_slot(&entry.target_path, self.active_slot) {
+            Ok(_) => {
+                if let Some(origin) = origin_jump {
+                    self.active_pane_mut().jumplist.push(origin);
+                }
+                self.jump_to_page(self.active_slot, entry.page, entry.norm_y, false);
+            }
+            Err(err) => {
+                let t = self.push_toast(
+                    NotifySeverity::Error,
+                    "Bookmark open failed",
+                    err.to_string(),
+                );
+                effects.push(EngineEffect::Toast(t));
+            }
+        }
+    }
+
+    pub fn delete_bookmark(&mut self, reg: char, effects: &mut Vec<EngineEffect>) {
+        if !is_valid_mark_register(reg) {
+            return;
+        }
+        let active_path = self
+            .active_pane()
+            .buffer_id
+            .and_then(|bid| self.buffers.get(bid))
+            .map(|b| b.path.clone());
+        let removed = if is_local_register(reg) {
+            active_path.as_ref().and_then(|p| {
+                let r = self.bookmarks.remove_local(p, reg);
+                if r.is_some()
+                    && let Some(store) = &self.store
+                {
+                    store.delete_bookmark(Some(p.clone()), reg);
+                }
+                r
+            })
+        } else {
+            let r = self.bookmarks.remove_global(reg);
+            if r.is_some()
+                && let Some(store) = &self.store
+            {
+                store.delete_bookmark(None, reg);
+            }
+            r
+        };
+        let t = if removed.is_some() {
+            self.push_toast(NotifySeverity::Ok, format!("Deleted mark '{reg}'"), "")
+        } else {
+            self.push_toast(NotifySeverity::Warn, format!("Mark '{reg}' not set"), "")
+        };
+        effects.push(EngineEffect::Toast(t));
+    }
+}

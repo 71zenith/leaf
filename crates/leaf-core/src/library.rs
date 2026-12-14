@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use crate::store::SavedDocState;
 pub const LIBRARY_PADDING_H: f32 = 24.0;
 pub const LIBRARY_CARD_GAP: f32 = 12.0;
 pub const LIBRARY_SECTION_HEADER_H: f32 = 30.0;
-pub const LIBRARY_CARD_META_H: f32 = 54.0;
+pub const LIBRARY_CARD_META_H: f32 = 58.0;
 pub const LIBRARY_LIST_ROW_H: f32 = 46.0;
 pub const COVER_MAX_W: u32 = 240;
 pub const COVER_MAX_H: u32 = 360;
@@ -72,9 +73,41 @@ pub struct LibraryItem {
     pub kind: LibraryItemKind,
     pub progress: f32,
     pub last_opened: i64,
+    pub search_haystack: String,
 }
 
 impl LibraryItem {
+    pub fn compute_search_haystack(kind: &LibraryItemKind) -> String {
+        match kind {
+            LibraryItemKind::Calibre {
+                title,
+                authors,
+                series_name,
+                formats,
+                ..
+            } => {
+                let series = series_name.as_deref().unwrap_or("");
+                let auth = authors.join(" ");
+                let fmts: Vec<&str> = formats.iter().map(|f| f.format.as_str()).collect();
+                format!("{series} {title} {auth} {}", fmts.join(" "))
+            }
+            LibraryItemKind::Local { title, format, .. } => {
+                format!("{title} {}", format.as_str())
+            }
+        }
+    }
+
+    pub fn new(key: String, kind: LibraryItemKind, progress: f32, last_opened: i64) -> Self {
+        let search_haystack = Self::compute_search_haystack(&kind);
+        Self {
+            key,
+            kind,
+            progress,
+            last_opened,
+            search_haystack,
+        }
+    }
+
     pub fn title(&self) -> &str {
         match &self.kind {
             LibraryItemKind::Calibre { title, .. } => title,
@@ -256,24 +289,8 @@ impl LibraryItem {
         format!("{fmt} · {pct}%")
     }
 
-    fn search_haystack(&self) -> String {
-        match &self.kind {
-            LibraryItemKind::Calibre {
-                title,
-                authors,
-                series_name,
-                formats,
-                ..
-            } => {
-                let series = series_name.as_deref().unwrap_or("");
-                let auth = authors.join(" ");
-                let fmts: Vec<&str> = formats.iter().map(|f| f.format.as_str()).collect();
-                format!("{series} {title} {auth} {}", fmts.join(" "))
-            }
-            LibraryItemKind::Local { title, format, .. } => {
-                format!("{title} {}", format.as_str())
-            }
-        }
+    fn search_haystack(&self) -> &str {
+        &self.search_haystack
     }
 }
 
@@ -293,12 +310,28 @@ fn parse_doc_format(ext_upper: &str) -> Option<DocFormat> {
     }
 }
 
+fn is_safe_relative_subpath(rel: &str) -> bool {
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        return false;
+    }
+    !p.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    })
+}
+
 /// Strictly read-only Calibre `metadata.db` loader (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`).
 pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecord>, String> {
     if library_path.as_os_str().is_empty() {
         return Ok(Vec::new());
     }
     let root = crate::expand_tilde(library_path);
+    let canon_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
     let db_path = root.join("metadata.db");
     if !db_path.exists() {
         return Ok(Vec::new());
@@ -384,24 +417,33 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
             let Some(raw_fmts) = formats_by_book.remove(&id) else {
                 continue;
             };
+            if !is_safe_relative_subpath(&rel_path) {
+                continue;
+            }
             let book_dir = root.join(&rel_path);
             let mut formats = Vec::with_capacity(raw_fmts.len());
             for (fmt, stem) in raw_fmts {
+                if !is_safe_relative_subpath(&stem) {
+                    continue;
+                }
                 let ext = fmt.as_str().to_ascii_lowercase();
-                let mut fpath = book_dir.join(format!("{stem}.{ext}"));
-                if let Ok(canon) = std::fs::canonicalize(&fpath) {
-                    fpath = canon;
+                let fpath = book_dir.join(format!("{stem}.{ext}"));
+                let resolved = std::fs::canonicalize(&fpath).unwrap_or(fpath);
+                if !resolved.starts_with(&canon_root) {
+                    continue;
                 }
                 formats.push(LibraryFormat {
                     format: fmt,
-                    path: fpath,
+                    path: resolved,
                 });
             }
             if formats.is_empty() {
                 continue;
             }
             let cover_candidate = book_dir.join("cover.jpg");
-            let cover_path = cover_candidate.exists().then_some(cover_candidate);
+            let cover_path = std::fs::canonicalize(&cover_candidate)
+                .ok()
+                .filter(|c| c.starts_with(&canon_root));
             let series_clean = series_name.and_then(|s| {
                 let t = s.trim();
                 (!t.is_empty()).then(|| t.to_owned())
@@ -421,14 +463,32 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
     Ok(books)
 }
 
-fn progress_for_saved_doc(doc: &SavedDocState, analytics: &AnalyticsEngine) -> f32 {
-    let fmt = parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf);
-    if let Some(ratio) =
-        analytics.book_progress_ratio(&doc.canonical_path, fmt, doc.total_pages as usize)
-    {
-        return ratio;
+#[derive(Clone, Copy, PartialEq)]
+struct TotalF64(f64);
+impl Eq for TotalF64 {}
+impl PartialOrd for TotalF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
+}
+impl Ord for TotalF64 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+fn progress_for_saved_doc(doc: &SavedDocState, covered_map: &HashMap<PathBuf, [usize; 3]>) -> f32 {
     if doc.total_pages > 0 {
+        let fmt_slot = match parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf) {
+            DocFormat::Pdf => 0,
+            DocFormat::Epub => 1,
+            DocFormat::Cbz => 2,
+        };
+        if let Some(counts) = covered_map.get(&doc.canonical_path)
+            && counts[fmt_slot] > 0
+        {
+            return (counts[fmt_slot] as f32 / doc.total_pages as f32).clamp(0.0, 1.0);
+        }
         (doc.page as f32 / doc.total_pages as f32).clamp(0.0, 1.0)
     } else {
         0.0
@@ -440,8 +500,9 @@ pub fn build_library_items_and_sections(
     saved_docs: &HashMap<PathBuf, SavedDocState>,
     analytics: &AnalyticsEngine,
 ) -> (Vec<LibraryItem>, Vec<LibrarySection>) {
-    let mut items = Vec::new();
-    let mut calibre_paths: HashSet<PathBuf> = HashSet::new();
+    let covered_map = analytics.covered_pages_by_path();
+    let mut items = Vec::with_capacity(calibre_books.len() + saved_docs.len());
+    let mut calibre_paths: HashSet<PathBuf> = HashSet::with_capacity(calibre_books.len());
     let mut series_groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     let mut standalone_indices: Vec<usize> = Vec::new();
 
@@ -450,11 +511,8 @@ pub fn build_library_items_and_sections(
         let mut best_last_opened = 0_i64;
         for f in &book.formats {
             calibre_paths.insert(f.path.clone());
-            if let Ok(c) = std::fs::canonicalize(&f.path) {
-                calibre_paths.insert(c);
-            }
             if let Some(saved) = saved_docs.get(&f.path) {
-                let p = progress_for_saved_doc(saved, analytics);
+                let p = progress_for_saved_doc(saved, &covered_map);
                 if p > best_progress {
                     best_progress = p;
                 }
@@ -465,9 +523,9 @@ pub fn build_library_items_and_sections(
         }
         let series_name_opt = book.series_name.clone();
         let idx = items.len();
-        items.push(LibraryItem {
-            key: format!("calibre:{}", book.id),
-            kind: LibraryItemKind::Calibre {
+        items.push(LibraryItem::new(
+            format!("calibre:{}", book.id),
+            LibraryItemKind::Calibre {
                 id: book.id,
                 title: book.title,
                 authors: book.authors,
@@ -476,9 +534,9 @@ pub fn build_library_items_and_sections(
                 cover_path: book.cover_path,
                 formats: book.formats,
             },
-            progress: best_progress,
-            last_opened: best_last_opened,
-        });
+            best_progress,
+            best_last_opened,
+        ));
 
         if let Some(sname) = series_name_opt {
             series_groups
@@ -494,16 +552,12 @@ pub fn build_library_items_and_sections(
 
     // 1. Named Calibre Series (alphabetical case-insensitive; (series_index ASC, title ASC))
     for ((_, series_display), mut idxs) in series_groups {
-        idxs.sort_by(|&a, &b| {
-            let ia = &items[a];
-            let ib = &items[b];
-            let sa = ia.series_index().unwrap_or(f64::MAX);
-            let sb = ib.series_index().unwrap_or(f64::MAX);
-            sa.total_cmp(&sb).then_with(|| {
-                ia.title()
-                    .to_ascii_lowercase()
-                    .cmp(&ib.title().to_ascii_lowercase())
-            })
+        idxs.sort_by_cached_key(|&i| {
+            let item = &items[i];
+            (
+                TotalF64(item.series_index().unwrap_or(f64::MAX)),
+                item.title().to_ascii_lowercase(),
+            )
         });
         sections.push(LibrarySection {
             name: series_display,
@@ -514,12 +568,7 @@ pub fn build_library_items_and_sections(
 
     // 2. Standalone (Calibre books with no series, title ASC)
     if !standalone_indices.is_empty() {
-        standalone_indices.sort_by(|&a, &b| {
-            items[a]
-                .title()
-                .to_ascii_lowercase()
-                .cmp(&items[b].title().to_ascii_lowercase())
-        });
+        standalone_indices.sort_by_cached_key(|&i| items[i].title().to_ascii_lowercase());
         sections.push(LibrarySection {
             name: "Standalone".to_owned(),
             kind: SectionKind::Standalone,
@@ -530,17 +579,7 @@ pub fn build_library_items_and_sections(
     // 3. Leaf Library (Always Last: non-Calibre rows sorted by last_opened DESC)
     let mut local_docs: Vec<&SavedDocState> = saved_docs
         .values()
-        .filter(|doc| {
-            if calibre_paths.contains(&doc.canonical_path) {
-                return false;
-            }
-            if let Ok(c) = std::fs::canonicalize(&doc.canonical_path)
-                && calibre_paths.contains(&c)
-            {
-                return false;
-            }
-            true
-        })
+        .filter(|doc| !calibre_paths.contains(&doc.canonical_path))
         .collect();
     local_docs.sort_by(|a, b| {
         b.last_opened
@@ -553,18 +592,18 @@ pub fn build_library_items_and_sections(
         for doc in local_docs {
             let idx = items.len();
             let fmt = parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf);
-            let prog = progress_for_saved_doc(doc, analytics);
-            items.push(LibraryItem {
-                key: format!("local:{}", doc.canonical_path.to_string_lossy()),
-                kind: LibraryItemKind::Local {
+            let prog = progress_for_saved_doc(doc, &covered_map);
+            items.push(LibraryItem::new(
+                format!("local:{}", doc.canonical_path.to_string_lossy()),
+                LibraryItemKind::Local {
                     path: doc.canonical_path.clone(),
                     title: doc.title.clone(),
                     format: fmt,
                     missing_on_disk: !doc.canonical_path.exists(),
                 },
-                progress: prog,
-                last_opened: doc.last_opened,
-            });
+                prog,
+                doc.last_opened,
+            ));
             local_indices.push(idx);
         }
         sections.push(LibrarySection {
@@ -594,6 +633,15 @@ struct RowLayout {
 }
 
 #[derive(Debug, Clone)]
+struct CachedFlatRows {
+    rev: u64,
+    cols: usize,
+    view_mode: LibraryViewMode,
+    card_w_bits: u32,
+    rows: Arc<Vec<RowLayout>>,
+}
+
+#[derive(Debug, Clone)]
 pub struct LibraryState {
     pub all_items: Vec<LibraryItem>,
     pub all_sections: Vec<LibrarySection>,
@@ -607,6 +655,10 @@ pub struct LibraryState {
     pub filter_editing: bool,
     pub filter_locked: bool,
     pub loading: bool,
+    key_to_idx: HashMap<String, usize>,
+    visible_pos_by_idx: Vec<Option<(usize, usize)>>,
+    layout_rev: u64,
+    flat_rows_cache: RefCell<Option<CachedFlatRows>>,
 }
 
 impl LibraryState {
@@ -624,6 +676,30 @@ impl LibraryState {
             filter_editing: false,
             filter_locked: false,
             loading: true,
+            key_to_idx: HashMap::new(),
+            visible_pos_by_idx: Vec::new(),
+            layout_rev: 0,
+            flat_rows_cache: RefCell::new(None),
+        }
+    }
+
+    fn rebuild_key_index(&mut self) {
+        self.key_to_idx.clear();
+        self.key_to_idx.reserve(self.all_items.len());
+        for (idx, item) in self.all_items.iter().enumerate() {
+            self.key_to_idx.insert(item.key.clone(), idx);
+        }
+    }
+
+    fn rebuild_visible_positions(&mut self) {
+        self.visible_pos_by_idx.clear();
+        self.visible_pos_by_idx.resize(self.all_items.len(), None);
+        for (sec_idx, sec) in self.visible_sections.iter().enumerate() {
+            for (pos, &item_idx) in sec.items.iter().enumerate() {
+                if let Some(slot) = self.visible_pos_by_idx.get_mut(item_idx) {
+                    *slot = Some((sec_idx, pos));
+                }
+            }
         }
     }
 
@@ -631,6 +707,7 @@ impl LibraryState {
         self.all_items = items;
         self.all_sections = sections;
         self.loading = false;
+        self.rebuild_key_index();
         self.apply_filter();
     }
 
@@ -680,7 +757,7 @@ impl LibraryState {
             for (idx, item) in self.all_items.iter().enumerate() {
                 let hay = item.search_haystack();
                 buf.clear();
-                let u32_hay = Utf32Str::new(&hay, &mut buf);
+                let u32_hay = Utf32Str::new(hay, &mut buf);
                 if pat.score(u32_hay, &mut matcher).is_some() {
                     matched_set.insert(idx);
                 }
@@ -708,12 +785,17 @@ impl LibraryState {
                 .collect();
         }
 
+        self.rebuild_visible_positions();
+        self.layout_rev = self.layout_rev.wrapping_add(1);
+        *self.flat_rows_cache.borrow_mut() = None;
+
         // Preserve selected item if still visible; otherwise select first visible item.
+        if self.visible_sections.is_empty() {
+            self.scroll_y = 0.0;
+        }
         if let Some(sel) = &self.selected_key
-            && self
-                .visible_sections
-                .iter()
-                .any(|s| s.items.iter().any(|&i| self.all_items[i].key == *sel))
+            && let Some(&idx) = self.key_to_idx.get(sel)
+            && self.visible_pos_by_idx.get(idx).and_then(|o| *o).is_some()
         {
             return;
         }
@@ -723,6 +805,9 @@ impl LibraryState {
             .and_then(|s| s.items.first())
             .map(|&i| self.all_items[i].key.clone());
         self.preferred_col = 0;
+        if self.selected_key.is_none() {
+            self.scroll_y = 0.0;
+        }
     }
 
     pub fn clear_filter(&mut self) {
@@ -734,15 +819,28 @@ impl LibraryState {
 
     pub fn selected_item(&self) -> Option<&LibraryItem> {
         let key = self.selected_key.as_deref()?;
-        self.visible_sections
-            .iter()
-            .flat_map(|s| s.items.iter().copied())
-            .map(|i| &self.all_items[i])
-            .find(|item| item.key == key)
+        let &idx = self.key_to_idx.get(key)?;
+        self.visible_pos_by_idx.get(idx).and_then(|o| *o)?;
+        self.all_items.get(idx)
     }
 
-    fn flat_rows(&self, cols: usize) -> Vec<RowLayout> {
+    pub fn item_by_key(&self, key: &str) -> Option<&LibraryItem> {
+        let &idx = self.key_to_idx.get(key)?;
+        self.all_items.get(idx)
+    }
+
+    fn flat_rows(&self, cols: usize) -> Arc<Vec<RowLayout>> {
         let cols = cols.max(1);
+        let card_w_bits = self.card_width.to_bits();
+        if let Some(cached) = self.flat_rows_cache.borrow().as_ref()
+            && cached.rev == self.layout_rev
+            && cached.cols == cols
+            && cached.view_mode == self.view_mode
+            && cached.card_w_bits == card_w_bits
+        {
+            return Arc::clone(&cached.rows);
+        }
+
         let mut out = Vec::new();
         let mut y = 8.0_f32;
         let row_h = match self.view_mode {
@@ -769,7 +867,15 @@ impl LibraryState {
             }
             y += 10.0;
         }
-        out
+        let rows = Arc::new(out);
+        *self.flat_rows_cache.borrow_mut() = Some(CachedFlatRows {
+            rev: self.layout_rev,
+            cols,
+            view_mode: self.view_mode,
+            card_w_bits,
+            rows: Arc::clone(&rows),
+        });
+        rows
     }
 
     pub fn total_content_height(&self, pane_w: f32) -> f32 {
@@ -782,19 +888,15 @@ impl LibraryState {
 
     fn selected_coords(&self, cols: usize) -> Option<CursorCoords> {
         let sel = self.selected_key.as_deref()?;
-        for (sec_idx, sec) in self.visible_sections.iter().enumerate() {
-            for (pos, &item_idx) in sec.items.iter().enumerate() {
-                if self.all_items[item_idx].key == sel {
-                    return Some(CursorCoords {
-                        section_idx: sec_idx,
-                        row_in_section: pos / cols.max(1),
-                        col_in_section: pos % cols.max(1),
-                        item_idx,
-                    });
-                }
-            }
-        }
-        None
+        let &item_idx = self.key_to_idx.get(sel)?;
+        let (sec_idx, pos) = self.visible_pos_by_idx.get(item_idx).and_then(|o| *o)?;
+        let cols = cols.max(1);
+        Some(CursorCoords {
+            section_idx: sec_idx,
+            row_in_section: pos / cols,
+            col_in_section: pos % cols,
+            item_idx,
+        })
     }
 
     fn select_item_index(&mut self, item_idx: usize) {
@@ -805,24 +907,24 @@ impl LibraryState {
 
     pub fn select_by_key(&mut self, key: &str, pane_w: f32, pane_h: f32) -> bool {
         let cols = self.cols_for_width(pane_w);
-        for sec in &self.visible_sections {
-            for (pos, &item_idx) in sec.items.iter().enumerate() {
-                if self.all_items[item_idx].key == key {
-                    self.selected_key = Some(key.to_owned());
-                    self.preferred_col = pos % cols.max(1);
-                    self.ensure_cursor_visible(pane_w, pane_h);
-                    return true;
-                }
-            }
+        if let Some(&item_idx) = self.key_to_idx.get(key)
+            && let Some((_, pos)) = self.visible_pos_by_idx.get(item_idx).and_then(|o| *o)
+        {
+            self.selected_key = Some(key.to_owned());
+            self.preferred_col = pos % cols.max(1);
+            self.ensure_cursor_visible(pane_w, pane_h);
+            return true;
         }
         false
     }
 
     pub fn ensure_cursor_visible(&mut self, pane_w: f32, pane_h: f32) {
+        let filter_bar_h = if self.filter_editing { 28.0 } else { 0.0 };
+        let eff_h = (pane_h - filter_bar_h).max(40.0);
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
         let total_h = self.total_content_height(pane_w);
-        let max_scroll = (total_h - pane_h).max(0.0);
+        let max_scroll = (total_h - eff_h).max(0.0);
         if let Some(sel_idx) = self.selected_coords(cols).map(|c| c.item_idx)
             && let Some(row) = rows.iter().find(|r| r.items.contains(&sel_idx))
         {
@@ -832,11 +934,11 @@ impl LibraryState {
                 8.0
             };
             let item_top = (row.y_start - top_pad).max(0.0);
-            let item_bot = row.y_start + row.height + 8.0;
+            let item_bot = row.y_start + row.height + 16.0;
             if item_top < self.scroll_y {
                 self.scroll_y = item_top;
-            } else if item_bot > self.scroll_y + pane_h {
-                self.scroll_y = (item_bot - pane_h).max(0.0);
+            } else if item_bot > self.scroll_y + eff_h {
+                self.scroll_y = (item_bot - eff_h).max(0.0);
             }
         }
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
@@ -1108,9 +1210,9 @@ impl LibraryState {
         let min_y = (self.scroll_y - band_pad).max(0.0);
         let max_y = self.scroll_y + pane_h + band_pad;
         let mut keys = Vec::new();
-        for row in rows {
+        for row in rows.iter() {
             if row.y_start + row.height >= min_y && row.y_start <= max_y {
-                for idx in row.items {
+                for &idx in &row.items {
                     if let Some(item) = self.all_items.get(idx) {
                         keys.push(item.key.clone());
                     }
@@ -1169,6 +1271,7 @@ impl LibraryState {
             }
         }
         self.all_sections.retain(|s| !s.items.is_empty());
+        self.rebuild_key_index();
         if self.selected_key.as_deref() == Some(target_key.as_str()) {
             self.selected_key = next_key;
         }
@@ -1218,6 +1321,10 @@ impl CoverCache {
 
     pub fn mark_in_flight(&mut self, key: String) {
         self.in_flight.insert(key);
+    }
+
+    pub fn unmark_in_flight(&mut self, key: &str) {
+        self.in_flight.remove(key);
     }
 
     pub fn mark_failed(&mut self, key: &str) {

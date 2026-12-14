@@ -154,12 +154,16 @@ pub fn format_duration_compact(total_secs: u64) -> String {
 #[derive(Debug, Default)]
 pub struct AnalyticsEngine {
     pub active: Option<ActiveDwell>,
-    pub page_dwell: HashMap<(PathBuf, u32), PageDwellRecord>,
+    pub page_dwell: HashMap<PathBuf, HashMap<u32, PageDwellRecord>>,
     pub pace_samples: HashMap<PathBuf, Vec<f32>>,
     pub sessions: Vec<ReadingSessionRecord>,
 }
 
 impl AnalyticsEngine {
+    pub fn get_page_dwell(&self, path: &Path, page: u32) -> Option<&PageDwellRecord> {
+        self.page_dwell.get(path)?.get(&page)
+    }
+
     pub fn hydrate(
         &mut self,
         dwells: Vec<PageDwellRecord>,
@@ -168,7 +172,10 @@ impl AnalyticsEngine {
     ) {
         self.page_dwell.clear();
         for d in dwells {
-            self.page_dwell.insert((d.file_path.clone(), d.page), d);
+            self.page_dwell
+                .entry(d.file_path.clone())
+                .or_default()
+                .insert(d.page, d);
         }
         self.sessions = sessions;
         self.pace_samples.clear();
@@ -182,7 +189,7 @@ impl AnalyticsEngine {
     }
 
     pub fn remove_doc(&mut self, path: &Path) {
-        self.page_dwell.retain(|(p, _), _| p != path);
+        self.page_dwell.remove(path);
         self.pace_samples.remove(path);
         self.sessions.retain(|s| s.file_path != path);
         if self.active.as_ref().is_some_and(|a| a.file_path == path) {
@@ -432,24 +439,21 @@ impl AnalyticsEngine {
         let pace_eligible = allow_pace_sample && active.is_sequential && share >= policy.min_dwell;
         active.accumulated_secs = 0.0;
 
+        let doc_dwells = self.page_dwell.entry(path.clone()).or_default();
         for p_usize in &pages {
             let p = *p_usize as u32;
-            let key = (path.clone(), p);
             let visit_delta = if active.session_seen_pages.insert(p) {
                 1
             } else {
                 0
             };
-            let entry = self
-                .page_dwell
-                .entry(key)
-                .or_insert_with(|| PageDwellRecord {
-                    file_path: path.clone(),
-                    page: p,
-                    total_secs: 0.0,
-                    visits: 0,
-                    last_ts: now_unix,
-                });
+            let entry = doc_dwells.entry(p).or_insert_with(|| PageDwellRecord {
+                file_path: path.clone(),
+                page: p,
+                total_secs: 0.0,
+                visits: 0,
+                last_ts: now_unix,
+            });
             let was_covered = entry.total_secs >= policy.min_dwell;
             entry.total_secs += share;
             entry.visits += visit_delta;
@@ -505,26 +509,38 @@ impl AnalyticsEngine {
     pub fn true_coverage_pages(&self, path: &Path, format: DocFormat) -> usize {
         let min_dwell = FormatDwellPolicy::for_format(format).min_dwell;
         self.page_dwell
-            .iter()
-            .filter(|((p, _), rec)| p == path && rec.total_secs >= min_dwell)
-            .count()
+            .get(path)
+            .map(|pages| {
+                pages
+                    .values()
+                    .filter(|rec| rec.total_secs >= min_dwell)
+                    .count()
+            })
+            .unwrap_or(0)
     }
 
-    pub fn book_progress_ratio(
-        &self,
-        path: &Path,
-        format: DocFormat,
-        total_pages: usize,
-    ) -> Option<f32> {
-        if total_pages == 0 {
-            return None;
+    /// Single-pass O(D) index returning covered page counts `[pdf, epub, cbz]` per canonical path.
+    pub fn covered_pages_by_path(&self) -> HashMap<PathBuf, [usize; 3]> {
+        let pdf_min = FormatDwellPolicy::for_format(DocFormat::Pdf).min_dwell;
+        let epub_min = FormatDwellPolicy::for_format(DocFormat::Epub).min_dwell;
+        let cbz_min = FormatDwellPolicy::for_format(DocFormat::Cbz).min_dwell;
+        let mut out: HashMap<PathBuf, [usize; 3]> = HashMap::with_capacity(self.page_dwell.len());
+        for (path, pages) in &self.page_dwell {
+            let mut counts = [0usize; 3];
+            for rec in pages.values() {
+                if rec.total_secs >= pdf_min {
+                    counts[0] += 1;
+                }
+                if rec.total_secs >= epub_min {
+                    counts[1] += 1;
+                }
+                if rec.total_secs >= cbz_min {
+                    counts[2] += 1;
+                }
+            }
+            out.insert(path.clone(), counts);
         }
-        let covered = self.true_coverage_pages(path, format);
-        if covered == 0 {
-            None
-        } else {
-            Some((covered as f32 / total_pages as f32).clamp(0.0, 1.0))
-        }
+        out
     }
 
     pub fn pace_samples_for(&self, path: &Path) -> &[f32] {
@@ -658,13 +674,11 @@ impl AnalyticsEngine {
             }
 
             let mut high_dwell_pages = Vec::new();
+            let doc_dwells = self.page_dwell.get(&buf.path);
             let baseline = pace_secs.unwrap_or_else(|| {
-                let mut page_times: Vec<f32> = self
-                    .page_dwell
-                    .iter()
-                    .filter(|((p, _), _)| p == &buf.path)
-                    .map(|(_, rec)| rec.total_secs)
-                    .collect();
+                let mut page_times: Vec<f32> = doc_dwells
+                    .map(|pages| pages.values().map(|rec| rec.total_secs).collect())
+                    .unwrap_or_default();
                 if page_times.is_empty() {
                     0.0
                 } else {
@@ -672,12 +686,13 @@ impl AnalyticsEngine {
                     page_times[page_times.len() / 2]
                 }
             });
-            if baseline > 0.0 {
-                let mut candidates: Vec<(&PageDwellRecord, f32)> = self
-                    .page_dwell
-                    .iter()
-                    .filter(|((p, _), rec)| p == &buf.path && rec.total_secs > baseline * 2.0)
-                    .map(|(_, rec)| (rec, rec.total_secs / baseline))
+            if baseline > 0.0
+                && let Some(pages) = doc_dwells
+            {
+                let mut candidates: Vec<(&PageDwellRecord, f32)> = pages
+                    .values()
+                    .filter(|rec| rec.total_secs > baseline * 2.0)
+                    .map(|rec| (rec, rec.total_secs / baseline))
                     .collect();
                 candidates.sort_by(|a, b| b.0.total_secs.total_cmp(&a.0.total_secs));
                 for (rec, mult) in candidates.into_iter().take(5) {

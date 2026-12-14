@@ -79,6 +79,8 @@ pub struct Base16ThemeRaw {
     pub border_strong: String,
     pub page_frame: String,
     pub dark_paper: String,
+    pub sepia_paper: String,
+    pub sepia_ink: String,
 }
 
 impl Default for Base16ThemeRaw {
@@ -104,6 +106,8 @@ impl Default for Base16ThemeRaw {
             border_strong: "#2e2e2e".to_owned(),
             page_frame: "#1e1e1e".to_owned(),
             dark_paper: "#0f0f0f".to_owned(),
+            sepia_paper: "#f4ecd8".to_owned(),
+            sepia_ink: "#3b3228".to_owned(),
         }
     }
 }
@@ -130,6 +134,8 @@ pub struct ThemePalette {
     pub border_strong: RgbColor,
     pub page_frame: RgbColor,
     pub dark_paper: RgbColor,
+    pub sepia_paper: RgbColor,
+    pub sepia_ink: RgbColor,
 }
 
 impl Default for ThemePalette {
@@ -168,6 +174,8 @@ impl ThemePalette {
             border_strong: parse(&raw.border_strong, &d.border_strong),
             page_frame: parse(&raw.page_frame, &d.page_frame),
             dark_paper: parse(&raw.dark_paper, &d.dark_paper),
+            sepia_paper: parse(&raw.sepia_paper, &d.sepia_paper),
+            sepia_ink: parse(&raw.sepia_ink, &d.sepia_ink),
         }
     }
 }

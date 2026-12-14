@@ -7,9 +7,11 @@ use zip::ZipArchive;
 
 use crate::analytics::AnalyticsSnapshot;
 use crate::buffer::BufferId;
+use crate::dict::LookupResult;
 use crate::pane::PaneId;
 
 pub const FLOAT_VISIBLE_PIPE_LINES: usize = 24;
+pub const FLOAT_VISIBLE_DICT_LINES: usize = 18;
 pub const EPUB_FOOTNOTE_MAX_CHARS: usize = 1500;
 
 /// Cap for the per-thread EPUB footnote memo (Q16).
@@ -58,6 +60,107 @@ pub enum FloatPayload {
         snapshot: AnalyticsSnapshot,
         selected_idx: usize,
     },
+    Dictionary {
+        result: LookupResult,
+        scroll_line: usize,
+        active_entry: usize,
+        page_underline_rects: Vec<(u32, [f32; 4])>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum DictRenderLine {
+    EntryHeader {
+        entry_idx: usize,
+        expression: String,
+        reading: String,
+        freq_badge: Option<String>,
+    },
+    Inflection(String),
+    DictHeader {
+        title: String,
+        tags: String,
+    },
+    Gloss(String),
+    Divider,
+}
+
+pub fn build_dict_render_lines(
+    result: &LookupResult,
+    wrap_cols: usize,
+) -> (Vec<DictRenderLine>, Vec<usize>) {
+    let mut lines = Vec::new();
+    let mut entry_starts = Vec::with_capacity(result.entries.len());
+    let cols = wrap_cols.max(20);
+
+    for (idx, entry) in result.entries.iter().enumerate() {
+        if idx > 0 {
+            lines.push(DictRenderLine::Divider);
+        }
+        entry_starts.push(lines.len());
+        lines.push(DictRenderLine::EntryHeader {
+            entry_idx: idx,
+            expression: entry.expression.clone(),
+            reading: entry.reading.clone(),
+            freq_badge: entry.freq_badge.clone(),
+        });
+        if let Some(reason) = &entry.inflection_reason {
+            lines.push(DictRenderLine::Inflection(format!("← {reason}")));
+        }
+        for block in &entry.definitions_by_dict {
+            lines.push(DictRenderLine::DictHeader {
+                title: block.dict_title.to_uppercase(),
+                tags: block.definition_tags.clone(),
+            });
+            for raw_line in block.glossary_text.lines() {
+                let trimmed = raw_line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                for wrapped in wrap_plain_text(trimmed, cols) {
+                    lines.push(DictRenderLine::Gloss(wrapped));
+                }
+            }
+        }
+    }
+    (lines, entry_starts)
+}
+
+fn wrap_plain_text(s: &str, max_cols: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut cur_len = 0usize;
+    for word in s.split_whitespace() {
+        let wlen = word.chars().count();
+        if cur_len == 0 {
+            if wlen > max_cols {
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    if chunk.chars().count() >= max_cols {
+                        out.push(std::mem::take(&mut chunk));
+                    }
+                    chunk.push(ch);
+                }
+                cur = chunk;
+                cur_len = cur.chars().count();
+            } else {
+                cur.push_str(word);
+                cur_len = wlen;
+            }
+        } else if cur_len + 1 + wlen <= max_cols {
+            cur.push(' ');
+            cur.push_str(word);
+            cur_len += 1 + wlen;
+        } else {
+            out.push(std::mem::take(&mut cur));
+            cur.push_str(word);
+            cur_len = wlen;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -78,7 +181,9 @@ impl FloatSurfaceState {
     pub fn dismiss_on_unhandled(&self) -> bool {
         !matches!(
             self.payload,
-            FloatPayload::PipeOutput { .. } | FloatPayload::Analytics { .. }
+            FloatPayload::PipeOutput { .. }
+                | FloatPayload::Analytics { .. }
+                | FloatPayload::Dictionary { .. }
         )
     }
 
@@ -90,6 +195,11 @@ impl FloatSurfaceState {
             FloatPayload::EpubFootnote { title, .. } => title.clone(),
             FloatPayload::PipeOutput { title, .. } => title.clone(),
             FloatPayload::Analytics { .. } => "Reading Analytics".to_owned(),
+            FloatPayload::Dictionary { result, .. } => result
+                .entries
+                .first()
+                .map(|e| e.matched_surface.clone())
+                .unwrap_or_else(|| "Dictionary".to_owned()),
         }
     }
 
@@ -120,6 +230,9 @@ impl FloatSurfaceState {
                 )
             }
             FloatPayload::Analytics { .. } => "j/k select · Enter jump · Esc close".to_owned(),
+            FloatPayload::Dictionary { .. } => {
+                "j/k scroll · n/p entry · y yank · Esc close".to_owned()
+            }
         }
     }
 
@@ -156,7 +269,41 @@ impl FloatSurfaceState {
                     *selected_idx = next;
                 }
             }
+            FloatPayload::Dictionary {
+                result,
+                scroll_line,
+                active_entry,
+                ..
+            } => {
+                let (lines, starts) = build_dict_render_lines(result, 50);
+                let max_scroll = lines.len().saturating_sub(FLOAT_VISIBLE_DICT_LINES);
+                let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
+                *scroll_line = next;
+                if let Some(pos) = starts.iter().rposition(|&s| s <= next) {
+                    *active_entry = pos;
+                }
+            }
             FloatPayload::PdfLinkPeek { .. } => {}
+        }
+    }
+
+    pub fn step_entry(&mut self, delta: isize) {
+        if let FloatPayload::Dictionary {
+            result,
+            scroll_line,
+            active_entry,
+            ..
+        } = &mut self.payload
+        {
+            if result.entries.is_empty() {
+                return;
+            }
+            let (lines, starts) = build_dict_render_lines(result, 50);
+            let next_idx = (*active_entry as isize + delta)
+                .clamp(0, result.entries.len() as isize - 1) as usize;
+            *active_entry = next_idx;
+            let max_scroll = lines.len().saturating_sub(FLOAT_VISIBLE_DICT_LINES);
+            *scroll_line = starts.get(next_idx).copied().unwrap_or(0).min(max_scroll);
         }
     }
 
@@ -164,6 +311,31 @@ impl FloatSurfaceState {
         match &self.payload {
             FloatPayload::EpubFootnote { plain_text, .. } => Some(plain_text.clone()),
             FloatPayload::PipeOutput { full_text, .. } => Some(full_text.clone()),
+            FloatPayload::Dictionary {
+                result,
+                active_entry,
+                ..
+            } => {
+                let entry = result
+                    .entries
+                    .get(*active_entry)
+                    .or_else(|| result.entries.first())?;
+                let first_gloss = entry
+                    .definitions_by_dict
+                    .first()
+                    .and_then(|d| {
+                        d.glossary_text
+                            .lines()
+                            .map(str::trim)
+                            .find(|l| !l.is_empty())
+                    })
+                    .unwrap_or("");
+                if first_gloss.is_empty() {
+                    Some(entry.expression.clone())
+                } else {
+                    Some(format!("{} — {}", entry.expression, first_gloss))
+                }
+            }
             FloatPayload::PdfLinkPeek { .. } | FloatPayload::Analytics { .. } => None,
         }
     }
@@ -188,7 +360,7 @@ impl FloatSurfaceState {
                 .as_ref()
                 .and_then(|b| b.high_dwell_pages.get(*selected_idx))
                 .map(|p| (p.page_idx, 0.0)),
-            FloatPayload::PipeOutput { .. } => None,
+            FloatPayload::PipeOutput { .. } | FloatPayload::Dictionary { .. } => None,
         }
     }
 
@@ -271,9 +443,10 @@ pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> 
     let entry_name = resolve_epub_entry_name(&mut archive, &clean_target)?;
 
     let mut xml_bytes = String::new();
-    archive
-        .by_name(&entry_name)
-        .ok()?
+    const MAX_FOOTNOTE_XHTML_BYTES: u64 = 2 * 1024 * 1024;
+    let entry = archive.by_name(&entry_name).ok()?;
+    entry
+        .take(MAX_FOOTNOTE_XHTML_BYTES)
         .read_to_string(&mut xml_bytes)
         .ok()?;
 
@@ -357,26 +530,59 @@ fn find_footnote_container<'a>(node: roxmltree::Node<'a, 'a>) -> roxmltree::Node
     node
 }
 
-fn collect_node_text(node: roxmltree::Node<'_, '_>, out: &mut String) {
-    if node.is_text()
-        && let Some(t) = node.text()
-    {
-        out.push_str(t);
-        return;
+fn collect_node_text(root: roxmltree::Node<'_, '_>, out: &mut String) {
+    const MAX_FOOTNOTE_XML_NODES: usize = 64_000;
+    enum Step<'a, 'd> {
+        Enter(roxmltree::Node<'a, 'd>),
+        EndBlock,
     }
-    let tag = node.tag_name().name().to_ascii_lowercase();
-    if matches!(tag.as_str(), "script" | "style") {
-        return;
-    }
-    let is_block_sep = matches!(
-        tag.as_str(),
-        "p" | "br" | "li" | "div" | "aside" | "dd" | "blockquote" | "h1" | "h2" | "h3" | "h4"
-    );
-    for child in node.children() {
-        collect_node_text(child, out);
-    }
-    if is_block_sep && !out.ends_with('\n') {
-        out.push('\n');
+    let mut stack = vec![Step::Enter(root)];
+    let mut visits = 0usize;
+
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::EndBlock => {
+                if !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Step::Enter(node) => {
+                visits += 1;
+                if visits > MAX_FOOTNOTE_XML_NODES {
+                    break;
+                }
+                if node.is_text() {
+                    if let Some(t) = node.text() {
+                        out.push_str(t);
+                    }
+                    continue;
+                }
+                let tag = node.tag_name().name().to_ascii_lowercase();
+                if matches!(tag.as_str(), "script" | "style") {
+                    continue;
+                }
+                let is_block_sep = matches!(
+                    tag.as_str(),
+                    "p" | "br"
+                        | "li"
+                        | "div"
+                        | "aside"
+                        | "dd"
+                        | "blockquote"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                );
+                if is_block_sep {
+                    stack.push(Step::EndBlock);
+                }
+                let children: Vec<_> = node.children().collect();
+                for child in children.into_iter().rev() {
+                    stack.push(Step::Enter(child));
+                }
+            }
+        }
     }
 }
 

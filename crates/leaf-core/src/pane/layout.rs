@@ -1,7 +1,175 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
-use crate::buffer::{Buffer, PageSizePt};
+use crate::buffer::{Buffer, BufferId, PageSizePt};
+use crate::config::{PaneViewSettings, ViewConfig};
 use crate::pane::{ReadingDirection, ScrollAnchor, ScrollMode, SpreadMode, ZoomMode};
+
+const LAYOUT_CACHE_CAP: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayoutMetrics {
+    pub page_gap_px: f32,
+    pub pane_padding_px: f32,
+    pub overscroll_ratio: f32,
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+}
+
+impl Default for LayoutMetrics {
+    fn default() -> Self {
+        Self {
+            page_gap_px: ROW_GAP_PX,
+            pane_padding_px: FIT_HORIZONTAL_MARGIN_PX,
+            overscroll_ratio: OVERSCROLL_RATIO,
+            min_zoom: MIN_ZOOM_SCALE,
+            max_zoom: MAX_ZOOM_SCALE,
+        }
+    }
+}
+
+impl From<&ViewConfig> for LayoutMetrics {
+    fn from(v: &ViewConfig) -> Self {
+        Self {
+            page_gap_px: v.page_gap_px,
+            pane_padding_px: v.pane_padding_px,
+            overscroll_ratio: v.overscroll_ratio,
+            min_zoom: v.min_zoom,
+            max_zoom: v.max_zoom,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SpreadRowsCacheKey {
+    buffer_id: BufferId,
+    sizes_version: u64,
+    page_count: usize,
+    spread: SpreadMode,
+    spread_offset: bool,
+    direction: ReadingDirection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutCacheKey {
+    buffer_id: BufferId,
+    sizes_version: u64,
+    page_count: usize,
+    scroll_mode: ScrollMode,
+    zoom_tag: u8,
+    zoom_bits: u32,
+    spread: SpreadMode,
+    direction: ReadingDirection,
+    spread_offset: bool,
+    anchor_page: u32,
+    norm_x_bits: u32,
+    norm_y_bits: u32,
+    just_jumped: bool,
+    vw_bits: u32,
+    vh_bits: u32,
+    page_gap_bits: u32,
+    pane_pad_bits: u32,
+    overscroll_bits: u32,
+    min_zoom_bits: u32,
+    max_zoom_bits: u32,
+}
+
+impl LayoutCacheKey {
+    fn new(
+        buffer: &Buffer,
+        view: &PaneViewSettings,
+        anchor: ScrollAnchor,
+        just_jumped: bool,
+        vw: f32,
+        vh: f32,
+        metrics: LayoutMetrics,
+    ) -> Self {
+        let (zoom_tag, zoom_bits) = match view.zoom_mode {
+            ZoomMode::FitWidth => (0, 0),
+            ZoomMode::FitPage => (1, 0),
+            ZoomMode::Manual(s) => (2, s.to_bits()),
+        };
+        Self {
+            buffer_id: buffer.id,
+            sizes_version: buffer.sizes_version,
+            page_count: buffer.page_sizes.len(),
+            scroll_mode: view.scroll_mode,
+            zoom_tag,
+            zoom_bits,
+            spread: view.spread,
+            direction: view.direction,
+            spread_offset: view.spread_offset,
+            anchor_page: anchor.anchor_page,
+            norm_x_bits: anchor.norm_x.to_bits(),
+            norm_y_bits: anchor.norm_y.to_bits(),
+            just_jumped,
+            vw_bits: vw.to_bits(),
+            vh_bits: vh.to_bits(),
+            page_gap_bits: metrics.page_gap_px.to_bits(),
+            pane_pad_bits: metrics.pane_padding_px.to_bits(),
+            overscroll_bits: metrics.overscroll_ratio.to_bits(),
+            min_zoom_bits: metrics.min_zoom.to_bits(),
+            max_zoom_bits: metrics.max_zoom.to_bits(),
+        }
+    }
+}
+
+thread_local! {
+    static SPREAD_ROWS_CACHE: RefCell<VecDeque<(SpreadRowsCacheKey, Arc<Vec<SpreadRow>>)>> =
+        const { RefCell::new(VecDeque::new()) };
+    static LAYOUT_CACHE: RefCell<VecDeque<(LayoutCacheKey, Arc<ComputedLayout>)>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+fn cache_get<K: PartialEq + Copy, V: Clone>(
+    deque: &mut VecDeque<(K, Arc<V>)>,
+    key: K,
+) -> Option<Arc<V>> {
+    let pos = deque.iter().rposition(|(k, _)| *k == key)?;
+    let entry = deque.remove(pos)?;
+    let val = Arc::clone(&entry.1);
+    deque.push_back(entry);
+    Some(val)
+}
+
+fn cache_put<K, V>(deque: &mut VecDeque<(K, Arc<V>)>, key: K, val: Arc<V>) {
+    if deque.len() >= LAYOUT_CACHE_CAP {
+        deque.pop_front();
+    }
+    deque.push_back((key, val));
+}
+
+pub fn build_spread_rows_cached(
+    buffer_id: BufferId,
+    sizes_version: u64,
+    page_sizes: &[PageSizePt],
+    spread: SpreadMode,
+    spread_offset: bool,
+    direction: ReadingDirection,
+) -> Arc<Vec<SpreadRow>> {
+    let key = SpreadRowsCacheKey {
+        buffer_id,
+        sizes_version,
+        page_count: page_sizes.len(),
+        spread,
+        spread_offset,
+        direction,
+    };
+    if let Some(hit) = SPREAD_ROWS_CACHE.with(|c| cache_get(&mut c.borrow_mut(), key)) {
+        return hit;
+    }
+    let rows = Arc::new(build_spread_rows(
+        page_sizes,
+        spread,
+        spread_offset,
+        direction,
+    ));
+    SPREAD_ROWS_CACHE.with(|c| cache_put(&mut c.borrow_mut(), key, Arc::clone(&rows)));
+    rows
+}
 
 pub const ROW_GAP_PX: f32 = 12.0;
 pub const CONTINUOUS_TOP_PAD_PX: f32 = 16.0;
@@ -9,7 +177,6 @@ pub const OVERSCROLL_RATIO: f32 = 0.35;
 pub const MIN_ZOOM_SCALE: f32 = 0.10;
 pub const MAX_ZOOM_SCALE: f32 = 8.00;
 const FIT_HORIZONTAL_MARGIN_PX: f32 = 24.0;
-const FIT_VERTICAL_MARGIN_PX: f32 = 24.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpreadSlot {
@@ -181,8 +348,28 @@ pub fn resolve_scale(
     viewport_w: f32,
     viewport_h: f32,
 ) -> f32 {
-    let vw = (viewport_w - FIT_HORIZONTAL_MARGIN_PX).max(40.0);
-    let vh = (viewport_h - FIT_VERTICAL_MARGIN_PX).max(40.0);
+    resolve_scale_with_metrics(
+        rows,
+        anchor_row,
+        scroll_mode,
+        zoom_mode,
+        viewport_w,
+        viewport_h,
+        LayoutMetrics::default(),
+    )
+}
+
+pub fn resolve_scale_with_metrics(
+    rows: &[SpreadRow],
+    anchor_row: usize,
+    scroll_mode: ScrollMode,
+    zoom_mode: ZoomMode,
+    viewport_w: f32,
+    viewport_h: f32,
+    metrics: LayoutMetrics,
+) -> f32 {
+    let vw = (viewport_w - metrics.pane_padding_px).max(40.0);
+    let vh = (viewport_h - metrics.pane_padding_px).max(40.0);
 
     let row = rows.get(anchor_row).or_else(|| rows.first());
     let Some(row) = row else {
@@ -207,7 +394,7 @@ pub fn resolve_scale(
         }
     };
 
-    raw.clamp(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
+    raw.clamp(metrics.min_zoom, metrics.max_zoom)
 }
 
 pub fn row_index_for_page(rows: &[SpreadRow], page_idx: u32) -> usize {
@@ -269,10 +456,73 @@ pub fn compute_layout(
     just_jumped: bool,
     viewport_w: f32,
     viewport_h: f32,
-) -> ComputedLayout {
+) -> Arc<ComputedLayout> {
+    let view = PaneViewSettings {
+        scroll_mode,
+        zoom_mode,
+        spread,
+        direction,
+        spread_offset,
+        shader: crate::pane::ShaderMode::None,
+        smooth_scroll: false,
+        scroll_step_px: 64.0,
+    };
+    compute_layout_with_metrics(
+        buffer,
+        &view,
+        anchor,
+        just_jumped,
+        viewport_w,
+        viewport_h,
+        LayoutMetrics::default(),
+    )
+}
+
+pub fn compute_layout_with_metrics(
+    buffer: &Buffer,
+    view: &PaneViewSettings,
+    anchor: ScrollAnchor,
+    just_jumped: bool,
+    viewport_w: f32,
+    viewport_h: f32,
+    metrics: LayoutMetrics,
+) -> Arc<ComputedLayout> {
     let vw = viewport_w.max(1.0);
     let vh = viewport_h.max(1.0);
-    let rows = build_spread_rows(&buffer.page_sizes, spread, spread_offset, direction);
+    let key = LayoutCacheKey::new(buffer, view, anchor, just_jumped, vw, vh, metrics);
+    if let Some(hit) = LAYOUT_CACHE.with(|c| cache_get(&mut c.borrow_mut(), key)) {
+        return hit;
+    }
+
+    let computed = compute_layout_uncached(buffer, view, anchor, just_jumped, vw, vh, metrics);
+    let arc = Arc::new(computed);
+    LAYOUT_CACHE.with(|c| cache_put(&mut c.borrow_mut(), key, Arc::clone(&arc)));
+    arc
+}
+
+fn compute_layout_uncached(
+    buffer: &Buffer,
+    view: &PaneViewSettings,
+    anchor: ScrollAnchor,
+    just_jumped: bool,
+    vw: f32,
+    vh: f32,
+    metrics: LayoutMetrics,
+) -> ComputedLayout {
+    let scroll_mode = view.scroll_mode;
+    let zoom_mode = view.zoom_mode;
+    let spread = view.spread;
+    let direction = view.direction;
+    let spread_offset = view.spread_offset;
+
+    let rows = build_spread_rows_cached(
+        buffer.id,
+        buffer.sizes_version,
+        &buffer.page_sizes,
+        spread,
+        spread_offset,
+        direction,
+    );
     if rows.is_empty() {
         return ComputedLayout {
             scale: 1.0,
@@ -288,7 +538,15 @@ pub fn compute_layout(
     }
 
     let anchor_row_idx = row_index_for_page(&rows, anchor.anchor_page);
-    let scale = resolve_scale(&rows, anchor_row_idx, scroll_mode, zoom_mode, vw, vh);
+    let scale = resolve_scale_with_metrics(
+        &rows,
+        anchor_row_idx,
+        scroll_mode,
+        zoom_mode,
+        vw,
+        vh,
+        metrics,
+    );
 
     let mut positioned_rows = Vec::new();
     let total_width_px;
@@ -308,7 +566,7 @@ pub fn compute_layout(
             // when none is, total == vw so this is viewport-centring.
             let basis = total_width_px.max(vw);
             let mut cursor_y = CONTINUOUS_TOP_PAD_PX;
-            for row in &rows {
+            for row in rows.iter() {
                 let rw = row.width_pt * scale;
                 let rh = row.height_pt * scale;
                 let rx = (basis - rw) * 0.5;
@@ -334,10 +592,10 @@ pub fn compute_layout(
                     pages,
                 });
 
-                cursor_y += rh + ROW_GAP_PX;
+                cursor_y += rh + metrics.page_gap_px;
             }
-            total_height_px = (cursor_y - ROW_GAP_PX + CONTINUOUS_TOP_PAD_PX).max(1.0);
-            overscroll_px = vh * OVERSCROLL_RATIO;
+            total_height_px = (cursor_y - metrics.page_gap_px + CONTINUOUS_TOP_PAD_PX).max(1.0);
+            overscroll_px = vh * metrics.overscroll_ratio;
         }
         ScrollMode::Paged => {
             let row = &rows[anchor_row_idx];
@@ -506,18 +764,41 @@ pub fn zoom_around_cursor(
     cursor_x: f32,
     cursor_y: f32,
 ) -> (ZoomMode, ScrollAnchor) {
-    let clamped_scale = new_scale.clamp(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE);
-    let old_layout = compute_layout(
-        buffer,
+    let old_view = PaneViewSettings {
         scroll_mode,
-        old_zoom,
+        zoom_mode: old_zoom,
         spread,
         direction,
         spread_offset,
+        shader: crate::pane::ShaderMode::None,
+        smooth_scroll: false,
+        scroll_step_px: 64.0,
+    };
+    zoom_around_cursor_with_metrics(
+        buffer,
+        &old_view,
+        new_scale,
         old_anchor,
-        false,
-        viewport_w,
-        viewport_h,
+        (viewport_w, viewport_h),
+        (cursor_x, cursor_y),
+        LayoutMetrics::default(),
+    )
+}
+
+pub fn zoom_around_cursor_with_metrics(
+    buffer: &Buffer,
+    old_view: &PaneViewSettings,
+    new_scale: f32,
+    old_anchor: ScrollAnchor,
+    viewport: (f32, f32),
+    cursor_pos: (f32, f32),
+    metrics: LayoutMetrics,
+) -> (ZoomMode, ScrollAnchor) {
+    let (viewport_w, viewport_h) = viewport;
+    let (cursor_x, cursor_y) = cursor_pos;
+    let clamped_scale = new_scale.clamp(metrics.min_zoom, metrics.max_zoom);
+    let old_layout = compute_layout_with_metrics(
+        buffer, old_view, old_anchor, false, viewport_w, viewport_h, metrics,
     );
 
     if old_layout.rows.is_empty() {
@@ -549,25 +830,24 @@ pub fn zoom_around_cursor(
         .unwrap_or(0);
 
     let new_zoom = ZoomMode::Manual(clamped_scale);
+    let mut new_view = *old_view;
+    new_view.zoom_mode = new_zoom;
     let probe_anchor = ScrollAnchor {
         anchor_page: target_page,
         norm_y: 0.0,
         norm_x: 0.0,
     };
-    let new_layout = compute_layout(
+    let new_layout = compute_layout_with_metrics(
         buffer,
-        scroll_mode,
-        new_zoom,
-        spread,
-        direction,
-        spread_offset,
+        &new_view,
         probe_anchor,
         false,
         viewport_w,
         viewport_h,
+        metrics,
     );
 
-    let new_row = if scroll_mode == ScrollMode::Paged {
+    let new_row = if old_view.scroll_mode == ScrollMode::Paged {
         &new_layout.rows[0]
     } else {
         &new_layout.rows[target_row_idx.min(new_layout.rows.len() - 1)]
@@ -583,7 +863,13 @@ pub fn zoom_around_cursor(
     let final_sx = unclamped_sx.clamp(0.0, max_sx);
     let final_sy = unclamped_sy.clamp(0.0, max_sy);
 
-    let final_anchor = anchor_from_scroll(&new_layout, scroll_mode, final_sx, final_sy, viewport_h);
+    let final_anchor = anchor_from_scroll(
+        &new_layout,
+        old_view.scroll_mode,
+        final_sx,
+        final_sy,
+        viewport_h,
+    );
     (new_zoom, final_anchor)
 }
 
@@ -628,6 +914,7 @@ mod tests {
             format: DocFormat::Pdf,
             title: String::new(),
             reload_epoch: ReloadEpoch::default(),
+            sizes_version: crate::buffer::next_sizes_version(),
             page_sizes: sizes
                 .iter()
                 .map(|&(width, height)| PageSizePt {

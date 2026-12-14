@@ -8,6 +8,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.92"
 license = "MIT"
 
 [profile.dev.package.mupdf-sys]
@@ -15,3 +16,6 @@ opt-level = 2
 
 [profile.dev.package.flate2]
 opt-level = 2
+
+[profile.release]
+strip = "symbols"

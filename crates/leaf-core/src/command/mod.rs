@@ -64,19 +64,6 @@ impl CommandRegistry {
         self.commands.get(name)
     }
 
-    pub fn resolve_alias(&self, token: &str) -> Option<&'static str> {
-        let trimmed = token.trim();
-        if let Some(spec) = self.commands.get(trimmed) {
-            return Some(spec.name);
-        }
-        for spec in self.commands.values() {
-            if spec.aliases.contains(&trimmed) {
-                return Some(spec.name);
-            }
-        }
-        None
-    }
-
     pub fn all(&self) -> impl Iterator<Item = &CommandSpec> {
         self.commands.values()
     }
@@ -372,8 +359,13 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "picker.search",
-        description: "Full-text search (/)",
+        description: "Full-text forward search (/)",
         aliases: &["search"],
+    },
+    CommandSpec {
+        name: "picker.search_backward",
+        description: "Full-text backward search (?)",
+        aliases: &["search-back"],
     },
     CommandSpec {
         name: "picker.yanks",
@@ -509,6 +501,46 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         name: "sys.pipe",
         description: "Run external argv pipe command",
         aliases: &["pipe"],
+    },
+    CommandSpec {
+        name: "pipe.ocr",
+        description: "Run system Tesseract OCR on a selected region",
+        aliases: &["ocr"],
+    },
+    CommandSpec {
+        name: "dict.lookup_selection",
+        description: "Look up selected word or phrase in English dictionaries",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "dict.lookup",
+        description: "Look up a word or phrase (:dict <term>)",
+        aliases: &["dict"],
+    },
+    CommandSpec {
+        name: "dict.import",
+        description: "Import a Yomitan v3 .zip archive or folder (:dict.import <path>)",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "dict.list",
+        description: "List installed Yomitan dictionaries",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "dict.toggle",
+        description: "Enable or disable a dictionary (:dict.toggle <title>)",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "dict.remove",
+        description: "Remove a dictionary (:dict.remove <title>)",
+        aliases: &[],
+    },
+    CommandSpec {
+        name: "dict.priority",
+        description: "Set dictionary sort priority (:dict.priority <title> <num>)",
+        aliases: &[],
     },
     CommandSpec {
         name: "app.quit",

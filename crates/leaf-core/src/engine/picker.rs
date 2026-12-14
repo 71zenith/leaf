@@ -1,0 +1,335 @@
+use super::*;
+
+impl AppState {
+    pub(super) fn build_picker_ctx_lists(&self) -> (Vec<&Buffer>, Vec<BookmarkEntry>) {
+        let mru_bufs: Vec<&Buffer> = self
+            .buffers
+            .mru_ids()
+            .iter()
+            .filter_map(|&id| self.buffers.get(id))
+            .collect();
+        let active_path = self
+            .active_pane()
+            .buffer_id
+            .and_then(|bid| self.buffers.get(bid))
+            .map(|b| b.path.as_path());
+        let bookmarks = self.bookmarks.list_for_picker(active_path);
+        (mru_bufs, bookmarks)
+    }
+
+    pub fn open_picker(&mut self, source: PickerSource) {
+        if source.is_search() {
+            self.search.backward = source == PickerSource::SearchBackward;
+        }
+        let pane = self.active_pane();
+        let origin = (pane.buffer_id, pane.anchor, pane.active_page);
+        let (mru_bufs, bookmarks) = self.build_picker_ctx_lists();
+        let active_buf = pane.buffer_id.and_then(|id| self.buffers.get(id));
+
+        let ctx = PickerContext {
+            commands: &self.commands,
+            config: &self.config,
+            active_buffer: active_buf,
+            mru_buffers: &mru_bufs,
+            recent_files: &self.recent_files,
+            bookmarks: &bookmarks,
+            mru_ex_commands: &self.mru_ex_commands,
+            search_hits: &self.search.hits,
+            yank_ring: &self.yank_ring,
+        };
+        let mut picker = PickerState::open(source, &ctx, origin);
+        if source.is_search() && !self.search.query.is_empty() {
+            picker.set_query(self.search.query.clone(), &ctx);
+            picker.refresh_search_results(&self.search.hits, self.search_picker_header_note());
+        }
+        self.picker = Some(picker);
+    }
+
+    pub(super) fn search_picker_header_note(&self) -> Option<String> {
+        if self.search.query.trim().is_empty() {
+            return None;
+        }
+        if !self.search.done {
+            Some(format!(
+                "indexing {}/{} · {} hits",
+                self.search.scanned_pages,
+                self.search.total_pages,
+                self.search.hits.len()
+            ))
+        } else {
+            Some(format!("{} hits", self.search.hits.len()))
+        }
+    }
+
+    pub(super) fn with_active_picker(
+        &mut self,
+        f: impl FnOnce(&mut PickerState, &PickerContext<'_>),
+    ) {
+        let mut picker = self.picker.take();
+        if let Some(picker_ref) = &mut picker {
+            let pane = self.active_pane();
+            let (mru_bufs, bookmarks) = self.build_picker_ctx_lists();
+            let active_buf = pane.buffer_id.and_then(|id| self.buffers.get(id));
+            let ctx = PickerContext {
+                commands: &self.commands,
+                config: &self.config,
+                active_buffer: active_buf,
+                mru_buffers: &mru_bufs,
+                recent_files: &self.recent_files,
+                bookmarks: &bookmarks,
+                mru_ex_commands: &self.mru_ex_commands,
+                search_hits: &self.search.hits,
+                yank_ring: &self.yank_ring,
+            };
+            f(picker_ref, &ctx);
+        }
+        self.picker = picker;
+        self.apply_picker_live_preview();
+    }
+
+    pub fn update_picker_query(&mut self, query: String) {
+        let search_info = self
+            .picker
+            .as_ref()
+            .filter(|p| p.source.is_search())
+            .map(|p| p.source == PickerSource::SearchBackward);
+        if let Some(backward) = search_info {
+            if let Some(picker) = &mut self.picker {
+                picker.query = query.clone();
+            }
+            if !self.config.raw.search.incremental {
+                if query.trim().is_empty() {
+                    self.start_search_with_options(String::new(), backward, false);
+                }
+                return;
+            }
+            if query.trim().chars().count() < 2 {
+                // Below the debounce/min-length gate: clear immediately
+                // (also cancels any in-flight scan via generation bump).
+                self.start_search_with_options(String::new(), backward, false);
+            } else {
+                // Debounce: typing must not restart a whole-book scan (and
+                // flicker the results) on every keystroke. The previous
+                // results stay on screen until the timer fires; stale
+                // timers are ignored by seq.
+                self.search_debounce_seq += 1;
+                let seq = self.search_debounce_seq;
+                let delay_ms = self.config.raw.search.debounce_ms;
+                self.pending_effects
+                    .push(EngineEffect::ScheduleSearchDebounce { seq, delay_ms });
+            }
+            return;
+        }
+        self.with_active_picker(|picker_ref, ctx| picker_ref.set_query(query, ctx));
+    }
+
+    pub fn picker_clear_query(&mut self) {
+        if self.picker.as_ref().is_some_and(|p| p.source.is_search()) {
+            self.update_picker_query(String::new());
+            return;
+        }
+        self.with_active_picker(|picker_ref, ctx| picker_ref.clear_query(ctx));
+    }
+
+    pub fn picker_delete_word(&mut self) {
+        if let Some(picker) = &self.picker
+            && picker.source.is_search()
+        {
+            let next = crate::picker::delete_last_word(&picker.query);
+            self.update_picker_query(next);
+            return;
+        }
+        self.with_active_picker(|picker_ref, ctx| picker_ref.delete_word_backwards(ctx));
+    }
+
+    pub fn move_picker_selection(&mut self, delta: isize) {
+        if let Some(picker) = &mut self.picker
+            && picker.move_selection(delta)
+        {
+            self.apply_picker_live_preview();
+        }
+    }
+
+    /// Consult `Transient` live preview: moves viewport without pushing Jump List,
+    /// triggering SQLite writes, or issuing `AdjacentPrefetch`.
+    pub(super) fn apply_picker_live_preview(&mut self) {
+        let active_bid = self.active_pane().buffer_id;
+        let search_matches_active = active_bid.is_some() && active_bid == self.search.buffer_id;
+        let active_path = active_bid
+            .and_then(|bid| self.buffers.get(bid))
+            .map(|b| b.path.clone());
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        if !picker.source.supports_live_preview() {
+            return;
+        }
+        let Some(cand) = picker.selected_candidate().cloned() else {
+            return;
+        };
+        match cand.payload {
+            PickerPayload::Toc { page_idx, norm_y } => {
+                picker.preview_moved = true;
+                self.jump_to_page_transient(self.active_slot, page_idx, norm_y);
+            }
+            PickerPayload::SearchHit {
+                page_idx, norm_y, ..
+            } if search_matches_active => {
+                picker.preview_moved = true;
+                self.jump_to_page_transient(self.active_slot, page_idx, norm_y);
+            }
+            PickerPayload::Bookmark(bm)
+                if active_path.as_deref() == Some(bm.target_path.as_path()) =>
+            {
+                picker.preview_moved = true;
+                self.jump_to_page_transient(self.active_slot, bm.page, bm.norm_y);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn close_picker_and_restore(&mut self) {
+        let Some(picker) = self.picker.take() else {
+            return;
+        };
+        if picker.source.is_search() {
+            self.clear_search();
+        }
+        if picker.preview_moved
+            && let Some((orig_bid, orig_anchor, orig_page)) = picker.pre_preview_state
+        {
+            let pane = self.active_pane_mut();
+            if pane.buffer_id == orig_bid {
+                pane.anchor = orig_anchor;
+                pane.active_page = orig_page;
+                pane.just_jumped = true;
+                pane.stop_smooth_scroll();
+                self.schedule_renders_for_slot(self.active_slot);
+            }
+        }
+    }
+
+    pub fn commit_picker(&mut self, secondary_action: bool) -> Vec<EngineEffect> {
+        let Some(picker) = self.picker.take() else {
+            return Vec::new();
+        };
+
+        // Restore pre-preview state before applying committed jump (or early exit
+        // on empty candidates) so live-preview scroll is never stranded.
+        if picker.preview_moved
+            && let Some((orig_bid, orig_anchor, orig_page)) = picker.pre_preview_state
+        {
+            let pane = self.active_pane_mut();
+            if pane.buffer_id == orig_bid {
+                pane.anchor = orig_anchor;
+                pane.active_page = orig_page;
+            }
+        }
+
+        if picker.source.is_search() {
+            let trimmed = picker.query.trim().to_string();
+            let backward = picker.source == PickerSource::SearchBackward;
+            let same_query = !trimmed.is_empty() && trimmed == self.search.query;
+            if (picker.selected_candidate().is_none() || !same_query) && !trimmed.is_empty() {
+                self.start_search_with_options(trimmed, backward, true);
+                return Vec::new();
+            }
+        }
+
+        let Some(cand) = picker.selected_candidate().cloned() else {
+            return Vec::new();
+        };
+
+        let target_slot = if secondary_action
+            && matches!(
+                cand.payload,
+                PickerPayload::Buffer(_) | PickerPayload::RecentFile(_)
+            ) {
+            if !self.layout.is_dual() {
+                self.split_active();
+            }
+            let other = match self.active_slot {
+                SplitSlot::Primary => SplitSlot::Secondary,
+                SplitSlot::Secondary => SplitSlot::Primary,
+            };
+            self.active_slot = other;
+            other
+        } else {
+            self.active_slot
+        };
+
+        let mut effects = Vec::new();
+        match cand.payload {
+            PickerPayload::Command {
+                invocation,
+                record_ex_mru,
+            } => {
+                if let Some(ex) = record_ex_mru {
+                    self.record_ex_mru(ex);
+                }
+                self.enqueue_command(invocation);
+                effects.extend(self.process_commands());
+            }
+            PickerPayload::Goto {
+                page_idx,
+                norm_y,
+                record_ex_mru,
+            } => {
+                if let Some(ex) = record_ex_mru {
+                    self.record_ex_mru(ex);
+                }
+                self.jump_to_page(target_slot, page_idx, norm_y, true);
+            }
+            PickerPayload::Buffer(bid) => {
+                if let Some(buf) = self.buffers.get(bid) {
+                    let path = buf.path.clone();
+                    if let Err(err) = self.open_path_in_slot(&path, target_slot) {
+                        let t = self.push_toast(
+                            NotifySeverity::Error,
+                            "Buffer switch failed",
+                            err.to_string(),
+                        );
+                        effects.push(EngineEffect::Toast(t));
+                    }
+                }
+            }
+            PickerPayload::RecentFile(path) => {
+                if let Err(err) = self.open_path_async_in_slot(&path, target_slot) {
+                    let t = self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
+                    effects.push(EngineEffect::Toast(t));
+                }
+            }
+            PickerPayload::Toc { page_idx, norm_y } => {
+                self.jump_to_page(self.active_slot, page_idx, norm_y, true);
+            }
+            PickerPayload::Bookmark(bm) => {
+                self.jump_to_bookmark_entry(&bm, &mut effects);
+            }
+            PickerPayload::SearchHit {
+                page_idx,
+                norm_y,
+                hit_idx,
+            } => {
+                if self.active_pane().buffer_id == self.search.buffer_id {
+                    self.search.active_hit = Some(hit_idx);
+                    self.input_router.has_search_or_selection = true;
+                    self.jump_to_page(self.active_slot, page_idx, norm_y, true);
+                }
+            }
+            PickerPayload::Yank(text) => {
+                effects.push(EngineEffect::CopyToClipboard(text));
+                let t = self.push_toast(NotifySeverity::Ok, "Copied yank item", "");
+                effects.push(EngineEffect::Toast(t));
+            }
+        }
+        effects
+    }
+
+    pub(super) fn record_ex_mru(&mut self, token: String) {
+        self.mru_ex_commands.retain(|s| s != &token);
+        self.mru_ex_commands.insert(0, token);
+        if self.mru_ex_commands.len() > 50 {
+            self.mru_ex_commands.truncate(50);
+        }
+    }
+}

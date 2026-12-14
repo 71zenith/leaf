@@ -92,7 +92,20 @@ pub struct StoreHandle {
 
 impl StoreHandle {
     pub fn open_and_load(db_path: &Path) -> std::result::Result<(Self, InitialStoreData), String> {
-        let initial = load_initial_sync(db_path).unwrap_or_default();
+        Self::open_and_load_with_options(db_path, true)
+    }
+
+    pub fn open_and_load_with_options(
+        db_path: &Path,
+        load_analytics: bool,
+    ) -> std::result::Result<(Self, InitialStoreData), String> {
+        let initial = match load_initial_sync_with_options(db_path, load_analytics) {
+            Ok(data) => data,
+            Err(err) => {
+                tracing::warn!(path = %db_path.display(), %err, "sqlite initial load failed; continuing with empty state");
+                InitialStoreData::default()
+            }
+        };
         let db = db_path.to_path_buf();
         let (tx, rx) = mpsc::channel::<StoreMsg>();
 
@@ -308,9 +321,9 @@ fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
         let _ = std::fs::create_dir_all(parent);
     }
     let conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_millis(5000))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.busy_timeout(Duration::from_millis(5000))?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS document_state (
             canonical_path TEXT PRIMARY KEY,
@@ -363,7 +376,20 @@ fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
         );",
     )?;
     ensure_document_state_columns(&conn)?;
+    let _ = conn.pragma_update(None, "user_version", 1);
     Ok(conn)
+}
+
+fn exec_add_column_if_missing(conn: &Connection, sql: &str) -> rusqlite::Result<()> {
+    match conn.execute(sql, []) {
+        Ok(_) => Ok(()),
+        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+            if msg.contains("duplicate column name") =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 fn ensure_document_state_columns(conn: &Connection) -> rusqlite::Result<()> {
@@ -373,21 +399,24 @@ fn ensure_document_state_columns(conn: &Connection) -> rusqlite::Result<()> {
         .flatten()
         .collect();
     if !cols.iter().any(|c| c == "total_pages") {
-        conn.execute(
+        exec_add_column_if_missing(
+            conn,
             "ALTER TABLE document_state ADD COLUMN total_pages INTEGER NOT NULL DEFAULT 0",
-            [],
         )?;
     }
     if !cols.iter().any(|c| c == "pace_samples_json") {
-        conn.execute(
+        exec_add_column_if_missing(
+            conn,
             "ALTER TABLE document_state ADD COLUMN pace_samples_json TEXT NOT NULL DEFAULT '[]'",
-            [],
         )?;
     }
     Ok(())
 }
 
-fn load_initial_sync(db_path: &Path) -> rusqlite::Result<InitialStoreData> {
+fn load_initial_sync_with_options(
+    db_path: &Path,
+    load_analytics: bool,
+) -> rusqlite::Result<InitialStoreData> {
     let conn = open_configured_conn(db_path)?;
     let mut out = InitialStoreData::default();
 
@@ -474,59 +503,68 @@ fn load_initial_sync(db_path: &Path) -> rusqlite::Result<InitialStoreData> {
         out.bookmarks.push(b);
     }
 
-    let mut pd_stmt = conn.prepare(
-        "SELECT file_path, page, total_secs, visits, last_ts
-         FROM page_dwell",
-    )?;
-    let pd_rows = pd_stmt.query_map([], |row| {
-        let path_s: String = row.get(0)?;
-        let page: i64 = row.get(1)?;
-        let total_secs: f64 = row.get(2)?;
-        let visits: i64 = row.get(3)?;
-        let last_ts: i64 = row.get(4)?;
-        Ok(PageDwellRecord {
-            file_path: PathBuf::from(path_s),
-            page: page.max(0) as u32,
-            total_secs: total_secs as f32,
-            visits: visits.max(0) as u32,
-            last_ts,
-        })
-    })?;
-    for pd in pd_rows.flatten() {
-        out.page_dwell.push(pd);
-    }
+    if load_analytics {
+        let mut pd_stmt = conn.prepare(
+            "SELECT file_path, page, total_secs, visits, last_ts
+             FROM page_dwell",
+        )?;
+        let pd_rows = pd_stmt.query_map([], |row| {
+            let path_s: String = row.get(0)?;
+            let page: i64 = row.get(1)?;
+            let total_secs: f64 = row.get(2)?;
+            let visits: i64 = row.get(3)?;
+            let last_ts: i64 = row.get(4)?;
+            Ok(PageDwellRecord {
+                file_path: PathBuf::from(path_s),
+                page: page.max(0) as u32,
+                total_secs: total_secs as f32,
+                visits: visits.max(0) as u32,
+                last_ts,
+            })
+        })?;
+        for pd in pd_rows.flatten() {
+            out.page_dwell.push(pd);
+        }
 
-    let mut rs_stmt = conn.prepare(
-        "SELECT file_path, format, start_ts, end_ts, active_secs, unique_pages_added
-         FROM reading_sessions
-         ORDER BY start_ts ASC",
-    )?;
-    let rs_rows = rs_stmt.query_map([], |row| {
-        let path_s: String = row.get(0)?;
-        let format: String = row.get(1)?;
-        let start_ts: i64 = row.get(2)?;
-        let end_ts: i64 = row.get(3)?;
-        let active_secs: i64 = row.get(4)?;
-        let unique_pages_added: i64 = row.get(5)?;
-        Ok(ReadingSessionRecord {
-            file_path: PathBuf::from(path_s),
-            format,
-            start_ts,
-            end_ts,
-            active_secs: active_secs.max(0),
-            unique_pages_added: unique_pages_added.max(0) as u32,
-        })
-    })?;
-    for rs in rs_rows.flatten() {
-        out.reading_sessions.push(rs);
+        let mut rs_stmt = conn.prepare(
+            "SELECT file_path, format, start_ts, end_ts, active_secs, unique_pages_added
+             FROM reading_sessions
+             ORDER BY start_ts ASC",
+        )?;
+        let rs_rows = rs_stmt.query_map([], |row| {
+            let path_s: String = row.get(0)?;
+            let format: String = row.get(1)?;
+            let start_ts: i64 = row.get(2)?;
+            let end_ts: i64 = row.get(3)?;
+            let active_secs: i64 = row.get(4)?;
+            let unique_pages_added: i64 = row.get(5)?;
+            Ok(ReadingSessionRecord {
+                file_path: PathBuf::from(path_s),
+                format,
+                start_ts,
+                end_ts,
+                active_secs: active_secs.max(0),
+                unique_pages_added: unique_pages_added.max(0) as u32,
+            })
+        })?;
+        for rs in rs_rows.flatten() {
+            out.reading_sessions.push(rs);
+        }
     }
 
     Ok(out)
 }
 
 fn flush_all_pending(conn: &Connection, pending: &mut HashMap<PathBuf, (Instant, SavedDocState)>) {
+    if pending.is_empty() {
+        return;
+    }
+    let started_tx = conn.execute_batch("BEGIN IMMEDIATE").is_ok();
     for (_, (_, doc)) in pending.drain() {
         let _ = write_doc_state(conn, &doc);
+    }
+    if started_tx {
+        let _ = conn.execute_batch("COMMIT");
     }
 }
 
@@ -694,17 +732,26 @@ fn write_pace_samples(
 
 fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result<()> {
     let path_s = file_path.to_string_lossy().into_owned();
-    conn.execute(
-        "DELETE FROM document_state WHERE canonical_path = ?1",
-        params![path_s],
-    )?;
-    conn.execute(
-        "DELETE FROM page_dwell WHERE file_path = ?1",
-        params![path_s],
-    )?;
-    conn.execute(
-        "DELETE FROM reading_sessions WHERE file_path = ?1",
-        params![path_s],
-    )?;
-    Ok(())
+    conn.execute_batch("BEGIN IMMEDIATE;")?;
+    let res = (|| {
+        conn.execute(
+            "DELETE FROM document_state WHERE canonical_path = ?1",
+            params![path_s],
+        )?;
+        conn.execute(
+            "DELETE FROM page_dwell WHERE file_path = ?1",
+            params![path_s],
+        )?;
+        conn.execute(
+            "DELETE FROM reading_sessions WHERE file_path = ?1",
+            params![path_s],
+        )?;
+        Ok(())
+    })();
+    if res.is_ok() {
+        conn.execute_batch("COMMIT;")?;
+    } else {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    res
 }

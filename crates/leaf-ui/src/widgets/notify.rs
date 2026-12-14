@@ -43,6 +43,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
                 .font(font_bold)
                 .size(theme.sizes.notify_title)
                 .color(title_col)
+                .wrapping(text::Wrapping::WordOrGlyph)
         ]
         .spacing(2.0);
 
@@ -51,7 +52,8 @@ pub fn notification_stack<'a, M: Clone + 'a>(
                 text(item.body.clone())
                     .font(font)
                     .size(theme.sizes.notify_body)
-                    .color(body_col),
+                    .color(body_col)
+                    .wrapping(text::Wrapping::WordOrGlyph),
             );
         }
 
@@ -66,6 +68,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
 
         let body_box = container(text_col)
             .width(Length::Fixed(340.0))
+            .clip(true)
             .padding(Padding {
                 top: 8.0,
                 right: SPACING_MD,
@@ -75,6 +78,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
 
         let card = container(stack![body_box, strip])
             .width(Length::Fixed(340.0))
+            .clip(true)
             .style(move |_| container::Style {
                 background: Some(Background::Color(bg)),
                 border: sharp_border(border_col, hairline),

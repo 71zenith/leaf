@@ -67,7 +67,7 @@ pub fn which_key_popup<'a, M: 'a>(
         let mut col_stack = column![].spacing(4.0).width(Length::Fixed(col_w));
         for entry in &entries[start..end] {
             let lbl_color = if entry.is_group { group_col } else { label_col };
-            let lbl_text = truncate_ellipsis(&entry.label, max_lbl_fit);
+            let lbl_text = super::truncate_ellipsis(&entry.label, max_lbl_fit);
             let item_row = row![
                 container(
                     text(entry.key.clone())
@@ -103,6 +103,7 @@ pub fn which_key_popup<'a, M: 'a>(
 
     let card = container(card_content)
         .max_width(max_card_w)
+        .clip(true)
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
             border: sharp_border(border_col, hairline),
@@ -122,17 +123,4 @@ pub fn which_key_popup<'a, M: 'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
-}
-
-fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        return s.to_owned();
-    }
-    if max_chars <= 1 {
-        return "…".to_owned();
-    }
-    let mut out: String = s.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
 }

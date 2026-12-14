@@ -1,38 +1,78 @@
 [general]
-which_key_delay_ms = 250
-search_debounce_ms = 50
-reload_debounce_ms = 200
-hover_grace_ms = 250
+which_key_delay_ms = 250           # ms before passive which-key opens
+search_debounce_ms = 50            # legacy alias for [search].debounce_ms
+reload_debounce_ms = 200           # file watcher reload debounce (ms)
+hover_grace_ms = 250               # Tier-1 hover card linger grace (ms)
+toast_duration_ms = 3500           # Info/Ok notification lifetime (ms)
+toast_error_duration_ms = 5000     # Warn/Error notification lifetime (ms)
+hint_chars = "asdfghjklweruiop"    # on-canvas link hint alphabet
+
+[window]
+width = 1280.0                     # initial window width (px)
+height = 820.0                     # initial window height (px)
 
 [view]
-scroll_mode = "continuous"
-zoom_mode = "fit_width"
-spread = "single"
-direction = "ltr"
-spread_offset = false
-shader = "none"
-zen_mode = false
-scroll_step_px = 64.0
-smooth_scroll = true
+scroll_mode = "continuous"         # "continuous" | "paged"
+zoom_mode = "fit_width"            # "fit_width" | "fit_page"
+spread = "single"                  # "single" | "dual"
+direction = "ltr"                  # "ltr" | "rtl"
+spread_offset = false              # isolate cover page on first row in dual mode
+shader = "none"                    # "none" | "dark" | "sepia"
+zen_mode = false                   # hide header, progress bar, and statusline
+scroll_step_px = 64.0              # h/j/k/l scroll distance (px)
+smooth_scroll = true               # damped smooth scrolling in continuous mode
+wheel_scroll_px = 48.0             # mouse wheel scroll distance per line (px)
+smooth_scroll_speed = 22.0         # smooth scroll damping coefficient
+half_page_ratio = 0.5              # fraction of viewport height for C-d / C-u
+zoom_step = 1.15                   # keyboard +/- zoom multiplier
+wheel_zoom_step = 1.10             # Ctrl+Wheel zoom multiplier
+min_zoom = 0.10                    # minimum manual zoom scale
+max_zoom = 8.0                     # maximum manual zoom scale
+page_gap_px = 12.0                 # vertical gap between rows in continuous mode (px)
+pane_padding_px = 24.0             # fit-mode pane margin around spread rows (px)
+overscroll_ratio = 0.35            # trailing overscroll fraction of viewport height
+show_header = true                 # render top header bar outside zen_mode
+show_statusline = true             # render bottom statusline outside zen_mode
+show_progress_bar = true           # render local progress strip with chapter ticks
+
+[search]
+case_mode = "smart"                # "smart" | "insensitive" | "sensitive"
+incremental = true                 # live-search as you type (false = Enter only)
+wrap = true                        # wrap n/N search across book boundaries
+debounce_ms = 50                   # incremental search debounce (ms)
+max_hits = 5000                    # safety cap on collected matches per query
+
+[magnify]
+default_zoom = 3.0                 # initial magnifier multiplier (1.5x..6.0x)
+zoom_step = 0.5                    # +/- and Ctrl+Wheel step in magnify mode
+width = 280.0                      # lens width (px)
+height = 180.0                     # lens height (px)
+nudge_px = 24.0                    # keyboard h/j/k/l reticle step (px)
+
+[picker]
+visible_rows = 18                  # visible candidate rows in Unified Picker
+max_width = 680.0                  # maximum picker card width (px)
 
 [epub]
-page_width = 480.0
-page_height = 680.0
-margin = 36.0
-font_size = 11.5
-line_height = 1.55
-paragraph_spacing = 0.5
+enabled = true                     # inject Leaf typography CSS; false = publisher CSS
+page_width = 480.0                 # virtual EPUB page width (pt)
+page_height = 680.0                # virtual EPUB page height (pt)
+margin = 36.0                      # virtual EPUB margin (pt)
+font_size = 11.5                   # base font size (pt)
+line_height = 1.55                 # line-height multiplier
+paragraph_spacing = 0.5            # paragraph bottom margin (em)
 
 [render]
-worker_threads = 2
-vram_budget_mb = 384
-ram_budget_mb = 512
-max_texture_edge = 2816
-prefetch_pages = 12
+worker_threads = 2                 # MuPDF worker threads (1..4)
+vram_budget_mb = 384               # texture budget (MB)
+ram_budget_mb = 512                # decoded page cache budget (MB)
+max_texture_edge = 2816            # max raster dimension (2560..3072 px)
+prefetch_pages = 12                # adjacent pages prefetched ahead/behind
 
 [theme]
-name = "base16_mono"
+name = "base16_mono"               # theme name under $XDG_CONFIG_HOME/leaf/themes/
 font_family = ""
+font_path = ""                     # optional custom TTF/OTF file path
 
 [theme.font_sizes]
 header_title = 15.0
@@ -65,6 +105,13 @@ enabled = true
 statusline_eta = true
 ignore_paths = []
 
+[dict]
+enabled = true
+scan_modifier = "shift"
+max_phrase_words = 4
+float_max_width = 460.0
+float_max_height = 360.0
+
 [keymap.normal]
 "j" = "nav.scroll_down"
 "k" = "nav.scroll_up"
@@ -94,6 +141,7 @@ ignore_paths = []
 "y" = "selection.yank"
 "C-c" = "selection.yank"
 "/" = "picker.search"
+"?" = "picker.search_backward"
 "n" = "search.next"
 "N" = "search.prev"
 "f" = "link.follow"
@@ -120,8 +168,10 @@ ignore_paths = []
 "SPC t t" = "picker.toc"
 "SPC s y" = "picker.yanks"
 "SPC s s" = { cmd = "analytics.open", desc = "reading stats" }
+"K" = { cmd = "dict.lookup_selection", desc = "dictionary lookup" }
 "SPC m" = "mode.magnify"
 "SPC r" = "mode.region_select"
+"SPC o" = { cmd = "pipe.ocr", desc = "ocr region" }
 "SPC w v" = "pane.split_vertical"
 "SPC w w" = "pane.focus_next"
 "SPC w h" = "pane.focus_left"
@@ -129,6 +179,34 @@ ignore_paths = []
 "SPC w x" = "pane.swap"
 "SPC w <" = "pane.shrink"
 "SPC w >" = "pane.grow"
+"SPC w q" = "pane.close"
+"SPC q q" = "app.quit"
+
+[keymap.welcome]
+"o" = { cmd = "file.open_dialog", desc = "open file" }
+"l" = { cmd = "library.open", desc = "library" }
+"r" = { cmd = "picker.recent", desc = "recent files" }
+"b" = { cmd = "picker.bookmarks", desc = "bookmarks" }
+"s" = { cmd = "analytics.open", desc = "reading stats" }
+"m" = { cmd = "mark.jump_prompt", desc = "jump mark" }
+"'" = { cmd = "mark.jump_prompt", desc = "jump mark" }
+"q" = "pane.close"
+":" = "picker.ex"
+"M-x" = "picker.commands"
+"SPC SPC" = "picker.commands"
+"SPC ," = "picker.buffers"
+"SPC b" = "picker.bookmarks"
+"SPC f f" = "file.open_dialog"
+"SPC f r" = "picker.recent"
+"SPC f l" = { cmd = "library.open", desc = "library" }
+"SPC s s" = { cmd = "analytics.open", desc = "reading stats" }
+"SPC s y" = "picker.yanks"
+"SPC t z" = "view.toggle_zen"
+"SPC w v" = "pane.split_vertical"
+"SPC w w" = "pane.focus_next"
+"SPC w h" = "pane.focus_left"
+"SPC w l" = "pane.focus_right"
+"SPC w x" = "pane.swap"
 "SPC w q" = "pane.close"
 "SPC q q" = "app.quit"
 

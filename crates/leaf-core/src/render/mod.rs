@@ -4,7 +4,7 @@ pub mod pool;
 
 pub use cache::{CachedTile, TileCache, TileId};
 pub use mailbox::{
-    MeasurePageJob, RenderCoverJob, RenderMailbox, RenderPageJob, RenderPriority,
+    MeasurePageJob, OpenDocumentJob, RenderCoverJob, RenderMailbox, RenderPageJob, RenderPriority,
     SearchDocumentJob, VerifyReloadJob, WorkerJob,
 };
 pub use pool::{WorkerEvent, WorkerPool};

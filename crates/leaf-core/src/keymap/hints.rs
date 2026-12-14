@@ -1,7 +1,7 @@
 use crate::buffer::PageLink;
 use crate::pane::PaneId;
 
-const HINT_ALPHABET: &[u8] = b"asdfghjklweruiop";
+const DEFAULT_HINT_ALPHABET: &str = "asdfghjklweruiop";
 
 #[derive(Debug, Clone)]
 pub struct LinkHintItem {
@@ -37,10 +37,27 @@ impl LinkHintState {
 
 /// Generate compact, prefix-free home-row hint labels (`a, s, d, f, ...` or `aa, as, ...`).
 pub fn generate_hint_labels(count: usize) -> Vec<String> {
+    generate_hint_labels_with_alphabet(count, DEFAULT_HINT_ALPHABET)
+}
+
+pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<String> {
     if count == 0 {
         return Vec::new();
     }
-    let base = HINT_ALPHABET.len();
+    let chars: Vec<char> = {
+        let mut seen = Vec::new();
+        for ch in alphabet.chars() {
+            if !ch.is_whitespace() && !seen.contains(&ch) {
+                seen.push(ch);
+            }
+        }
+        if seen.len() < 2 {
+            DEFAULT_HINT_ALPHABET.chars().collect()
+        } else {
+            seen
+        }
+    };
+    let base = chars.len();
     let mut width = 1usize;
     let mut cap = base;
     while cap < count {
@@ -51,12 +68,12 @@ pub fn generate_hint_labels(count: usize) -> Vec<String> {
     let mut labels = Vec::with_capacity(count);
     for idx in 0..count {
         let mut n = idx;
-        let mut buf = vec![b'a'; width];
+        let mut buf = vec![chars[0]; width];
         for pos in (0..width).rev() {
-            buf[pos] = HINT_ALPHABET[n % base];
+            buf[pos] = chars[n % base];
             n /= base;
         }
-        labels.push(String::from_utf8(buf).expect("ASCII hint label"));
+        labels.push(buf.into_iter().collect());
     }
     labels
 }

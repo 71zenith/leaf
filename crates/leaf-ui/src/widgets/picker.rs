@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
@@ -9,7 +7,7 @@ use iced::mouse;
 use iced::widget::{column, container, mouse_area, rich_text, row, space, span, text, text_input};
 use iced::{Background, Element, Event, Length, Rectangle, Size};
 
-use leaf_core::picker::{PICKER_VISIBLE_ROWS, PickerCandidate, PickerState};
+use leaf_core::picker::{PickerCandidate, PickerState};
 
 use crate::theme::{SPACING_MD, UiTheme, sharp_border, to_iced};
 
@@ -183,6 +181,7 @@ pub fn match_picker_control_key(
 pub fn picker_modal<'a, M: Clone + 'a>(
     theme: &UiTheme,
     picker: &PickerState,
+    max_card_width: f32,
     window_width: f32,
     ime_preedit: bool,
     on_query: fn(String) -> M,
@@ -193,7 +192,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let p = &theme.palette;
     let hairline = theme.hairline();
-    let card_w = (window_width - 32.0).clamp(0.0, 680.0);
+    let card_w = (window_width - 32.0).clamp(0.0, max_card_width.max(320.0));
     let font = theme.font();
     let font_bold = theme.font_bold();
     let row_h = theme.picker_row_height();
@@ -267,13 +266,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .padding([4.0, SPACING_MD])
     .align_y(Vertical::Center);
 
-    let prompt_divider = container(space::horizontal().height(Length::Fixed(hairline)))
-        .width(Length::Fill)
-        .height(Length::Fixed(hairline))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(divider_col)),
-            ..Default::default()
-        });
+    let prompt_divider = super::hairline_h(divider_col, hairline);
 
     let (start_idx, visible) = picker.visible_slice();
     let mut list_col = column![].width(Length::Fill);
@@ -329,7 +322,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             if !cand.marginalia.is_empty() {
                 let m_color = if is_selected { meta_col } else { marg_col };
                 let max_m = ((marg_w - 4.0).max(20.0) / marg_adv).floor().max(4.0) as usize;
-                let m_text = truncate_left_ellipsis(&cand.marginalia, max_m);
+                let m_text = super::truncate_left_ellipsis(&cand.marginalia, max_m);
                 row_items = row_items.push(space::horizontal().width(Length::Fixed(gap)));
                 row_items = row_items.push(
                     container(
@@ -359,7 +352,6 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         }
     }
 
-    let _ = PICKER_VISIBLE_ROWS;
     let card_body =
         column![header_row, prompt_row, prompt_divider, list_col].width(Length::Fixed(card_w));
 
@@ -401,20 +393,8 @@ fn render_highlighted_label<'a, M: 'a>(
     let font_bold = theme.font_bold();
     let font_size = theme.sizes.picker_label;
 
-    let chars: Vec<char> = cand.primary.chars().collect();
-    let (display_chars, ellipsis_added): (Vec<char>, usize) = if chars.len() <= max_chars {
-        (chars, usize::MAX)
-    } else if max_chars <= 1 {
-        (vec!['…'], 0)
-    } else {
-        let keep = max_chars - 1;
-        let mut out = chars[..keep].to_vec();
-        out.push('…');
-        (out, keep)
-    };
-
     if cand.match_indices.is_empty() {
-        let s: String = display_chars.into_iter().collect();
+        let s = super::truncate_ellipsis(&cand.primary, max_chars);
         return text(s)
             .font(font)
             .size(font_size)
@@ -423,18 +403,24 @@ fn render_highlighted_label<'a, M: 'a>(
             .into();
     }
 
-    let hit_set: HashSet<usize> = cand
-        .match_indices
-        .iter()
-        .map(|&i| i as usize)
-        .filter(|&i| i < ellipsis_added)
-        .collect();
+    let truncated = super::truncate_ellipsis(&cand.primary, max_chars);
+    let max_hit_idx = if truncated.len() == cand.primary.len() {
+        usize::MAX
+    } else {
+        max_chars.saturating_sub(1)
+    };
+
     let mut spans: Vec<iced::advanced::text::Span<'_, (), iced::Font>> = Vec::new();
     let mut cur_buf = String::new();
     let mut cur_hit = false;
+    let mut m_pos = 0usize;
+    let matches = &cand.match_indices;
 
-    for (idx, ch) in display_chars.into_iter().enumerate() {
-        let is_hit = hit_set.contains(&idx);
+    for (idx, ch) in truncated.chars().enumerate() {
+        while m_pos < matches.len() && (matches[m_pos] as usize) < idx {
+            m_pos += 1;
+        }
+        let is_hit = idx < max_hit_idx && m_pos < matches.len() && (matches[m_pos] as usize) == idx;
         if idx > 0 && is_hit != cur_hit && !cur_buf.is_empty() {
             let color = if cur_hit { hit_color } else { base_color };
             let f = if cur_hit { font_bold } else { font };
@@ -453,17 +439,4 @@ fn render_highlighted_label<'a, M: 'a>(
         .size(font_size)
         .wrapping(text::Wrapping::None)
         .into()
-}
-
-fn truncate_left_ellipsis(s: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max_chars {
-        return s.to_owned();
-    }
-    if max_chars <= 1 {
-        return "…".to_owned();
-    }
-    let keep = max_chars - 1;
-    let tail: String = chars[chars.len() - keep..].iter().collect();
-    format!("…{tail}")
 }

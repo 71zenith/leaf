@@ -15,11 +15,6 @@ struct PageUniform {
     _pad2: u32,
 }
 
-struct SolidUniform {
-    rect_phys: vec4<f32>,
-    color: vec4<f32>,
-}
-
 @group(0) @binding(0)
 var<uniform> globals: Globals;
 
@@ -28,9 +23,6 @@ var page_sampler: sampler;
 
 @group(0) @binding(2)
 var<uniform> page_u: PageUniform;
-
-@group(0) @binding(3)
-var<uniform> solid_u: SolidUniform;
 
 @group(1) @binding(0)
 var page_tex: texture_2d<f32>;
@@ -149,9 +141,7 @@ fn page_fs(in: VsOut) -> @location(0) vec4<f32> {
     if page_u.shader_mode == 1u {
         out_rgb = apply_recolor_keephue(rgb, page_u.dark_bg.rgb, page_u.dark_fg.rgb);
     } else if page_u.shader_mode == 2u {
-        let sepia_bg = vec3<f32>(0.9569, 0.9255, 0.8471); // #f4ecd8
-        let sepia_fg = vec3<f32>(0.2314, 0.1961, 0.1569); // #3b3228
-        out_rgb = mix(sepia_fg, sepia_bg, rgb);
+        out_rgb = mix(page_u.dark_fg.rgb, page_u.dark_bg.rgb, rgb);
     }
 
     if globals.target_is_srgb == 1u {
@@ -160,26 +150,28 @@ fn page_fs(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(out_rgb, 1.0);
 }
 
+struct SolidInstance {
+    @location(0) rect_phys: vec4<f32>,
+    @location(1) color: vec4<f32>,
+}
+
 struct SolidVsOut {
     @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
 }
 
 @vertex
-fn solid_vs(@builtin(vertex_index) vid: u32) -> SolidVsOut {
+fn solid_vs(@builtin(vertex_index) vid: u32, inst: SolidInstance) -> SolidVsOut {
     let corner = quad_corner(vid);
-    let px = solid_u.rect_phys.xy + corner * solid_u.rect_phys.zw;
+    let px = inst.rect_phys.xy + corner * inst.rect_phys.zw;
     let ndc = vec2<f32>(
         (px.x / globals.target_size.x) * 2.0 - 1.0,
         1.0 - (px.y / globals.target_size.y) * 2.0,
     );
-    return SolidVsOut(vec4<f32>(ndc, 0.0, 1.0));
+    return SolidVsOut(vec4<f32>(ndc, 0.0, 1.0), inst.color);
 }
 
 @fragment
-fn solid_fs() -> @location(0) vec4<f32> {
-    var rgb = solid_u.color.rgb;
-    if globals.target_is_srgb == 1u {
-        rgb = srgb_to_linear(rgb);
-    }
-    return vec4<f32>(rgb, solid_u.color.a);
+fn solid_fs(in: SolidVsOut) -> @location(0) vec4<f32> {
+    return in.color;
 }

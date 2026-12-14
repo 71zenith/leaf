@@ -11,8 +11,8 @@ mupdf = { version = "0.8.0", default-features = false, features = [
     "svg",
     "img",
     "base14-fonts",
-    "system-fonts",
 ] }
+font-kit = "0.14.3"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 natord = "1.0.9"
 toml = "1.2.3"

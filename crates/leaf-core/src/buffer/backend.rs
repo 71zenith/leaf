@@ -1,13 +1,124 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use mupdf::font_loader::{FontHints, FontLoader};
 use mupdf::pdf::PdfDocument;
 use mupdf::{
-    Colorspace, Context, Cookie, DestinationKind, Device, Document, Image, ImageFormat, Matrix,
-    NativeDevice, Outline, Pixmap,
+    Colorspace, Context, Cookie, DestinationKind, Device, Document, Font, Image, ImageFormat,
+    Matrix, NativeDevice, Outline, Pixmap,
 };
+
+#[derive(Clone)]
+struct CachedFontEntry {
+    family: String,
+    font_index: i32,
+    data: Arc<Vec<u8>>,
+}
+
+type FontCacheKey = (String, bool, bool, bool);
+
+#[derive(Default)]
+struct CachedSystemFontLoader {
+    cache: Mutex<HashMap<FontCacheKey, Option<CachedFontEntry>>>,
+}
+
+impl FontLoader for CachedSystemFontLoader {
+    fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
+        let key = (
+            name.to_owned(),
+            hints.bold,
+            hints.italic,
+            hints.needs_exact_metrics,
+        );
+        {
+            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(hit) = guard.get(&key) {
+                return hit.as_ref().and_then(|entry| {
+                    Font::from_bytes_with_index(&entry.family, entry.font_index, &entry.data).ok()
+                });
+            }
+        }
+
+        let resolved = resolve_system_font_uncached(name, hints);
+        let font = resolved.as_ref().and_then(|entry| {
+            Font::from_bytes_with_index(&entry.family, entry.font_index, &entry.data).ok()
+        });
+        let cached = font.as_ref().and(resolved);
+
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() < 2048 {
+            guard.insert(key, cached);
+        }
+        font
+    }
+}
+
+fn resolve_system_font_uncached(name: &str, hints: FontHints) -> Option<CachedFontEntry> {
+    use font_kit::family_name::FamilyName;
+    use font_kit::handle::Handle;
+    use font_kit::properties::{Properties, Style, Weight};
+    use font_kit::source::SystemSource;
+
+    let mut query_name = name;
+    let font_source = SystemSource::new();
+    let handle = match font_source.select_by_postscript_name(query_name) {
+        Ok(handle) => handle,
+        Err(_) => {
+            for suffix in ["MT", "PS", "IdentityH"] {
+                if let Some(stripped) = query_name.strip_suffix(suffix) {
+                    query_name = stripped;
+                }
+            }
+            let mut props = Properties::new();
+            let props = props
+                .weight(if hints.bold {
+                    Weight::BOLD
+                } else {
+                    Weight::NORMAL
+                })
+                .style(if hints.italic {
+                    Style::Italic
+                } else {
+                    Style::Normal
+                });
+            font_source
+                .select_best_match(&[FamilyName::Title(query_name.to_owned())], props)
+                .ok()?
+        }
+    };
+
+    let font_index = match handle {
+        Handle::Path { font_index, .. } => font_index as i32,
+        Handle::Memory { font_index, .. } => font_index as i32,
+    };
+    let loaded = handle.load().ok()?;
+    let font_data = loaded.copy_font_data()?;
+    let family = loaded.family_name();
+    let font = Font::from_bytes_with_index(&family, font_index, &font_data).ok()?;
+    if hints.needs_exact_metrics
+        && ((hints.bold && !font.is_bold()) || (hints.italic && !font.is_italic()))
+    {
+        return None;
+    }
+    Some(CachedFontEntry {
+        family,
+        font_index,
+        data: font_data,
+    })
+}
+
+static FONT_LOADER_INIT: OnceLock<()> = OnceLock::new();
+
+/// Register Leaf's caching font loader before opening any EPUB/PDF so repeated
+/// uncached fontconfig queries (e.g. per-paragraph HTML styles) do not stall layout.
+pub fn init_mupdf_font_loader() {
+    FONT_LOADER_INIT.get_or_init(|| {
+        mupdf::font_loader::set_font_loader(CachedSystemFontLoader::default());
+    });
+}
 
 use crate::buffer::cbz::{CbzIndex, build_cbz_page_remap};
 use crate::config::EpubConfig;
@@ -94,21 +205,22 @@ pub fn open_doc_with_epub_cfg(
     format: DocFormat,
     epub_cfg: &EpubConfig,
 ) -> Result<Document> {
+    init_mupdf_font_loader();
     if format == DocFormat::Epub {
         let css = epub_cfg.build_user_css();
-        {
-            let _guard = EPUB_LAYOUT_LOCK.lock().expect("EPUB layout lock poisoned");
-            thread_local! {
-                static LAST_APPLIED_CSS: RefCell<Option<String>> = const { RefCell::new(None) };
-            }
-            let needs_css =
-                LAST_APPLIED_CSS.with(|slot| slot.borrow().as_deref() != Some(css.as_str()));
-            if needs_css {
-                let mut ctx = Context::get();
-                ctx.set_use_document_css(true);
-                ctx.set_user_css(&css)?;
-                LAST_APPLIED_CSS.with(|slot| *slot.borrow_mut() = Some(css));
-            }
+        // Hold `EPUB_LAYOUT_LOCK` across CSS check, Document::open, AND Document::layout
+        // so concurrent callers never interleave global MuPDF `fz_user_css` state.
+        let _guard = EPUB_LAYOUT_LOCK.lock().expect("EPUB layout lock poisoned");
+        thread_local! {
+            static LAST_APPLIED_CSS: RefCell<Option<String>> = const { RefCell::new(None) };
+        }
+        let needs_css =
+            LAST_APPLIED_CSS.with(|slot| slot.borrow().as_deref() != Some(css.as_str()));
+        if needs_css {
+            let mut ctx = Context::get();
+            ctx.set_use_document_css(true);
+            ctx.set_user_css(&css)?;
+            LAST_APPLIED_CSS.with(|slot| *slot.borrow_mut() = Some(css));
         }
         let mut d = Document::open(path)?;
         d.layout(
@@ -149,6 +261,13 @@ pub fn open_mupdf_document(
     if mupdf_count == 0 {
         return Err(LeafError::UnsupportedDocument(format!(
             "Document has 0 pages: {}",
+            path.display()
+        )));
+    }
+    const MAX_DOCUMENT_PAGES: usize = 1_000_000;
+    if mupdf_count > MAX_DOCUMENT_PAGES {
+        return Err(LeafError::UnsupportedDocument(format!(
+            "Document exceeds max supported pages ({mupdf_count} > {MAX_DOCUMENT_PAGES}): {}",
             path.display()
         )));
     }
@@ -243,7 +362,7 @@ pub fn open_mupdf_document(
         }
     }
 
-    let toc = extract_toc(&doc, &page_sizes, page_count);
+    let toc = extract_toc_with_format(&doc, &page_sizes, page_count, format);
 
     Ok((
         doc,
@@ -344,6 +463,15 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
 }
 
 pub fn extract_toc(doc: &Document, page_sizes: &[PageSizePt], page_count: usize) -> Vec<TocEntry> {
+    extract_toc_with_format(doc, page_sizes, page_count, DocFormat::Pdf)
+}
+
+pub fn extract_toc_with_format(
+    doc: &Document,
+    page_sizes: &[PageSizePt],
+    page_count: usize,
+    format: DocFormat,
+) -> Vec<TocEntry> {
     let Ok(outlines) = doc.outlines() else {
         return Vec::new();
     };
@@ -357,6 +485,7 @@ pub fn extract_toc(doc: &Document, page_sizes: &[PageSizePt], page_count: usize)
         0,
         page_sizes,
         page_count,
+        format == DocFormat::Epub,
         &mut flat,
         &mut bounds_cache,
     );
@@ -367,12 +496,14 @@ pub fn extract_toc(doc: &Document, page_sizes: &[PageSizePt], page_count: usize)
     flat
 }
 
+#[allow(clippy::too_many_arguments)]
 fn flatten_outlines(
     doc: &Document,
     outlines: &[Outline],
     depth: usize,
     page_sizes: &[PageSizePt],
     page_count: usize,
+    skip_page_bounds: bool,
     out: &mut Vec<TocEntry>,
     bounds_cache: &mut std::collections::HashMap<usize, Option<(f32, f32)>>,
 ) {
@@ -387,15 +518,20 @@ fn flatten_outlines(
                 .max(1.0);
             // Subtract the target page's bounds origin, like the link code
             // does; fall back to the recorded size when bounds are unavailable
-            // (B-CBZ8).
-            let bounds_cached = bounds_cache.entry(page_idx).or_insert_with(|| {
-                doc.load_page(page_idx as i32)
-                    .ok()
-                    .and_then(|page| page.bounds().ok())
-                    .filter(|b| b.width() > 0.0 && b.height() > 0.0)
-                    .map(|b| (b.y0, b.height()))
-            });
-            let (origin_y, eff_h) = bounds_cached.unwrap_or((0.0, page_h));
+            // (B-CBZ8). EPUBs share uniform page bounds anchored at (0, 0), so
+            // querying every target page via `load_page` adds unnecessary work.
+            let (origin_y, eff_h) = if skip_page_bounds {
+                (0.0, page_h)
+            } else {
+                let bounds_cached = bounds_cache.entry(page_idx).or_insert_with(|| {
+                    doc.load_page(page_idx as i32)
+                        .ok()
+                        .and_then(|page| page.bounds().ok())
+                        .filter(|b| b.width() > 0.0 && b.height() > 0.0)
+                        .map(|b| (b.y0, b.height()))
+                });
+                bounds_cached.unwrap_or((0.0, page_h))
+            };
             let norm_y = match dest.kind {
                 mupdf::DestinationKind::XYZ { top: Some(t), .. }
                 | mupdf::DestinationKind::FitH { top: Some(t) }
@@ -424,6 +560,7 @@ fn flatten_outlines(
                 depth + 1,
                 page_sizes,
                 page_count,
+                skip_page_bounds,
                 out,
                 bounds_cache,
             );
@@ -465,7 +602,7 @@ pub fn rasterize_mupdf_page(
         return Ok(None);
     }
 
-    let mut cookie = Cookie::new()?;
+    let cookie = Cookie::new()?;
     let cs = Colorspace::device_rgb();
     let mut pixmap = Pixmap::new_with_w_h(&cs, w as i32, h as i32, true)?;
     pixmap.clear_with(255)?;
@@ -478,7 +615,6 @@ pub fn rasterize_mupdf_page(
     let device = Device::from_pixmap(&pixmap)?;
     page.run_contents_with_cookie(&device, &ctm, &cookie)?;
     if should_abort() {
-        cookie.abort();
         drop(device);
         return Ok(None);
     }
@@ -543,6 +679,7 @@ pub fn extract_page_links_from_doc(
     let bh = bounds.height().max(1.0);
 
     let mut out = Vec::new();
+    let mut bounds_cache: HashMap<u32, (f32, f32, f32, f32)> = HashMap::new();
     for link in page.links()? {
         let x0 = ((link.bounds.x0 - bounds.x0) / bw).clamp(0.0, 1.0);
         let y0 = ((link.bounds.y0 - bounds.y0) / bh).clamp(0.0, 1.0);
@@ -551,15 +688,16 @@ pub fn extract_page_links_from_doc(
 
         let target = if let Some(dest) = &link.dest {
             let target_page = (dest.loc.page_number).min(page_count.saturating_sub(1));
-            let (tb_x0, tb_y0, tb_w, tb_h) = if let Ok(tp) = doc.load_page(target_page as i32) {
-                if let Ok(tb) = tp.bounds() {
-                    (tb.x0, tb.y0, tb.width().max(1.0), tb.height().max(1.0))
-                } else {
-                    (0.0, 0.0, bw, bh)
-                }
-            } else {
-                (0.0, 0.0, bw, bh)
-            };
+            let (tb_x0, tb_y0, tb_w, tb_h) =
+                *bounds_cache.entry(target_page).or_insert_with(|| {
+                    if let Ok(tp) = doc.load_page(target_page as i32)
+                        && let Ok(tb) = tp.bounds()
+                    {
+                        (tb.x0, tb.y0, tb.width().max(1.0), tb.height().max(1.0))
+                    } else {
+                        (0.0, 0.0, bw, bh)
+                    }
+                });
 
             let (nx, ny) = match dest.kind {
                 DestinationKind::XYZ { left, top, .. } => (

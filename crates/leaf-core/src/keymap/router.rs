@@ -40,6 +40,9 @@ pub enum RouteOutcome {
     FloatScroll {
         delta_lines: i32,
     },
+    FloatEntryStep {
+        delta: i32,
+    },
     FloatYank,
     FloatJump,
     DismissFloatAndRepass,
@@ -132,6 +135,10 @@ impl InputRouter {
             } => match token.as_str() {
                 "j" | "Down" => RouteOutcome::FloatScroll { delta_lines: 1 },
                 "k" | "Up" => RouteOutcome::FloatScroll { delta_lines: -1 },
+                "C-d" => RouteOutcome::FloatScroll { delta_lines: 9 },
+                "C-u" => RouteOutcome::FloatScroll { delta_lines: -9 },
+                "n" => RouteOutcome::FloatEntryStep { delta: 1 },
+                "p" => RouteOutcome::FloatEntryStep { delta: -1 },
                 "y" => RouteOutcome::FloatYank,
                 "RET" => RouteOutcome::FloatJump,
                 "q" => RouteOutcome::Esc(EscAction::CloseFocusedFloat),

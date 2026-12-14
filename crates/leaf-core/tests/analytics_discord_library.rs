@@ -93,10 +93,7 @@ fn phase1_analytics_alt_tab_pause_and_idle_cap() {
         None,
     );
 
-    let dwell = eng
-        .page_dwell
-        .get(&(path.clone(), 0))
-        .expect("page 0 dwell recorded");
+    let dwell = eng.get_page_dwell(&path, 0).expect("page 0 dwell recorded");
     assert!(
         (dwell.total_secs - 30.0).abs() < 0.01,
         "got {}",
@@ -106,8 +103,7 @@ fn phase1_analytics_alt_tab_pause_and_idle_cap() {
     // Now test idle gap > PDF idle_cap (180s) -> tail_grace (30s) only.
     eng.on_input_at(t0 + Duration::from_secs(900), ts0 + 900, None);
     let p1 = eng
-        .page_dwell
-        .get(&(path, 1))
+        .get_page_dwell(&path, 1)
         .expect("page 1 committed on idle cap break");
     let policy = FormatDwellPolicy::for_format(DocFormat::Pdf);
     assert!((p1.total_secs - policy.tail_grace).abs() < 0.01);
@@ -214,8 +210,8 @@ fn phase1_analytics_dual_spread_split_and_cbz_gate() {
         None,
     );
 
-    let d2 = eng.page_dwell.get(&(path.clone(), 2)).expect("page 2");
-    let d3 = eng.page_dwell.get(&(path.clone(), 3)).expect("page 3");
+    let d2 = eng.get_page_dwell(&path, 2).expect("page 2");
+    let d3 = eng.get_page_dwell(&path, 3).expect("page 3");
     assert!((d2.total_secs - 6.0).abs() < 0.01);
     assert!((d3.total_secs - 6.0).abs() < 0.01);
     assert_eq!(eng.true_coverage_pages(&path, DocFormat::Cbz), 2);
@@ -589,10 +585,10 @@ fn phase3_library_ragged_2d_cursor_filter_and_motions() {
     let pane_w = 540.0;
     let pane_h = 700.0;
 
-    let dummy_item =
-        |id: usize, title: &str, series: Option<&str>| leaf_core::library::LibraryItem {
-            key: format!("calibre:{id}"),
-            kind: leaf_core::library::LibraryItemKind::Calibre {
+    let dummy_item = |id: usize, title: &str, series: Option<&str>| {
+        leaf_core::library::LibraryItem::new(
+            format!("calibre:{id}"),
+            leaf_core::library::LibraryItemKind::Calibre {
                 id: id as i64,
                 title: title.to_owned(),
                 authors: vec!["Author".to_owned()],
@@ -604,9 +600,10 @@ fn phase3_library_ragged_2d_cursor_filter_and_motions() {
                     path: PathBuf::from(format!("/tmp/{id}.pdf")),
                 }],
             },
-            progress: 0.0,
-            last_opened: 0,
-        };
+            0.0,
+            0,
+        )
+    };
 
     // Section 0: 5 items -> rows: [0, 1, 2], [3, 4] (ragged row 1 has 2 items!)
     // Section 1: 4 items -> rows: [5, 6, 7], [8]
@@ -830,4 +827,650 @@ fn store_pace_samples_update_on_conflict() {
     let (_store2, reloaded) = StoreHandle::open_and_load(&db_path).unwrap();
     let row = reloaded.docs.get(&doc_path).expect("doc row present");
     assert_eq!(row.pace_samples, vec![2.0, 3.0]);
+}
+
+#[test]
+fn report_p0_config_sanitization_and_tile_budget_bounds() {
+    let cfg = Config::from_toml_str(
+        Some(
+            r#"
+[general]
+which_key_delay_ms = 999999999
+search_debounce_ms = 999999999
+
+[view]
+scroll_step_px = nan
+
+[epub]
+page_width = nan
+page_height = -10.0
+font_size = 0.0
+line_height = inf
+
+[render]
+prefetch_pages = 999999
+
+[discord]
+debounce_secs = 999999
+
+[theme.font_sizes]
+statusline = nan
+header_title = 500.0
+"#,
+        ),
+        None,
+    )
+    .expect("sanitized config parses");
+
+    assert!(cfg.raw.view.scroll_step_px.is_finite());
+    assert!(cfg.raw.view.scroll_step_px >= 1.0);
+    assert!(cfg.raw.epub.page_width.is_finite() && cfg.raw.epub.page_width >= 100.0);
+    assert!(cfg.raw.epub.page_height >= 100.0);
+    assert!(cfg.raw.epub.font_size >= 4.0);
+    assert!(cfg.raw.epub.line_height.is_finite() && cfg.raw.epub.line_height <= 4.0);
+    assert_eq!(cfg.raw.general.which_key_delay_ms, 10_000);
+    assert_eq!(cfg.raw.discord.debounce_secs, 300);
+    assert_eq!(cfg.raw.render.prefetch_pages, 64);
+    assert!(cfg.raw.theme.font_sizes.statusline.is_finite());
+    assert_eq!(cfg.raw.theme.font_sizes.header_title, 64.0);
+
+    // N13: saturating/clamped tile budget must never overflow
+    let cache = leaf_core::render::TileCache::new(usize::MAX, usize::MAX);
+    assert!(cache.is_empty());
+}
+
+#[test]
+fn report_p0_search_ownership_empty_picker_restore_and_shutdown_active_slot() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = XdgDirs::for_temp_root(tmp.path());
+    std::fs::create_dir_all(&xdg.data_dir).unwrap();
+    let pdf1 = tmp.path().join("doc1.pdf");
+    let pdf2 = tmp.path().join("doc2.pdf");
+    write_minimal_pdf(&pdf1);
+    write_minimal_pdf(&pdf2);
+    let canon1 = std::fs::canonicalize(&pdf1).unwrap();
+
+    let (tx, _rx) = unbounded();
+    let mut app = AppState::new(xdg.clone(), Config::default(), tx);
+    let bid1 = app.open_path_in_active_pane(&pdf1).unwrap();
+    app.split_active();
+    // Same-buffer dual split: read in Secondary to page 2 while Primary stays page 0.
+    app.active_slot = leaf_core::pane::SplitSlot::Secondary;
+    app.jump_to_page(leaf_core::pane::SplitSlot::Secondary, 2, 0.25, false);
+    assert_eq!(app.active_pane().active_page, 2);
+
+    // N5: shutdown_flush must persist the active slot (Secondary page 2), not Primary page 0.
+    app.shutdown_flush();
+    let (_s2, reloaded) = StoreHandle::open_and_load(&xdg.state_db()).unwrap();
+    assert_eq!(reloaded.docs.get(&canon1).unwrap().page, 2);
+
+    // N1/N2: SearchProgress accepted by search.buffer_id even when focus switches to another
+    // split pane (`pdf2` in Primary while `pdf1` stays searched in Secondary).
+    app.open_path_in_slot(&pdf2, leaf_core::pane::SplitSlot::Primary)
+        .unwrap();
+    app.active_slot = leaf_core::pane::SplitSlot::Secondary;
+    app.start_search("query".to_owned());
+    let sgen = app.search.generation;
+    assert_eq!(app.search.buffer_id, Some(bid1));
+    app.enqueue_command(CommandInvocation::new("pane.focus_left"));
+    let _ = app.process_commands();
+    assert_ne!(app.active_pane().buffer_id, Some(bid1));
+
+    let _ = app.handle_worker_event(leaf_core::render::WorkerEvent::SearchProgress {
+        buffer_id: bid1,
+        search_gen: sgen,
+        scanned_pages: 3,
+        total_pages: 3,
+        new_hits: vec![leaf_core::search::SearchHit {
+            hit_idx: 0,
+            page_idx: 1,
+            norm_x: 0.1,
+            norm_y: 0.4,
+            line_rects: vec![[0.1, 0.1, 0.2, 0.05]],
+            snippet: "query match".to_owned(),
+        }],
+        done: true,
+    });
+    assert_eq!(app.search.hits.len(), 1);
+    assert!(app.search.done);
+
+    // N10: Empty picker Enter still restores pre-preview position.
+    app.active_slot = leaf_core::pane::SplitSlot::Primary;
+    app.jump_to_page(leaf_core::pane::SplitSlot::Primary, 0, 0.0, false);
+    app.enqueue_command(CommandInvocation::new("picker.toc"));
+    let _ = app.process_commands();
+    if let Some(p) = &mut app.picker {
+        p.preview_moved = true;
+    }
+    app.layout
+        .active_pane_mut(leaf_core::pane::SplitSlot::Primary)
+        .active_page = 2;
+    app.update_picker_query("zzznomatchzzz".to_owned());
+    let _ = app.commit_picker(false);
+    assert_eq!(app.active_pane().active_page, 0);
+
+    // SEC-4: Block file:// URLs
+    let url_effs = app.launch_external_url("file:///etc/passwd");
+    assert!(
+        url_effs
+            .iter()
+            .any(|e| matches!(e, leaf_core::EngineEffect::Toast(_)))
+    );
+
+    // P-E2: Mailbox tracks removed buffers for worker doc_cache eviction
+    let mut seen = 0u64;
+    app.pool.mailbox().remove_buffer(bid1);
+    let evicted = app.pool.mailbox().removed_buffers_since(&mut seen);
+    assert!(evicted.contains(&bid1));
+    assert!(
+        app.pool
+            .mailbox()
+            .removed_buffers_since(&mut seen)
+            .is_empty()
+    );
+}
+
+#[test]
+fn report_sec3_calibre_traversal_store_version_and_iterative_footnote() {
+    let tmp = TempDir::new().unwrap();
+    let calibre_root = tmp.path().join("Calibre");
+    std::fs::create_dir_all(&calibre_root).unwrap();
+    let outside = tmp.path().join("outside.pdf");
+    write_minimal_pdf(&outside);
+
+    let conn = Connection::open(calibre_root.join("metadata.db")).unwrap();
+    conn.execute_batch(
+        "
+        CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, path TEXT, series_index REAL);
+        CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE series (id INTEGER PRIMARY KEY, name TEXT);
+        CREATE TABLE books_authors_link (id INTEGER PRIMARY KEY, book INTEGER, author INTEGER);
+        CREATE TABLE books_series_link (id INTEGER PRIMARY KEY, book INTEGER, series INTEGER);
+        CREATE TABLE data (id INTEGER PRIMARY KEY, book INTEGER, format TEXT, name TEXT);
+        INSERT INTO books VALUES (1, 'Escape', '..', 1.0);
+        INSERT INTO data VALUES (1, 1, 'PDF', 'outside');
+        ",
+    )
+    .unwrap();
+
+    let books = query_calibre_library(&calibre_root).expect("query succeeds");
+    assert!(books.is_empty(), "traversal path '..' must be rejected");
+
+    // Store L1/L5: user_version == 1 and delete_doc_state removes row + dwell + sessions
+    let db_path = tmp.path().join("state.db");
+    {
+        let (store, _) = StoreHandle::open_and_load(&db_path).unwrap();
+        store.save_doc_debounced(SavedDocState {
+            canonical_path: outside.clone(),
+            title: "Out".to_owned(),
+            format: "PDF".to_owned(),
+            page: 0,
+            norm_y: 0.0,
+            zoom_mode: leaf_core::pane::ZoomMode::FitWidth,
+            overrides: Default::default(),
+            last_opened: 100,
+            total_pages: 3,
+            pace_samples: vec![],
+        });
+        store.record_page_dwell(outside.clone(), 0, 10.0, 1, 100);
+        store.flush_sync();
+        store.delete_doc_state(outside.clone());
+        store.flush_sync();
+    }
+    let check_conn = Connection::open(&db_path).unwrap();
+    let uv: i64 = check_conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(uv, 1);
+    let (_s, after) = StoreHandle::open_and_load(&db_path).unwrap();
+    assert!(!after.docs.contains_key(&outside));
+    assert!(after.page_dwell.is_empty());
+
+    // N16: deeply nested footnote XHTML extracts cleanly without stack overflow
+    let epub_path = tmp.path().join("deep_note.epub");
+    {
+        let file = std::fs::File::create(&epub_path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        zw.start_file("notes.xhtml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        let mut html = String::from("<html><body><aside id=\"fn1\">");
+        for _ in 0..1200 {
+            html.push_str("<div>");
+        }
+        html.push_str("Deep footnote body");
+        for _ in 0..1200 {
+            html.push_str("</div>");
+        }
+        html.push_str("</aside></body></html>");
+        zw.write_all(html.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+    let extracted = leaf_core::float::extract_epub_footnote(&epub_path, "notes.xhtml#fn1")
+        .expect("deeply nested footnote extracted iteratively");
+    assert!(extracted.contains("Deep footnote body"));
+}
+
+#[test]
+fn epub_css_enabled_guard_and_set_view_toggle() {
+    let mut cfg = leaf_core::config::EpubConfig::default();
+    assert!(cfg.enabled);
+    assert!(!cfg.build_user_css().is_empty());
+
+    cfg.enabled = false;
+    assert!(
+        cfg.build_user_css().is_empty(),
+        "disabled epub config must emit empty user CSS so publisher CSS wins"
+    );
+
+    let toml_cfg = Config::from_toml_str(Some("[epub]\nenabled = false\n"), None).unwrap();
+    assert!(!toml_cfg.raw.epub.enabled);
+    assert!(toml_cfg.raw.epub.build_user_css().is_empty());
+
+    let tmp = TempDir::new().unwrap();
+    let xdg = XdgDirs::for_temp_root(tmp.path());
+    std::fs::create_dir_all(&xdg.data_dir).unwrap();
+    let (tx, _rx) = unbounded();
+    let mut app = AppState::new(xdg, Config::default(), tx);
+    assert!(app.config.raw.epub.enabled);
+
+    let mut inv_off = CommandInvocation::new("view.set");
+    inv_off.args = vec!["epub.enabled".to_owned(), "false".to_owned()];
+    app.enqueue_command(inv_off);
+    let _ = app.process_commands();
+    assert!(!app.config.raw.epub.enabled);
+
+    let mut inv_on = CommandInvocation::new("view.set");
+    inv_on.args = vec!["epub.enabled".to_owned(), "true".to_owned()];
+    app.enqueue_command(inv_on);
+    let _ = app.process_commands();
+    assert!(app.config.raw.epub.enabled);
+}
+
+#[test]
+fn p1_analytics_covered_pages_by_path_matches_true_coverage() {
+    let mut engine = AnalyticsEngine::default();
+    let p1 = PathBuf::from("/tmp/book1.pdf");
+    let p2 = PathBuf::from("/tmp/book2.cbz");
+
+    let pd1 = FormatDwellPolicy::for_format(DocFormat::Pdf).min_dwell;
+    let pd_cbz = FormatDwellPolicy::for_format(DocFormat::Cbz).min_dwell;
+
+    engine.hydrate(
+        vec![
+            leaf_core::store::PageDwellRecord {
+                file_path: p1.clone(),
+                page: 0,
+                total_secs: pd1 + 1.0,
+                visits: 1,
+                last_ts: 10,
+            },
+            leaf_core::store::PageDwellRecord {
+                file_path: p1.clone(),
+                page: 1,
+                total_secs: 0.2,
+                visits: 1,
+                last_ts: 11,
+            },
+            leaf_core::store::PageDwellRecord {
+                file_path: p2.clone(),
+                page: 0,
+                total_secs: pd_cbz + 0.5,
+                visits: 2,
+                last_ts: 12,
+            },
+            leaf_core::store::PageDwellRecord {
+                file_path: p2.clone(),
+                page: 1,
+                total_secs: pd_cbz + 1.0,
+                visits: 1,
+                last_ts: 13,
+            },
+        ],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    let map = engine.covered_pages_by_path();
+    assert_eq!(map[&p1][0], engine.true_coverage_pages(&p1, DocFormat::Pdf));
+    assert_eq!(map[&p1][0], 1);
+    assert_eq!(map[&p2][2], engine.true_coverage_pages(&p2, DocFormat::Cbz));
+    assert_eq!(map[&p2][2], 2);
+}
+
+#[test]
+fn p1_search_query_and_hit_caps_enforced() {
+    let long_query = "a".repeat(leaf_core::search::MAX_SEARCH_QUERY_CHARS + 250);
+    let clamped = leaf_core::search::clamp_search_query(&format!("  {long_query}  "));
+    assert_eq!(
+        clamped.chars().count(),
+        leaf_core::search::MAX_SEARCH_QUERY_CHARS
+    );
+
+    let mut state = leaf_core::search::SearchState::default();
+    let batch: Vec<leaf_core::search::SearchHit> = (0..(leaf_core::search::MAX_SEARCH_HITS + 500))
+        .map(|i| leaf_core::search::SearchHit {
+            hit_idx: i,
+            page_idx: (i / 10) as u32,
+            norm_x: 0.1,
+            norm_y: 0.1,
+            line_rects: vec![],
+            snippet: "hit".to_owned(),
+        })
+        .collect();
+    state.append_streamed_hits(batch, false);
+    assert_eq!(state.hits.len(), leaf_core::search::MAX_SEARCH_HITS);
+
+    state.append_streamed_hits(
+        vec![leaf_core::search::SearchHit {
+            hit_idx: 0,
+            page_idx: 999,
+            norm_x: 0.2,
+            norm_y: 0.2,
+            line_rects: vec![],
+            snippet: "extra".to_owned(),
+        }],
+        true,
+    );
+    assert_eq!(state.hits.len(), leaf_core::search::MAX_SEARCH_HITS);
+}
+
+#[test]
+fn p1_store_skips_analytics_load_when_disabled_and_prunes_inactive_main_docs() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("state.db");
+    let doc1 = tmp.path().join("d1.pdf");
+    let doc2 = tmp.path().join("d2.pdf");
+    write_minimal_pdf(&doc1);
+    write_minimal_pdf(&doc2);
+
+    {
+        let (store, _) = StoreHandle::open_and_load(&db_path).unwrap();
+        store.record_page_dwell(doc1.clone(), 0, 12.0, 1, 100);
+        store.record_session(leaf_core::store::ReadingSessionRecord {
+            file_path: doc1.clone(),
+            format: "PDF".to_owned(),
+            start_ts: 90,
+            end_ts: 102,
+            active_secs: 12,
+            unique_pages_added: 1,
+        });
+        store.flush_sync();
+    }
+
+    let (_s_skip, skipped) = StoreHandle::open_and_load_with_options(&db_path, false).unwrap();
+    assert!(skipped.page_dwell.is_empty());
+    assert!(skipped.reading_sessions.is_empty());
+
+    let (_s_full, loaded) = StoreHandle::open_and_load_with_options(&db_path, true).unwrap();
+    assert_eq!(loaded.page_dwell.len(), 1);
+    assert_eq!(loaded.reading_sessions.len(), 1);
+
+    let xdg = XdgDirs::for_temp_root(tmp.path());
+    std::fs::create_dir_all(&xdg.data_dir).unwrap();
+    let (tx, _rx) = unbounded();
+    let mut app = AppState::new(xdg, Config::default(), tx);
+    let b1 = app.open_path_in_active_pane(&doc1).unwrap();
+    let _ = app.ensure_page_text(b1, 0);
+    assert_eq!(app.main_docs_len(), 1);
+
+    // Opening doc2 in single pane replaces doc1, pruning doc1's main-thread Document handle.
+    let b2 = app.open_path_in_active_pane(&doc2).unwrap();
+    let _ = app.ensure_page_text(b2, 0);
+    assert_eq!(
+        app.main_docs_len(),
+        1,
+        "inactive main_docs handles must be pruned to visible panes"
+    );
+}
+
+#[test]
+fn p2_tile_cache_protects_visible_pane_tiles_from_prefetch_eviction() {
+    let mut panes = leaf_core::pane::PaneIdAllocator::default();
+    let p1 = panes.alloc();
+    let mut bids: slotmap::SlotMap<leaf_core::buffer::BufferId, ()> = slotmap::SlotMap::with_key();
+    let bid = bids.insert(());
+
+    let mk = |page_idx: u32| leaf_core::render::TileId {
+        buffer_id: bid,
+        generation: 1,
+        reload_epoch: 0,
+        page_idx,
+        zoom_bucket: 100,
+    };
+
+    // 32 MiB budget floor; 3 * 12 MiB = 36 MiB forces 1 eviction.
+    let mut cache = leaf_core::render::TileCache::new(32, 32);
+    let chunk: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![0u8; 12 * 1024 * 1024]);
+    let t_vis = mk(0);
+    let t_pf1 = mk(1);
+    let t_pf2 = mk(2);
+
+    // Protect `t_vis` as a visible pane tile even though it is oldest in LRU order.
+    let mut protected = std::collections::HashSet::new();
+    protected.insert(t_vis);
+    cache.set_pane_protected(p1, protected);
+
+    cache.insert(t_vis, 10, 10, std::sync::Arc::clone(&chunk));
+    cache.insert(t_pf1, 10, 10, std::sync::Arc::clone(&chunk));
+    cache.insert(t_pf2, 10, 10, std::sync::Arc::clone(&chunk));
+
+    assert_eq!(cache.take_evictions(), vec![t_pf1]);
+    assert!(
+        cache.contains(&t_vis),
+        "visible protected tile must stay cached"
+    );
+    assert!(cache.contains(&t_pf2));
+}
+
+#[test]
+fn p2_mailbox_replace_cover_jobs_prunes_stale_and_unmarks_in_flight() {
+    let mailbox = leaf_core::render::RenderMailbox::new();
+    let mut cache = CoverCache::default();
+    let dir = TempDir::new().unwrap();
+
+    let mk_job = |k: &str| leaf_core::render::RenderCoverJob {
+        item_key: k.to_owned(),
+        calibre_cover: None,
+        doc_fallback: None,
+        covers_dir: dir.path().to_path_buf(),
+    };
+
+    for k in ["a", "b", "c"] {
+        cache.mark_in_flight(k.to_owned());
+    }
+    mailbox.enqueue_cover_jobs(vec![mk_job("a"), mk_job("b"), mk_job("c")]);
+
+    let keep: std::collections::HashSet<String> =
+        ["c".to_owned(), "d".to_owned()].into_iter().collect();
+    cache.mark_in_flight("d".to_owned());
+    let dropped = mailbox.replace_cover_jobs(&keep, vec![mk_job("d")]);
+    for k in &dropped {
+        cache.unmark_in_flight(k);
+    }
+
+    assert_eq!(dropped, vec!["a".to_owned(), "b".to_owned()]);
+    assert!(!cache.is_in_flight_or_failed("a"));
+    assert!(!cache.is_in_flight_or_failed("b"));
+    assert!(cache.is_in_flight_or_failed("c"));
+    assert!(cache.is_in_flight_or_failed("d"));
+
+    mailbox.shutdown();
+}
+
+#[test]
+fn p2_prune_old_logs_keeps_newest_n() {
+    let dir = TempDir::new().unwrap();
+    for day in 1..=15 {
+        let p = dir.path().join(format!("leaf.log.2026-01-{day:02}"));
+        std::fs::write(p, b"log").unwrap();
+    }
+    let active = dir.path().join("leaf.log");
+    std::fs::write(&active, b"active").unwrap();
+
+    leaf_core::config::prune_old_logs(dir.path(), 10);
+
+    assert!(active.exists(), "active leaf.log must always be kept");
+    let remaining: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert_eq!(remaining.len(), 10);
+    for day in 1..=6 {
+        assert!(
+            !dir.path()
+                .join(format!("leaf.log.2026-01-{day:02}"))
+                .exists(),
+            "old log day {day} should be pruned"
+        );
+    }
+    for day in 7..=15 {
+        assert!(
+            dir.path()
+                .join(format!("leaf.log.2026-01-{day:02}"))
+                .exists(),
+            "recent log day {day} should be kept"
+        );
+    }
+}
+
+#[test]
+fn bugfix_mailbox_cancelled_tile_requeues_if_still_wanted() {
+    let mailbox = leaf_core::render::RenderMailbox::new();
+    let mut panes = leaf_core::pane::PaneIdAllocator::default();
+    let pane_id = panes.alloc();
+    let mut bids: slotmap::SlotMap<leaf_core::buffer::BufferId, ()> = slotmap::SlotMap::with_key();
+    let buffer_id = bids.insert(());
+    let tile_id = leaf_core::render::TileId {
+        buffer_id,
+        generation: 1,
+        reload_epoch: 0,
+        page_idx: 3,
+        zoom_bucket: 100,
+    };
+    let job = leaf_core::render::RenderPageJob {
+        pane_id,
+        pane_seq: 1,
+        tile_id,
+        path: PathBuf::from("/tmp/dummy.pdf"),
+        format: DocFormat::Pdf,
+        mupdf_page_idx: 3,
+        target_w: 800,
+        target_h: 1000,
+    };
+
+    mailbox.set_pane_requests(pane_id, vec![job.clone()], vec![]);
+    let popped = mailbox.pop_blocking_for_worker(0).expect("first pop");
+    let leaf_core::render::WorkerJob::RenderPage { job: in_flight, .. } = popped else {
+        panic!("expected RenderPage job");
+    };
+    assert_eq!(in_flight.tile_id, tile_id);
+
+    // Tile is still in wanted_by_pane (e.g., scrolled back after abort):
+    // finish_in_flight_cancelled must re-queue it cleanly.
+    mailbox.finish_in_flight_cancelled(in_flight);
+    let repopped = mailbox.pop_blocking_for_worker(0).expect("re-queued pop");
+    let leaf_core::render::WorkerJob::RenderPage { job: second, .. } = repopped else {
+        panic!("expected re-queued RenderPage job");
+    };
+    assert_eq!(second.tile_id, tile_id);
+
+    mailbox.shutdown();
+}
+
+#[test]
+fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
+    let mailbox = leaf_core::render::RenderMailbox::new();
+    let mut panes = leaf_core::pane::PaneIdAllocator::default();
+    let p_epub = panes.alloc();
+    let p_pdf = panes.alloc();
+    let mut bids: slotmap::SlotMap<leaf_core::buffer::BufferId, ()> = slotmap::SlotMap::with_key();
+    let b1 = bids.insert(());
+    let b2 = bids.insert(());
+
+    let epub_job = leaf_core::render::RenderPageJob {
+        pane_id: p_epub,
+        pane_seq: 1,
+        tile_id: leaf_core::render::TileId {
+            buffer_id: b1,
+            generation: 1,
+            reload_epoch: 0,
+            page_idx: 0,
+            zoom_bucket: 100,
+        },
+        path: PathBuf::from("/tmp/book.epub"),
+        format: DocFormat::Epub,
+        mupdf_page_idx: 0,
+        target_w: 480,
+        target_h: 680,
+    };
+    let pdf_job = leaf_core::render::RenderPageJob {
+        pane_id: p_pdf,
+        pane_seq: 1,
+        tile_id: leaf_core::render::TileId {
+            buffer_id: b2,
+            generation: 1,
+            reload_epoch: 0,
+            page_idx: 0,
+            zoom_bucket: 100,
+        },
+        path: PathBuf::from("/tmp/doc.pdf"),
+        format: DocFormat::Pdf,
+        mupdf_page_idx: 0,
+        target_w: 595,
+        target_h: 842,
+    };
+
+    mailbox.set_pane_requests(p_pdf, vec![pdf_job.clone()], vec![]);
+    mailbox.set_pane_requests(p_epub, vec![epub_job.clone()], vec![]);
+
+    // Worker 1 must skip EPUB jobs and take the PDF job instead.
+    let w1_job = mailbox.pop_blocking_for_worker(1).expect("worker 1 job");
+    let leaf_core::render::WorkerJob::RenderPage { job: j1, .. } = w1_job else {
+        panic!("expected RenderPage");
+    };
+    assert_eq!(j1.format, DocFormat::Pdf);
+
+    // Worker 0 handles EPUB jobs cleanly.
+    let w0_job = mailbox.pop_blocking_for_worker(0).expect("worker 0 job");
+    let leaf_core::render::WorkerJob::RenderPage { job: j0, .. } = w0_job else {
+        panic!("expected RenderPage");
+    };
+    assert_eq!(j0.format, DocFormat::Epub);
+    mailbox.shutdown();
+
+    // End-to-end async document open completes via WorkerPool -> handle_worker_event.
+    let tmp = TempDir::new().unwrap();
+    let pdf = tmp.path().join("async_open.pdf");
+    write_minimal_pdf(&pdf);
+    let xdg = XdgDirs::for_temp_root(tmp.path());
+    std::fs::create_dir_all(&xdg.data_dir).unwrap();
+    let (tx, mut rx) = unbounded();
+    let mut app = AppState::new(xdg, Config::default(), tx);
+
+    let sync_bid = app
+        .open_path_async_in_slot(&pdf, leaf_core::pane::SplitSlot::Primary)
+        .expect("async open enqueues");
+    assert!(
+        sync_bid.is_none(),
+        "unloaded doc should open asynchronously"
+    );
+
+    let mut attached = false;
+    futures::executor::block_on(async {
+        use futures::StreamExt;
+        while let Some(ev) = rx.next().await {
+            let is_doc_open = matches!(&ev, leaf_core::render::WorkerEvent::DocumentOpened { .. });
+            let _ = app.handle_worker_event(ev);
+            if is_doc_open {
+                attached = true;
+                break;
+            }
+        }
+    });
+    assert!(attached, "WorkerEvent::DocumentOpened must arrive");
+    assert!(
+        app.active_pane().buffer_id.is_some(),
+        "pane must attach opened buffer"
+    );
 }

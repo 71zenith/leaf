@@ -1,8 +1,9 @@
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::buffer::BufferId;
+use crate::pane::PaneId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TileId {
@@ -34,18 +35,33 @@ pub struct TileCache {
     budget_bytes: usize,
     seq: Cell<u64>,
     pending_evictions: Vec<TileId>,
+    protected_by_pane: RefCell<HashMap<PaneId, HashSet<TileId>>>,
 }
 
 impl TileCache {
     pub fn new(vram_budget_mb: usize, ram_budget_mb: usize) -> Self {
-        let effective_mb = vram_budget_mb.min(ram_budget_mb).max(32);
+        let effective_mb = vram_budget_mb.min(ram_budget_mb).clamp(32, 8192);
         Self {
             entries: HashMap::new(),
             total_bytes: 0,
-            budget_bytes: effective_mb * 1024 * 1024,
+            budget_bytes: effective_mb.saturating_mul(1024 * 1024),
             seq: Cell::new(0),
             pending_evictions: Vec::new(),
+            protected_by_pane: RefCell::new(HashMap::new()),
         }
+    }
+
+    pub fn set_pane_protected(&self, pane_id: PaneId, tiles: HashSet<TileId>) {
+        let mut map = self.protected_by_pane.borrow_mut();
+        if tiles.is_empty() {
+            map.remove(&pane_id);
+        } else {
+            map.insert(pane_id, tiles);
+        }
+    }
+
+    pub fn clear_pane_protected(&self, pane_id: PaneId) {
+        self.protected_by_pane.borrow_mut().remove(&pane_id);
     }
 
     fn next_seq(&self) -> u64 {
@@ -162,62 +178,6 @@ impl TileCache {
         })
     }
 
-    pub fn get(&mut self, id: &TileId) -> Option<&CachedTile> {
-        let seq = self.next_seq();
-        let entry = self.entries.get_mut(id)?;
-        entry.last_used_seq.set(seq);
-        Some(entry)
-    }
-
-    /// Return the exact tile if cached, or the closest cached `zoom_bucket` for the
-    /// same `(buffer_id, generation, reload_epoch, page_idx)` for instant progressive zoom.
-    pub fn best_available(
-        &mut self,
-        buffer_id: BufferId,
-        generation: u32,
-        reload_epoch: u64,
-        page_idx: u32,
-        target_bucket: u16,
-    ) -> Option<TileId> {
-        let exact = TileId {
-            buffer_id,
-            generation,
-            reload_epoch,
-            page_idx,
-            zoom_bucket: target_bucket,
-        };
-        if let Some(entry) = self.entries.get_mut(&exact) {
-            // Direct `seq` field access (not `next_seq()`): `entry` already
-            // borrows `self.entries` mutably, so borrow disjoint fields.
-            self.seq.set(self.seq.get() + 1);
-            entry.last_used_seq.set(self.seq.get());
-            return Some(exact);
-        }
-
-        let mut best: Option<(u16, TileId)> = None;
-        for &id in self.entries.keys() {
-            if id.buffer_id == buffer_id
-                && id.generation == generation
-                && id.reload_epoch == reload_epoch
-                && id.page_idx == page_idx
-            {
-                let dist = id.zoom_bucket.abs_diff(target_bucket);
-                if best.is_none_or(|(best_dist, _)| dist < best_dist) {
-                    best = Some((dist, id));
-                }
-            }
-        }
-        if let Some((_, best_id)) = best {
-            let seq = self.next_seq();
-            if let Some(entry) = self.entries.get_mut(&best_id) {
-                entry.last_used_seq.set(seq);
-            }
-            Some(best_id)
-        } else {
-            None
-        }
-    }
-
     pub fn insert(&mut self, tile_id: TileId, width: u32, height: u32, rgba: Arc<[u8]>) {
         let byte_len = rgba.len();
         if let Some(prev) = self.entries.remove(&tile_id) {
@@ -240,14 +200,25 @@ impl TileCache {
     }
 
     fn evict_over_budget(&mut self, protect: Option<TileId>) {
+        let protected = self.protected_by_pane.borrow();
+        let is_protected = |id: &TileId| protected.values().any(|set| set.contains(id));
         while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
-            let oldest = self
+            // Prefer evicting tiles not visible in any active pane before falling back
+            // to visible tiles so memory budgets remain hard limits.
+            let oldest_unprotected = self
                 .entries
                 .iter()
-                .filter(|&(id, _)| Some(*id) != protect)
+                .filter(|&(id, _)| Some(*id) != protect && !is_protected(id))
                 .min_by_key(|(_, entry)| entry.last_used_seq.get())
                 .map(|(id, _)| *id);
-            let Some(victim) = oldest else {
+            let victim = oldest_unprotected.or_else(|| {
+                self.entries
+                    .iter()
+                    .filter(|&(id, _)| Some(*id) != protect)
+                    .min_by_key(|(_, entry)| entry.last_used_seq.get())
+                    .map(|(id, _)| *id)
+            });
+            let Some(victim) = victim else {
                 break;
             };
             if let Some(removed) = self.entries.remove(&victim) {

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::buffer::{BufferId, DocFormat};
-use crate::pane::PaneId;
+use crate::pane::{PaneId, SplitSlot};
 use crate::render::TileId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,6 +47,8 @@ pub struct SearchDocumentJob {
     pub path: PathBuf,
     pub format: DocFormat,
     pub query: String,
+    pub case_sensitive: bool,
+    pub max_hits: usize,
     pub total_pages: usize,
     pub cbz_remap: Option<Vec<usize>>,
 }
@@ -57,6 +59,7 @@ pub struct VerifyReloadJob {
     pub generation: u32,
     pub expected_epoch: u64,
     pub path: PathBuf,
+    pub format: DocFormat,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +71,15 @@ pub struct RenderCoverJob {
 }
 
 #[derive(Debug, Clone)]
+pub struct OpenDocumentJob {
+    pub slot: SplitSlot,
+    pub pane_id: PaneId,
+    pub path: PathBuf,
+    pub format: DocFormat,
+    pub request_seq: u64,
+}
+
+#[derive(Debug, Clone)]
 pub enum WorkerJob {
     RenderPage {
         priority: RenderPriority,
@@ -76,6 +88,7 @@ pub enum WorkerJob {
     MeasurePage(MeasurePageJob),
     SearchDocument(SearchDocumentJob),
     VerifyReload(VerifyReloadJob),
+    OpenDocument(OpenDocumentJob),
     RenderCover(RenderCoverJob),
 }
 
@@ -91,8 +104,11 @@ struct MailboxState {
     background_measure: VecDeque<MeasurePageJob>,
     background_search: VecDeque<SearchDocumentJob>,
     background_reload: VecDeque<VerifyReloadJob>,
+    background_open: VecDeque<OpenDocumentJob>,
     background_covers: VecDeque<RenderCoverJob>,
     in_flight_tiles: HashSet<TileId>,
+    removed_seq: u64,
+    removed_buffers: VecDeque<(u64, BufferId)>,
 }
 
 /// Non-blocking, latest-state coalescing priority mailbox (`Visible` > `AdjacentPrefetch` > `Background`).
@@ -144,6 +160,28 @@ impl RenderMailbox {
         for q in st.prefetch_by_pane.values_mut() {
             q.retain(|j| j.tile_id.buffer_id != buffer_id);
         }
+        st.removed_seq += 1;
+        let seq = st.removed_seq;
+        st.removed_buffers.push_back((seq, buffer_id));
+        if st.removed_buffers.len() > 256 {
+            st.removed_buffers.pop_front();
+        }
+        self.cv.notify_all();
+    }
+
+    pub fn removed_buffers_since(&self, seen_seq: &mut u64) -> Vec<BufferId> {
+        let st = self.inner.lock().expect("mailbox lock poisoned");
+        if st.removed_seq == *seen_seq {
+            return Vec::new();
+        }
+        let ids: Vec<BufferId> = st
+            .removed_buffers
+            .iter()
+            .filter(|(seq, _)| *seq > *seen_seq)
+            .map(|(_, bid)| *bid)
+            .collect();
+        *seen_seq = st.removed_seq;
+        ids
     }
 
     /// Atomically replace all queued-but-unstarted `Visible` and `AdjacentPrefetch`
@@ -304,6 +342,17 @@ impl RenderMailbox {
         self.cv.notify_all();
     }
 
+    pub fn enqueue_open_document(&self, job: OpenDocumentJob) {
+        let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        if st.shutdown {
+            return;
+        }
+        st.background_open
+            .retain(|existing| existing.pane_id != job.pane_id);
+        st.background_open.push_back(job);
+        self.cv.notify_all();
+    }
+
     pub fn enqueue_cover_jobs(&self, jobs: Vec<RenderCoverJob>) {
         if jobs.is_empty() {
             return;
@@ -337,7 +386,48 @@ impl RenderMailbox {
         }
     }
 
+    /// Prune queued cover jobs whose keys are not in `keep_keys`, returning the dropped keys so
+    /// the caller can unmark them in `CoverCache`, then enqueue `new_jobs` (deduplicated).
+    pub fn replace_cover_jobs(
+        &self,
+        keep_keys: &HashSet<String>,
+        new_jobs: Vec<RenderCoverJob>,
+    ) -> Vec<String> {
+        let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        if st.shutdown {
+            return Vec::new();
+        }
+        let prev_len = st.background_covers.len();
+        let mut dropped = Vec::new();
+        let mut retained = VecDeque::with_capacity(prev_len);
+        let mut seen = HashSet::with_capacity(prev_len + new_jobs.len());
+        while let Some(job) = st.background_covers.pop_front() {
+            if keep_keys.contains(&job.item_key) && seen.insert(job.item_key.clone()) {
+                retained.push_back(job);
+            } else {
+                dropped.push(job.item_key);
+            }
+        }
+        st.background_covers = retained;
+        let mut added = false;
+        for job in new_jobs {
+            if seen.insert(job.item_key.clone()) {
+                st.background_covers.push_back(job);
+                added = true;
+            }
+        }
+        if added {
+            self.cv.notify_all();
+        }
+        dropped
+    }
+
     pub fn pop_blocking(&self) -> Option<WorkerJob> {
+        self.pop_blocking_for_worker(0)
+    }
+
+    pub fn pop_blocking_for_worker(&self, worker_idx: usize) -> Option<WorkerJob> {
+        let allow_epub = worker_idx == 0;
         let mut guard = self.inner.lock().expect("mailbox lock poisoned");
         loop {
             let st = &mut *guard;
@@ -350,6 +440,7 @@ impl RenderMailbox {
                 &st.pane_order,
                 &st.in_flight_tiles,
                 &st.wanted_by_pane,
+                allow_epub,
             ) {
                 st.in_flight_tiles.insert(job.tile_id);
                 return Some(WorkerJob::RenderPage {
@@ -358,14 +449,33 @@ impl RenderMailbox {
                 });
             }
 
-            if let Some(job) = st.background_reload.pop_front() {
+            if let Some(pos) = st
+                .background_open
+                .iter()
+                .position(|job| allow_epub || job.format != DocFormat::Epub)
+                && let Some(job) = st.background_open.remove(pos)
+            {
+                return Some(WorkerJob::OpenDocument(job));
+            }
+
+            if let Some(pos) = st
+                .background_reload
+                .iter()
+                .position(|job| allow_epub || job.format != DocFormat::Epub)
+                && let Some(job) = st.background_reload.remove(pos)
+            {
                 return Some(WorkerJob::VerifyReload(job));
             }
 
-            while let Some(job) = st.background_search.pop_front() {
-                if job.active_search_gen.load(Ordering::Relaxed) == job.search_gen {
-                    return Some(WorkerJob::SearchDocument(job));
-                }
+            st.background_search
+                .retain(|job| job.active_search_gen.load(Ordering::Relaxed) == job.search_gen);
+            if let Some(pos) = st
+                .background_search
+                .iter()
+                .position(|job| allow_epub || job.format != DocFormat::Epub)
+                && let Some(job) = st.background_search.remove(pos)
+            {
+                return Some(WorkerJob::SearchDocument(job));
             }
 
             if let Some(job) = pop_from_pane_queues(
@@ -373,6 +483,7 @@ impl RenderMailbox {
                 &st.pane_order,
                 &st.in_flight_tiles,
                 &st.wanted_by_pane,
+                allow_epub,
             ) {
                 st.in_flight_tiles.insert(job.tile_id);
                 return Some(WorkerJob::RenderPage {
@@ -381,11 +492,23 @@ impl RenderMailbox {
                 });
             }
 
-            if let Some(job) = st.background_measure.pop_front() {
+            if let Some(pos) = st
+                .background_measure
+                .iter()
+                .position(|job| allow_epub || job.format != DocFormat::Epub)
+                && let Some(job) = st.background_measure.remove(pos)
+            {
                 return Some(WorkerJob::MeasurePage(job));
             }
 
-            if let Some(job) = st.background_covers.pop_front() {
+            if let Some(pos) = st.background_covers.iter().position(|job| {
+                allow_epub
+                    || job
+                        .doc_fallback
+                        .as_ref()
+                        .is_none_or(|(fmt, _)| *fmt != DocFormat::Epub)
+            }) && let Some(job) = st.background_covers.remove(pos)
+            {
                 return Some(WorkerJob::RenderCover(job));
             }
 
@@ -396,6 +519,23 @@ impl RenderMailbox {
     pub fn finish_in_flight(&self, tile_id: &TileId) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         st.in_flight_tiles.remove(tile_id);
+    }
+
+    pub fn finish_in_flight_cancelled(&self, job: RenderPageJob) {
+        let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        st.in_flight_tiles.remove(&job.tile_id);
+        if !st.shutdown
+            && st
+                .wanted_by_pane
+                .values()
+                .any(|wanted| wanted.contains(&job.tile_id))
+        {
+            let q = st.visible_by_pane.entry(job.pane_id).or_default();
+            if !q.iter().any(|existing| existing.tile_id == job.tile_id) {
+                q.push_front(job);
+                self.cv.notify_all();
+            }
+        }
     }
 
     pub fn is_render_stale(&self, job: &RenderPageJob) -> bool {
@@ -426,6 +566,7 @@ impl RenderMailbox {
         st.background_search.clear();
         st.background_covers.clear();
         st.background_reload.clear();
+        st.background_open.clear();
         self.cv.notify_all();
     }
 }
@@ -447,16 +588,28 @@ fn pop_from_pane_queues(
     order: &VecDeque<PaneId>,
     in_flight: &HashSet<TileId>,
     wanted_by_pane: &HashMap<PaneId, HashSet<TileId>>,
+    allow_epub: bool,
 ) -> Option<RenderPageJob> {
     let pop_valid = |q: &mut VecDeque<RenderPageJob>| -> Option<RenderPageJob> {
+        let mut skipped_epub = VecDeque::new();
+        let mut found = None;
         while let Some(job) = q.pop_front() {
-            if !in_flight.contains(&job.tile_id)
-                && wanted_by_pane.values().any(|s| s.contains(&job.tile_id))
+            if in_flight.contains(&job.tile_id)
+                || !wanted_by_pane.values().any(|s| s.contains(&job.tile_id))
             {
-                return Some(job);
+                continue;
             }
+            if !allow_epub && job.format == DocFormat::Epub {
+                skipped_epub.push_back(job);
+                continue;
+            }
+            found = Some(job);
+            break;
         }
-        None
+        while let Some(skipped) = skipped_epub.pop_back() {
+            q.push_front(skipped);
+        }
+        found
     };
 
     for &pane_id in order {

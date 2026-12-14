@@ -91,16 +91,8 @@ impl DocumentWatcher {
                         Ok(WatcherMsg::FsEvent(paths)) => {
                             let dl = Instant::now() + debounce;
                             for p in paths {
-                                // Match directly or by file name inside watched parent dir.
                                 if watched_files.contains(&p) {
                                     pending_deadlines.insert(p, dl);
-                                } else if let Some(parent) = p.parent()
-                                    && let Some(fname) = p.file_name()
-                                {
-                                    let candidate = parent.join(fname);
-                                    if watched_files.contains(&candidate) {
-                                        pending_deadlines.insert(candidate, dl);
-                                    }
                                 }
                             }
                         }

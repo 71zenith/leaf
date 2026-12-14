@@ -2119,6 +2119,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "discord-rich-presence",
+ "font-kit",
  "futures",
  "globset",
  "image",
@@ -2448,7 +2449,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "185fb74927a40c569b7152c01c73f4c0206059b8b3d37c7eb007cc3f63453b64"
 dependencies = [
  "bitflags 2.13.2",
- "font-kit",
  "mupdf-sys",
  "once_cell",
  "percent-encoding",

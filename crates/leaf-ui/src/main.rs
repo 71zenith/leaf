@@ -6,7 +6,7 @@ mod widgets;
 
 use std::path::{Path, PathBuf};
 
-use leaf_core::config::{Config, XdgDirs, init_logging};
+use leaf_core::config::{Config, XdgDirs, init_logging, install_panic_hook};
 use leaf_core::expand_tilde;
 
 use crate::app::LeafApp;
@@ -15,6 +15,7 @@ use crate::theme::{font_for_family};
 fn main() -> iced::Result {
     let xdg = XdgDirs::ensure_created().expect("failed to create XDG directories");
     let _log_guard = init_logging(&xdg.state_dir);
+    install_panic_hook();
 
     let (config, config_error) = match Config::load_from_xdg(&xdg) {
         Ok(cfg) => (cfg, None),
@@ -34,6 +35,8 @@ fn main() -> iced::Result {
         .map(|p| expand_tilde(Path::new(p)))
         .and_then(|p| std::fs::read(p).ok());
 
+    let (win_w, win_h) = (config.raw.window.width, config.raw.window.height);
+
     let mut builder = iced::application(
         move || {
             LeafApp::boot(
@@ -52,7 +55,7 @@ fn main() -> iced::Result {
     .default_font(default_font)
     .font(MONO_FONT_BYTES)
     .font(MONO_BOLD_FONT_BYTES)
-    .window_size((1280.0, 820.0))
+    .window_size((win_w, win_h))
     .exit_on_close_request(false);
 
     if let Some(bytes) = custom_font_bytes {

@@ -75,6 +75,7 @@ fn group_label(key: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct KeyTrie {
     pub normal: TrieNode,
+    pub welcome: TrieNode,
     pub magnify: TrieNode,
     pub library: TrieNode,
 }
@@ -87,6 +88,16 @@ impl KeyTrie {
                 let tokens: Vec<&str> = seq.split_whitespace().collect();
                 if !tokens.is_empty() {
                     normal.insert_sequence(&tokens, invocations, label);
+                }
+            }
+        }
+
+        let mut welcome = TrieNode::default();
+        for (seq, val) in &cfg.keymap.welcome {
+            if let Some((invocations, label)) = resolve_binding(val, &cfg.chains) {
+                let tokens: Vec<&str> = seq.split_whitespace().collect();
+                if !tokens.is_empty() {
+                    welcome.insert_sequence(&tokens, invocations, label);
                 }
             }
         }
@@ -113,6 +124,7 @@ impl KeyTrie {
 
         Self {
             normal,
+            welcome,
             magnify,
             library,
         }
@@ -120,6 +132,7 @@ impl KeyTrie {
 
     pub fn root_for_mode(&self, mode: InputMode) -> &TrieNode {
         match mode {
+            InputMode::Welcome => &self.welcome,
             InputMode::Magnify => &self.magnify,
             InputMode::Library => &self.library,
             _ => &self.normal,
@@ -186,14 +199,6 @@ pub fn parse_cmd_string(raw: &str) -> Option<CommandInvocation> {
     let name = parts.next()?;
     let args: Vec<String> = parts.map(str::to_owned).collect();
     Some(CommandInvocation::new(name).with_args(args))
-}
-
-#[derive(Debug, Clone)]
-pub struct PendingChord {
-    pub tokens: Vec<String>,
-    pub entries: Vec<WhichKeyEntry>,
-    pub seq_id: u64,
-    pub show_which_key: bool,
 }
 
 #[derive(Debug, Clone)]

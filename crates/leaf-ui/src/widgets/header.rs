@@ -26,7 +26,7 @@ pub fn header_bar<'a, M: 'a>(
     let max_title_chars = ((avail_width * 0.55) / theme.char_advance(theme.sizes.header_title))
         .floor()
         .max(12.0) as usize;
-    let title_str = truncate_ellipsis(title, max_title_chars);
+    let title_str = super::truncate_ellipsis(title, max_title_chars);
 
     let title_widget = text(title_str)
         .font(font)
@@ -41,7 +41,7 @@ pub fn header_bar<'a, M: 'a>(
         let max_ch_chars = ((avail_width * 0.45) / theme.char_advance(theme.sizes.header_chapter))
             .floor()
             .max(10.0) as usize;
-        let ch_str = truncate_ellipsis(ch, max_ch_chars);
+        let ch_str = super::truncate_ellipsis(ch, max_ch_chars);
         bar = bar.push(
             text(ch_str)
                 .font(font)
@@ -56,6 +56,7 @@ pub fn header_bar<'a, M: 'a>(
     container(bar)
         .width(Length::Fill)
         .height(Length::Fixed(header_h))
+        .clip(true)
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
         .style(move |_| container::Style {
@@ -200,17 +201,4 @@ pub fn pane_top_progress_strip<'a, M: 'a>(
         idle_bg_col: to_iced(p.base00),
     }
     .into()
-}
-
-fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        return s.to_owned();
-    }
-    if max_chars <= 1 {
-        return "…".to_owned();
-    }
-    let mut out: String = s.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
 }

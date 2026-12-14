@@ -1,8 +1,163 @@
 use std::collections::HashMap;
 
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::{self, Tree, Widget};
+use iced::advanced::{Clipboard, Renderer as _, Shell, renderer};
 use iced::alignment::{Horizontal, Vertical};
+use iced::mouse;
 use iced::widget::{column, container, image as iced_image, mouse_area, row, space, stack, text};
-use iced::{Background, ContentFit, Element, Length, Padding};
+use iced::{Background, ContentFit, Element, Event, Length, Padding, Point, Rectangle, Size};
+
+struct VerticalOffset<'a, M> {
+    inner: Element<'a, M>,
+    offset_y: f32,
+}
+
+impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &iced::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let max = limits.max();
+        let child_limits = layout::Limits::new(Size::ZERO, Size::new(max.width, f32::INFINITY));
+        let child = self
+            .inner
+            .as_widget_mut()
+            .layout(&mut tree.children[0], renderer, &child_limits)
+            .move_to(Point::new(0.0, -self.offset_y));
+        layout::Node::with_children(max, vec![child])
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let Some(clipped) = layout.bounds().intersection(viewport) else {
+            return;
+        };
+        if let Some(child_layout) = layout.children().next() {
+            renderer.with_layer(clipped, |renderer| {
+                self.inner.as_widget().draw(
+                    &tree.children[0],
+                    renderer,
+                    theme,
+                    style,
+                    child_layout,
+                    cursor,
+                    &clipped,
+                );
+            });
+        }
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.inner)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.inner));
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        if let Some(child_layout) = layout.children().next() {
+            self.inner.as_widget_mut().operate(
+                &mut tree.children[0],
+                child_layout,
+                renderer,
+                operation,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        let clipped_rect = layout.bounds().intersection(viewport);
+        let clipped_cursor = if clipped_rect.is_some_and(|r| cursor.is_over(r)) {
+            cursor
+        } else {
+            mouse::Cursor::Unavailable
+        };
+        if let Some(child_layout) = layout.children().next() {
+            let eff_vp = clipped_rect.unwrap_or(Rectangle::with_size(Size::ZERO));
+            self.inner.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                child_layout,
+                clipped_cursor,
+                renderer,
+                clipboard,
+                shell,
+                &eff_vp,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let Some(clipped) = layout.bounds().intersection(viewport) else {
+            return mouse::Interaction::None;
+        };
+        if !cursor.is_over(clipped) {
+            return mouse::Interaction::None;
+        }
+        layout
+            .children()
+            .next()
+            .map(|child_layout| {
+                self.inner.as_widget().mouse_interaction(
+                    &tree.children[0],
+                    child_layout,
+                    cursor,
+                    &clipped,
+                    renderer,
+                )
+            })
+            .unwrap_or(mouse::Interaction::None)
+    }
+}
+
+impl<'a, M: 'a> From<VerticalOffset<'a, M>> for Element<'a, M> {
+    fn from(w: VerticalOffset<'a, M>) -> Self {
+        Element::new(w)
+    }
+}
 
 use leaf_core::config::LibraryViewMode;
 use leaf_core::library::{
@@ -27,7 +182,6 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     let p = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
-    let font_bold = ui.font_bold();
     let bg_void = to_iced(p.base00);
     let surface = to_iced(p.base01);
     let sel_bg = to_iced(p.base02);
@@ -49,7 +203,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         container(
             text("Loading library…")
                 .font(font)
-                .size(13.0)
+                .size(ui.sizes.picker_label)
                 .color(secondary_fg),
         )
         .width(Length::Fill)
@@ -63,21 +217,25 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         } else {
             "No books yet — set [calibre].library_path in config.toml or open a document"
         };
-        container(text(empty_msg).font(font).size(12.5).color(secondary_fg))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into()
+        container(
+            text(empty_msg)
+                .font(font)
+                .size(ui.sizes.which_key)
+                .color(secondary_fg),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .into()
     } else {
         let mut content = column![].width(Length::Fill);
         let mut y_cursor = 8.0_f32;
         let vis_top = lib.scroll_y;
         let vis_bot = lib.scroll_y + body_h;
-        let mut top_spacer_needed = true;
+        let mut first_drawn_y: Option<f32> = None;
 
-        let adv12 = ui.char_advance(12.0);
-        let adv13 = ui.char_advance(13.0);
+        let adv13 = ui.char_advance(ui.sizes.picker_label);
 
         for sec in &lib.visible_sections {
             if sec.items.is_empty() {
@@ -91,16 +249,17 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             }
 
             if header_bot > vis_top && header_top < vis_bot {
-                if top_spacer_needed {
+                if first_drawn_y.is_none() {
+                    first_drawn_y = Some(header_top);
                     let gap = (header_top - vis_top).max(0.0);
                     if gap > 0.5 {
                         content = content.push(space::vertical().height(Length::Fixed(gap)));
                     }
-                    top_spacer_needed = false;
                 }
                 content = content.push(section_header(
                     ui,
                     sec,
+                    inner_w,
                     primary_fg,
                     secondary_fg,
                     divider_col,
@@ -123,12 +282,12 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 if row_bot <= vis_top || row_top >= vis_bot {
                     continue;
                 }
-                if top_spacer_needed {
+                if first_drawn_y.is_none() {
+                    first_drawn_y = Some(row_top);
                     let gap = (row_top - vis_top).max(0.0);
                     if gap > 0.5 {
                         content = content.push(space::vertical().height(Length::Fixed(gap)));
                     }
-                    top_spacer_needed = false;
                 }
 
                 match lib.view_mode {
@@ -150,7 +309,6 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 is_sel,
                                 format_priority,
                                 cover_handle,
-                                adv12,
                                 on_click_item,
                             ));
                         }
@@ -188,44 +346,69 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 }
             }
             y_cursor += 10.0;
-            if !top_spacer_needed && y_cursor < vis_bot {
+            if first_drawn_y.is_some() && y_cursor < vis_bot {
                 content = content.push(space::vertical().height(Length::Fixed(10.0)));
             }
         }
 
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding([0.0, 12.0])
-            .clip(true)
-            .into()
+        let offset_y = first_drawn_y
+            .map(|y0| (vis_top - y0).max(0.0))
+            .unwrap_or(0.0);
+        let shifted: Element<'a, M> = VerticalOffset {
+            inner: content.into(),
+            offset_y,
+        }
+        .into();
+
+        // Hardware-clip the scrolling body to the pane area (in addition to
+        // VerticalOffset's own layer clip) so partial rows/cards at the
+        // scroll edges can never bleed into the header or statusline.
+        super::clip_layer(
+            container(shifted)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding([0.0, 12.0])
+                .clip(true)
+                .into(),
+        )
     };
 
     let mut root_col = column![body].width(Length::Fill).height(Length::Fill);
 
     if lib.filter_editing {
-        let prompt_line = format!("/ {}_", lib.filter_query);
         let match_cnt = format!("{} matches", lib.total_visible_items());
+        let match_w = match_cnt.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
+        let prompt_avail = (inner_w - match_w - 24.0).max(40.0);
+        let max_prompt_chars = (prompt_avail / ui.char_advance(ui.sizes.which_key))
+            .floor()
+            .max(8.0) as usize;
+        let raw_prompt = format!("/ {}_", lib.filter_query);
+        let prompt_line = super::truncate_left_ellipsis(&raw_prompt, max_prompt_chars);
         let filter_bar = container(
             row![
-                text(prompt_line)
-                    .font(font)
-                    .size(12.5)
-                    .color(active_fg)
-                    .wrapping(text::Wrapping::None),
-                space::horizontal().width(Length::Fill),
+                container(
+                    text(prompt_line)
+                        .font(font)
+                        .size(ui.sizes.which_key)
+                        .color(active_fg)
+                        .wrapping(text::Wrapping::None),
+                )
+                .width(Length::Fill)
+                .clip(true),
                 text(match_cnt)
                     .font(font)
-                    .size(11.0)
+                    .size(ui.sizes.statusline)
                     .color(secondary_fg)
                     .wrapping(text::Wrapping::None),
             ]
+            .spacing(8.0)
             .align_y(Vertical::Center),
         )
         .width(Length::Fill)
         .height(Length::Fixed(28.0))
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
+        .clip(true)
         .style(move |_| container::Style {
             background: Some(Background::Color(surface)),
             border: sharp_border(accent, hairline),
@@ -234,7 +417,6 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         root_col = root_col.push(filter_bar);
     }
 
-    let _ = font_bold;
     mouse_area(
         container(root_col)
             .width(Length::Fill)
@@ -251,6 +433,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
 fn section_header<'a, M: 'a>(
     ui: &UiTheme,
     sec: &LibrarySection,
+    inner_w: f32,
     primary_fg: iced::Color,
     secondary_fg: iced::Color,
     divider_col: iced::Color,
@@ -259,30 +442,35 @@ fn section_header<'a, M: 'a>(
     let font_bold = ui.font_bold();
     let font = ui.font();
     let count_str = format!("{}", sec.items.len());
+    let count_w = count_str.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
+    let title_budget = (inner_w - count_w - 16.0).max(40.0);
+    let max_sec_chars = (title_budget / ui.char_advance(ui.sizes.header_title))
+        .floor()
+        .max(6.0) as usize;
+    let sec_title = super::truncate_ellipsis(&sec.name, max_sec_chars);
+
     let header_row = row![
-        text(sec.name.clone())
-            .font(font_bold)
-            .size(12.0)
-            .color(primary_fg)
-            .wrapping(text::Wrapping::None),
-        space::horizontal().width(Length::Fill),
+        container(
+            text(sec_title)
+                .font(font_bold)
+                .size(ui.sizes.header_title)
+                .color(primary_fg)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fill)
+        .clip(true),
         text(count_str)
             .font(font)
-            .size(11.0)
+            .size(ui.sizes.statusline)
             .color(secondary_fg)
             .wrapping(text::Wrapping::None),
     ]
+    .spacing(8.0)
     .width(Length::Fill)
     .height(Length::Fixed(LIBRARY_SECTION_HEADER_H - hairline))
     .align_y(Vertical::Center);
 
-    let rule = container(space::horizontal().height(Length::Fixed(hairline)))
-        .width(Length::Fill)
-        .height(Length::Fixed(hairline))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(divider_col)),
-            ..Default::default()
-        });
+    let rule = super::hairline_h(divider_col, hairline);
 
     column![header_row, rule]
         .width(Length::Fill)
@@ -301,14 +489,13 @@ fn grid_card<'a, M: Clone + 'a>(
     selected: bool,
     format_priority: &[String],
     cover_handle: Option<iced_image::Handle>,
-    adv12: f32,
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
 ) -> Element<'a, M> {
     let p = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
     let border_col = to_iced(if selected { p.base0d } else { p.base03 });
-    let well_bg = iced::Color::from_rgb8(0x0f, 0x0f, 0x0f);
+    let well_bg = to_iced(p.dark_paper);
     let placeholder_bg = to_iced(p.base01);
     let footer_bg = to_iced(if selected { p.base02 } else { p.base01 });
     let accent = to_iced(p.base0d);
@@ -349,7 +536,7 @@ fn grid_card<'a, M: Clone + 'a>(
         container(
             text(item.primary_format_str(format_priority))
                 .font(font)
-                .size(11.0)
+                .size(ui.sizes.statusline)
                 .color(to_iced(p.base0f))
                 .wrapping(text::Wrapping::None),
         )
@@ -365,26 +552,13 @@ fn grid_card<'a, M: Clone + 'a>(
     };
 
     let well: Element<'a, M> = if item.progress > 0.001 {
-        let fill_w = ((card_w - hairline * 2.0) * item.progress.clamp(0.0, 1.0)).round();
-        let prog_strip = container(
-            row![
-                container(space::horizontal().height(Length::Fixed(2.0)))
-                    .width(Length::Fixed(fill_w.max(2.0)))
-                    .height(Length::Fixed(2.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(accent)),
-                        ..Default::default()
-                    }),
-                container(space::horizontal().height(Length::Fixed(2.0)))
-                    .width(Length::Fill)
-                    .height(Length::Fixed(2.0))
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(track_bg)),
-                        ..Default::default()
-                    }),
-            ]
-            .width(Length::Fill),
-        )
+        let prog_strip = container(super::progress_bar_strip(
+            item.progress,
+            card_w - hairline * 2.0,
+            2.0,
+            accent,
+            track_bg,
+        ))
         .width(Length::Fill)
         .height(Length::Fixed(cover_h))
         .align_y(Vertical::Bottom);
@@ -400,36 +574,39 @@ fn grid_card<'a, M: Clone + 'a>(
             .into()
     };
 
-    let chars_per_line = ((card_w - 14.0) / adv12).floor().max(8.0) as usize;
+    let title_sz = (ui.sizes.header_title * 0.80).clamp(10.0, 13.0);
+    let sub_sz = (ui.sizes.statusline * 0.78).clamp(9.5, 11.5);
+    let title_adv = ui.char_advance(title_sz);
+    let sub_adv = ui.char_advance(sub_sz);
+    let chars_per_line = ((card_w - 14.0) / title_adv).floor().max(8.0) as usize;
+    let sub_chars = ((card_w - 14.0) / sub_adv).floor().max(8.0) as usize;
     let (line1, line2) = wrap_two_lines(item.title(), chars_per_line);
-    let sub = truncate_ellipsis(
-        &item.grid_subtitle(sec_kind, format_priority),
-        chars_per_line + 2,
-    );
+    let sub = super::truncate_ellipsis(&item.grid_subtitle(sec_kind, format_priority), sub_chars);
 
     let meta = container(
         column![
             text(line1)
                 .font(font)
-                .size(12.0)
+                .size(title_sz)
                 .color(title_col)
                 .wrapping(text::Wrapping::None),
             text(line2)
                 .font(font)
-                .size(12.0)
+                .size(title_sz)
                 .color(title_col)
                 .wrapping(text::Wrapping::None),
             text(sub)
                 .font(font)
-                .size(11.0)
+                .size(sub_sz)
                 .color(sub_col)
                 .wrapping(text::Wrapping::None),
         ]
-        .spacing(1.5),
+        .spacing(1.0),
     )
     .width(Length::Fill)
     .height(Length::Fixed(LIBRARY_CARD_META_H))
-    .padding(Padding::from([5.0, 6.0]))
+    .padding(Padding::from([4.0, 6.0]))
+    .clip(true)
     .style(move |_| container::Style {
         background: Some(Background::Color(footer_bg)),
         ..Default::default()
@@ -508,7 +685,9 @@ fn list_row<'a, M: Clone + 'a>(
             .into()
     };
 
-    let title_budget = ((inner_w - 230.0) / adv13).floor().max(12.0) as usize;
+    let show_vol = inner_w >= 320.0;
+    let reserved_w = if show_vol { 230.0 } else { 145.0 };
+    let title_budget = ((inner_w - reserved_w) / adv13).floor().max(8.0) as usize;
     let title_col = if item.is_missing() {
         muted_fg
     } else if selected {
@@ -522,73 +701,87 @@ fn list_row<'a, M: Clone + 'a>(
         secondary_fg
     };
 
-    let title_block = column![
-        text(truncate_ellipsis(item.title(), title_budget))
+    let title_block = container(
+        column![
+            text(super::truncate_ellipsis(item.title(), title_budget))
+                .font(font)
+                .size(ui.sizes.picker_label)
+                .color(title_col)
+                .wrapping(text::Wrapping::None),
+            text(super::truncate_ellipsis(
+                &item.authors_display(),
+                title_budget + 4
+            ))
             .font(font)
-            .size(13.0)
-            .color(title_col)
-            .wrapping(text::Wrapping::None),
-        text(truncate_ellipsis(&item.authors_display(), title_budget + 4))
-            .font(font)
-            .size(11.0)
+            .size(ui.sizes.statusline)
             .color(auth_col)
             .wrapping(text::Wrapping::None),
-    ]
+        ]
+        .width(Length::Fill)
+        .spacing(1.0),
+    )
     .width(Length::Fill)
-    .spacing(1.0);
+    .clip(true);
 
-    let vol_str = item.list_volume_col(sec_kind);
-    let fmt_prog = item.list_format_progress(format_priority);
+    let sub_adv = ui.char_advance(ui.sizes.statusline).max(1.0);
+    let vol_chars = (76.0 / sub_adv).floor().max(5.0) as usize;
+    let fmt_chars = (86.0 / sub_adv).floor().max(6.0) as usize;
+    let vol_str = super::truncate_ellipsis(&item.list_volume_col(sec_kind), vol_chars);
+    let fmt_prog = super::truncate_ellipsis(&item.list_format_progress(format_priority), fmt_chars);
 
-    let main_row = row![
+    let mut main_row = row![
         strip,
         space::horizontal().width(Length::Fixed(8.0)),
         mini_cover,
         space::horizontal().width(Length::Fixed(10.0)),
         title_block,
-        container(
-            text(vol_str)
-                .font(font)
-                .size(11.0)
-                .color(secondary_fg)
-                .wrapping(text::Wrapping::None),
+    ];
+    if show_vol {
+        main_row = main_row.push(
+            container(
+                text(vol_str)
+                    .font(font)
+                    .size(ui.sizes.statusline)
+                    .color(secondary_fg)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fixed(80.0))
+            .align_x(Horizontal::Right)
+            .clip(true),
+        );
+    }
+    let main_row = main_row
+        .push(
+            container(
+                text(fmt_prog)
+                    .font(font)
+                    .size(ui.sizes.statusline)
+                    .color(if item.is_missing() {
+                        muted_fg
+                    } else {
+                        secondary_fg
+                    })
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fixed(90.0))
+            .align_x(Horizontal::Right)
+            .clip(true),
         )
-        .width(Length::Fixed(80.0))
-        .align_x(Horizontal::Right),
-        container(
-            text(fmt_prog)
-                .font(font)
-                .size(11.0)
-                .color(if item.is_missing() {
-                    muted_fg
-                } else {
-                    secondary_fg
-                })
-                .wrapping(text::Wrapping::None),
-        )
-        .width(Length::Fixed(90.0))
-        .align_x(Horizontal::Right),
-        space::horizontal().width(Length::Fixed(8.0)),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fixed(LIBRARY_LIST_ROW_H - hairline))
-    .align_y(Vertical::Center);
+        .push(space::horizontal().width(Length::Fixed(8.0)))
+        .width(Length::Fill)
+        .height(Length::Fixed(LIBRARY_LIST_ROW_H - hairline))
+        .align_y(Vertical::Center);
 
     let row_bg = container(main_row)
         .width(Length::Fill)
         .height(Length::Fixed(LIBRARY_LIST_ROW_H - hairline))
+        .clip(true)
         .style(move |_| container::Style {
             background: selected.then_some(Background::Color(sel_bg)),
             ..Default::default()
         });
 
-    let div = container(space::horizontal().height(Length::Fixed(hairline)))
-        .width(Length::Fill)
-        .height(Length::Fixed(hairline))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(divider_col)),
-            ..Default::default()
-        });
+    let div = super::hairline_h(divider_col, hairline);
 
     mouse_area(
         column![row_bg, div]
@@ -597,19 +790,6 @@ fn list_row<'a, M: Clone + 'a>(
     )
     .on_press(on_click_item(pane_id, item.key.clone()))
     .into()
-}
-
-fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        return s.to_owned();
-    }
-    if max_chars <= 1 {
-        return "…".to_owned();
-    }
-    let mut out: String = s.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
 }
 
 fn wrap_two_lines(s: &str, max_per_line: usize) -> (String, String) {
@@ -633,6 +813,6 @@ fn wrap_two_lines(s: &str, max_per_line: usize) -> (String, String) {
         .collect::<String>()
         .trim_start()
         .to_owned();
-    let line2 = truncate_ellipsis(&rest, max_per_line);
+    let line2 = super::truncate_ellipsis(&rest, max_per_line);
     (line1, line2)
 }

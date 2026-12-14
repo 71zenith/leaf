@@ -22,10 +22,15 @@ pub enum PickerSource {
     Toc,
     Bookmarks,
     Search,
+    SearchBackward,
     Yanks,
 }
 
 impl PickerSource {
+    pub fn is_search(self) -> bool {
+        matches!(self, PickerSource::Search | PickerSource::SearchBackward)
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             PickerSource::Commands => "Commands",
@@ -35,6 +40,7 @@ impl PickerSource {
             PickerSource::Toc => "Table of Contents",
             PickerSource::Bookmarks => "Bookmarks",
             PickerSource::Search => "Search",
+            PickerSource::SearchBackward => "Search Backward",
             PickerSource::Yanks => "Yank Ring",
         }
     }
@@ -43,6 +49,7 @@ impl PickerSource {
         match self {
             PickerSource::ExCommand => ":",
             PickerSource::Search => "/",
+            PickerSource::SearchBackward => "?",
             _ => "> ",
         }
     }
@@ -50,7 +57,10 @@ impl PickerSource {
     pub fn supports_live_preview(self) -> bool {
         matches!(
             self,
-            PickerSource::Toc | PickerSource::Search | PickerSource::Bookmarks
+            PickerSource::Toc
+                | PickerSource::Search
+                | PickerSource::SearchBackward
+                | PickerSource::Bookmarks
         )
     }
 }
@@ -123,6 +133,7 @@ pub struct PickerState {
     pub header_note: Option<String>,
     pub selected: usize,
     pub scroll_offset: usize,
+    pub visible_rows: usize,
     pub candidates: Vec<PickerCandidate>,
     pub raw_items: Vec<RawCandidate>,
     pub pre_preview_state: Option<(Option<BufferId>, ScrollAnchor, u32)>,
@@ -136,13 +147,19 @@ impl PickerState {
         ctx: &PickerContext<'_>,
         origin_state: (Option<BufferId>, ScrollAnchor, u32),
     ) -> Self {
-        let raw_items = build_raw_candidates(source, ctx);
+        let visible_rows = ctx.config.raw.picker.visible_rows.clamp(4, 48);
+        let raw_items = if source.is_search() {
+            Vec::new()
+        } else {
+            build_raw_candidates(source, ctx)
+        };
         let mut state = Self {
             source,
             query: String::new(),
             header_note: None,
             selected: 0,
             scroll_offset: 0,
+            visible_rows,
             candidates: Vec::new(),
             raw_items,
             pre_preview_state: Some(origin_state),
@@ -161,33 +178,25 @@ impl PickerState {
     }
 
     pub fn refresh_search_results(&mut self, hits: &[SearchHit], header_note: Option<String>) {
-        if self.source != PickerSource::Search {
+        if !self.source.is_search() {
             return;
         }
         self.header_note = header_note;
-        self.raw_items = build_search_candidates(hits);
-        self.candidates = self
-            .raw_items
-            .iter()
-            .map(|r| PickerCandidate {
-                primary: r.primary.clone(),
-                marginalia: r.marginalia.clone(),
-                match_indices: Vec::new(),
-                payload: r.payload.clone(),
-            })
-            .collect();
+        self.raw_items.clear();
+        self.candidates = build_search_picker_candidates(hits);
         if self.candidates.is_empty() {
             self.selected = 0;
             self.scroll_offset = 0;
         } else {
             self.selected = self.selected.min(self.candidates.len() - 1);
+            let vis = self.visible_rows.max(1);
             self.scroll_offset = self
                 .scroll_offset
-                .min(self.candidates.len().saturating_sub(PICKER_VISIBLE_ROWS));
+                .min(self.candidates.len().saturating_sub(vis));
             if self.selected < self.scroll_offset {
                 self.scroll_offset = self.selected;
-            } else if self.selected >= self.scroll_offset + PICKER_VISIBLE_ROWS {
-                self.scroll_offset = self.selected + 1 - PICKER_VISIBLE_ROWS;
+            } else if self.selected >= self.scroll_offset + vis {
+                self.scroll_offset = self.selected + 1 - vis;
             }
         }
     }
@@ -213,10 +222,11 @@ impl PickerState {
             return false;
         }
         self.selected = next;
+        let vis = self.visible_rows.max(1);
         if self.selected < self.scroll_offset {
             self.scroll_offset = self.selected;
-        } else if self.selected >= self.scroll_offset + PICKER_VISIBLE_ROWS {
-            self.scroll_offset = self.selected + 1 - PICKER_VISIBLE_ROWS;
+        } else if self.selected >= self.scroll_offset + vis {
+            self.scroll_offset = self.selected + 1 - vis;
         }
         true
     }
@@ -225,12 +235,13 @@ impl PickerState {
         if self.candidates.is_empty() {
             return (0, &[]);
         }
+        let vis = self.visible_rows.max(1);
         // Backfill the window after shrink: clamp to `len - ROWS`, not
         // `len - 1`, so the tail does not render as a single row (B-PK4).
         let start = self
             .scroll_offset
-            .min(self.candidates.len().saturating_sub(PICKER_VISIBLE_ROWS));
-        let end = (start + PICKER_VISIBLE_ROWS).min(self.candidates.len());
+            .min(self.candidates.len().saturating_sub(vis));
+        let end = (start + vis).min(self.candidates.len());
         (start, &self.candidates[start..end])
     }
 
@@ -243,17 +254,8 @@ impl PickerState {
             self.filter_ex(ctx);
             return;
         }
-        if self.source == PickerSource::Search {
-            self.candidates = self
-                .raw_items
-                .iter()
-                .map(|r| PickerCandidate {
-                    primary: r.primary.clone(),
-                    marginalia: r.marginalia.clone(),
-                    match_indices: Vec::new(),
-                    payload: r.payload.clone(),
-                })
-                .collect();
+        if self.source.is_search() {
+            self.candidates = build_search_picker_candidates(ctx.search_hits);
             return;
         }
 
@@ -487,7 +489,7 @@ impl PickerState {
 /// of the whitespace char, so `trimmed[..=idx]` panics for multibyte
 /// whitespace such as NBSP / em-space (Q1/B-PAN1). Use `char_indices` and
 /// slice up to `idx + ch.len_utf8()`.
-fn delete_last_word(query: &str) -> String {
+pub fn delete_last_word(query: &str) -> String {
     let trimmed = query.trim_end_matches(char::is_whitespace);
     match trimmed
         .char_indices()
@@ -681,7 +683,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 }
             })
             .collect(),
-        PickerSource::Search => build_search_candidates(ctx.search_hits),
+        PickerSource::Search | PickerSource::SearchBackward => Vec::new(),
         PickerSource::Yanks => ctx
             .yank_ring
             .iter()
@@ -702,12 +704,12 @@ fn sanitize_single_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn build_search_candidates(hits: &[SearchHit]) -> Vec<RawCandidate> {
+pub fn build_search_picker_candidates(hits: &[SearchHit]) -> Vec<PickerCandidate> {
     hits.iter()
-        .map(|h| RawCandidate {
+        .map(|h| PickerCandidate {
             primary: sanitize_single_line(&h.snippet),
             marginalia: format!("p.{}", h.page_idx + 1),
-            mru_rank: None,
+            match_indices: Vec::new(),
             payload: PickerPayload::SearchHit {
                 page_idx: h.page_idx,
                 norm_y: h.norm_y,

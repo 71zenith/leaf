@@ -22,10 +22,21 @@ impl ToastQueue {
         title: impl Into<String>,
         body: impl Into<String>,
     ) -> ToastItem {
+        self.push_with_durations(severity, title, body, 3500, 5000)
+    }
+
+    pub fn push_with_durations(
+        &mut self,
+        severity: NotifySeverity,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        info_duration_ms: u64,
+        error_duration_ms: u64,
+    ) -> ToastItem {
         self.next_id += 1;
         let duration_ms = match severity {
-            NotifySeverity::Info | NotifySeverity::Ok => 3500,
-            NotifySeverity::Warn | NotifySeverity::Error => 5000,
+            NotifySeverity::Info | NotifySeverity::Ok => info_duration_ms,
+            NotifySeverity::Warn | NotifySeverity::Error => error_duration_ms,
         };
         let item = ToastItem {
             id: self.next_id,

@@ -12,9 +12,10 @@ use crate::library::LibraryState;
 
 pub use jumplist::{JumpEntry, JumpList, JumpTarget};
 pub use layout::{
-    ComputedLayout, PositionedPage, PositionedRow, SpreadRow, SpreadSlot, anchor_from_scroll,
-    build_spread_rows, compute_layout, quantize_zoom_bucket, resolve_scale, row_index_for_page,
-    zoom_around_cursor,
+    ComputedLayout, LayoutMetrics, PositionedPage, PositionedRow, SpreadRow, SpreadSlot,
+    anchor_from_scroll, build_spread_rows, build_spread_rows_cached, compute_layout,
+    compute_layout_with_metrics, quantize_zoom_bucket, resolve_scale, row_index_for_page,
+    zoom_around_cursor, zoom_around_cursor_with_metrics,
 };
 pub use magnify::MagnifyState;
 pub use split::{SplitLayout, SplitSlot};
@@ -176,7 +177,11 @@ impl Pane {
     }
 
     pub fn step_smooth_scroll(&mut self, dt_secs: f32) -> bool {
-        let factor = (-22.0 * dt_secs.clamp(0.001, 0.05)).exp();
+        self.step_smooth_scroll_with_speed(dt_secs, 22.0)
+    }
+
+    pub fn step_smooth_scroll_with_speed(&mut self, dt_secs: f32, speed: f32) -> bool {
+        let factor = (-speed.clamp(4.0, 120.0) * dt_secs.clamp(0.001, 0.05)).exp();
         self.smooth_offset_y *= factor;
         self.smooth_offset_x *= factor;
         if self.smooth_offset_y.abs() <= 0.4 {

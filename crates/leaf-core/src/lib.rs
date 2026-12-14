@@ -3,6 +3,7 @@ pub mod bookmarks;
 pub mod buffer;
 pub mod command;
 pub mod config;
+pub mod dict;
 pub mod discord;
 pub mod engine;
 pub mod error;

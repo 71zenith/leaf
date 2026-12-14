@@ -4,13 +4,21 @@ pub mod watcher;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use slotmap::{Key, SlotMap};
 
+static NEXT_SIZES_VERSION: AtomicU64 = AtomicU64::new(1);
+
+pub fn next_sizes_version() -> u64 {
+    NEXT_SIZES_VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
 pub use backend::{
     DocFormat, DocumentMetadataSnapshot, LinkTarget, PageLink, PageSizePt, TocEntry,
-    chapter_for_page, extract_page_links, extract_page_links_from_doc, measure_page_size,
-    open_doc_with_epub_cfg, open_mupdf_document, rasterize_mupdf_page, save_rgba_png,
+    chapter_for_page, extract_page_links, extract_page_links_from_doc, init_mupdf_font_loader,
+    measure_page_size, open_doc_with_epub_cfg, open_mupdf_document, rasterize_mupdf_page,
+    save_rgba_png,
 };
 pub use cbz::build_cbz_page_remap;
 pub use watcher::DocumentWatcher;
@@ -40,6 +48,7 @@ pub struct Buffer {
     pub format: DocFormat,
     pub title: String,
     pub reload_epoch: ReloadEpoch,
+    pub sizes_version: u64,
     pub page_sizes: Vec<PageSizePt>,
     pub page_labels: Vec<Option<String>>,
     pub toc: Vec<TocEntry>,
@@ -115,6 +124,7 @@ impl BufferManager {
                 buf.page_labels = snapshot.page_labels;
                 buf.toc = snapshot.toc;
                 buf.cbz_remap = snapshot.cbz_remap;
+                buf.sizes_version = next_sizes_version();
             }
             self.touch_mru(existing);
             return existing;
@@ -126,6 +136,7 @@ impl BufferManager {
             format: snapshot.format,
             title: snapshot.title,
             reload_epoch: ReloadEpoch::default(),
+            sizes_version: next_sizes_version(),
             page_sizes: snapshot.page_sizes,
             page_labels: snapshot.page_labels,
             toc: snapshot.toc,
@@ -143,6 +154,7 @@ impl BufferManager {
     ) -> Option<u64> {
         let buf = self.buffers.get_mut(id)?;
         buf.reload_epoch.0 += 1;
+        buf.sizes_version = next_sizes_version();
         buf.format = snapshot.format;
         buf.title = snapshot.title;
         buf.page_sizes = snapshot.page_sizes;

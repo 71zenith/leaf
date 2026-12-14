@@ -106,13 +106,7 @@ fn raw_name_tiebreak(a: &[u8], b: &[u8]) -> Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
-/// Exact port of MuPDF `mucbz.c::cbz_strnatcmp` for deterministic index correlation.
-#[allow(dead_code)]
-fn mupdf_cbz_strnatcmp(a: &str, b: &str) -> Ordering {
-    mupdf_cbz_strnatcmp_bytes(a.as_bytes(), b.as_bytes())
-}
-
-/// Bytewise form of [`mupdf_cbz_strnatcmp`]: operates on raw CD name bytes,
+/// Bytewise form of `cbz_strnatcmp`: operates on raw CD name bytes,
 /// mirroring MuPDF comparing the undecoded `char *` names.
 fn mupdf_cbz_strnatcmp_bytes(ab: &[u8], bb: &[u8]) -> Ordering {
     let mut i = 0usize;
@@ -161,6 +155,10 @@ fn mupdf_cbz_strnatcmp_bytes(ab: &[u8], bb: &[u8]) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mupdf_cbz_strnatcmp(a: &str, b: &str) -> Ordering {
+        mupdf_cbz_strnatcmp_bytes(a.as_bytes(), b.as_bytes())
+    }
 
     #[test]
     fn non_ascii_bytes_compare_signed() {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -12,13 +12,59 @@ use crate::buffer::{
     open_doc_with_epub_cfg, open_mupdf_document, rasterize_mupdf_page,
 };
 use crate::config::EpubConfig;
+use crate::dict::ImportedDictSummary;
 use crate::library::{CalibreBookRecord, load_or_generate_cover};
-use crate::pane::PaneId;
+use crate::pane::{PaneId, SplitSlot};
 use crate::render::{
-    RenderMailbox, RenderPageJob, SearchDocumentJob, TileId, VerifyReloadJob, WorkerJob,
+    OpenDocumentJob, RenderMailbox, RenderPageJob, SearchDocumentJob, TileId, VerifyReloadJob,
+    WorkerJob,
 };
-use crate::search::{SearchHit, normalize_search_query, search_page_normalized};
-use crate::text::extract_page_text_from_doc;
+use crate::search::{SearchHit, normalize_search_query_with_case, search_page_with_case};
+use crate::text::{PageTextData, extract_page_text_from_doc};
+
+const WORKER_TEXT_CACHE_CAP: usize = 512;
+
+#[derive(Default)]
+struct WorkerTextCache {
+    map: HashMap<(BufferId, u64, usize), Arc<PageTextData>>,
+    order: VecDeque<(BufferId, u64, usize)>,
+}
+
+impl WorkerTextCache {
+    fn get(&self, key: (BufferId, u64, usize)) -> Option<&Arc<PageTextData>> {
+        self.map.get(&key)
+    }
+
+    fn insert(&mut self, key: (BufferId, u64, usize), val: Arc<PageTextData>) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.map.entry(key) {
+            e.insert(val);
+            return;
+        }
+        while self.map.len() >= WORKER_TEXT_CACHE_CAP {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            self.map.remove(&old);
+        }
+        self.map.insert(key, val);
+        self.order.push_back(key);
+    }
+
+    fn prune_removed(&mut self, removed: &[BufferId]) {
+        if removed.is_empty() {
+            return;
+        }
+        self.map.retain(|&(bid, _, _), _| !removed.contains(&bid));
+        self.order.retain(|&(bid, _, _)| !removed.contains(&bid));
+    }
+
+    fn prune_old_epochs(&mut self, buffer_id: BufferId, current_epoch: u64) {
+        self.map
+            .retain(|&(bid, ep, _), _| !(bid == buffer_id && ep < current_epoch));
+        self.order
+            .retain(|&(bid, ep, _)| !(bid == buffer_id && ep < current_epoch));
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum WorkerEvent {
@@ -56,6 +102,13 @@ pub enum WorkerEvent {
         expected_epoch: u64,
         snapshot: DocumentMetadataSnapshot,
     },
+    DocumentOpened {
+        slot: SplitSlot,
+        pane_id: PaneId,
+        path: PathBuf,
+        request_seq: u64,
+        result: std::result::Result<DocumentMetadataSnapshot, String>,
+    },
     PipeFinished {
         name: String,
         title: String,
@@ -78,6 +131,9 @@ pub enum WorkerEvent {
     },
     CoverFailed {
         item_key: String,
+    },
+    DictImportFinished {
+        results: Vec<std::result::Result<ImportedDictSummary, String>>,
     },
 }
 
@@ -116,7 +172,7 @@ impl WorkerPool {
             let tx = events_tx.clone();
             let handle = thread::Builder::new()
                 .name(format!("mupdf-worker-{idx}"))
-                .spawn(move || worker_loop(mb, cfg, tx))
+                .spawn(move || worker_loop(idx, mb, cfg, tx))
                 .expect("failed to spawn mupdf worker thread");
             handles.push(handle);
         }
@@ -155,27 +211,42 @@ impl Drop for WorkerPool {
 }
 
 fn worker_loop(
+    worker_idx: usize,
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
     tx: UnboundedSender<WorkerEvent>,
 ) {
-    // Thread-local cache of `!Send` `mupdf::Document` handles.
+    // Thread-local cache of `!Send` `mupdf::Document` handles and extracted text pages.
     let mut doc_cache: HashMap<(BufferId, u32, u64), Document> = HashMap::new();
+    let mut preopened_docs: HashMap<PathBuf, (EpubConfig, Document)> = HashMap::new();
+    let mut text_cache = WorkerTextCache::default();
+    let mut seen_removed_seq = 0u64;
 
-    while let Some(job) = mailbox.pop_blocking() {
+    while let Some(job) = mailbox.pop_blocking_for_worker(worker_idx) {
+        let removed = mailbox.removed_buffers_since(&mut seen_removed_seq);
+        if !removed.is_empty() {
+            doc_cache.retain(|&(bid, _, _), _| !removed.contains(&bid));
+            text_cache.prune_removed(&removed);
+        }
         match job {
             WorkerJob::RenderPage { priority: _, job } => {
                 let tile_id = job.tile_id;
                 if mailbox.is_render_stale(&job) {
-                    mailbox.finish_in_flight(&tile_id);
+                    mailbox.finish_in_flight_cancelled(job);
                     continue;
                 }
 
-                let res = handle_render_job(&mailbox, &epub_config, &mut doc_cache, &job);
-                mailbox.finish_in_flight(&tile_id);
+                let res = handle_render_job(
+                    &mailbox,
+                    &epub_config,
+                    &mut doc_cache,
+                    &mut preopened_docs,
+                    &job,
+                );
 
                 match res {
                     Ok(Some((w, h, rgba))) => {
+                        mailbox.finish_in_flight(&tile_id);
                         let _ = tx.unbounded_send(WorkerEvent::TileRendered {
                             pane_id: job.pane_id,
                             tile_id,
@@ -185,9 +256,11 @@ fn worker_loop(
                         });
                     }
                     Ok(None) => {
-                        // Cancelled cleanly via Cookie.
+                        // Cancelled cleanly via Cookie: re-queue if still wanted.
+                        mailbox.finish_in_flight_cancelled(job);
                     }
                     Err(err) => {
+                        mailbox.finish_in_flight(&tile_id);
                         let _ = tx.unbounded_send(WorkerEvent::RenderFailed {
                             pane_id: job.pane_id,
                             tile_id,
@@ -204,6 +277,7 @@ fn worker_loop(
                 };
                 if let Ok(doc) = get_or_open_worker_doc(
                     &mut doc_cache,
+                    &mut preopened_docs,
                     key.as_tuple(),
                     &mjob.path,
                     mjob.format,
@@ -224,10 +298,20 @@ fn worker_loop(
                 }
             }
             WorkerJob::SearchDocument(sjob) => {
-                handle_search_job(&epub_config, &mut doc_cache, &sjob, &tx);
+                handle_search_job(
+                    &epub_config,
+                    &mut doc_cache,
+                    &mut preopened_docs,
+                    &mut text_cache,
+                    &sjob,
+                    &tx,
+                );
+            }
+            WorkerJob::OpenDocument(ojob) => {
+                handle_open_document(&epub_config, &mut preopened_docs, &ojob, &tx);
             }
             WorkerJob::VerifyReload(rjob) => {
-                handle_verify_reload(&epub_config, &rjob, &tx);
+                handle_verify_reload(&epub_config, &mut preopened_docs, &rjob, &tx);
             }
             WorkerJob::RenderCover(cjob) => {
                 let cfg = epub_config
@@ -264,10 +348,15 @@ fn worker_loop(
 fn handle_search_job(
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document)>,
+    text_cache: &mut WorkerTextCache,
     job: &SearchDocumentJob,
     tx: &UnboundedSender<WorkerEvent>,
 ) {
-    let norm_query = normalize_search_query(&job.query);
+    text_cache.prune_old_epochs(job.buffer_id, job.reload_epoch);
+    let clamped = crate::search::clamp_search_query(&job.query);
+    let norm_query = normalize_search_query_with_case(&clamped, job.case_sensitive);
+    let max_hits = job.max_hits.clamp(50, 20_000);
     if norm_query.is_empty() || job.total_pages == 0 {
         let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
             buffer_id: job.buffer_id,
@@ -281,7 +370,14 @@ fn handle_search_job(
     }
 
     let key = (job.buffer_id, job.generation, job.reload_epoch);
-    let Ok(doc) = get_or_open_worker_doc(doc_cache, key, &job.path, job.format, epub_config) else {
+    let Ok(doc) = get_or_open_worker_doc(
+        doc_cache,
+        preopened_docs,
+        key,
+        &job.path,
+        job.format,
+        epub_config,
+    ) else {
         let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
             buffer_id: job.buffer_id,
             search_gen: job.search_gen,
@@ -294,6 +390,7 @@ fn handle_search_job(
     };
 
     let mut batch_hits: Vec<SearchHit> = Vec::new();
+    let mut total_hits_sent: usize = 0;
     for page_idx in 0..job.total_pages {
         if job.active_search_gen.load(Ordering::Relaxed) != job.search_gen {
             return;
@@ -303,19 +400,45 @@ fn handle_search_job(
             .as_ref()
             .and_then(|r| r.get(page_idx).copied())
             .unwrap_or(page_idx);
-        if let Ok(page_text) = extract_page_text_from_doc(doc, mu_idx) {
-            batch_hits.extend(search_page_normalized(
-                page_idx as u32,
-                &page_text,
-                &norm_query,
-            ));
+        let mut capped = false;
+        let tkey = (job.buffer_id, job.reload_epoch, mu_idx);
+        let page_text_opt: Option<Arc<PageTextData>> = if let Some(cached) = text_cache.get(tkey) {
+            Some(Arc::clone(cached))
+        } else if let Ok(pt) = extract_page_text_from_doc(doc, mu_idx) {
+            let arc = Arc::new(pt);
+            text_cache.insert(tkey, Arc::clone(&arc));
+            Some(arc)
+        } else {
+            None
+        };
+        if let Some(page_text) = page_text_opt {
+            let mut page_hits =
+                search_page_with_case(page_idx as u32, &page_text, &norm_query, job.case_sensitive);
+            let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
+            if page_hits.len() >= remaining {
+                page_hits.truncate(remaining);
+                capped = true;
+            }
+            batch_hits.extend(page_hits);
         }
 
         let scanned = (page_idx + 1) as u32;
+        if capped {
+            let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
+                buffer_id: job.buffer_id,
+                search_gen: job.search_gen,
+                scanned_pages: scanned,
+                total_pages: job.total_pages as u32,
+                new_hits: batch_hits,
+                done: true,
+            });
+            return;
+        }
         // Throttle progress events: every 32 pages (the final `done` event
         // flushes the remainder). Previously every 4 pages — or any page
         // with a hit — flooded the main thread with per-batch handling.
         if (page_idx + 1) % 32 == 0 {
+            total_hits_sent += batch_hits.len();
             let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
                 buffer_id: job.buffer_id,
                 search_gen: job.search_gen,
@@ -339,8 +462,40 @@ fn handle_search_job(
     }
 }
 
+fn handle_open_document(
+    epub_config: &Arc<RwLock<EpubConfig>>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document)>,
+    job: &OpenDocumentJob,
+    tx: &UnboundedSender<WorkerEvent>,
+) {
+    let cfg = epub_config
+        .read()
+        .expect("epub config lock poisoned")
+        .clone();
+    let result = match open_mupdf_document(&job.path, &cfg) {
+        Ok((doc, snapshot)) => {
+            if preopened_docs.len() >= 4
+                && let Some(evict_key) = preopened_docs.keys().next().cloned()
+            {
+                preopened_docs.remove(&evict_key);
+            }
+            preopened_docs.insert(job.path.clone(), (cfg, doc));
+            Ok(snapshot)
+        }
+        Err(err) => Err(err.to_string()),
+    };
+    let _ = tx.unbounded_send(WorkerEvent::DocumentOpened {
+        slot: job.slot,
+        pane_id: job.pane_id,
+        path: job.path.clone(),
+        request_seq: job.request_seq,
+        result,
+    });
+}
+
 fn handle_verify_reload(
     epub_config: &Arc<RwLock<EpubConfig>>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document)>,
     job: &VerifyReloadJob,
     tx: &UnboundedSender<WorkerEvent>,
 ) {
@@ -349,7 +504,14 @@ fn handle_verify_reload(
         .expect("epub config lock poisoned")
         .clone();
     // Partial/corrupt writes fail cleanly here without disturbing the active document.
-    if let Ok((_doc, snapshot)) = open_mupdf_document(&job.path, &cfg) {
+    if let Ok((doc, snapshot)) = open_mupdf_document(&job.path, &cfg) {
+        if preopened_docs.len() >= 4
+            && !preopened_docs.contains_key(&job.path)
+            && let Some(evict_key) = preopened_docs.keys().next().cloned()
+        {
+            preopened_docs.remove(&evict_key);
+        }
+        preopened_docs.insert(job.path.clone(), (cfg, doc));
         let _ = tx.unbounded_send(WorkerEvent::ReloadVerified {
             buffer_id: job.buffer_id,
             generation: job.generation,
@@ -365,6 +527,7 @@ fn handle_render_job(
     mailbox: &RenderMailbox,
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document)>,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
     let key = (
@@ -372,7 +535,14 @@ fn handle_render_job(
         job.tile_id.generation,
         job.tile_id.reload_epoch,
     );
-    let doc = get_or_open_worker_doc(doc_cache, key, &job.path, job.format, epub_config)?;
+    let doc = get_or_open_worker_doc(
+        doc_cache,
+        preopened_docs,
+        key,
+        &job.path,
+        job.format,
+        epub_config,
+    )?;
     let abort_check = || mailbox.is_render_stale(job);
     match rasterize_mupdf_page(
         doc,
@@ -389,6 +559,7 @@ fn handle_render_job(
 
 fn get_or_open_worker_doc<'a>(
     doc_cache: &'a mut HashMap<(BufferId, u32, u64), Document>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document)>,
     key: (BufferId, u32, u64),
     path: &Path,
     format: DocFormat,
@@ -404,6 +575,12 @@ fn get_or_open_worker_doc<'a>(
             .read()
             .expect("epub config lock poisoned")
             .clone();
+        if let Some((saved_cfg, doc)) = preopened_docs.remove(path)
+            && (format != DocFormat::Epub || saved_cfg == cfg)
+        {
+            entry.insert(doc);
+            return Ok(doc_cache.get(&key).expect("just inserted"));
+        }
         let opened = open_doc_with_epub_cfg(path, format, &cfg).map_err(|e| e.to_string())?;
         entry.insert(opened);
     }

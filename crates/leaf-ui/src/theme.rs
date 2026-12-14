@@ -1,7 +1,7 @@
 use std::sync::{Mutex, OnceLock};
 
 use iced::font::{Family, Weight};
-use iced::{Border, Color, Font, Shadow};
+use iced::{Border, Color, Font};
 
 use leaf_core::config::{FontSizes, RgbColor, ThemePalette};
 
@@ -41,22 +41,13 @@ pub fn font_for_family(family_name: &str, bold: bool) -> Font {
     }
 }
 
-#[allow(dead_code)]
-pub const SPACING_XS: f32 = 4.0;
 pub const SPACING_SM: f32 = 6.0;
 pub const SPACING_MD: f32 = 10.0;
-#[allow(dead_code)]
 pub const SPACING_LG: f32 = 14.0;
 
 #[inline]
 pub fn to_iced(c: RgbColor) -> Color {
     Color::from_rgb(c.r, c.g, c.b)
-}
-
-#[allow(dead_code)]
-#[inline]
-pub fn to_iced_alpha(c: RgbColor, a: f32) -> Color {
-    Color::from_rgba(c.r, c.g, c.b, a)
 }
 
 #[inline]
@@ -71,12 +62,6 @@ pub fn sharp_border(color: Color, width: f32) -> Border {
         width,
         radius: 0.0.into(),
     }
-}
-
-#[allow(dead_code)]
-#[inline]
-pub fn no_shadow() -> Shadow {
-    Shadow::default()
 }
 
 pub fn build_iced_theme(palette: &ThemePalette) -> iced::Theme {
@@ -141,9 +126,5 @@ impl UiTheme {
 
     pub fn float_header_height(&self) -> f32 {
         (self.sizes.which_key * 1.95).round().max(24.0)
-    }
-
-    pub fn float_footer_height(&self) -> f32 {
-        (self.sizes.float_footer * 1.9).round().max(20.0)
     }
 }

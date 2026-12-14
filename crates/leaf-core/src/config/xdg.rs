@@ -18,25 +18,22 @@ impl XdgDirs {
     /// `$XDG_STATE_HOME/leaf`, and `$XDG_CACHE_HOME/leaf` on startup.
     pub fn ensure_created() -> std::io::Result<Self> {
         let home = env::var_os("HOME")
+            .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let config_base = env::var_os("XDG_CONFIG_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"));
-        let data_base = env::var_os("XDG_DATA_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/share"));
-        let state_base = env::var_os("XDG_STATE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/state"));
-        let cache_base = env::var_os("XDG_CACHE_HOME")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".cache"));
+        let resolve_xdg = |var: &str, default_rel: &str| -> PathBuf {
+            env::var_os(var)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| home.join(default_rel))
+        };
+
+        let config_base = resolve_xdg("XDG_CONFIG_HOME", ".config");
+        let data_base = resolve_xdg("XDG_DATA_HOME", ".local/share");
+        let state_base = resolve_xdg("XDG_STATE_HOME", ".local/state");
+        let cache_base = resolve_xdg("XDG_CACHE_HOME", ".cache");
 
         let dirs = Self {
             config_dir: config_base.join("leaf"),
@@ -71,16 +68,49 @@ impl XdgDirs {
         self.data_dir.join("state.db")
     }
 
+    pub fn dicts_db(&self) -> PathBuf {
+        self.data_dir.join("dicts.db")
+    }
+
     pub fn covers_cache_dir(&self) -> PathBuf {
         self.cache_dir.join("covers")
     }
 }
 
+/// Keep at most `keep` log files (`leaf.log` and `leaf.log.*`) in `state_dir`.
+pub fn prune_old_logs(state_dir: &Path, keep: usize) {
+    let Ok(rd) = fs::read_dir(state_dir) else {
+        return;
+    };
+    let mut files: Vec<(bool, String, PathBuf)> = rd
+        .flatten()
+        .filter_map(|entry| {
+            let ft = entry.file_type().ok()?;
+            if !ft.is_file() {
+                return None;
+            }
+            let name = entry.file_name().into_string().ok()?;
+            if name == "leaf.log" || name.starts_with("leaf.log.") {
+                Some((name == "leaf.log", name, entry.path()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Sort newest first: active `leaf.log` first, then descending date suffix.
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, path) in files.into_iter().skip(keep) {
+        let _ = fs::remove_file(path);
+    }
+}
+
 /// Initialize rotating daily `tracing` logs in `$XDG_STATE_HOME/leaf/leaf.log`.
 pub fn init_logging(state_dir: &Path) -> Option<WorkerGuard> {
+    prune_old_logs(state_dir, 10);
     let file_appender = tracing_appender::rolling::daily(state_dir, "leaf.log");
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("leaf_core=info,leaf_ui=info,warn"));
 
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -88,5 +118,35 @@ pub fn init_logging(state_dir: &Path) -> Option<WorkerGuard> {
         .with_ansi(false)
         .try_init();
 
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        state_dir = %state_dir.display(),
+        "leaf starting"
+    );
+
     Some(guard)
+}
+
+/// Install a panic hook that logs panic details through `tracing` before
+/// delegating to the previous hook. Idempotent across multiple calls.
+pub fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown>".to_owned());
+            let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                (*s).to_owned()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "<non-string panic payload>".to_owned()
+            };
+            tracing::error!(location = %loc, payload = %payload, "unhandled panic");
+            prev(info);
+        }));
+    });
 }
