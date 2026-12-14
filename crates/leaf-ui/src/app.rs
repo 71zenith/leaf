@@ -1030,9 +1030,6 @@ impl LeafApp {
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 // Global release path: the viewport widget only sees in-bounds
                 // releases (and captures them), so an Ignored release here means
-                // it landed outside the pane. Finish RegionSelect / end a
-                // selection drag at the clamped pane-local cursor position
-                // instead of leaving the drag stuck.
                 if self.engine.picker.is_some() || status != iced::event::Status::Ignored {
                     return Task::none();
                 }
@@ -2304,8 +2301,6 @@ impl LeafApp {
         let (vw, vh) = pane.last_viewport;
         // Source anchor is the lens box's *clamped* centre, not the raw
         // reticle position: at pane edges the box is displaced inward, and
-        // using the raw centre would offset the magnified point from the
-        // box centre by the clamp delta × zoom.
         let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, vw, vh);
         let [lx, ly, lw, lh] = mag.lens_rect_in_pane(vw, vh);
         let (cx, cy) = (lx + lw * 0.5, ly + lh * 0.5);

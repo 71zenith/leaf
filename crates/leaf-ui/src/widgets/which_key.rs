@@ -51,7 +51,14 @@ pub fn which_key_popup<'a, M: 'a>(
     let max_fit_cols = ((inner_avail + SPACING_MD) / (col_w + SPACING_MD))
         .floor()
         .max(1.0) as usize;
-    let num_cols = entries.len().clamp(1, 5).min(max_fit_cols);
+    // Column count derives from a target row count (never one entry per
+    // column): a handful of entries must stay a single compact column.
+    const MAX_ROWS_PER_COL: usize = 8;
+    let num_cols = entries
+        .len()
+        .div_ceil(MAX_ROWS_PER_COL)
+        .clamp(1, 5)
+        .min(max_fit_cols);
     let rows_per_col = entries.len().div_ceil(num_cols).max(1);
     let max_lbl_fit = ((col_w - key_col_w - SPACING_SM - 4.0).max(40.0) / adv)
         .floor()
@@ -91,7 +98,7 @@ pub fn which_key_popup<'a, M: 'a>(
         cols_row = cols_row.push(col_stack);
     }
 
-    let prefix_header = text(format!("{} -", prefix.join(" ")))
+    let prefix_header = text(prefix.join(" "))
         .font(font_bold)
         .size(size)
         .color(prefix_col)

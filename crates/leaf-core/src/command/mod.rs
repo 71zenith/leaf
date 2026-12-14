@@ -20,11 +20,6 @@ impl CommandInvocation {
         }
     }
 
-    pub fn with_count(mut self, count: Option<u32>) -> Self {
-        self.count = count;
-        self
-    }
-
     pub fn with_args(mut self, args: Vec<String>) -> Self {
         self.args = args;
         self

@@ -1,10 +1,6 @@
-use std::path::Path;
-
 use mupdf::text_page::{TextBlockContent, TextPageFlags};
 use mupdf::{Document, Rect};
 
-use crate::buffer::{DocFormat, open_doc_with_epub_cfg};
-use crate::config::EpubConfig;
 use crate::error::Result;
 
 #[derive(Debug, Clone)]
@@ -54,16 +50,6 @@ pub fn extract_page_text_from_doc(doc: &Document, mupdf_page_idx: usize) -> Resu
     }
 
     Ok(PageTextData { chars })
-}
-
-pub fn extract_page_text(
-    path: &Path,
-    format: DocFormat,
-    epub_cfg: &EpubConfig,
-    mupdf_page_idx: usize,
-) -> Result<PageTextData> {
-    let doc = open_doc_with_epub_cfg(path, format, epub_cfg)?;
-    extract_page_text_from_doc(&doc, mupdf_page_idx)
 }
 
 /// Merge contiguous characters sharing a visual line `(block_idx, line_idx)` into
@@ -133,16 +119,6 @@ pub fn push_expanded_char(out: &mut String, ch: char, lowercase: bool) {
 
 /// Normalize selected `TextCharBox` slice:
 /// - expands typographic ligatures (`ﬁ` -> `fi`, etc.),
-/// - de-hyphenates soft line-wrap hyphens across lines within the same block
-///   (lowercase continuations drop the hyphen; uppercase continuations keep
-///   it, joining directly: `New-\nYork` -> `New-York`),
-/// - preserves paragraph breaks (`\n\n`) from block structure *and* geometry:
-///   a block change with a modest vertical gap (flush paragraphs, headings)
-///   or a first-line indent after a flush line breaks, as does a large gap
-///   within a block (blank-line paragraphs). A block change with neither
-///   (mid-sentence splits) joins with a space. With degenerate zero-height
-///   rects there is no geometry to read, so fall back to the block-change
-///   rule (B-S7 hybrid).
 pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
     if chars.is_empty() {
         return String::new();
@@ -172,8 +148,6 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
             let gap = box_ch.rect_norm[1] - cur_line_bottom;
             // First-line indent: previous line sat at the block margin and
             // this line starts ~1em (0.018 of page width) further right.
-            // Requiring the flush previous line avoids false breaks between
-            // centred/verse lines, whose starts vary line to line.
             let indented = !degenerate
                 && prev_line_start_x0 <= block_min_x0 + 0.01
                 && box_ch.rect_norm[0] > prev_line_start_x0 + 0.018;
@@ -212,9 +186,6 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
                     .map(|c| c.ch);
                 // De-hyphenate soft wraps; for U+2010 HYPHEN too (B-S8).
                 // Lowercase continuations drop the hyphen (`hy-\nphen` ->
-                // `hyphen`); uppercase continuations keep it and join
-                // directly (`New-\nYork` -> `New-York`, not `NewYork`).
-                // U+00AD (invisible soft hyphen) always drops.
                 let is_soft_hyphen = (trimmed_end.ends_with('-')
                     || trimmed_end.ends_with('\u{00AD}')
                     || trimmed_end.ends_with('\u{2010}'))

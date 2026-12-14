@@ -11,6 +11,9 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 
+[profile.dev]
+debug = 1
+
 [profile.dev.package.mupdf-sys]
 opt-level = 2
 
@@ -19,3 +22,5 @@ opt-level = 2
 
 [profile.release]
 strip = "symbols"
+lto = "thin"
+codegen-units = 16

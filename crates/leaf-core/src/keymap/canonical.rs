@@ -85,10 +85,6 @@ pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
     let shift = input.modifiers.shift;
     // Preserve shift alongside Ctrl/Alt for Named keys, SPC (named Space
     // or char " "), and alphabetic chars (whose shift the C-/M- branch
-    // would lowercase away): C-S-g != C-g, M-S-x != M-x,
-    // C-S-RET != C-RET, C-S-SPC != C-SPC. Shifted punctuation needs no
-    // marker (shift is already in the char, e.g. C-! != C-1). Single-
-    // modifier tokens stay identical: C-d, M-x, G, :, C-SPC (no shift).
     let named_or_spc = matches!(input.key, LogicalKey::Named(_)) || base == "SPC";
     let alpha_char = matches!(input.key, LogicalKey::Character(_))
         && base.chars().count() == 1

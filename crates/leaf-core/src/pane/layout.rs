@@ -2,8 +2,6 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
 use crate::buffer::{Buffer, BufferId, PageSizePt};
 use crate::config::{PaneViewSettings, ViewConfig};
 use crate::pane::{ReadingDirection, ScrollAnchor, ScrollMode, SpreadMode, ZoomMode};
@@ -208,17 +206,6 @@ impl SpreadRow {
     pub fn max_page(&self) -> u32 {
         self.slots.iter().map(|s| s.page_idx).max().unwrap_or(0)
     }
-
-    /// Physical page label summary for statusline (`74` or `74-75`, always ascending).
-    pub fn page_range_1based(&self) -> (u32, Option<u32>) {
-        let min = self.min_page() + 1;
-        let max = self.max_page() + 1;
-        if min == max {
-            (min, None)
-        } else {
-            (min, Some(max))
-        }
-    }
 }
 
 /// Port of Zathura's `zathura/document.c` spread row builder (`pages_per_row`,
@@ -408,8 +395,6 @@ pub fn row_index_for_page(rows: &[SpreadRow], page_idx: u32) -> usize {
 
 /// Pick the active page inside a row by largest visible vertical slice
 /// (`doc_y..doc_y+height` ∩ `scroll_y..scroll_y+viewport_h`).
-/// Ties within 0.5px favour `anchor_page` when present in the row;
-/// remaining exact ties keep the smallest page index (previous fallback).
 fn pick_active_page(
     pages: &[PositionedPage],
     scroll_y: f32,
@@ -656,8 +641,6 @@ fn compute_layout_uncached(
     let max_scroll_x = (total_width_px - vw).max(0.0);
     // Base the pan decision on total content width, not the anchor row's
     // width (B-L1): a narrow anchor row in a book with wider rows still
-    // has a valid horizontal pan. Paged is unaffected: its
-    // total_width_px is `rw.max(vw)`, so `total <= vw` iff `rw <= vw`.
     let raw_scroll_x = if total_width_px <= vw {
         0.0
     } else {
@@ -888,14 +871,6 @@ fn distance_to_interval(val: f32, start: f32, end: f32) -> f32 {
 pub fn quantize_zoom_bucket(logical_scale: f32, scale_factor: f32) -> u16 {
     let eff = (logical_scale * scale_factor.clamp(1.0, 3.0)).clamp(0.1, 12.0);
     (eff * 100.0).round().clamp(10.0, 1200.0) as u16
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct PaneBoundsRect {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
 }
 
 #[cfg(test)]

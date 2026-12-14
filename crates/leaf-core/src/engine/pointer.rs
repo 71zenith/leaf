@@ -102,10 +102,6 @@ impl AppState {
         self.main_docs.retain(|k, _| active.contains(k));
     }
 
-    pub fn main_docs_len(&self) -> usize {
-        self.main_docs.len()
-    }
-
     pub fn page_point_at_pane_pos(
         &self,
         slot: SplitSlot,
@@ -635,8 +631,6 @@ impl AppState {
         };
         // The far corner may land in the page margin (or on the next page)
         // when the drag overshoots the page edge by a few px. Shrink the
-        // rect toward the near corner until the far corner resolves onto
-        // the start page instead of silently discarding the capture.
         let mut end = (x0 + w, y0 + h);
         let mut resolved: Option<(f32, f32)> = None;
         for _ in 0..64 {

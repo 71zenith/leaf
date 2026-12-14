@@ -72,10 +72,6 @@ impl InputRouter {
 
     /// Deterministic 5-step `Esc` unwind (`SPEC.md` §7.1):
     /// 1. Close Unified Picker (restore pre-preview scroll)
-    /// 2. Close active Tier 3 Focused Float
-    /// 3. Cancel pending Trie chord / count (hiding `which-key`)
-    /// 4. Exit submode (`Magnify` / `RegionSelect`) back to `Normal`
-    /// 5. Clear active search highlights or text selection.
     pub fn resolve_escape(&mut self, tier: OverlayTier, mode: InputMode) -> EscAction {
         if self.ime_preedit_active {
             return EscAction::NoOp;

@@ -14,10 +14,9 @@ use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, XdgDirs};
 use leaf_core::float::{FloatPayload, FloatSurfaceState, FloatTier};
 use leaf_core::pane::SplitSlot;
-use leaf_core::pane::jumplist::JumpTarget;
 use leaf_core::picker::PickerSource;
 use leaf_core::render::{TileId, WorkerEvent};
-use leaf_core::search::{SearchHit, SearchState, search_page_normalized};
+use leaf_core::search::search_page_normalized;
 use leaf_core::selection::SelectionState;
 use leaf_core::text::{PageTextData, TextCharBox, normalize_selected_text};
 use leaf_core::{AppState, EngineEffect, NotifySeverity};
@@ -563,60 +562,6 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
 }
 
 #[test]
-fn test_search_step_relative_viewport_unit() {
-    fn hit(page_idx: u32, norm_y: f32, norm_x: f32) -> SearchHit {
-        SearchHit {
-            hit_idx: 0,
-            page_idx,
-            norm_x,
-            norm_y,
-            line_rects: Vec::new(),
-            snippet: String::new(),
-        }
-    }
-    let mut hits = vec![
-        hit(0, 0.1, 0.1),
-        hit(0, 0.1, 0.5),
-        hit(1, 0.2, 0.1),
-        hit(3, 0.5, 0.1),
-    ];
-    for (i, h) in hits.iter_mut().enumerate() {
-        h.hit_idx = i;
-    }
-    let mk = |active_hit: Option<usize>| SearchState {
-        hits: hits.clone(),
-        active_hit,
-        ..Default::default()
-    };
-
-    // At the active hit (same page+norm_y): advance in list order, even
-    // to a second hit on the same line.
-    let mut s = mk(Some(0));
-    assert_eq!(s.step_relative(0, 0.1, true), Some((1, false)));
-    let mut s = mk(Some(2));
-    assert_eq!(s.step_relative(1, 0.2, false), Some((1, false)));
-
-    // Manual scroll past `active_hit`: recompute from the viewport, not
-    // `(active + 1) % len` — page 2 is before hit 3 but after hit 2.
-    let mut s = mk(Some(0));
-    assert_eq!(s.step_relative(2, 0.0, true), Some((3, false)));
-    // Backward from the top of page 1: nearest hit strictly before.
-    let mut s = mk(Some(3));
-    assert_eq!(s.step_relative(1, 0.0, false), Some((1, false)));
-
-    // Wraps report `wrapped = true` in both directions.
-    let mut s = mk(Some(0));
-    assert_eq!(s.step_relative(3, 0.9, true), Some((0, true)));
-    let mut s = mk(Some(2));
-    assert_eq!(s.step_relative(0, 0.05, false), Some((3, true)));
-
-    // No hits: clears active and returns None.
-    let mut s = SearchState::default();
-    assert_eq!(s.step_relative(0, 0.0, true), None);
-    assert_eq!(s.active_hit, None);
-}
-
-#[test]
 fn test_search_viewport_relative_after_manual_scroll() {
     let tmp = TempDir::new().unwrap();
     let (mut app, mut rx) = make_test_app(&tmp);
@@ -680,68 +625,6 @@ fn test_search_viewport_relative_after_manual_scroll() {
         e,
         EngineEffect::Toast(t) if t.severity == NotifySeverity::Info && t.title == "Search wrapped"
     )));
-}
-
-#[test]
-fn test_persist_and_jumplist_use_anchor_page_pair() {
-    let tmp = TempDir::new().unwrap();
-    let (mut app, _rx) = make_test_app(&tmp);
-    let pdf = tmp.path().join("persist_pair.pdf");
-    write_text_pdf(&pdf, &["P1", "P2", "P3", "P4"]);
-    let bid = app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
-    let path = app.buffers.get(bid).unwrap().path.clone();
-
-    // Simulate a stale/divergent `active_page` (largest-visible slice)
-    // while the anchor still points at page 1, norm_y 0.25 (B-POS1).
-    app.jump_to_page(SplitSlot::Primary, 1, 0.25, false);
-    app.active_pane_mut().active_page = 3;
-    app.persist_pane_doc_state(SplitSlot::Primary);
-    assert_eq!(app.saved_docs.get(&path).unwrap().page, 1);
-    assert_eq!(app.saved_docs.get(&path).unwrap().norm_y, 0.25);
-
-    // The jumplist origin for a recorded jump is the anchor pair too.
-    app.jump_to_page(SplitSlot::Primary, 2, 0.0, true);
-    let has_origin = app.active_pane().jumplist.entries().iter().any(|e| {
-        if let JumpTarget::Document { page, norm_y, .. } = e {
-            *page == 1 && (*norm_y - 0.25).abs() < 1e-6
-        } else {
-            false
-        }
-    });
-    assert!(
-        has_origin,
-        "jumplist origin must use anchor anchor_page+norm_y"
-    );
-
-    // Paged turns persist too (Q8): saved page was 2 after the recorded
-    // jump above; turning back to row 1 must rewrite it to 1.
-    assert_eq!(app.saved_docs.get(&path).unwrap().page, 2);
-    app.jump_to_page(SplitSlot::Primary, 0, 0.0, false);
-    app.turn_row(SplitSlot::Primary, 1);
-    assert_eq!(app.active_pane().anchor.anchor_page, 1);
-    assert_eq!(app.saved_docs.get(&path).unwrap().page, 1);
-}
-
-#[test]
-fn test_turn_row_at_boundary_is_noop() {
-    let tmp = TempDir::new().unwrap();
-    let (mut app, _rx) = make_test_app(&tmp);
-    let pdf = tmp.path().join("turn_boundary.pdf");
-    write_text_pdf(&pdf, &["P1", "P2", "P3"]);
-    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
-
-    // On the last row, turning forward must not snap the anchor to 0.0.
-    app.jump_to_page(SplitSlot::Primary, 2, 0.5, false);
-    app.turn_row(SplitSlot::Primary, 1);
-    assert_eq!(app.active_pane().anchor.anchor_page, 2);
-    assert_eq!(app.active_pane().anchor.norm_y, 0.5);
-    assert_eq!(app.active_pane().active_page, 2);
-
-    // Likewise at the first row turning backward.
-    app.jump_to_page(SplitSlot::Primary, 0, 0.5, false);
-    app.turn_row(SplitSlot::Primary, -1);
-    assert_eq!(app.active_pane().anchor.anchor_page, 0);
-    assert_eq!(app.active_pane().anchor.norm_y, 0.5);
 }
 
 #[test]

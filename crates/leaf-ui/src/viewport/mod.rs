@@ -16,9 +16,6 @@ static NEXT_PRIMITIVE_ID: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     /// Panes whose current press began unfocused (focus-only click), keyed
     /// by pane. Lives outside widget Tree state on purpose: the Tree node
-    /// is recreated when the view switches Shader -> Stack (peek float
-    /// appears) between press and release, which would reset a Tree-held
-    /// flag and let the focus-only click fire its link on release.
     static UNFOCUSED_PANE_PRESSES: RefCell<HashSet<PaneId>> = RefCell::new(HashSet::new());
 }
 

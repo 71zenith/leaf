@@ -32,11 +32,6 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-/// Normalize a user query string case-insensitively identically to the document haystack.
-pub fn normalize_search_query(raw: &str) -> String {
-    normalize_search_query_with_case(raw, false)
-}
-
 /// Normalize a user query string identically to the document haystack.
 pub fn normalize_search_query_with_case(raw: &str, case_sensitive: bool) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -196,10 +191,6 @@ pub fn search_page_with_case(
                 );
                 // B-S4: ligature expansion maps several hay bytes onto the
                 // same source char. A later match starting at that same
-                // source char (second half of the ligature, or spanning
-                // into the next glyph) is an artefact of the expansion,
-                // not a distinct hit. Legit overlaps ("aa" in "aaa")
-                // start at a later source char and are kept.
                 if last_span.is_none_or(|(last_lo, _)| lo != last_lo) {
                     last_span = Some((lo, hi));
                     hits.push(SearchHit {
@@ -270,15 +261,6 @@ impl SearchState {
     /// Viewport-relative stepping (B-S1/B-S5): binary-searches sorted hits
     /// from `(cur_page, cur_norm_y)` — strictly after it for `forward = true`,
     /// strictly before it for `forward = false`. Respects `wrap`.
-    pub fn step_relative(
-        &mut self,
-        cur_page: u32,
-        cur_norm_y: f32,
-        forward: bool,
-    ) -> Option<(usize, bool)> {
-        self.step_relative_with_wrap(cur_page, cur_norm_y, forward, true)
-    }
-
     pub fn step_relative_with_wrap(
         &mut self,
         cur_page: u32,
@@ -357,8 +339,6 @@ impl SearchState {
 
     /// Append a streamed batch (Q15): workers scan in page order, so the
     /// combined list stays sorted by appending — only re-sort when the
-    /// batch (or its boundary with existing hits) is out of order, and
-    /// always sort once at `done`.
     pub fn append_streamed_hits(&mut self, mut new_hits: Vec<SearchHit>, done: bool) {
         if self.hits.len() >= MAX_SEARCH_HITS {
             if done {

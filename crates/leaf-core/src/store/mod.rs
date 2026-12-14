@@ -715,9 +715,6 @@ fn write_reading_session(conn: &Connection, rec: &ReadingSessionRecord) -> rusql
 
 // UPDATE-only by design: an INSERT fallback for a missing doc row would
 // need dummy values for the NOT NULL title/format/page/norm_y/zoom_json/
-// overrides_json/last_opened columns, creating a phantom recent-files row.
-// A pace-only update with no row (and no pending SaveDoc, patched above in
-// the writer loop) is therefore dropped rather than fabricating state.
 fn write_pace_samples(
     conn: &Connection,
     file_path: &Path,

@@ -20,14 +20,6 @@ pub use layout::{
 pub use magnify::MagnifyState;
 pub use split::{SplitLayout, SplitSlot};
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "scale", rename_all = "snake_case")]
-pub enum PersistedZoom {
-    FitWidth,
-    FitPage,
-    Manual(f32),
-}
-
 slotmap::new_key_type! {
     pub struct PaneId;
 }

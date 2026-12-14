@@ -145,8 +145,6 @@ impl RenderMailbox {
             .retain(|job| job.buffer_id != buffer_id);
         // B-R10: closed buffers must not leave search/reload work queued
         // (workers would scan/verify a document that no longer exists).
-        // Covers are keyed by library `item_key`, not `BufferId`, so they
-        // cannot be attributed to a buffer here and are left alone.
         st.background_search
             .retain(|job| job.buffer_id != buffer_id);
         st.background_reload
@@ -211,8 +209,6 @@ impl RenderMailbox {
         }
         // U13: only wake workers when the wanted/queued sets actually changed.
         // `pane_seq` bumps on every call, so compare TileIds (and the wanted
-        // set), not job structs. Cost is O(wanted + queued) per call, the
-        // same order as the `in_flight` retain below.
         let wanted_changed = match st.wanted_by_pane.get(&pane_id) {
             Some(old) => *old != wanted,
             None => !wanted.is_empty(),
@@ -351,39 +347,6 @@ impl RenderMailbox {
             .retain(|existing| existing.pane_id != job.pane_id);
         st.background_open.push_back(job);
         self.cv.notify_all();
-    }
-
-    pub fn enqueue_cover_jobs(&self, jobs: Vec<RenderCoverJob>) {
-        if jobs.is_empty() {
-            return;
-        }
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
-            return;
-        }
-        // Append semantics are REQUIRED for correctness here, unlike render
-        // requests: the engine marks every enqueued cover key in-flight
-        // *before* enqueueing and skips in-flight keys on later requests,
-        // clearing the mark only when a CoverReady/CoverFailed event comes
-        // back. Dropping a queued job (latest-state replace) would strand
-        // its keys in-flight forever — blank covers until restart. So:
-        // append, dedup against the existing queue + within the batch via
-        // one HashSet build (O(queue + batch), not O(queue) per job).
-        let mut seen: HashSet<String> = st
-            .background_covers
-            .iter()
-            .map(|job| job.item_key.clone())
-            .collect();
-        let mut added = false;
-        for job in jobs {
-            if seen.insert(job.item_key.clone()) {
-                st.background_covers.push_back(job);
-                added = true;
-            }
-        }
-        if added {
-            self.cv.notify_all();
-        }
     }
 
     /// Prune queued cover jobs whose keys are not in `keep_keys`, returning the dropped keys so

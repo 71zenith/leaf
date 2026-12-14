@@ -24,12 +24,18 @@ impl MagnifyState {
         default_zoom: f32,
         box_size: (f32, f32),
     ) -> Self {
-        let pos = initial_pos.unwrap_or((pane_w * 0.5, pane_h * 0.5));
+        // Entering magnify before the first layout report (viewport still
+        // 0x0) must not pin the lens centre to the origin corner.
+        let (eff_w, eff_h) = (
+            if pane_w < 10.0 { 800.0 } else { pane_w },
+            if pane_h < 10.0 { 600.0 } else { pane_h },
+        );
+        let pos = initial_pos.unwrap_or((eff_w * 0.5, eff_h * 0.5));
         Self {
             zoom_factor: default_zoom.clamp(MAGNIFY_MIN_ZOOM, MAGNIFY_MAX_ZOOM),
             center_pane_pos: (
-                pos.0.clamp(0.0, pane_w.max(1.0)),
-                pos.1.clamp(0.0, pane_h.max(1.0)),
+                pos.0.clamp(0.0, eff_w.max(1.0)),
+                pos.1.clamp(0.0, eff_h.max(1.0)),
             ),
             box_size_px: (
                 box_size.0.clamp(120.0, 900.0),
@@ -102,9 +108,6 @@ impl MagnifyState {
         let h = self.box_size_px.1.min((pane_h - 16.0).max(60.0));
         // Clamp the centre first (with box/2 + 8px inset where the pane
         // can accommodate the box), then centre the box on that clamped
-        // centre, then clamp the box. The rect centre therefore equals
-        // the effective source centre instead of drifting at edges
-        // (B-I21). Tiny panes keep the floors above and may overflow.
         let cx = if pane_w >= w + 16.0 {
             self.center_pane_pos
                 .0

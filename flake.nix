@@ -29,6 +29,7 @@
             # bindgen via libclang, several crates via pkg-config)
             pkg-config
             gnumake
+            mold
             llvmPackages.libclang
 
             # Formatting for this flake
@@ -64,7 +65,7 @@
           # libdbus-1 for the file dialog — these are not DT_NEEDED, so the
           # stdenv wrapper does not add them to RUNPATH (without this, the
           # binary panics with NoWaylandLib / the dialog silently fails).
-          RUSTFLAGS = "-C link-arg=-Wl,-rpath,${pkgs.lib.makeLibraryPath (with pkgs; [
+          RUSTFLAGS = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,-rpath,${pkgs.lib.makeLibraryPath (with pkgs; [
             wayland
             vulkan-loader
             libxkbcommon

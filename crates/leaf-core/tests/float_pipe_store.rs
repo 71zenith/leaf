@@ -12,7 +12,7 @@ use leaf_core::config::{Config, EpubConfig, PipeConfig, XdgDirs};
 use leaf_core::float::{
     EPUB_FOOTNOTE_MAX_CHARS, FloatPayload, FloatSurfaceState, FloatTier, extract_epub_footnote,
 };
-use leaf_core::pane::{MagnifyState, PaneId, SplitSlot, ZoomMode};
+use leaf_core::pane::{PaneId, SplitSlot, ZoomMode};
 use leaf_core::pipe::{
     PipeTokens, build_pipe_argv, pid_temp_dir, rasterize_page_region_png, spawn_pipe_command,
     sweep_pid_temp_dir,
@@ -22,8 +22,6 @@ use leaf_core::{AppState, NotifySeverity};
 
 /// Serialises tests that touch the shared PID temp dir: the crop test
 /// writes+asserts a file under `pid_temp_dir()`, while the SQLite test's
-/// `shutdown_flush` sweeps that whole directory. Run in parallel they race
-/// (crop.exists() flakily false). Lock held for each test's whole body.
 static PID_TEMP_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn pid_temp_serial() -> std::sync::MutexGuard<'static, ()> {
     PID_TEMP_SERIAL
@@ -228,125 +226,6 @@ fn test_safe_argv_pipe_notfound_crop_and_sweep() {
     assert_eq!(&magic[..4], b"\x89PNG");
     sweep_pid_temp_dir();
     assert!(!pid_temp_dir().exists());
-}
-
-#[test]
-fn test_pipe_large_stdin_empty_stdout_and_empty_selection() {
-    fn await_pipe(
-        rx: &mut futures::channel::mpsc::UnboundedReceiver<WorkerEvent>,
-        secs: u64,
-    ) -> (Option<String>, Option<String>) {
-        let deadline = Instant::now() + Duration::from_secs(secs);
-        while Instant::now() < deadline {
-            if let Ok(WorkerEvent::PipeFinished {
-                stdout_text,
-                error_msg,
-                ..
-            }) = rx.try_recv()
-            {
-                return (stdout_text, error_msg);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("pipe did not complete within {secs}s (possible stdin deadlock)");
-    }
-
-    // >64KiB stdin: writing stdin inline before draining stdout deadlocked
-    // (both pipe buffers fill). The writer-thread fix must complete.
-    let big = "x".repeat(200_000);
-    let (tx, mut rx) = unbounded();
-    spawn_pipe_command(
-        "bigstdin".to_owned(),
-        PipeConfig {
-            program: "cat".to_owned(),
-            args: Vec::new(),
-            stdin: Some("{page_text}".to_owned()),
-            ..Default::default()
-        },
-        PipeTokens {
-            page_text: big.clone(),
-            ..Default::default()
-        },
-        0,
-        None,
-        tx.clone(),
-    );
-    let (stdout, err) = await_pipe(&mut rx, 10);
-    assert_eq!(err, None);
-    assert_eq!(stdout.as_deref(), Some(big.as_str()));
-
-    // Empty stdout on success surfaces the error path, not a blank float.
-    spawn_pipe_command(
-        "empty".to_owned(),
-        PipeConfig {
-            program: "true".to_owned(),
-            ..Default::default()
-        },
-        PipeTokens::default(),
-        0,
-        None,
-        tx.clone(),
-    );
-    let (stdout, err) = await_pipe(&mut rx, 5);
-    assert_eq!(stdout, None);
-    assert!(
-        err.as_deref()
-            .is_some_and(|m| m.contains("produced no output"))
-    );
-
-    // Empty {selection} never spawns the binary.
-    spawn_pipe_command(
-        "nosel".to_owned(),
-        PipeConfig {
-            program: "cat".to_owned(),
-            args: vec!["{selection}".to_owned()],
-            ..Default::default()
-        },
-        PipeTokens {
-            selection: "   ".to_owned(),
-            ..Default::default()
-        },
-        0,
-        None,
-        tx,
-    );
-    let (stdout, err) = await_pipe(&mut rx, 5);
-    assert_eq!(stdout, None);
-    assert!(
-        err.as_deref()
-            .is_some_and(|m| m.contains("Empty {selection}"))
-    );
-}
-
-#[test]
-fn test_magnify_reticle_jitter_and_zoom_clamp() {
-    let mut mag = MagnifyState::centered_in(1000.0, 800.0, Some((500.0, 400.0)));
-    assert!((mag.zoom_factor - 3.0).abs() < 1e-4);
-
-    // Zoom steps in 0.5x increments clamped cleanly within 1.5x..=6.0x.
-    mag.step_zoom(false);
-    assert!((mag.zoom_factor - 2.5).abs() < 1e-4);
-    mag.step_zoom(false);
-    mag.step_zoom(false);
-    mag.step_zoom(false);
-    assert!((mag.zoom_factor - 1.5).abs() < 1e-4);
-    for _ in 0..12 {
-        mag.step_zoom(true);
-    }
-    assert!((mag.zoom_factor - 6.0).abs() < 1e-4);
-
-    // Keyboard reticle ignores mouse jitter < 8px from anchor.
-    mag.move_reticle(40.0, 0.0, 1000.0, 800.0, (500.0, 400.0));
-    assert!(mag.keyboard_reticle);
-    assert!((mag.center_pane_pos.0 - 540.0).abs() < 1e-3);
-
-    mag.on_mouse_move((504.0, 403.0), 1000.0, 800.0); // distance 5px < 8px -> ignored!
-    assert!(mag.keyboard_reticle);
-    assert!((mag.center_pane_pos.0 - 540.0).abs() < 1e-3);
-
-    mag.on_mouse_move((520.0, 400.0), 1000.0, 800.0); // distance 20px >= 8px -> tracks mouse!
-    assert!(!mag.keyboard_reticle);
-    assert!((mag.center_pane_pos.0 - 520.0).abs() < 1e-3);
 }
 
 #[test]

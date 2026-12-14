@@ -160,10 +160,6 @@ pub struct AnalyticsEngine {
 }
 
 impl AnalyticsEngine {
-    pub fn get_page_dwell(&self, path: &Path, page: u32) -> Option<&PageDwellRecord> {
-        self.page_dwell.get(path)?.get(&page)
-    }
-
     pub fn hydrate(
         &mut self,
         dwells: Vec<PageDwellRecord>,
@@ -429,8 +425,6 @@ impl AnalyticsEngine {
 
         // Record partial shares even below min_dwell (B-LIB3): coverage is
         // gated downstream on cumulative total_secs >= min_dwell, so skim
-        // fragments accumulate correctly instead of being erased. Pace
-        // samples still require a genuine per-page dwell.
         let total_dwell = active.accumulated_secs;
         let share = total_dwell / (active.pages.len() as f32);
         let path = active.file_path.clone();

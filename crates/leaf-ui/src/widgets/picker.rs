@@ -322,7 +322,10 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             if !cand.marginalia.is_empty() {
                 let m_color = if is_selected { meta_col } else { marg_col };
                 let max_m = ((marg_w - 4.0).max(20.0) / marg_adv).floor().max(4.0) as usize;
-                let m_text = super::truncate_left_ellipsis(&cand.marginalia, max_m);
+                // Head-truncate (keep the start, ellipsis at the end): showing
+                // only the tail made long descriptions unreadable ("…n in
+                // Library grid or list", or a single trailing char).
+                let m_text = super::truncate_ellipsis(&cand.marginalia, max_m);
                 row_items = row_items.push(space::horizontal().width(Length::Fixed(gap)));
                 row_items = row_items.push(
                     container(

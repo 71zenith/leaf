@@ -107,12 +107,6 @@ impl SplitLayout {
         }
     }
 
-    pub fn set_ratio(&mut self, ratio: f32) {
-        if let SplitLayout::Dual { ratio: r, .. } = self {
-            *r = ratio.clamp(0.15, 0.85);
-        }
-    }
-
     pub fn adjust_ratio(&mut self, delta: f32) {
         if let SplitLayout::Dual { ratio, .. } = self {
             *ratio = (*ratio + delta).clamp(0.15, 0.85);

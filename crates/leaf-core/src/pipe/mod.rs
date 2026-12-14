@@ -173,9 +173,6 @@ pub fn spawn_pipe_command(
     let title = cfg.title.clone().unwrap_or_else(|| format!("pipe:{name}"));
     // Empty `{selection}`: toast via the existing PipeFinished error path
     // (engine clears `active_pipe` and shows an Error toast) instead of
-    // spawning the binary with an empty argv/stdin token. `build_pipe_argv`
-    // returns a plain `Vec<String>` (public/test API), so the guard lives
-    // here in the spawn path rather than in a new return type.
     let uses_selection = cfg.args.iter().any(|a| a == "{selection}")
         || cfg
             .stdin
@@ -231,12 +228,6 @@ pub fn spawn_pipe_command(
                     {
                         // Write stdin on a helper thread while this thread
                         // collects stdout/stderr: writing inline deadlocks
-                        // once input exceeds the pipe buffer (~64KiB) and
-                        // the child blocks writing its own output. The
-                        // writer owns `child_in` and drops it after the
-                        // write, signalling EOF. If the writer thread fails
-                        // to spawn, kill the child and report an error
-                        // instead of silently running it on empty stdin.
                         if std::thread::Builder::new()
                             .name(format!("leaf-pipe-{name}-stdin"))
                             .spawn(move || {

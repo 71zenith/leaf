@@ -77,6 +77,21 @@ pub fn statusline<'a, M: 'a>(
     let mut used_px =
         (mandatory_chars as f32) * adv + (mandatory_gaps.saturating_sub(1) as f32) * 12.0;
 
+    // Search counter lives in the right-hand numeric cluster (with ETA/zoom/
+    // pages), not next to the mode label. Included before ETA when it fits.
+    let mut include_counter = false;
+    if let Some(counter) = &data.search_counter
+        && !counter.is_empty()
+    {
+        let extra = item_width(counter.chars().count(), mandatory_gaps);
+        if used_px + extra <= right_max_px {
+            include_counter = true;
+            used_px += extra;
+            mandatory_chars += counter.chars().count();
+            mandatory_gaps += 1;
+        }
+    }
+
     let mut include_eta = false;
     if let Some(eta) = &data.eta_label
         && !eta.is_empty()
@@ -103,6 +118,16 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base0d))
+                .wrapping(text::Wrapping::None),
+        );
+    }
+
+    if include_counter && let Some(counter) = &data.search_counter {
+        right_row = right_row.push(
+            text(counter.clone())
+                .font(font)
+                .size(size)
+                .color(to_iced(p.base0a))
                 .wrapping(text::Wrapping::None),
         );
     }
@@ -158,20 +183,6 @@ pub fn statusline<'a, M: 'a>(
             .color(to_iced(p.base06))
             .wrapping(text::Wrapping::None),
     );
-
-    if let Some(counter) = &data.search_counter
-        && !counter.is_empty()
-        && rem_chars >= counter.chars().count()
-    {
-        rem_chars = rem_chars.saturating_sub(counter.chars().count() + 2);
-        left_row = left_row.push(
-            text(counter.clone())
-                .font(font)
-                .size(size)
-                .color(to_iced(p.base0a))
-                .wrapping(text::Wrapping::None),
-        );
-    }
 
     if let Some(filter) = &data.filter_label
         && !filter.is_empty()

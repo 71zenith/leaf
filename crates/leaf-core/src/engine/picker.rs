@@ -110,8 +110,6 @@ impl AppState {
             } else {
                 // Debounce: typing must not restart a whole-book scan (and
                 // flicker the results) on every keystroke. The previous
-                // results stay on screen until the timer fires; stale
-                // timers are ignored by seq.
                 self.search_debounce_seq += 1;
                 let seq = self.search_debounce_seq;
                 let delay_ms = self.config.raw.search.debounce_ms;

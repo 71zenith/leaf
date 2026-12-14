@@ -485,10 +485,6 @@ impl PickerState {
 
 /// Drop the last word (`C-w`), keeping one trailing whitespace char.
 ///
-/// Slice only at char boundaries: the byte index from `rfind` is the *start*
-/// of the whitespace char, so `trimmed[..=idx]` panics for multibyte
-/// whitespace such as NBSP / em-space (Q1/B-PAN1). Use `char_indices` and
-/// slice up to `idx + ch.len_utf8()`.
 pub fn delete_last_word(query: &str) -> String {
     let trimmed = query.trim_end_matches(char::is_whitespace);
     match trimmed
@@ -614,10 +610,6 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
         PickerSource::Buffers => {
             // MRU-sorted with the alternate buffer pre-selected at index 0.
             // Index 0 must never be the active pane's current buffer (Enter
-            // would be a no-op): if MRU[0] IS current, promote MRU[1].
-            // Otherwise MRU[0] is already the most-recent alternate (e.g.
-            // the other pane's buffer after a focus switch, which does not
-            // touch MRU) — leave the order alone (B-PK1).
             let mut ordered: Vec<&Buffer> = ctx.mru_buffers.to_vec();
             if let Some(active) = ctx.active_buffer
                 && ordered.len() >= 2

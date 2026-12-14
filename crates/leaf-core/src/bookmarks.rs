@@ -94,10 +94,4 @@ impl BookmarkStore {
         }
         out
     }
-
-    pub fn all_entries(&self) -> Vec<BookmarkEntry> {
-        let mut out: Vec<BookmarkEntry> = self.local.values().cloned().collect();
-        out.extend(self.global.values().cloned());
-        out
-    }
 }

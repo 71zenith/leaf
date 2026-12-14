@@ -28,11 +28,6 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
 
     // Raw central-directory names: MuPDF compares the raw CD bytes, so
     // invalid-UTF-8 / CP437 names must neither be dropped (`file_names()`
-    // + flatten) nor recoded (B-CBZ2). Lossy decoding is used only for
-    // extension/junk filtering and display names. NOTE (B-CBZ3): zip 9.9
-    // stores entries in an IndexMap keyed by raw name, so duplicate CD
-    // names still collapse inside the crate; mirroring MuPDF counting
-    // duplicates would need a manual CD parse.
     let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(archive.len());
     for raw in archive.file_names_raw() {
         let name = String::from_utf8_lossy(raw).into_owned();
@@ -43,10 +38,6 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
 
     // Mirror MuPDF's `cbz_create_page_list` qsort order so we know each entry's
     // exact internal MuPDF page index. Rust `sort_by` is stable, preserving
-    // central-directory order for comparator-equal names — matching glibc
-    // qsort's mergesort (also stable in practice) far better than imposing
-    // an invented byte-order tiebreak would (B-CBZ4, corrected round).
-    // Positional: the enumeration index IS the MuPDF index; no name lookup.
     mupdf_entries.sort_by(|a, b| mupdf_cbz_strnatcmp_bytes(&a.0, &b.0));
 
     let mut clean: Vec<(usize, Vec<u8>, String)> = mupdf_entries
