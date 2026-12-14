@@ -1,3 +1,4 @@
+use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, row, space, text};
 use iced::{Background, Element, Length};
@@ -109,7 +110,6 @@ pub fn which_key_popup<'a, M: 'a>(
         .padding([8.0, SPACING_LG]);
 
     let card = container(card_content)
-        .max_width(max_card_w)
         .clip(true)
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
@@ -129,5 +129,5 @@ pub fn which_key_popup<'a, M: 'a>(
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .into()
+    ._boxed()
 }

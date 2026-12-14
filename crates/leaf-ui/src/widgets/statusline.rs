@@ -1,3 +1,4 @@
+use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, row, text};
 use iced::{Background, Element, Length};
@@ -118,7 +119,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base0d))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -128,7 +130,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base0a))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -139,7 +142,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base04))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -149,7 +153,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base04))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -162,7 +167,8 @@ pub fn statusline<'a, M: 'a>(
                     .color(to_iced(p.base05))
                     .wrapping(text::Wrapping::None),
             )
-            .align_x(Horizontal::Right),
+            .align_x(Horizontal::Right)
+            ._boxed(),
         );
     }
 
@@ -297,5 +303,5 @@ pub fn statusline<'a, M: 'a>(
             ..Default::default()
         });
 
-    column![top_rule, bar].width(Length::Fill).into()
+    column![top_rule, bar].width(Length::Fill)._boxed()
 }

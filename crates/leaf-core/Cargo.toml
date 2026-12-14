@@ -19,7 +19,7 @@ toml = "1.2.3"
 serde = { version = "1.0", features = ["derive"] }
 globset = "0.4"
 slotmap = "1.1.1"
-rusqlite = { version = "0.32.1", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tracing-appender = "0.2.5"
@@ -32,7 +32,7 @@ open = "5.4.5"
 roxmltree = "0.21.3"
 serde_json = "1.0"
 smallvec = "1.16"
-discord-rich-presence = "0.2.5"
+discord-rich-presence = "1.1"
 blake3 = "1.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # rustc-hash = "2.0"

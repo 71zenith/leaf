@@ -7,6 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
@@ -1266,7 +1267,7 @@ impl LeafApp {
                     tasks.push(spawn_toast_timer(&toast));
                 }
                 EngineEffect::CopyToClipboard(text) => {
-                    tasks.push(iced::clipboard::write(text));
+                    tasks.push(iced::clipboard::write(text).map(|_| Message::PickerCardNoop));
                 }
                 EngineEffect::OpenExternalUrl(url) => {
                     let effs = self.engine.launch_external_url(&url);
@@ -1610,7 +1611,8 @@ impl LeafApp {
         base_col = base_col.push(
             container(viewport_area)
                 .width(Length::Fill)
-                .height(Length::Fill),
+                .height(Length::Fill)
+                ._boxed(),
         );
 
         if show_status {
@@ -1618,7 +1620,7 @@ impl LeafApp {
             base_col = base_col.push(status_el);
         }
 
-        let mut layers: Vec<Element<'_, Message>> = vec![base_col.into()];
+        let mut layers: Vec<Element<'_, Message>> = vec![base_col._boxed()];
 
         // Tier 1: Passive `which-key` (never shown when modal picker is open).
         if self.engine.picker.is_none()
@@ -1655,7 +1657,7 @@ impl LeafApp {
         stack(layers)
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
+            ._boxed()
     }
 
     fn view_split_area(&self, ui: &UiTheme) -> Element<'_, Message> {
@@ -1686,7 +1688,7 @@ impl LeafApp {
                 ]
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .into()
+                ._boxed()
             }
         }
     }
@@ -1827,10 +1829,15 @@ impl LeafApp {
         if pane_layers.len() == 1 {
             col = col.push(pane_layers.pop().expect("len is 1"));
         } else {
-            col = col.push(stack(pane_layers).width(Length::Fill).height(Length::Fill));
+            col = col.push(
+                stack(pane_layers)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    ._boxed(),
+            );
         }
 
-        col.into()
+        col._boxed()
     }
 
     fn compute_home_username_color(p: &leaf_core::config::ThemePalette, slot: usize) -> RgbColor {
@@ -1908,7 +1915,7 @@ impl LeafApp {
             ]
             .spacing(8.0)
             .align_y(Vertical::Center)
-            .into()
+            ._boxed()
         };
 
         let hints = column![
@@ -1935,7 +1942,7 @@ impl LeafApp {
 
         mouse_area(box_el)
             .on_press(Message::Viewport(ViewportInteraction::FocusPane(pane_id)))
-            .into()
+            ._boxed()
     }
 
     fn view_link_hint_badges<'a>(
@@ -2020,7 +2027,7 @@ impl LeafApp {
                     })
                     .align_x(Horizontal::Left)
                     .align_y(Vertical::Top)
-                    .into(),
+                    ._boxed(),
             );
         }
         layers
@@ -2286,7 +2293,7 @@ impl LeafApp {
         shader(program)
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
+            ._boxed()
     }
 
     fn view_magnify_lens(
@@ -2395,7 +2402,7 @@ impl LeafApp {
                 })
                 .align_x(Horizontal::Left)
                 .align_y(Vertical::Top)
-                .into(),
+                ._boxed(),
         )
     }
 

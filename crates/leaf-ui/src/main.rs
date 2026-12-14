@@ -52,14 +52,12 @@ fn main() -> iced::Result {
     .title(LeafApp::title)
     .theme(LeafApp::theme)
     .subscription(LeafApp::subscription)
-    .default_font(default_font)
-    .font(MONO_FONT_BYTES)
-    .font(MONO_BOLD_FONT_BYTES)
+    .font(default_font)
     .window_size((win_w, win_h))
     .exit_on_close_request(false);
 
     if let Some(bytes) = custom_font_bytes {
-        builder = builder.font(bytes);
+        builder = builder.fonts([bytes]);
     }
 
     builder.run()

@@ -185,20 +185,14 @@ fn run_worker(client_id: String, rx: Receiver<RpcEvent>) {
                     if in_cooldown {
                         continue;
                     }
-                    match DiscordIpcClient::new(&client_id) {
-                        Ok(mut c) => match c.connect() {
-                            Ok(()) => {
-                                client = Some(c);
-                                last_connect_fail = None;
-                            }
-                            Err(e) => {
-                                tracing::debug!(%e, "discord IPC unavailable; entering 60s cooldown");
-                                last_connect_fail = Some(Instant::now());
-                                continue;
-                            }
-                        },
+                    let mut c = DiscordIpcClient::new(&client_id);
+                    match c.connect() {
+                        Ok(()) => {
+                            client = Some(c);
+                            last_connect_fail = None;
+                        }
                         Err(e) => {
-                            tracing::debug!(%e, "discord IPC client init failed; entering 60s cooldown");
+                            tracing::debug!(%e, "discord IPC unavailable; entering 60s cooldown");
                             last_connect_fail = Some(Instant::now());
                             continue;
                         }

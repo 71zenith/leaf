@@ -1,6 +1,6 @@
+use iced::advanced::Shell;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
-use iced::advanced::{Clipboard, Shell};
 use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::{self, Key, key::Named};
 use iced::mouse;
@@ -19,24 +19,16 @@ struct InterceptedInput<'a, M> {
     on_control: fn(PickerControlKey) -> M,
 }
 
+impl<'a, M: 'a> widget::Meta for InterceptedInput<'a, M> {}
+
 impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, M> {
     fn size(&self) -> Size<Length> {
-        self.inner.as_widget().size()
+        self.inner.size()
     }
 
-    fn size_hint(&self) -> Size<Length> {
-        self.inner.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        self.inner
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits)
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
+        self.inner.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
     }
 
     fn draw(
@@ -45,11 +37,11 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
         renderer: &mut iced::Renderer,
         theme: &iced::Theme,
         style: &iced::advanced::renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.inner.as_widget().draw(
+        self.inner.draw(
             &tree.children[0],
             renderer,
             theme,
@@ -60,34 +52,29 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
         );
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.inner));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.inner));
     }
 
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &iced::Renderer,
         operation: &mut dyn widget::Operation,
     ) {
         self.inner
-            .as_widget_mut()
-            .operate(&mut tree.children[0], layout, renderer, operation);
+            .operate(&mut tree.children[0], layout, viewport, renderer, operation);
     }
 
     fn update(
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
@@ -103,13 +90,12 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
             shell.capture_event();
             return;
         }
-        self.inner.as_widget_mut().update(
+        self.inner.update(
             &mut tree.children[0],
             event,
             layout,
             cursor,
             renderer,
-            clipboard,
             shell,
             viewport,
         );
@@ -118,24 +104,19 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
         renderer: &iced::Renderer,
     ) -> mouse::Interaction {
-        self.inner.as_widget().mouse_interaction(
-            &tree.children[0],
-            layout,
-            cursor,
-            viewport,
-            renderer,
-        )
+        self.inner
+            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
     }
 }
 
 impl<'a, M: 'a> From<InterceptedInput<'a, M>> for Element<'a, M> {
     fn from(w: InterceptedInput<'a, M>) -> Self {
-        Element::new(w)
+        w._boxed()
     }
 }
 
@@ -180,7 +161,7 @@ pub fn match_picker_control_key(
 #[allow(clippy::too_many_arguments)]
 pub fn picker_modal<'a, M: Clone + 'a>(
     theme: &UiTheme,
-    picker: &PickerState,
+    picker: &'a PickerState,
     max_card_width: f32,
     window_width: f32,
     ime_preedit: bool,
@@ -242,18 +223,17 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         .style(move |_, _| text_input::Style {
             background: Background::Color(bg),
             border: sharp_border(bg, 0.0),
-            icon: meta_col,
             placeholder: marg_col,
             value: prompt_col,
             selection: active_bg,
         });
 
     let intercepted_input: Element<'a, M> = InterceptedInput {
-        inner: input.into(),
+        inner: input._boxed(),
         ime_preedit,
         on_control,
     }
-    .into();
+    ._boxed();
 
     let prompt_row = row![
         text(picker.source.prompt_prefix())
@@ -283,7 +263,8 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             .width(Length::Fill)
             .height(Length::Fixed(row_h))
             .padding([0.0, SPACING_MD])
-            .align_y(Vertical::Center),
+            .align_y(Vertical::Center)
+            ._boxed(),
         );
     } else {
         let marg_adv = theme.char_advance(theme.sizes.picker_marginalia);
@@ -317,7 +298,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 .clip(true)
                 .align_y(Vertical::Center);
 
-            let mut row_items = row![primary_box].align_y(Vertical::Center);
+            let mut row_items = row![primary_box._boxed()].align_y(Vertical::Center);
 
             if !cand.marginalia.is_empty() {
                 let m_color = if is_selected { meta_col } else { marg_col };
@@ -326,7 +307,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 // only the tail made long descriptions unreadable ("…n in
                 // Library grid or list", or a single trailing char).
                 let m_text = super::truncate_ellipsis(&cand.marginalia, max_m);
-                row_items = row_items.push(space::horizontal().width(Length::Fixed(gap)));
+                row_items = row_items.push(space::horizontal().width(Length::Fixed(gap))._boxed());
                 row_items = row_items.push(
                     container(
                         text(m_text)
@@ -337,7 +318,8 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                     )
                     .width(Length::Fixed(marg_w))
                     .align_x(Horizontal::Right)
-                    .align_y(Vertical::Center),
+                    .align_y(Vertical::Center)
+                    ._boxed(),
                 );
             }
 
@@ -351,7 +333,11 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                     ..Default::default()
                 });
 
-            list_col = list_col.push(mouse_area(row_container).on_press(on_select_row(abs_idx)));
+            list_col = list_col.push(
+                mouse_area(row_container)
+                    .on_press(on_select_row(abs_idx))
+                    ._boxed(),
+            );
         }
     }
 
@@ -382,7 +368,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .height(Length::Fill);
 
-    mouse_area(modal_shell).on_press(on_backdrop_click).into()
+    mouse_area(modal_shell).on_press(on_backdrop_click)._boxed()
 }
 
 fn render_highlighted_label<'a, M: 'a>(
@@ -403,7 +389,7 @@ fn render_highlighted_label<'a, M: 'a>(
             .size(font_size)
             .color(base_color)
             .wrapping(text::Wrapping::None)
-            .into();
+            ._boxed();
     }
 
     let truncated = super::truncate_ellipsis(&cand.primary, max_chars);
@@ -413,7 +399,7 @@ fn render_highlighted_label<'a, M: 'a>(
         max_chars.saturating_sub(1)
     };
 
-    let mut spans: Vec<iced::advanced::text::Span<'_, (), iced::Font>> = Vec::new();
+    let mut spans: Vec<iced::advanced::text::Span<'_, ()>> = Vec::new();
     let mut cur_buf = String::new();
     let mut cur_hit = false;
     let mut m_pos = 0usize;
@@ -441,5 +427,5 @@ fn render_highlighted_label<'a, M: 'a>(
     rich_text(spans)
         .size(font_size)
         .wrapping(text::Wrapping::None)
-        .into()
+        ._boxed()
 }

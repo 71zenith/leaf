@@ -1,3 +1,4 @@
+use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::Modifiers;
 use iced::widget::{column, container, mouse_area, row, shader, space, text};
@@ -123,7 +124,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             container(shader(program).width(Length::Fill).height(Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Fixed(body_h))
-                .into()
+                ._boxed()
         }
         FloatPayload::EpubFootnote {
             plain_text,
@@ -147,7 +148,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             .width(Length::Fill)
             .height(Length::Shrink)
             .padding([8.0, SPACING_MD])
-            .into()
+            ._boxed()
         }
         FloatPayload::PipeOutput {
             lines, scroll_line, ..
@@ -168,7 +169,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             .width(Length::Fill)
             .height(Length::Shrink)
             .padding([8.0, SPACING_MD])
-            .into()
+            ._boxed()
         }
         FloatPayload::Analytics {
             snapshot,
@@ -241,14 +242,15 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         right: 0.0,
                         bottom: 4.0,
                         left: 0.0,
-                    }),
+                    })
+                    ._boxed(),
                 );
 
                 let cov_val = format!(
                     "{} / {} pages ({:.1}%)",
                     book.covered_pages, book.total_pages, book.coverage_pct
                 );
-                book_col = book_col.push(make_metric_row("COVERAGE", cov_val, body_col));
+                book_col = book_col.push(make_metric_row("COVERAGE", cov_val, body_col)._boxed());
 
                 let bar = super::progress_bar_strip(
                     (book.coverage_pct / 100.0).clamp(0.0, 1.0),
@@ -265,21 +267,22 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                             bottom: 4.0,
                             left: 0.0,
                         })
-                        .width(Length::Fill),
+                        .width(Length::Fill)
+                        ._boxed(),
                 );
 
                 let pace_val = match book.pace_secs {
                     Some(secs) => format!("{} / pg", format_duration_compact(secs.round() as u64)),
                     None => format!("calibrating ({}/5)", book.sample_count.min(5)),
                 };
-                book_col = book_col.push(make_metric_row("PACE", pace_val, body_col));
+                book_col = book_col.push(make_metric_row("PACE", pace_val, body_col)._boxed());
 
                 if let Some(book_eta) = &book.book_eta {
                     let eta_val = match &book.chapter_eta {
                         Some(ch_eta) => format!("{ch_eta}   ·   {book_eta}"),
                         None => book_eta.clone(),
                     };
-                    book_col = book_col.push(make_metric_row("ETA", eta_val, body_col));
+                    book_col = book_col.push(make_metric_row("ETA", eta_val, body_col)._boxed());
                 }
 
                 let focused_val = format!(
@@ -292,8 +295,9 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         "sessions"
                     }
                 );
-                book_col = book_col.push(make_metric_row("FOCUSED", focused_val, muted_col));
-                content = content.push(book_col);
+                book_col =
+                    book_col.push(make_metric_row("FOCUSED", focused_val, muted_col)._boxed());
+                content = content.push(book_col._boxed());
 
                 if !book.high_dwell_pages.is_empty() {
                     let mut dwell_col = column![].spacing(6.0).width(Length::Fill);
@@ -310,7 +314,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                             right: 0.0,
                             bottom: 2.0,
                             left: 0.0,
-                        }),
+                        })
+                        ._boxed(),
                     );
 
                     for (idx, hd) in book.high_dwell_pages.iter().enumerate() {
@@ -360,11 +365,11 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                             background: is_sel.then_some(Background::Color(track_col)),
                             ..Default::default()
                         });
-                        dwell_col = dwell_col.push(row_el);
+                        dwell_col = dwell_col.push(row_el._boxed());
                     }
                     content = content
                         .push(super::hairline_h(sep_col, hairline))
-                        .push(dwell_col);
+                        .push(dwell_col._boxed());
                 }
             }
 
@@ -417,15 +422,14 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
 
             content = content
                 .push(super::hairline_h(sep_col, hairline))
-                .push(summary_col);
+                .push(summary_col._boxed());
 
             container(content)
                 .width(Length::Fill)
                 .height(Length::Shrink)
-                .max_height(body_h)
                 .clip(true)
                 .padding([body_pad_v, body_pad_h])
-                .into()
+                ._boxed()
         }
         FloatPayload::Dictionary {
             result,
@@ -450,7 +454,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let end = (start + FLOAT_VISIBLE_DICT_LINES).min(lines.len());
 
             // No footer in any float popup: the card ends at the content.
-            let scroll_area_max_h = body_h;
+            let _scroll_area_max_h = body_h;
 
             let mut list_col = column![].spacing(3.0).width(Length::Fill);
             for line in &lines[start..end] {
@@ -464,7 +468,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                                 background: Some(Background::Color(sep_col)),
                                 ..Default::default()
                             });
-                        list_col = list_col.push(div);
+                        list_col = list_col.push(div._boxed());
                     }
                     DictRenderLine::EntryHeader {
                         entry_idx,
@@ -508,7 +512,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                                 .font(font_bold)
                                 .size(ui.sizes.which_key + 3.0)
                                 .color(expr_col)
-                                .wrapping(text::Wrapping::None),
+                                .wrapping(text::Wrapping::None)
+                                ._boxed(),
                         ]
                         .align_y(Vertical::Center)
                         .width(Length::Fill);
@@ -518,20 +523,23 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                                     .font(font)
                                     .size(ui.sizes.which_key)
                                     .color(muted_col)
-                                    .wrapping(text::Wrapping::None),
+                                    .wrapping(text::Wrapping::None)
+                                    ._boxed(),
                             );
                         }
-                        hrow = hrow.push(space::horizontal().width(Length::Fill));
+                        hrow = hrow.push(space::horizontal().width(Length::Fill)._boxed());
                         if !freq_str.is_empty() {
                             hrow = hrow.push(
                                 text(freq_str)
                                     .font(font)
                                     .size(ui.sizes.statusline)
                                     .color(muted_col)
-                                    .wrapping(text::Wrapping::None),
+                                    .wrapping(text::Wrapping::None)
+                                    ._boxed(),
                             );
                         }
-                        list_col = list_col.push(container(hrow).width(Length::Fill).clip(true));
+                        list_col =
+                            list_col.push(container(hrow).width(Length::Fill).clip(true)._boxed());
                     }
                     DictRenderLine::Inflection(reason) => {
                         let inf = super::truncate_ellipsis(reason, wrap_cols);
@@ -544,7 +552,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                                     .wrapping(text::Wrapping::None),
                             )
                             .width(Length::Fill)
-                            .clip(true),
+                            .clip(true)
+                            ._boxed(),
                         );
                     }
                     DictRenderLine::DictHeader { title, tags } => {
@@ -556,8 +565,9 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                                 .font(font_bold)
                                 .size(ui.sizes.float_footer)
                                 .color(muted_col)
-                                .wrapping(text::Wrapping::None),
-                            space::horizontal().width(Length::Fill),
+                                .wrapping(text::Wrapping::None)
+                                ._boxed(),
+                            space::horizontal().width(Length::Fill)._boxed(),
                         ]
                         .align_y(Vertical::Center)
                         .width(Length::Fill);
@@ -568,14 +578,16 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                                     .font(font)
                                     .size(ui.sizes.float_footer)
                                     .color(dim_col)
-                                    .wrapping(text::Wrapping::None),
+                                    .wrapping(text::Wrapping::None)
+                                    ._boxed(),
                             );
                         }
                         list_col = list_col.push(
                             container(drow)
                                 .width(Length::Fill)
                                 .padding([2.0, 0.0])
-                                .clip(true),
+                                .clip(true)
+                                ._boxed(),
                         );
                     }
                     DictRenderLine::Gloss(gloss_line) => {
@@ -588,7 +600,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                                     .wrapping(text::Wrapping::None),
                             )
                             .width(Length::Fill)
-                            .clip(true),
+                            .clip(true)
+                            ._boxed(),
                         );
                     }
                 }
@@ -597,10 +610,9 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             container(list_col)
                 .width(Length::Fill)
                 .height(Length::Shrink)
-                .max_height(scroll_area_max_h)
                 .clip(true)
                 .padding([body_pad_v, body_pad_h])
-                .into()
+                ._boxed()
         }
     };
 
@@ -617,7 +629,6 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let card = container(card_col)
         .width(Length::Fixed(fw))
         .height(card_h)
-        .max_height(fh)
         .clip(true)
         .style(move |_| container::Style {
             background: Some(Background::Color(bg)),
@@ -641,5 +652,5 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         })
         .align_x(Horizontal::Left)
         .align_y(Vertical::Top)
-        .into()
+        ._boxed()
 }

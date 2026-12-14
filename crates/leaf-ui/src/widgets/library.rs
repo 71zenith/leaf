@@ -2,40 +2,31 @@ use std::collections::HashMap;
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
-use iced::advanced::{Clipboard, Renderer as _, Shell, renderer};
+use iced::advanced::{Renderer as _, Shell, renderer};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::{column, container, image as iced_image, mouse_area, row, space, stack, text};
-use iced::{Background, ContentFit, Element, Event, Length, Padding, Point, Rectangle, Size};
+use iced::{Background, ContentFit, Element, Event, Length, Padding, Rectangle, Size};
 
 struct VerticalOffset<'a, M> {
     inner: Element<'a, M>,
     offset_y: f32,
 }
 
+impl<'a, M: 'a> widget::Meta for VerticalOffset<'a, M> {}
+
 impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M> {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
 
-    fn size_hint(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fill)
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let max = limits.max();
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
+        let max = limits.bounds();
         let child_limits = layout::Limits::new(Size::ZERO, Size::new(max.width, f32::INFINITY));
-        let child = self
-            .inner
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, &child_limits)
-            .move_to(Point::new(0.0, -self.offset_y));
-        layout::Node::with_children(max, vec![child])
+        self.inner
+            .layout(&mut tree.children[0], renderer, &child_limits);
+        tree.children[0].translation = iced::Vector::new(0.0, -self.offset_y);
+        tree.size = max;
     }
 
     fn draw(
@@ -44,16 +35,16 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M>
         renderer: &mut iced::Renderer,
         theme: &iced::Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         let Some(clipped) = layout.bounds().intersection(viewport) else {
             return;
         };
-        if let Some(child_layout) = layout.children().next() {
+        if let Some((child_layout, _)) = layout.iter(&tree.children).next() {
             renderer.with_layer(clipped, |renderer| {
-                self.inner.as_widget().draw(
+                self.inner.draw(
                     &tree.children[0],
                     renderer,
                     theme,
@@ -66,28 +57,21 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M>
         }
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.inner));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.inner));
     }
 
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &iced::Renderer,
         operation: &mut dyn widget::Operation,
     ) {
-        if let Some(child_layout) = layout.children().next() {
-            self.inner.as_widget_mut().operate(
-                &mut tree.children[0],
-                child_layout,
-                renderer,
-                operation,
-            );
+        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
+            self.inner
+                .operate(child_tree, child_layout, viewport, renderer, operation);
         }
     }
 
@@ -95,10 +79,9 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M>
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
@@ -108,15 +91,14 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M>
         } else {
             mouse::Cursor::Unavailable
         };
-        if let Some(child_layout) = layout.children().next() {
+        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
             let eff_vp = clipped_rect.unwrap_or(Rectangle::with_size(Size::ZERO));
-            self.inner.as_widget_mut().update(
-                &mut tree.children[0],
+            self.inner.update(
+                child_tree,
                 event,
                 child_layout,
                 clipped_cursor,
                 renderer,
-                clipboard,
                 shell,
                 &eff_vp,
             );
@@ -126,7 +108,7 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M>
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
         renderer: &iced::Renderer,
@@ -138,10 +120,10 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M>
             return mouse::Interaction::None;
         }
         layout
-            .children()
+            .iter(&tree.children)
             .next()
-            .map(|child_layout| {
-                self.inner.as_widget().mouse_interaction(
+            .map(|(child_layout, _)| {
+                self.inner.mouse_interaction(
                     &tree.children[0],
                     child_layout,
                     cursor,
@@ -155,7 +137,7 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M>
 
 impl<'a, M: 'a> From<VerticalOffset<'a, M>> for Element<'a, M> {
     fn from(w: VerticalOffset<'a, M>) -> Self {
-        Element::new(w)
+        w._boxed()
     }
 }
 
@@ -210,7 +192,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .into()
+        ._boxed()
     } else if lib.visible_sections.is_empty() {
         let empty_msg = if !lib.filter_query.is_empty() {
             "No matching books — press Esc to clear filter"
@@ -227,7 +209,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .into()
+        ._boxed()
     } else {
         let mut content = column![].width(Length::Fill);
         let mut y_cursor = 8.0_f32;
@@ -253,7 +235,8 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     first_drawn_y = Some(header_top);
                     let gap = (header_top - vis_top).max(0.0);
                     if gap > 0.5 {
-                        content = content.push(space::vertical().height(Length::Fixed(gap)));
+                        content =
+                            content.push(space::vertical().height(Length::Fixed(gap))._boxed());
                     }
                 }
                 content = content.push(section_header(
@@ -266,7 +249,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     hairline,
                 ));
                 if lib.view_mode == LibraryViewMode::Grid {
-                    content = content.push(space::vertical().height(Length::Fixed(8.0)));
+                    content = content.push(space::vertical().height(Length::Fixed(8.0))._boxed());
                 }
             }
 
@@ -286,7 +269,8 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     first_drawn_y = Some(row_top);
                     let gap = (row_top - vis_top).max(0.0);
                     if gap > 0.5 {
-                        content = content.push(space::vertical().height(Length::Fixed(gap)));
+                        content =
+                            content.push(space::vertical().height(Length::Fixed(gap))._boxed());
                     }
                 }
 
@@ -312,9 +296,11 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 on_click_item,
                             ));
                         }
-                        content = content
-                            .push(cards_row)
-                            .push(space::vertical().height(Length::Fixed(LIBRARY_CARD_GAP)));
+                        content = content.push(cards_row._boxed()).push(
+                            space::vertical()
+                                .height(Length::Fixed(LIBRARY_CARD_GAP))
+                                ._boxed(),
+                        );
                     }
                     LibraryViewMode::List => {
                         for &item_idx in chunk {
@@ -347,7 +333,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             }
             y_cursor += 10.0;
             if first_drawn_y.is_some() && y_cursor < vis_bot {
-                content = content.push(space::vertical().height(Length::Fixed(10.0)));
+                content = content.push(space::vertical().height(Length::Fixed(10.0))._boxed());
             }
         }
 
@@ -355,10 +341,10 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             .map(|y0| (vis_top - y0).max(0.0))
             .unwrap_or(0.0);
         let shifted: Element<'a, M> = VerticalOffset {
-            inner: content.into(),
+            inner: content._boxed(),
             offset_y,
         }
-        .into();
+        ._boxed();
 
         // Hardware-clip the scrolling body to the pane area (in addition to
         // VerticalOffset's own layer clip) so partial rows/cards at the
@@ -369,7 +355,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 .height(Length::Fill)
                 .padding([0.0, 12.0])
                 .clip(true)
-                .into(),
+                ._boxed(),
         )
     };
 
@@ -414,7 +400,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             border: sharp_border(accent, hairline),
             ..Default::default()
         });
-        root_col = root_col.push(filter_bar);
+        root_col = root_col.push(filter_bar._boxed());
     }
 
     mouse_area(
@@ -427,7 +413,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             }),
     )
     .on_press(on_focus_pane)
-    .into()
+    ._boxed()
 }
 
 fn section_header<'a, M: 'a>(
@@ -475,7 +461,7 @@ fn section_header<'a, M: 'a>(
     column![header_row, rule]
         .width(Length::Fill)
         .height(Length::Fixed(LIBRARY_SECTION_HEADER_H))
-        .into()
+        ._boxed()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -531,7 +517,7 @@ fn grid_card<'a, M: Clone + 'a>(
             background: Some(Background::Color(well_bg)),
             ..Default::default()
         })
-        .into()
+        ._boxed()
     } else {
         container(
             text(item.primary_format_str(format_priority))
@@ -548,7 +534,7 @@ fn grid_card<'a, M: Clone + 'a>(
             background: Some(Background::Color(placeholder_bg)),
             ..Default::default()
         })
-        .into()
+        ._boxed()
     };
 
     let well: Element<'a, M> = if item.progress > 0.001 {
@@ -563,15 +549,15 @@ fn grid_card<'a, M: Clone + 'a>(
         .height(Length::Fixed(cover_h))
         .align_y(Vertical::Bottom);
 
-        stack([cover_el, prog_strip.into()])
+        stack([cover_el, prog_strip._boxed()])
             .width(Length::Fill)
             .height(Length::Fixed(cover_h))
-            .into()
+            ._boxed()
     } else {
         container(cover_el)
             .width(Length::Fill)
             .height(Length::Fixed(cover_h))
-            .into()
+            ._boxed()
     };
 
     let title_sz = (ui.sizes.header_title * 0.80).clamp(10.0, 13.0);
@@ -623,7 +609,7 @@ fn grid_card<'a, M: Clone + 'a>(
 
     mouse_area(card)
         .on_press(on_click_item(pane_id, item.key.clone()))
-        .into()
+        ._boxed()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -673,7 +659,7 @@ fn list_row<'a, M: Clone + 'a>(
         .height(Length::Fixed(38.0))
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
-        .into()
+        ._boxed()
     } else {
         container(space::horizontal().width(Length::Fixed(26.0)))
             .width(Length::Fixed(26.0))
@@ -682,7 +668,7 @@ fn list_row<'a, M: Clone + 'a>(
                 background: Some(Background::Color(placeholder_bg)),
                 ..Default::default()
             })
-            .into()
+            ._boxed()
     };
 
     let show_vol = inner_w >= 320.0;
@@ -747,7 +733,8 @@ fn list_row<'a, M: Clone + 'a>(
             )
             .width(Length::Fixed(80.0))
             .align_x(Horizontal::Right)
-            .clip(true),
+            .clip(true)
+            ._boxed(),
         );
     }
     let main_row = main_row
@@ -765,9 +752,10 @@ fn list_row<'a, M: Clone + 'a>(
             )
             .width(Length::Fixed(90.0))
             .align_x(Horizontal::Right)
-            .clip(true),
+            .clip(true)
+            ._boxed(),
         )
-        .push(space::horizontal().width(Length::Fixed(8.0)))
+        .push(space::horizontal().width(Length::Fixed(8.0))._boxed())
         .width(Length::Fill)
         .height(Length::Fixed(LIBRARY_LIST_ROW_H - hairline))
         .align_y(Vertical::Center);
@@ -789,7 +777,7 @@ fn list_row<'a, M: Clone + 'a>(
             .height(Length::Fixed(LIBRARY_LIST_ROW_H)),
     )
     .on_press(on_click_item(pane_id, item.key.clone()))
-    .into()
+    ._boxed()
 }
 
 fn wrap_two_lines(s: &str, max_per_line: usize) -> (String, String) {

@@ -1,6 +1,6 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
-use iced::advanced::{Clipboard, Renderer as _, Shell, renderer};
+use iced::advanced::{Renderer as _, Shell, renderer};
 use iced::mouse;
 use iced::widget::{container, row, space};
 use iced::{Background, Color, Element, Event, Length, Rectangle, Size};
@@ -64,7 +64,7 @@ pub fn hairline_h<'a, M: 'a>(color: Color, hairline: f32) -> Element<'a, M> {
             background: Some(Background::Color(color)),
             ..Default::default()
         })
-        .into()
+        ._boxed()
 }
 
 /// Two-tone sharp progress bar strip with pixel-rounded active fill.
@@ -94,7 +94,7 @@ pub fn progress_bar_strip<'a, M: 'a>(
                 }),
         ]
         .width(Length::Fill)
-        .into()
+        ._boxed()
     } else {
         container(space::horizontal().height(Length::Fixed(height)))
             .width(Length::Fill)
@@ -103,7 +103,7 @@ pub fn progress_bar_strip<'a, M: 'a>(
                 background: Some(Background::Color(track)),
                 ..Default::default()
             })
-            .into()
+            ._boxed()
     }
 }
 
@@ -115,30 +115,19 @@ struct ClipLayer<'a, M> {
 /// narrows `viewport` and does not push a GPU scissor (`with_layer`), so
 /// widgets such as `Image` or overflowing text can bleed past container bounds.
 pub fn clip_layer<'a, M: 'a>(inner: Element<'a, M>) -> Element<'a, M> {
-    Element::new(ClipLayer { inner })
+    ClipLayer { inner }._boxed()
 }
+
+impl<'a, M: 'a> widget::Meta for ClipLayer<'a, M> {}
 
 impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
     fn size(&self) -> Size<Length> {
-        self.inner.as_widget().size()
+        self.inner.size()
     }
 
-    fn size_hint(&self) -> Size<Length> {
-        self.inner.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let child = self
-            .inner
-            .as_widget_mut()
-            .layout(&mut tree.children[0], renderer, limits);
-        let size = child.size();
-        layout::Node::with_children(size, vec![child])
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
+        self.inner.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
     }
 
     fn draw(
@@ -147,16 +136,16 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
         renderer: &mut iced::Renderer,
         theme: &iced::Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         let Some(clipped) = layout.bounds().intersection(viewport) else {
             return;
         };
-        if let Some(child_layout) = layout.children().next() {
+        if let Some((child_layout, _)) = layout.iter(&tree.children).next() {
             renderer.with_layer(clipped, |renderer| {
-                self.inner.as_widget().draw(
+                self.inner.draw(
                     &tree.children[0],
                     renderer,
                     theme,
@@ -169,28 +158,21 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
         }
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.inner)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.inner));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.inner));
     }
 
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &iced::Renderer,
         operation: &mut dyn widget::Operation,
     ) {
-        if let Some(child_layout) = layout.children().next() {
-            self.inner.as_widget_mut().operate(
-                &mut tree.children[0],
-                child_layout,
-                renderer,
-                operation,
-            );
+        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
+            self.inner
+                .operate(child_tree, child_layout, viewport, renderer, operation);
         }
     }
 
@@ -198,10 +180,9 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
-        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, M>,
         viewport: &Rectangle,
     ) {
@@ -211,15 +192,14 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
         } else {
             mouse::Cursor::Unavailable
         };
-        if let Some(child_layout) = layout.children().next() {
+        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
             let eff_vp = clipped_rect.unwrap_or(Rectangle::with_size(Size::ZERO));
-            self.inner.as_widget_mut().update(
-                &mut tree.children[0],
+            self.inner.update(
+                child_tree,
                 event,
                 child_layout,
                 clipped_cursor,
                 renderer,
-                clipboard,
                 shell,
                 &eff_vp,
             );
@@ -229,7 +209,7 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
         renderer: &iced::Renderer,
@@ -241,10 +221,10 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
             return mouse::Interaction::None;
         }
         layout
-            .children()
+            .iter(&tree.children)
             .next()
-            .map(|child_layout| {
-                self.inner.as_widget().mouse_interaction(
+            .map(|(child_layout, _)| {
+                self.inner.mouse_interaction(
                     &tree.children[0],
                     child_layout,
                     cursor,

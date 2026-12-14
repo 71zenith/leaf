@@ -507,15 +507,15 @@ impl Pipeline for ViewportPipeline {
 
         let page_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("leaf.viewport.page_pipeline_layout"),
-            bind_group_layouts: &[&group0_layout, &tex_layout],
-            push_constant_ranges: &[],
+            bind_group_layouts: &[Some(&group0_layout), Some(&tex_layout)],
+            immediate_size: 0,
         });
 
         let solid_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("leaf.viewport.solid_pipeline_layout"),
-                bind_group_layouts: &[&group0_layout],
-                push_constant_ranges: &[],
+                bind_group_layouts: &[Some(&group0_layout)],
+                immediate_size: 0,
             });
 
         let page_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -540,7 +540,7 @@ impl Pipeline for ViewportPipeline {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 
@@ -550,11 +550,11 @@ impl Pipeline for ViewportPipeline {
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("solid_vs"),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<SolidInstance>() as wgpu::BufferAddress,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &SOLID_INSTANCE_ATTRS,
-                }],
+                })],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -570,7 +570,7 @@ impl Pipeline for ViewportPipeline {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
-            multiview: None,
+            multiview_mask: None,
             cache: None,
         });
 

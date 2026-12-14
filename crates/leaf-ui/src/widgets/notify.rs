@@ -1,3 +1,4 @@
+use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, mouse_area, space, stack, text};
 use iced::{Background, Element, Length, Padding};
@@ -16,7 +17,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         return space::horizontal()
             .width(Length::Shrink)
             .height(Length::Shrink)
-            .into();
+            ._boxed();
     }
 
     let p = &theme.palette;
@@ -44,6 +45,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
                 .size(theme.sizes.notify_title)
                 .color(title_col)
                 .wrapping(text::Wrapping::WordOrGlyph)
+                ._boxed()
         ]
         .spacing(2.0);
 
@@ -53,7 +55,8 @@ pub fn notification_stack<'a, M: Clone + 'a>(
                     .font(font)
                     .size(theme.sizes.notify_body)
                     .color(body_col)
-                    .wrapping(text::Wrapping::WordOrGlyph),
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    ._boxed(),
             );
         }
 
@@ -100,5 +103,5 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         })
         .align_x(Horizontal::Right)
         .align_y(Vertical::Top)
-        .into()
+        ._boxed()
 }

@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 leaf-core = { path = "../leaf-core" }
-iced = { version = "0.14.0", features = ["advanced", "image"] }
+iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", default-features = false, features = ["advanced", "image", "wgpu", "wayland", "wayland-dlopen", "thread-pool"] }
 bytemuck = { version = "1.0", features = ["derive"] }
 rustc-hash = "2.0"
 rfd = "0.18.0"

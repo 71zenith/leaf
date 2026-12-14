@@ -1,6 +1,6 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::Quad;
-use iced::advanced::widget::{Tree, Widget};
+use iced::advanced::widget::{Meta, Tree, Widget};
 use iced::advanced::{Renderer as _, renderer};
 use iced::alignment::Vertical;
 use iced::mouse;
@@ -34,8 +34,8 @@ pub fn header_bar<'a, M: 'a>(
         .color(to_iced(p.base05))
         .wrapping(text::Wrapping::None);
 
-    let mut bar = row![title_widget].align_y(Vertical::Center);
-    bar = bar.push(space::horizontal().width(Length::Fill));
+    let mut bar = row![title_widget._boxed()].align_y(Vertical::Center);
+    bar = bar.push(space::horizontal().width(Length::Fill)._boxed());
 
     if show_chapter && let Some(ch) = chapter {
         let max_ch_chars = ((avail_width * 0.45) / theme.char_advance(theme.sizes.header_chapter))
@@ -47,7 +47,8 @@ pub fn header_bar<'a, M: 'a>(
                 .font(font)
                 .size(theme.sizes.header_chapter)
                 .color(to_iced(p.base04))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -64,7 +65,7 @@ pub fn header_bar<'a, M: 'a>(
             border: sharp_border(border_col, 0.0),
             ..Default::default()
         })
-        .into()
+        ._boxed()
 }
 
 struct ProgressBarWidget {
@@ -81,19 +82,16 @@ struct ProgressBarWidget {
     idle_bg_col: Color,
 }
 
+impl Meta for ProgressBarWidget {}
+
 impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fixed(self.height))
     }
 
-    fn layout(
-        &mut self,
-        _tree: &mut Tree,
-        _renderer: &iced::Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let max = limits.max();
-        layout::Node::new(Size::new(max.width, self.height))
+    fn layout(&mut self, tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) {
+        let max = limits.bounds();
+        tree.size = Size::new(max.width, self.height);
     }
 
     fn draw(
@@ -102,7 +100,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
         renderer: &mut iced::Renderer,
         _theme: &iced::Theme,
         _style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
@@ -174,7 +172,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
 
 impl<'a, M: 'a> From<ProgressBarWidget> for Element<'a, M> {
     fn from(w: ProgressBarWidget) -> Self {
-        Element::new(w)
+        w._boxed()
     }
 }
 
@@ -200,5 +198,5 @@ pub fn pane_top_progress_strip<'a, M: 'a>(
         idle_rule_col: to_iced(p.base03),
         idle_bg_col: to_iced(p.base00),
     }
-    .into()
+    ._boxed()
 }

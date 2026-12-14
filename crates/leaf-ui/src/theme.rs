@@ -67,7 +67,7 @@ pub fn sharp_border(color: Color, width: f32) -> Border {
 pub fn build_iced_theme(palette: &ThemePalette) -> iced::Theme {
     iced::Theme::custom(
         palette.name.clone(),
-        iced::theme::Palette {
+        iced::theme::palette::Seed {
             background: to_iced(palette.base00),
             text: to_iced(palette.base05),
             primary: to_iced(palette.base0d),
