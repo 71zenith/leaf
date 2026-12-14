@@ -153,14 +153,12 @@ impl AppState {
             dismiss_dict_hover(self, effects);
             return;
         }
+        // A focused (Tier3) float — dictionary or otherwise — is never
+        // demoted/replaced by a hover scan.
         if self
             .float
             .as_ref()
-            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled())
-            && !self
-                .float
-                .as_ref()
-                .is_some_and(|f| matches!(f.payload, FloatPayload::Dictionary { .. }))
+            .is_some_and(|f| f.tier == FloatTier::Tier3Focused)
         {
             return;
         }
@@ -262,6 +260,23 @@ impl AppState {
                 page_underline_rects,
             },
         });
+    }
+
+    /// Wrap columns for dictionary float lines, replicating the
+    /// renderer's geometry (card width clamped into the pane, minus
+    /// hairlines/padding, over the monospace char advance). Scroll
+    /// limits and entry starts must use the same wrap as rendering or
+    /// the bottom of the card becomes unreachable at narrow widths.
+    pub fn dict_wrap_cols_for_float(&self, f: &FloatSurfaceState) -> usize {
+        let (vw, vh) = self
+            .layout
+            .pane_by_id(f.pane_id)
+            .map(|p| p.last_viewport)
+            .unwrap_or((800.0, 600.0));
+        let card_w = f.compute_rect_in_pane(vw, vh)[2];
+        let content_w = (card_w - 2.0 - 28.0).max(40.0);
+        let advance = (self.config.raw.theme.font_sizes.which_key * 0.62).max(4.0);
+        (content_w / advance).floor().max(20.0) as usize
     }
 
     pub(super) fn lookup_selection_dict(&mut self, effects: &mut Vec<EngineEffect>) {
@@ -377,6 +392,10 @@ impl AppState {
         let (vw, vh) = pane.last_viewport;
         let pw = self.config.raw.dict.float_max_width;
         let ph = self.config.raw.dict.float_max_height;
+        // A manual lookup is not the hover-scanned span: clear the
+        // scan marker or a later hover of the old word would wrongly
+        // treat this float as that word's hover card.
+        self.last_dict_scan = None;
         self.float = Some(FloatSurfaceState {
             pane_id,
             tier: FloatTier::Tier3Focused,

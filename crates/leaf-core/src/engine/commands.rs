@@ -249,7 +249,7 @@ impl AppState {
             }
             "library.reload" => {
                 let pid = self.active_pane().id;
-                self.cover_cache.clear_failures();
+                self.cover_cache.clear_all();
                 self.reload_library_in_pane(pid);
             }
             "library.delete_local" => {
@@ -847,8 +847,11 @@ impl AppState {
             file: file_str,
             page_1based: (source_page + 1).to_string(),
         };
-        self.active_pipe = Some(name.to_owned());
+        self.pipe_seq += 1;
+        let seq = self.pipe_seq;
+        self.active_pipe = Some((name.to_owned(), seq));
         spawn_pipe_command(
+            seq,
             name.to_owned(),
             cfg,
             tokens,

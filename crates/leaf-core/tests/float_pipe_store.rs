@@ -167,7 +167,15 @@ fn test_safe_argv_pipe_notfound_crop_and_sweep() {
     assert_eq!(argv, vec!["printf", "%s", &payload]);
 
     let (tx, mut rx) = unbounded();
-    spawn_pipe_command("safe".to_owned(), cfg, tokens.clone(), 0, None, tx.clone());
+    spawn_pipe_command(
+        1,
+        "safe".to_owned(),
+        cfg,
+        tokens.clone(),
+        0,
+        None,
+        tx.clone(),
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut got = None;
     while Instant::now() < deadline {
@@ -193,7 +201,7 @@ fn test_safe_argv_pipe_notfound_crop_and_sweep() {
         args: Vec::new(),
         ..Default::default()
     };
-    spawn_pipe_command("missing".to_owned(), missing_cfg, tokens, 0, None, tx);
+    spawn_pipe_command(2, "missing".to_owned(), missing_cfg, tokens, 0, None, tx);
     let tmp_xdg_app_wait = Instant::now() + Duration::from_secs(5);
     let mut err_msg = None;
     while Instant::now() < tmp_xdg_app_wait {

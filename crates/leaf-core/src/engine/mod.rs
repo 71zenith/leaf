@@ -149,7 +149,7 @@ pub struct AppState {
     pub magnify: Option<MagnifyState>,
     pub region_select: Option<RegionSelectState>,
     pub link_hints: Option<LinkHintState>,
-    pub active_pipe: Option<String>,
+    pub active_pipe: Option<(String, u64)>,
     pub toasts: ToastQueue,
     pub recent_files: Vec<RecentFileEntry>,
     pub bookmarks: BookmarkStore,
@@ -185,6 +185,10 @@ pub struct AppState {
     /// failure instant. Scheduling skips them briefly instead of
     /// re-decoding a corrupt page on every scroll/mouse-move.
     failed_tiles: HashMap<TileId, Instant>,
+    library_reload_seq: u64,
+    library_applied_seq: u64,
+    pipe_seq: u64,
+    pipe_finished_seq: u64,
     pointer_drag_moved: bool,
     pointer_drag_origin: Option<(f32, f32)>,
     pending_open_seq: u64,
@@ -319,6 +323,10 @@ impl AppState {
             last_pane_cursor_pos: None,
             click_state: None,
             failed_tiles: HashMap::new(),
+            library_reload_seq: 0,
+            library_applied_seq: 0,
+            pipe_seq: 0,
+            pipe_finished_seq: 0,
             pointer_drag_moved: false,
             pointer_drag_origin: None,
             pending_open_seq: 0,
@@ -437,6 +445,11 @@ impl AppState {
             let base_view = self.config.view_settings_for_path(path.as_deref());
             if let Some(pane) = self.layout.pane_by_id_mut(pid) {
                 pane.base_view = base_view;
+                // Library card width is captured at state creation;
+                // refresh it so :config.reload takes effect live.
+                if let Some(lib) = pane.library_mut() {
+                    lib.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
+                }
             }
         }
 
@@ -872,6 +885,7 @@ impl AppState {
                 }
                 Vec::new()
             }
+            WorkerEvent::SignalQuit => Vec::new(),
             WorkerEvent::FileChangedOnDisk(path) => {
                 if let Some(bid) = self.buffers.find_by_canonical_path(&path)
                     && let Some(buf) = self.buffers.get(bid)
@@ -951,7 +965,8 @@ impl AppState {
                 self.tiles.take_evictions()
             }
             WorkerEvent::PipeFinished {
-                name: _,
+                seq,
+                name,
                 title,
                 output_mode,
                 source_page,
@@ -959,7 +974,29 @@ impl AppState {
                 error_msg,
                 temp_crop: _,
             } => {
-                self.active_pipe = None;
+                // Out-of-order completions: an older pipe finishing
+                // after a newer one must not clear the newer pipe's
+                // status or overwrite its result card.
+                if seq != 0 && seq < self.pipe_finished_seq {
+                    return Vec::new();
+                }
+                if seq != 0 {
+                    self.pipe_finished_seq = self.pipe_finished_seq.max(seq);
+                }
+                if self
+                    .active_pipe
+                    .as_ref()
+                    .is_some_and(|(an, aseq)| *aseq == seq && *an == name)
+                {
+                    self.active_pipe = None;
+                }
+                if self
+                    .active_pipe
+                    .as_ref()
+                    .is_some_and(|(_, aseq)| seq < *aseq)
+                {
+                    return Vec::new();
+                }
                 if let Some(err) = error_msg {
                     let _ = self.push_toast(NotifySeverity::Error, title, err);
                 } else if let Some(stdout) = stdout_text {
@@ -1005,13 +1042,27 @@ impl AppState {
             }
             WorkerEvent::LibraryLoaded {
                 pane_id,
+                seq,
                 calibre_books,
                 error,
             } => {
+                // Concurrent reloads may finish out of order: only the
+                // newest snapshot applies.
+                if seq < self.library_applied_seq {
+                    return Vec::new();
+                }
+                self.library_applied_seq = seq;
                 if let Some(err) = error {
+                    // Transient query failure (locked db, flaky fs):
+                    // keep the previously loaded books instead of
+                    // wiping every Calibre section for the session.
                     let _ = self.push_toast(NotifySeverity::Warn, "Calibre query warning", err);
+                    return Vec::new();
                 }
                 self.last_calibre_books = calibre_books;
+                // Reload invalidates in-memory covers + failures: a
+                // replaced cover.jpg must not serve the stale raster.
+                self.cover_cache.clear_all();
                 let (items, sections) = build_library_items_and_sections(
                     self.last_calibre_books.clone(),
                     &self.saved_docs,
@@ -1521,7 +1572,7 @@ impl AppState {
     pub fn status_pipe_label(&self) -> Option<String> {
         self.active_pipe
             .as_ref()
-            .map(|n| format!("PIPE:{}", n.to_ascii_uppercase()))
+            .map(|(n, _)| format!("PIPE:{}", n.to_ascii_uppercase()))
     }
 
     fn require_open_doc(&mut self, effects: &mut Vec<EngineEffect>) -> bool {

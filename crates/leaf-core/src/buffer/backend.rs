@@ -369,9 +369,12 @@ struct CachingFontLoader {
     // entry per (script, serif, bold, italic): FontEntry clones share
     // one Arc of bytes, and MuPDF's own font cache keyed on that same
     // buffer avoids re-copying collection bytes per call.
-    fallback_cache: Mutex<HashMap<(u32, bool, bool, bool), Option<FontEntry>>>,
-    cjk_cache: Mutex<HashMap<(String, u32, bool), Option<FontEntry>>>,
+    fallback_cache: FallbackCache,
+    cjk_cache: CjkCache,
 }
+
+type FallbackCache = Mutex<HashMap<(u32, bool, bool, bool), Option<FontEntry>>>;
+type CjkCache = Mutex<HashMap<(String, u32, bool), Option<FontEntry>>>;
 
 impl MupdfFontLoader for CachingFontLoader {
     fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {

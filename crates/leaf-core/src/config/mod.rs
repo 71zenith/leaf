@@ -747,10 +747,15 @@ impl Config {
         {
             return true;
         }
-        self.compiled_rules.iter().any(|c| {
-            (c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()))
-                && c.rule.discord_private == Some(true)
-        })
+        // First matching rule that specifies the field wins (explicit
+        // false is a whitelist and must override later true rules).
+        self.compiled_rules.iter().find_map(|c| {
+            if c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()) {
+                c.rule.discord_private
+            } else {
+                None
+            }
+        }) == Some(true)
     }
 
     pub fn is_analytics_ignored(&self, path: &Path) -> bool {
@@ -764,10 +769,13 @@ impl Config {
         {
             return true;
         }
-        self.compiled_rules.iter().any(|c| {
-            (c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()))
-                && c.rule.analytics_ignore == Some(true)
-        })
+        self.compiled_rules.iter().find_map(|c| {
+            if c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()) {
+                c.rule.analytics_ignore
+            } else {
+                None
+            }
+        }) == Some(true)
     }
 
     pub fn view_settings_for_path(&self, path: Option<&Path>) -> PaneViewSettings {

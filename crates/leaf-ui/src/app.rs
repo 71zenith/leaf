@@ -134,6 +134,43 @@ fn random_accent_slot() -> usize {
     (x as usize) % 7
 }
 
+/// SIGINT/SIGTERM watcher: a tiny libc signal(2) handler flips an
+/// atomic flag; a poll thread forwards it as a WorkerEvent so the
+/// app flushes positions/analytics and exits through the normal
+/// quit path instead of dying with debounced state unflushed.
+static SIGNAL_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn leaf_signal_handler(_sig: i32) {
+    SIGNAL_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn install_signal_watcher(tx: futures::channel::mpsc::UnboundedSender<WorkerEvent>) {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        // SAFETY: signal(2) with a plain fn pointer handler that only
+        // touches an atomic flag is async-signal-safe.
+        unsafe {
+            unsafe extern "C" {
+                fn signal(signum: i32, handler: usize) -> usize;
+            }
+            signal(2, leaf_signal_handler as *const () as usize); // SIGINT
+            signal(15, leaf_signal_handler as *const () as usize); // SIGTERM
+        }
+        std::thread::Builder::new()
+            .name("leaf-signal-watcher".to_owned())
+            .spawn(move || {
+                loop {
+                    if SIGNAL_QUIT.load(std::sync::atomic::Ordering::SeqCst) {
+                        let _ = tx.unbounded_send(WorkerEvent::SignalQuit);
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            })
+            .ok();
+    });
+}
+
 impl LeafApp {
     pub fn boot(
         xdg: XdgDirs,
@@ -142,6 +179,7 @@ impl LeafApp {
         initial_files: Vec<PathBuf>,
     ) -> (Self, Task<Message>) {
         let (tx, rx) = unbounded();
+        install_signal_watcher(tx.clone());
         let mut engine = AppState::new(xdg, config, tx);
         let gpu_sync = Arc::new(Mutex::new(GpuSyncQueue::default()));
 
@@ -439,6 +477,13 @@ impl LeafApp {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Worker(ev) => {
+                if matches!(ev, WorkerEvent::SignalQuit) {
+                    // SIGINT/SIGTERM: run the same flush-and-exit path
+                    // as an in-app quit (debounced positions would
+                    // otherwise be lost with the process).
+                    self.engine.shutdown_flush();
+                    return iced::exit();
+                }
                 if let WorkerEvent::TileRendered {
                     tile_id,
                     width,
@@ -544,14 +589,16 @@ impl LeafApp {
                         if self.engine.picker.is_some() {
                             return Task::none();
                         }
-                        if let Some(f) = &mut self.engine.float
+                        if let Some(f) = &self.engine.float
                             && (f.pointer_over_card
                                 || (f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled()))
                         {
+                            let cols = self.engine.dict_wrap_cols_for_float(f);
+                            let f = self.engine.float.as_mut().expect("float checked");
                             if dy > 0.0 {
-                                f.scroll_by(1);
+                                f.scroll_by(1, cols);
                             } else if dy < 0.0 {
-                                f.scroll_by(-1);
+                                f.scroll_by(-1, cols);
                             }
                             return Task::none();
                         }
@@ -1262,14 +1309,26 @@ impl LeafApp {
                 self.apply_effects(effs)
             }
             RouteOutcome::FloatScroll { delta_lines } => {
+                let cols = self
+                    .engine
+                    .float
+                    .as_ref()
+                    .map(|f| self.engine.dict_wrap_cols_for_float(f))
+                    .unwrap_or(50);
                 if let Some(f) = &mut self.engine.float {
-                    f.scroll_by(delta_lines as isize);
+                    f.scroll_by(delta_lines as isize, cols);
                 }
                 Task::none()
             }
             RouteOutcome::FloatEntryStep { delta } => {
+                let cols = self
+                    .engine
+                    .float
+                    .as_ref()
+                    .map(|f| self.engine.dict_wrap_cols_for_float(f))
+                    .unwrap_or(50);
                 if let Some(f) = &mut self.engine.float {
-                    f.step_entry(delta as isize);
+                    f.step_entry(delta as isize, cols);
                 }
                 Task::none()
             }

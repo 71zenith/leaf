@@ -100,25 +100,28 @@ impl DocumentWatcher {
                         }
                         Ok(WatcherMsg::FsRemove(paths)) => {
                             for p in paths {
-                                if dir_counts.contains_key(&p) {
-                                    // The inotify watch died with the old
-                                    // directory inode. Re-watch: if the
-                                    // dir was recreated this installs a
-                                    // fresh watch; refcount recomputed
-                                    // from the surviving watched files.
-                                    let n = watched_files
-                                        .iter()
-                                        .filter(|f| f.parent() == Some(p.as_path()))
-                                        .count();
-                                    let _ = watcher.unwatch(&p);
-                                    if n > 0 {
-                                        let _ = watcher.watch(&p, RecursiveMode::NonRecursive);
+                                // The inotify watch died with the old
+                                // directory inode. Re-watch: if the dir
+                                // was recreated this installs a fresh
+                                // watch; refcount recomputed from the
+                                // surviving watched files.
+                                let n = watched_files
+                                    .iter()
+                                    .filter(|f| f.parent() == Some(p.as_path()))
+                                    .count();
+                                use std::collections::hash_map::Entry;
+                                match dir_counts.entry(p) {
+                                    Entry::Occupied(mut e) => {
+                                        let _ = watcher.unwatch(e.key());
+                                        if n == 0 {
+                                            e.remove();
+                                        } else {
+                                            let _ =
+                                                watcher.watch(e.key(), RecursiveMode::NonRecursive);
+                                            *e.get_mut() = n;
+                                        }
                                     }
-                                    if n == 0 {
-                                        dir_counts.remove(&p);
-                                    } else {
-                                        dir_counts.insert(p, n);
-                                    }
+                                    Entry::Vacant(_) => {}
                                 }
                             }
                         }

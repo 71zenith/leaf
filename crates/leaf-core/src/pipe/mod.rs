@@ -92,11 +92,26 @@ pub fn pid_temp_dir() -> PathBuf {
 fn ensure_private_temp_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        if !dir.exists() {
-            let mut b = std::fs::DirBuilder::new();
-            b.recursive(true).mode(0o700);
-            b.create(dir)?;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                // A pre-existing symlink (or non-dir) at the predicted
+                // PID path must never be followed for crop writes.
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err(std::io::Error::other(format!(
+                        "refusing non-private temp path {}",
+                        dir.display()
+                    )));
+                }
+                if meta.permissions().mode() & 0o777 != 0o700 {
+                    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+                }
+            }
+            Err(_) => {
+                let mut b = std::fs::DirBuilder::new();
+                b.recursive(true).mode(0o700);
+                b.create(dir)?;
+            }
         }
         Ok(())
     }
@@ -164,7 +179,28 @@ pub fn rasterize_page_region_png(
     Ok(out_path)
 }
 
+/// Hard caps for pipe children: output bytes kept in memory, and
+/// wall-clock before the child is killed.
+const PIPE_MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+const PIPE_TIMEOUT_SECS: u64 = 120;
+
+fn read_capped(r: impl std::io::Read) -> (Vec<u8>, bool) {
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    let truncated = r
+        .take(PIPE_MAX_OUTPUT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map(|_| false)
+        .unwrap_or(false);
+    let over = buf.len() as u64 > PIPE_MAX_OUTPUT_BYTES;
+    if over {
+        buf.truncate(PIPE_MAX_OUTPUT_BYTES as usize);
+    }
+    (buf, truncated || over)
+}
+
 pub fn spawn_pipe_command(
+    seq: u64,
     name: String,
     cfg: PipeConfig,
     tokens: PipeTokens,
@@ -185,6 +221,7 @@ pub fn spawn_pipe_command(
             let _ = std::fs::remove_file(crop);
         }
         let _ = events_tx.unbounded_send(WorkerEvent::PipeFinished {
+            seq,
             name,
             title,
             output_mode: cfg.output.clone().unwrap_or_else(|| "float".to_owned()),
@@ -244,31 +281,91 @@ pub fn spawn_pipe_command(
                         let _ = child.kill();
                         (None, Some("failed to start stdin writer thread".to_owned()))
                     } else {
-                        match child.wait_with_output() {
-                            Ok(out) => {
-                                if out.status.success() {
-                                    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-                                    // Empty/whitespace-only stdout must surface
-                                    // as a toast (PipeFinished error path in the
-                                    // engine), not a blank float/clipboard yank.
-                                    if stdout.trim().is_empty() {
+                        // Capped reader threads + deadline poll: a runaway
+                        // pipe (`yes`, a huge dump) can neither OOM us
+                        // nor wedge `active_pipe` forever.
+                        let out_thread = child.stdout.take().map(|r| {
+                            std::thread::Builder::new()
+                                .name("leaf-pipe-stdout".to_owned())
+                                .spawn(move || read_capped(r))
+                        });
+                        let err_thread = child.stderr.take().map(|r| {
+                            std::thread::Builder::new()
+                                .name("leaf-pipe-stderr".to_owned())
+                                .spawn(move || read_capped(r))
+                        });
+                        let deadline = std::time::Instant::now()
+                            + std::time::Duration::from_secs(PIPE_TIMEOUT_SECS);
+                        let mut timed_out = false;
+                        let status = loop {
+                            match child.try_wait() {
+                                Ok(Some(st)) => break Ok(st),
+                                Ok(None) => {
+                                    if std::time::Instant::now() >= deadline {
+                                        timed_out = true;
+                                        let _ = child.kill();
+                                        break child.wait();
+                                    }
+                                    std::thread::sleep(std::time::Duration::from_millis(25));
+                                }
+                                Err(e) => break Err(e),
+                            }
+                        };
+                        let (stdout_buf, stdout_trunc) = out_thread
+                            .and_then(|r| r.ok())
+                            .and_then(|t| t.join().ok())
+                            .unwrap_or_default();
+                        let (stderr_buf, stderr_trunc) = err_thread
+                            .and_then(|r| r.ok())
+                            .and_then(|t| t.join().ok())
+                            .unwrap_or_default();
+                        if timed_out {
+                            (
+                                None,
+                                Some(format!(
+                                    "Pipe '{name}' timed out after {PIPE_TIMEOUT_SECS}s"
+                                )),
+                            )
+                        } else {
+                            match status {
+                                Ok(st) if st.success() => {
+                                    let stdout = String::from_utf8_lossy(&stdout_buf).into_owned();
+                                    if stdout_trunc {
+                                        (
+                                            None,
+                                            Some(format!(
+                                                "Pipe '{name}' output exceeded {} MiB cap",
+                                                PIPE_MAX_OUTPUT_BYTES / (1024 * 1024)
+                                            )),
+                                        )
+                                    } else if stdout.trim().is_empty() {
+                                        // Empty/whitespace-only stdout must surface
+                                        // as a toast (PipeFinished error path in the
+                                        // engine), not a blank float/clipboard yank.
                                         (None, Some(format!("Pipe '{name}' produced no output")))
                                     } else {
                                         (Some(stdout), None)
                                     }
-                                } else {
-                                    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                                }
+                                Ok(st) => {
+                                    let stderr = String::from_utf8_lossy(&stderr_buf).into_owned();
+                                    let suffix = if stderr_trunc {
+                                        " (stderr truncated)"
+                                    } else {
+                                        ""
+                                    };
                                     (
                                         None,
                                         Some(format!(
-                                            "Exited with {}: {}",
-                                            out.status,
-                                            stderr.trim()
+                                            "Exited with {}: {}{}",
+                                            st,
+                                            stderr.trim(),
+                                            suffix
                                         )),
                                     )
                                 }
+                                Err(e) => (None, Some(e.to_string())),
                             }
-                            Err(e) => (None, Some(e.to_string())),
                         }
                     }
                 }
@@ -284,6 +381,7 @@ pub fn spawn_pipe_command(
             }
 
             let _ = events_tx.unbounded_send(WorkerEvent::PipeFinished {
+                seq,
                 name,
                 title,
                 output_mode,
@@ -302,6 +400,7 @@ pub fn spawn_pipe_command(
             let _ = std::fs::remove_file(crop);
         }
         let _ = err_tx.unbounded_send(WorkerEvent::PipeFinished {
+            seq,
             name: err_name,
             title: err_title,
             output_mode: err_output_mode,

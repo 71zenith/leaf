@@ -503,7 +503,7 @@ pub fn build_library_items_and_sections(
     let covered_map = analytics.covered_pages_by_path();
     let mut items = Vec::with_capacity(calibre_books.len() + saved_docs.len());
     let mut calibre_paths: HashSet<PathBuf> = HashSet::with_capacity(calibre_books.len());
-    let mut series_groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut series_groups: BTreeMap<String, (String, Vec<usize>)> = BTreeMap::new();
     let mut standalone_indices: Vec<usize> = Vec::new();
 
     for book in calibre_books {
@@ -539,9 +539,12 @@ pub fn build_library_items_and_sections(
         ));
 
         if let Some(sname) = series_name_opt {
+            // Key by lowercase only: "Saga"/"saga" are one series
+            // (display name = first-seen spelling).
             series_groups
-                .entry((sname.to_ascii_lowercase(), sname))
-                .or_default()
+                .entry(sname.to_ascii_lowercase())
+                .or_insert_with(|| (sname.clone(), Vec::new()))
+                .1
                 .push(idx);
         } else {
             standalone_indices.push(idx);
@@ -551,7 +554,7 @@ pub fn build_library_items_and_sections(
     let mut sections = Vec::new();
 
     // 1. Named Calibre Series (alphabetical case-insensitive; (series_index ASC, title ASC))
-    for ((_, series_display), mut idxs) in series_groups {
+    for (_, (series_display, mut idxs)) in series_groups {
         idxs.sort_by_cached_key(|&i| {
             let item = &items[i];
             (
@@ -594,7 +597,7 @@ pub fn build_library_items_and_sections(
             let fmt = parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf);
             let prog = progress_for_saved_doc(doc, &covered_map);
             items.push(LibraryItem::new(
-                format!("local:{}", doc.canonical_path.to_string_lossy()),
+                local_book_key(&doc.canonical_path),
                 LibraryItemKind::Local {
                     path: doc.canonical_path.clone(),
                     title: doc.title.clone(),
@@ -1253,18 +1256,31 @@ impl LibraryState {
     }
 
     pub fn remove_local_item(&mut self, path: &Path) {
-        let target_key = format!("local:{}", path.to_string_lossy());
+        let target_key = local_book_key(path);
         let Some(pos) = self.all_items.iter().position(|i| i.key == target_key) else {
             return;
         };
-        // Pick neighbor key before rebuilding so cursor stays anchored cleanly.
-        let next_key = self
+        // Neighbor in visible order: the following item, else the
+        // preceding one (never a jump to the first visible item).
+        let visible: Vec<usize> = self
             .visible_sections
             .iter()
             .flat_map(|s| s.items.iter().copied())
             .filter(|&i| i != pos)
-            .map(|i| self.all_items[i].key.clone())
-            .next();
+            .collect();
+        let next_key = self
+            .visible_sections
+            .iter()
+            .flat_map(|s| s.items.iter().copied())
+            .position(|i| i == pos)
+            .and_then(|vpos| {
+                // `visible` excludes pos, so visible[vpos] is the item
+                // after it and visible[vpos-1] the one before.
+                visible
+                    .get(vpos)
+                    .or_else(|| vpos.checked_sub(1).and_then(|p| visible.get(p)))
+            })
+            .map(|&i| self.all_items[i].key.clone());
         self.all_items.remove(pos);
         for sec in &mut self.all_sections {
             sec.items.retain(|&i| i != pos);
@@ -1280,6 +1296,24 @@ impl LibraryState {
             self.selected_key = next_key;
         }
         self.apply_filter();
+    }
+}
+
+/// Library key for a local document. Valid-UTF-8 paths keep the legacy
+/// `local:<path>` key; invalid-byte paths hex-encode their raw bytes so
+/// distinct files can never collide through lossy conversion.
+pub fn local_book_key(path: &Path) -> String {
+    match path.to_str() {
+        Some(s) => format!("local:{s}"),
+        None => {
+            let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+            let mut hex = String::with_capacity(bytes.len() * 2 + 7);
+            hex.push_str("local:\u{1}");
+            for b in bytes {
+                hex.push_str(&format!("{b:02x}"));
+            }
+            hex
+        }
     }
 }
 
@@ -1357,6 +1391,15 @@ impl CoverCache {
     }
 
     pub fn clear_failures(&mut self) {
+        self.failed.clear();
+    }
+
+    /// Drop cached covers + failure marks (in-flight jobs keep their
+    /// slots and reinsert fresh results). Used on library reload so a
+    /// replaced cover file / transient failure cannot serve forever.
+    pub fn clear_all(&mut self) {
+        self.entries.clear();
+        self.lru.clear();
         self.failed.clear();
     }
 }

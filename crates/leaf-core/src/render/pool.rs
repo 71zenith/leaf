@@ -98,6 +98,9 @@ pub enum WorkerEvent {
         done: bool,
     },
     FileChangedOnDisk(PathBuf),
+    /// SIGINT/SIGTERM observed by the UI's signal watcher thread:
+    /// flush state and exit through the normal path.
+    SignalQuit,
     ReloadVerified {
         buffer_id: BufferId,
         generation: u32,
@@ -112,6 +115,7 @@ pub enum WorkerEvent {
         result: std::result::Result<DocumentMetadataSnapshot, String>,
     },
     PipeFinished {
+        seq: u64,
         name: String,
         title: String,
         output_mode: String,
@@ -122,6 +126,7 @@ pub enum WorkerEvent {
     },
     LibraryLoaded {
         pane_id: PaneId,
+        seq: u64,
         calibre_books: Vec<CalibreBookRecord>,
         error: Option<String>,
     },

@@ -130,21 +130,27 @@ fn wrap_plain_text(s: &str, max_cols: usize) -> Vec<String> {
     let mut cur_len = 0usize;
     for word in s.split_whitespace() {
         let wlen = word.chars().count();
-        if cur_len == 0 {
-            if wlen > max_cols {
-                let mut chunk = String::new();
-                for ch in word.chars() {
-                    if chunk.chars().count() >= max_cols {
-                        out.push(std::mem::take(&mut chunk));
-                    }
-                    chunk.push(ch);
-                }
-                cur = chunk;
-                cur_len = cur.chars().count();
-            } else {
-                cur.push_str(word);
-                cur_len = wlen;
+        if wlen > max_cols {
+            // Long word anywhere (line start or mid-line): flush the
+            // current line, emit full chunks, keep the tail as `cur`.
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
             }
+            let mut chunk = String::new();
+            let mut chunk_len = 0usize;
+            for ch in word.chars() {
+                if chunk_len >= max_cols {
+                    out.push(std::mem::take(&mut chunk));
+                    chunk_len = 0;
+                }
+                chunk.push(ch);
+                chunk_len += 1;
+            }
+            cur = chunk;
+            cur_len = chunk_len;
+        } else if cur_len == 0 {
+            cur.push_str(word);
+            cur_len = wlen;
         } else if cur_len + 1 + wlen <= max_cols {
             cur.push(' ');
             cur.push_str(word);
@@ -201,7 +207,7 @@ impl FloatSurfaceState {
         }
     }
 
-    pub fn scroll_by(&mut self, delta: isize) {
+    pub fn scroll_by(&mut self, delta: isize, wrap_cols: usize) {
         match &mut self.payload {
             FloatPayload::PipeOutput {
                 lines, scroll_line, ..
@@ -240,7 +246,7 @@ impl FloatSurfaceState {
                 active_entry,
                 ..
             } => {
-                let (lines, starts) = build_dict_render_lines(result, 50);
+                let (lines, starts) = build_dict_render_lines(result, wrap_cols);
                 let max_scroll = lines.len().saturating_sub(FLOAT_VISIBLE_DICT_LINES);
                 let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
                 *scroll_line = next;
@@ -252,7 +258,7 @@ impl FloatSurfaceState {
         }
     }
 
-    pub fn step_entry(&mut self, delta: isize) {
+    pub fn step_entry(&mut self, delta: isize, wrap_cols: usize) {
         if let FloatPayload::Dictionary {
             result,
             scroll_line,
@@ -263,7 +269,7 @@ impl FloatSurfaceState {
             if result.entries.is_empty() {
                 return;
             }
-            let (lines, starts) = build_dict_render_lines(result, 50);
+            let (lines, starts) = build_dict_render_lines(result, wrap_cols);
             let next_idx = (*active_entry as isize + delta)
                 .clamp(0, result.entries.len() as isize - 1) as usize;
             *active_entry = next_idx;

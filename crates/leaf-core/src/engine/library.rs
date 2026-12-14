@@ -48,6 +48,8 @@ impl AppState {
             return;
         }
 
+        self.library_reload_seq += 1;
+        let seq = self.library_reload_seq;
         let tx = self.worker_events_tx.clone();
         std::thread::spawn(move || {
             let res = query_calibre_library(&lib_path);
@@ -55,6 +57,7 @@ impl AppState {
                 Ok(calibre_books) => {
                     let _ = tx.unbounded_send(WorkerEvent::LibraryLoaded {
                         pane_id,
+                        seq,
                         calibre_books,
                         error: None,
                     });
@@ -62,6 +65,7 @@ impl AppState {
                 Err(err) => {
                     let _ = tx.unbounded_send(WorkerEvent::LibraryLoaded {
                         pane_id,
+                        seq,
                         calibre_books: Vec::new(),
                         error: Some(err),
                     });

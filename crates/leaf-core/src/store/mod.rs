@@ -145,16 +145,16 @@ impl StoreHandle {
                             source_path,
                             page,
                         }) => {
-                            let _ = write_yank(&conn, &content, source_path.as_deref(), page);
+                            if let Err(e) = write_yank(&conn, &content, source_path.as_deref(), page) { tracing::error!(%e, "sqlite yank write failed"); }
                         }
                         Ok(StoreMsg::UpsertBookmark(entry)) => {
-                            let _ = write_bookmark(&conn, &entry);
+                            if let Err(e) = write_bookmark(&conn, &entry) { tracing::error!(%e, "sqlite bookmark write failed"); }
                         }
                         Ok(StoreMsg::DeleteBookmark {
                             scope_path,
                             register,
                         }) => {
-                            let _ = delete_bookmark_row(&conn, scope_path.as_deref(), register);
+                            if let Err(e) = delete_bookmark_row(&conn, scope_path.as_deref(), register) { tracing::error!(%e, "sqlite bookmark delete write failed"); }
                         }
                         Ok(StoreMsg::RecordPageDwell {
                             file_path,
@@ -163,23 +163,29 @@ impl StoreHandle {
                             delta_visits,
                             last_ts,
                         }) => {
-                            let _ = write_page_dwell(
+                            if let Err(e) = write_page_dwell(
                                 &conn,
                                 &file_path,
                                 page,
                                 delta_secs,
                                 delta_visits,
                                 last_ts,
-                            );
+                            ) {
+                                tracing::error!(%e, "sqlite page dwell write failed");
+                            }
                         }
                         Ok(StoreMsg::RecordSession(rec)) => {
-                            let _ = write_reading_session(&conn, &rec);
+                            if let Err(e) = write_reading_session(&conn, &rec) {
+                                tracing::error!(%e, "sqlite reading session write failed");
+                            }
                         }
                         Ok(StoreMsg::UpdatePaceSamples {
                             file_path,
                             pace_samples_json,
                         }) => {
-                            let _ = write_pace_samples(&conn, &file_path, &pace_samples_json);
+                            if let Err(e) = write_pace_samples(&conn, &file_path, &pace_samples_json) {
+                                tracing::error!(%e, "sqlite pace samples write failed");
+                            }
                             // A debounced SaveDoc flushed later would
                             // overwrite this newer pace with its older
                             // snapshot; patch the pending doc in place.
@@ -192,7 +198,9 @@ impl StoreHandle {
                         }
                         Ok(StoreMsg::DeleteDocState(file_path)) => {
                             pending_docs.remove(&file_path);
-                            let _ = delete_doc_state_row(&conn, &file_path);
+                            if let Err(e) = delete_doc_state_row(&conn, &file_path) {
+                                tracing::error!(%e, "sqlite doc state delete failed");
+                            }
                         }
                         Ok(StoreMsg::Flush(ack)) => {
                             flush_all_pending(&conn, &mut pending_docs);
@@ -217,8 +225,10 @@ impl StoreHandle {
                         .map(|(p, _)| p.clone())
                         .collect();
                     for path in ready {
-                        if let Some((_, doc)) = pending_docs.remove(&path) {
-                            let _ = write_doc_state(&conn, &doc);
+                        if let Some((_, doc)) = pending_docs.remove(&path)
+                            && let Err(e) = write_doc_state(&conn, &doc)
+                        {
+                            tracing::error!(%e, path = %path.display(), "sqlite doc state write failed");
                         }
                     }
                 }
@@ -291,9 +301,24 @@ impl StoreHandle {
 
     pub fn flush_sync(&self) {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if self.tx.send(StoreMsg::Flush(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        if self.tx.send(StoreMsg::Flush(ack_tx)).is_err() {
+            tracing::error!("sqlite flush: writer channel closed");
+            return;
         }
+        // The writer's busy_timeout (5s) can legitimately exceed a
+        // single 2s wait: keep waiting bounded retries and surface a
+        // real failure instead of silently returning unflushed.
+        for _ in 0..3 {
+            match ack_rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(()) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    tracing::error!("sqlite flush: writer died before ack");
+                    return;
+                }
+            }
+        }
+        tracing::error!("sqlite flush: no ack after 6s");
     }
 }
 
@@ -306,6 +331,33 @@ impl Drop for StoreHandle {
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
+    }
+}
+
+/// Path <-> storage bytes. SQLite TEXT columns accept BLOB values, so
+/// we bind raw OsStr bytes: non-UTF-8 filenames round-trip exactly
+/// instead of being mangled by to_string_lossy into U+FFFD.
+fn path_bytes(p: &Path) -> Vec<u8> {
+    std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).to_vec()
+}
+
+/// Read a path cell stored either as BLOB (new writes) or TEXT
+/// (legacy rows): rusqlite's Vec<u8> conversion rejects TEXT, which
+/// would silently truncate query iterators at the first legacy row.
+fn cell_bytes(v: &rusqlite::types::Value) -> Vec<u8> {
+    match v {
+        rusqlite::types::Value::Blob(b) => b.clone(),
+        rusqlite::types::Value::Text(t) => t.clone().into_bytes(),
+        rusqlite::types::Value::Null => Vec::new(),
+        rusqlite::types::Value::Integer(i) => i.to_string().into_bytes(),
+        rusqlite::types::Value::Real(r) => r.to_string().into_bytes(),
+    }
+}
+
+fn path_from_bytes(b: &[u8]) -> PathBuf {
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(<std::ffi::OsString as OsStringExt>::from_vec(b.to_vec()))
     }
 }
 
@@ -426,7 +478,7 @@ fn load_initial_sync_with_options(
          ORDER BY last_opened DESC",
     )?;
     let rows = stmt.query_map([], |row| {
-        let path_s: String = row.get(0)?;
+        let path_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(0)?);
         let title: String = row.get(1)?;
         let format: String = row.get(2)?;
         let page: i64 = row.get(3)?;
@@ -440,7 +492,7 @@ fn load_initial_sync_with_options(
         let overrides: WindowOverrides = serde_json::from_str(&overrides_json).unwrap_or_default();
         let pace_samples: Vec<f32> = serde_json::from_str(&pace_samples_json).unwrap_or_default();
         Ok(SavedDocState {
-            canonical_path: PathBuf::from(path_s),
+            canonical_path: path_from_bytes(&path_s),
             title,
             format,
             page: page.max(0) as u32,
@@ -477,9 +529,9 @@ fn load_initial_sync_with_options(
          ORDER BY updated_at DESC",
     )?;
     let b_rows = b_stmt.query_map([], |row| {
-        let scope_s: String = row.get(0)?;
+        let scope_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(0)?);
         let reg_s: String = row.get(1)?;
-        let target_s: String = row.get(2)?;
+        let target_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(2)?);
         let title: String = row.get(3)?;
         let label: String = row.get(4)?;
         let page: i64 = row.get(5)?;
@@ -488,9 +540,9 @@ fn load_initial_sync_with_options(
         let updated_at: i64 = row.get(8)?;
         let register = reg_s.chars().next().unwrap_or('a');
         Ok(BookmarkEntry {
-            scope_path: (!scope_s.is_empty()).then(|| PathBuf::from(scope_s)),
+            scope_path: (!scope_s.is_empty()).then(|| path_from_bytes(&scope_s)),
             register,
-            target_path: PathBuf::from(target_s),
+            target_path: path_from_bytes(&target_s),
             title,
             label,
             page: page.max(0) as u32,
@@ -509,13 +561,13 @@ fn load_initial_sync_with_options(
              FROM page_dwell",
         )?;
         let pd_rows = pd_stmt.query_map([], |row| {
-            let path_s: String = row.get(0)?;
+            let path_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(0)?);
             let page: i64 = row.get(1)?;
             let total_secs: f64 = row.get(2)?;
             let visits: i64 = row.get(3)?;
             let last_ts: i64 = row.get(4)?;
             Ok(PageDwellRecord {
-                file_path: PathBuf::from(path_s),
+                file_path: path_from_bytes(&path_s),
                 page: page.max(0) as u32,
                 total_secs: total_secs as f32,
                 visits: visits.max(0) as u32,
@@ -532,14 +584,14 @@ fn load_initial_sync_with_options(
              ORDER BY start_ts ASC",
         )?;
         let rs_rows = rs_stmt.query_map([], |row| {
-            let path_s: String = row.get(0)?;
+            let path_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(0)?);
             let format: String = row.get(1)?;
             let start_ts: i64 = row.get(2)?;
             let end_ts: i64 = row.get(3)?;
             let active_secs: i64 = row.get(4)?;
             let unique_pages_added: i64 = row.get(5)?;
             Ok(ReadingSessionRecord {
-                file_path: PathBuf::from(path_s),
+                file_path: path_from_bytes(&path_s),
                 format,
                 start_ts,
                 end_ts,
@@ -561,10 +613,12 @@ fn flush_all_pending(conn: &Connection, pending: &mut HashMap<PathBuf, (Instant,
     }
     let started_tx = conn.execute_batch("BEGIN IMMEDIATE").is_ok();
     for (_, (_, doc)) in pending.drain() {
-        let _ = write_doc_state(conn, &doc);
+        if let Err(e) = write_doc_state(conn, &doc) {
+            tracing::error!(%e, path = %doc.canonical_path.display(), "sqlite flush write failed");
+        }
     }
-    if started_tx {
-        let _ = conn.execute_batch("COMMIT");
+    if started_tx && let Err(e) = conn.execute_batch("COMMIT") {
+        tracing::error!(%e, "sqlite flush COMMIT failed");
     }
 }
 
@@ -588,7 +642,7 @@ fn write_doc_state(conn: &Connection, doc: &SavedDocState) -> rusqlite::Result<(
             pace_samples_json = excluded.pace_samples_json,
             total_pages = CASE WHEN excluded.total_pages > 0 THEN excluded.total_pages ELSE document_state.total_pages END",
         params![
-            doc.canonical_path.to_string_lossy().as_ref(),
+            path_bytes(&doc.canonical_path),
             doc.title,
             doc.format,
             doc.page as i64,
@@ -610,7 +664,7 @@ fn write_yank(
     page: u32,
 ) -> rusqlite::Result<()> {
     let ts = now_unix_secs();
-    let src = source_path.map(|p| p.to_string_lossy().into_owned());
+    let src = source_path.map(path_bytes);
     conn.execute(
         "INSERT INTO yank_ring (content, source_path, page, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![content, src, page as i64, ts],
@@ -623,11 +677,10 @@ fn write_yank(
 }
 
 fn write_bookmark(conn: &Connection, entry: &BookmarkEntry) -> rusqlite::Result<()> {
-    let scope_s = entry
-        .scope_path
-        .as_ref()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let scope_s: rusqlite::types::Value = match &entry.scope_path {
+        Some(p) => rusqlite::types::Value::Blob(path_bytes(p)),
+        None => rusqlite::types::Value::Text(String::new()),
+    };
     let reg_s = entry.register.to_string();
     conn.execute(
         "INSERT INTO bookmarks (scope_path, register, target_path, title, label, page, norm_y, norm_x, updated_at)
@@ -643,7 +696,7 @@ fn write_bookmark(conn: &Connection, entry: &BookmarkEntry) -> rusqlite::Result<
         params![
             scope_s,
             reg_s,
-            entry.target_path.to_string_lossy().as_ref(),
+            path_bytes(&entry.target_path),
             entry.title,
             entry.label,
             entry.page as i64,
@@ -660,9 +713,10 @@ fn delete_bookmark_row(
     scope_path: Option<&Path>,
     register: char,
 ) -> rusqlite::Result<()> {
-    let scope_s = scope_path
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let scope_s: rusqlite::types::Value = match scope_path {
+        Some(p) => rusqlite::types::Value::Blob(path_bytes(p)),
+        None => rusqlite::types::Value::Text(String::new()),
+    };
     let reg_s = register.to_string();
     conn.execute(
         "DELETE FROM bookmarks WHERE scope_path = ?1 AND register = ?2",
@@ -687,7 +741,7 @@ fn write_page_dwell(
             visits = page_dwell.visits + excluded.visits,
             last_ts = MAX(page_dwell.last_ts, excluded.last_ts)",
         params![
-            file_path.to_string_lossy().as_ref(),
+            path_bytes(file_path),
             page as i64,
             delta_secs as f64,
             delta_visits as i64,
@@ -702,7 +756,7 @@ fn write_reading_session(conn: &Connection, rec: &ReadingSessionRecord) -> rusql
         "INSERT INTO reading_sessions (file_path, format, start_ts, end_ts, active_secs, unique_pages_added)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
-            rec.file_path.to_string_lossy().as_ref(),
+            path_bytes(&rec.file_path),
             rec.format,
             rec.start_ts,
             rec.end_ts,
@@ -722,13 +776,13 @@ fn write_pace_samples(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE document_state SET pace_samples_json = ?2 WHERE canonical_path = ?1",
-        params![file_path.to_string_lossy().as_ref(), pace_samples_json],
+        params![path_bytes(file_path), pace_samples_json],
     )?;
     Ok(())
 }
 
 fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result<()> {
-    let path_s = file_path.to_string_lossy().into_owned();
+    let path_s = path_bytes(file_path);
     conn.execute_batch("BEGIN IMMEDIATE;")?;
     let res = (|| {
         conn.execute(

@@ -92,31 +92,34 @@ fn unescape_mupdf_name(raw: &[u8]) -> Vec<u8> {
     let mut i = 0usize;
     while i < raw.len() {
         let c = raw[i];
-        if c == b'#' && raw.get(i + 1) == Some(&b'U') && i + 6 <= raw.len() {
-            if let Some(uni) = hex_at(raw, i + 2, 4)
+        if c == b'#'
+            && raw.get(i + 1) == Some(&b'U')
+            && i + 6 <= raw.len()
+            && let Some(uni) = hex_at(raw, i + 2, 4)
+            && let Some(ch) = char::from_u32(uni)
+        {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            i += 6;
+            continue;
+        }
+        if c == b'#'
+            && raw.get(i + 1) == Some(&b'L')
+            && i + 8 <= raw.len()
+            && let Some(uni) = hex_at(raw, i + 2, 6)
+        {
+            if uni <= 0x10FFFF
                 && let Some(ch) = char::from_u32(uni)
             {
                 let mut buf = [0u8; 4];
                 out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                i += 6;
-                continue;
-            }
-        }
-        if c == b'#' && raw.get(i + 1) == Some(&b'L') && i + 8 <= raw.len() {
-            if let Some(uni) = hex_at(raw, i + 2, 6) {
-                if uni <= 0x10FFFF
-                    && let Some(ch) = char::from_u32(uni)
-                {
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                    i += 8;
-                    continue;
-                }
-                // Illegal codepoint: MuPDF leaves the escape literal.
-                out.extend_from_slice(&raw[i..i + 8]);
                 i += 8;
                 continue;
             }
+            // Illegal codepoint: MuPDF leaves the escape literal.
+            out.extend_from_slice(&raw[i..i + 8]);
+            i += 8;
+            continue;
         }
         if c >= 0x80 {
             // Codepoint U+0080..=U+00FF re-encoded as UTF-8.

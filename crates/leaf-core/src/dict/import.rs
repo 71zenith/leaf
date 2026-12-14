@@ -1,5 +1,4 @@
 use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -261,15 +260,25 @@ pub fn import_yomitan_zip(
     let mut archive = ZipArchive::new(file)
         .map_err(|e| format!("invalid zip archive {}: {e}", zip_path.display()))?;
 
+    // Decompression caps: a small archive must not expand into an
+    // unbounded in-memory JSON tree (zip-bomb OOM in the import thread).
+    const MAX_INDEX_BYTES: u64 = 2_000_000;
+    const MAX_BANK_BYTES: u64 = 1_000_000_000;
+    const MAX_IMPORTED_ROWS: usize = 2_000_000;
     let index: YomitanIndex = {
-        let mut idx_entry = archive
+        let idx_entry = archive
             .by_name("index.json")
             .map_err(|_| "archive missing index.json (not a Yomitan v3 dictionary)".to_owned())?;
-        let mut buf = String::new();
+        let mut buf = Vec::new();
+        use std::io::Read;
         idx_entry
-            .read_to_string(&mut buf)
+            .take(MAX_INDEX_BYTES + 1)
+            .read_to_end(&mut buf)
             .map_err(|e| format!("failed reading index.json: {e}"))?;
-        serde_json::from_str(&buf).map_err(|e| format!("invalid index.json: {e}"))?
+        if buf.len() as u64 > MAX_INDEX_BYTES {
+            return Err("index.json exceeds size cap".to_owned());
+        }
+        serde_json::from_slice(&buf).map_err(|e| format!("invalid index.json: {e}"))?
     };
 
     let fmt = index.format.or(index.version).unwrap_or(0);
@@ -305,23 +314,30 @@ pub fn import_yomitan_zip(
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| format!("failed to begin dicts.db transaction: {e}"))?;
 
-    let preserved_priority: i64 = tx
+    let (preserved_priority, preserved_enabled): (i64, i64) = tx
         .query_row(
-            "SELECT priority FROM dictionaries WHERE title = ?1",
+            "SELECT priority, enabled FROM dictionaries WHERE title = ?1",
             params![&title],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(|e| format!("priority query failed: {e}"))?
-        .unwrap_or(100);
+        .unwrap_or((100, 1));
 
     tx.execute("DELETE FROM dictionaries WHERE title = ?1", params![&title])
         .map_err(|e| format!("failed replacing prior dictionary: {e}"))?;
 
     tx.execute(
         "INSERT INTO dictionaries (title, revision, format, priority, enabled, entry_count, imported_at)
-         VALUES (?1, ?2, ?3, ?4, 1, 0, ?5)",
-        params![&title, &index.revision, fmt, preserved_priority, now_unix_secs()],
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+        params![
+            &title,
+            &index.revision,
+            fmt,
+            preserved_priority,
+            preserved_enabled,
+            now_unix_secs()
+        ],
     )
     .map_err(|e| format!("failed inserting dictionary row: {e}"))?;
     let dict_id = tx.last_insert_rowid();
@@ -340,8 +356,20 @@ pub fn import_yomitan_zip(
             let entry = archive
                 .by_name(bank_name)
                 .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
-            let rows: Vec<Value> = serde_json::from_reader(entry)
+            let mut buf = Vec::new();
+            use std::io::Read;
+            entry
+                .take(MAX_BANK_BYTES + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
+            if buf.len() as u64 > MAX_BANK_BYTES {
+                return Err(format!("{bank_name} exceeds size cap"));
+            }
+            let rows: Vec<Value> = serde_json::from_slice(&buf)
                 .map_err(|e| format!("invalid JSON in {bank_name}: {e}"))?;
+            if rows.len() > MAX_IMPORTED_ROWS {
+                return Err(format!("{bank_name} exceeds row cap"));
+            }
             for row in rows {
                 let Some(arr) = row.as_array() else {
                     continue;
@@ -397,7 +425,16 @@ pub fn import_yomitan_zip(
             let entry = archive
                 .by_name(bank_name)
                 .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
-            let rows: Vec<Value> = serde_json::from_reader(entry)
+            let mut buf = Vec::new();
+            use std::io::Read;
+            entry
+                .take(MAX_BANK_BYTES + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
+            if buf.len() as u64 > MAX_BANK_BYTES {
+                return Err(format!("{bank_name} exceeds size cap"));
+            }
+            let rows: Vec<Value> = serde_json::from_slice(&buf)
                 .map_err(|e| format!("invalid JSON in {bank_name}: {e}"))?;
             for row in rows {
                 let Some(arr) = row.as_array() else {
@@ -421,6 +458,15 @@ pub fn import_yomitan_zip(
                 }
             }
         }
+    }
+
+    if entry_count == 0 {
+        // Nothing usable imported: failing here drops the transaction,
+        // leaving any previous same-title dictionary intact (instead
+        // of replacing it with an empty shell).
+        return Err(format!(
+            "no term entries imported from \"{title}\" (no matching term banks or all rows malformed)"
+        ));
     }
 
     tx.execute(

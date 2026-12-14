@@ -12,7 +12,7 @@ use crate::buffer::DocFormat;
 use crate::config::DiscordConfig;
 
 const RECONNECT_COOLDOWN: Duration = Duration::from_secs(60);
-const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_millis(250);
+const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DISCORD_FIELD_CHARS: usize = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +118,10 @@ pub struct DiscordWorker {
     tx: Sender<RpcEvent>,
     handle: Option<JoinHandle<()>>,
     client_id: String,
+    /// Cleared on shutdown: a detached (timed-out) old worker checks
+    /// this before applying any queued event, so it can never clear
+    /// a replacement worker's presence after the fact.
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl DiscordWorker {
@@ -128,15 +132,18 @@ impl DiscordWorker {
         }
         let (tx, rx) = mpsc::channel::<RpcEvent>();
         let worker_id = client_id.clone();
+        let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let worker_alive = alive.clone();
         let handle = thread::Builder::new()
             .name("leaf-discord-rpc".to_owned())
-            .spawn(move || run_worker(worker_id, rx))
+            .spawn(move || run_worker(worker_id, rx, worker_alive))
             .ok()?;
 
         Some(Self {
             tx,
             handle: Some(handle),
             client_id,
+            alive,
         })
     }
 
@@ -153,6 +160,7 @@ impl DiscordWorker {
     }
 
     pub fn shutdown(&mut self) {
+        self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
         let _ = self.tx.send(RpcEvent::Clear);
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         if self.tx.send(RpcEvent::Shutdown(ack_tx)).is_ok() {
@@ -172,17 +180,94 @@ impl Drop for DiscordWorker {
     }
 }
 
-fn run_worker(client_id: String, rx: Receiver<RpcEvent>) {
+fn run_worker(
+    client_id: String,
+    rx: Receiver<RpcEvent>,
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::Ordering;
     let mut client: Option<DiscordIpcClient> = None;
     let mut last_connect_fail: Option<Instant> = None;
+    // Latest presence seen while disconnected/cooldown: retained and
+    // applied on reconnect instead of dropped (the engine's debounce
+    // fires once, so a dropped update was lost permanently).
+    let mut pending: Option<PresencePayload> = None;
 
-    while let Ok(ev) = rx.recv() {
+    fn apply(c: &mut DiscordIpcClient, payload: &PresencePayload) -> bool {
+        let mut act = Activity::new().details(&payload.details);
+        if let Some(st) = payload.state.as_deref() {
+            act = act.state(st);
+        }
+        if let Some(ts) = payload.start_timestamp {
+            act = act.timestamps(Timestamps::new().start(ts));
+        }
+        match c.set_activity(act) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::debug!(%e, "discord set_activity failed; dropping IPC handle");
+                let _ = c.close();
+                false
+            }
+        }
+    }
+
+    loop {
+        if !alive.load(Ordering::SeqCst) {
+            break;
+        }
+        // When a presence is pending reconnect, poll with a timeout so
+        // the retry happens after cooldown even without new events.
+        let ev = if pending.is_some() && client.is_none() {
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(ev) => Some(ev),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(ev) => Some(ev),
+                Err(_) => break,
+            }
+        };
+        let Some(ev) = ev else {
+            // Timeout tick: retry connecting and flush pending.
+            if !alive.load(Ordering::SeqCst) {
+                break;
+            }
+            let in_cooldown = last_connect_fail.is_some_and(|t| t.elapsed() < RECONNECT_COOLDOWN);
+            if in_cooldown {
+                continue;
+            }
+            let mut c = DiscordIpcClient::new(&client_id);
+            match c.connect() {
+                Ok(()) => {
+                    client = Some(c);
+                    last_connect_fail = None;
+                    if let Some(payload) = pending.take()
+                        && let Some(cli) = client.as_mut()
+                        && !apply(cli, &payload)
+                    {
+                        client = None;
+                        last_connect_fail = Some(Instant::now());
+                        pending = Some(payload);
+                    }
+                }
+                Err(_) => {
+                    last_connect_fail = Some(Instant::now());
+                }
+            }
+            continue;
+        };
+        if !alive.load(Ordering::SeqCst) {
+            break;
+        }
         match ev {
             RpcEvent::Update(payload) => {
                 if client.is_none() {
                     let in_cooldown =
                         last_connect_fail.is_some_and(|t| t.elapsed() < RECONNECT_COOLDOWN);
                     if in_cooldown {
+                        pending = Some(payload);
                         continue;
                     }
                     let mut c = DiscordIpcClient::new(&client_id);
@@ -194,28 +279,25 @@ fn run_worker(client_id: String, rx: Receiver<RpcEvent>) {
                         Err(e) => {
                             tracing::debug!(%e, "discord IPC unavailable; entering 60s cooldown");
                             last_connect_fail = Some(Instant::now());
+                            pending = Some(payload);
                             continue;
                         }
                     }
                 }
-
-                if let Some(c) = client.as_mut() {
-                    let mut act = Activity::new().details(&payload.details);
-                    if let Some(st) = payload.state.as_deref() {
-                        act = act.state(st);
-                    }
-                    if let Some(ts) = payload.start_timestamp {
-                        act = act.timestamps(Timestamps::new().start(ts));
-                    }
-                    if let Err(e) = c.set_activity(act) {
-                        tracing::debug!(%e, "discord set_activity failed; dropping IPC handle");
-                        let _ = c.close();
-                        client = None;
-                        last_connect_fail = Some(Instant::now());
-                    }
+                if !alive.load(Ordering::SeqCst) {
+                    break;
+                }
+                pending = None;
+                if let Some(c) = client.as_mut()
+                    && !apply(c, &payload)
+                {
+                    client = None;
+                    last_connect_fail = Some(Instant::now());
+                    pending = Some(payload);
                 }
             }
             RpcEvent::Clear => {
+                pending = None;
                 if let Some(c) = client.as_mut()
                     && let Err(e) = c.clear_activity()
                 {

@@ -272,7 +272,10 @@ impl AnalyticsEngine {
                 active.session_active_secs += dt;
                 active.focused = false;
                 active.last_input_at = now;
-                self.commit_active_page_dwell(now_unix, store, true);
+                // No pace sample on focus loss: the segment is cut by
+                // window switching, not by a page turn, and sampling
+                // it fragments one page's dwell into many short ones.
+                self.commit_active_page_dwell(now_unix, store, false);
             }
         } else {
             active.focused = true;
@@ -587,20 +590,23 @@ impl AnalyticsEngine {
         let month_cutoff = now_unix.saturating_sub(30 * 86_400);
 
         for s in &self.sessions {
-            let secs = s.active_secs.max(0) as u64;
-            if s.end_ts >= day_cutoff {
-                global.today_secs += secs;
-            }
-            if s.end_ts >= week_cutoff {
-                global.week_secs += secs;
-            }
-            if s.end_ts >= month_cutoff {
-                global.month_secs += secs;
-            }
+            // Prorate by temporal overlap: a session adds only the
+            // fraction of its span inside each window (was: all-or-
+            // nothing on end_ts, inflating later windows).
+            let secs = s.active_secs.max(0) as f64;
+            let span = (s.end_ts - s.start_ts).max(1) as f64;
+            let share_since = |cutoff: i64| -> u64 {
+                let overlap = (s.end_ts - cutoff.max(s.start_ts)).max(0) as f64;
+                (secs * (overlap / span)).round() as u64
+            };
+            global.today_secs += share_since(day_cutoff);
+            global.week_secs += share_since(week_cutoff);
+            global.month_secs += share_since(month_cutoff);
+            let secs_u = secs.round() as u64;
             match s.format.as_str() {
-                "PDF" => global.pdf_secs += secs,
-                "EPUB" => global.epub_secs += secs,
-                "CBZ" => global.cbz_secs += secs,
+                "PDF" => global.pdf_secs += secs_u,
+                "EPUB" => global.epub_secs += secs_u,
+                "CBZ" => global.cbz_secs += secs_u,
                 _ => {}
             }
         }
