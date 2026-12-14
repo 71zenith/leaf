@@ -715,3 +715,106 @@ fn test_float_jump_without_target_keeps_pipe_card() {
     app.handle_float_jump();
     assert!(app.float.is_some());
 }
+
+#[test]
+fn test_visual_mode_motions_selection_yank_and_reselect() {
+    use leaf_core::InputMode;
+    use leaf_core::pane::visual::VisualKind;
+
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_test_app(&tmp);
+    let pdf = tmp.path().join("visual.pdf");
+    write_text_pdf(&pdf, &["hello world from leaf", "second page text"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+
+    // Enter via command: caret on first non-blank of page 0.
+    app.enqueue_command(CommandInvocation::new("visual.enter"));
+    let _ = app.process_commands();
+    assert_eq!(app.mode, InputMode::Visual);
+    let vis = app.visual.as_ref().expect("visual active");
+    assert_eq!(vis.kind, VisualKind::Caret);
+    assert_eq!((vis.cursor.page, vis.cursor.idx), (0, 0));
+
+    let mut effects = Vec::new();
+    app.on_visual_key("w", &mut effects);
+    assert_eq!(
+        app.visual.as_ref().unwrap().cursor.idx,
+        6,
+        "w: start of world"
+    );
+
+    app.on_visual_key("v", &mut effects);
+    assert_eq!(app.visual.as_ref().unwrap().kind, VisualKind::Char);
+
+    app.on_visual_key("e", &mut effects);
+    assert_eq!(
+        app.visual.as_ref().unwrap().cursor.idx,
+        10,
+        "e: end of world"
+    );
+
+    // Yank the charwise selection: copies "world", exits visual mode.
+    app.on_visual_key("y", &mut effects);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, EngineEffect::CopyToClipboard(t) if t == "world")),
+        "expected clipboard yank of 'world', got {effects:?}"
+    );
+    assert_eq!(app.mode, InputMode::Normal);
+    assert!(app.visual.is_none());
+    assert!(app.visual_last.is_some());
+
+    // gv-style reselect restores the selection.
+    app.enqueue_command(CommandInvocation::new("visual.reselect"));
+    let _ = app.process_commands();
+    assert_eq!(app.mode, InputMode::Visual);
+    let vis = app.visual.as_ref().expect("reselected");
+    assert_eq!(vis.kind, VisualKind::Char);
+    assert_eq!((vis.anchor.idx, vis.cursor.idx), (6, 10));
+
+    app.exit_visual();
+    assert_eq!(app.mode, InputMode::Normal);
+
+    // Cross-page motions: G to the last page, gg back to the top.
+    app.enqueue_command(CommandInvocation::new("visual.enter"));
+    let _ = app.process_commands();
+    app.on_visual_key("G", &mut effects);
+    let vis = app.visual.as_ref().unwrap();
+    assert_eq!((vis.cursor.page, vis.cursor.idx), (1, 0));
+    app.on_visual_key("g", &mut effects);
+    app.on_visual_key("g", &mut effects);
+    let vis = app.visual.as_ref().unwrap();
+    assert_eq!((vis.cursor.page, vis.cursor.idx), (0, 0));
+
+    // yy copies the caret line and stays in visual mode.
+    app.on_visual_key("y", &mut effects);
+    app.on_visual_key("y", &mut effects);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, EngineEffect::CopyToClipboard(t) if t == "hello world from leaf")),
+        "expected yy to copy the whole line, got {effects:?}"
+    );
+    assert_eq!(app.mode, InputMode::Visual);
+}
+
+#[test]
+fn test_visual_enter_skips_leading_blank_block() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_test_app(&tmp);
+    let pdf = tmp.path().join("visual-space.pdf");
+    write_text_pdf(&pdf, &[" hello world", "second page"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    app.enqueue_command(CommandInvocation::new("visual.enter"));
+    let _ = app.process_commands();
+    let vis = app.visual.as_ref().expect("visual active");
+    assert_eq!(vis.cursor.idx, 1, "caret starts on first non-blank char");
+    let mut effects = Vec::new();
+    app.on_visual_key("w", &mut effects);
+    assert_eq!(
+        app.visual.as_ref().unwrap().cursor.idx,
+        7,
+        "w lands on 'world'"
+    );
+}

@@ -136,8 +136,10 @@ impl AppState {
             .active_pane()
             .library()
             .is_some_and(|l| l.filter_locked || !l.filter_query.is_empty());
-        self.input_router.has_search_or_selection =
-            self.selection.is_some() || !self.search.query.trim().is_empty() || lib_filter_active;
+        self.input_router.has_search_or_selection = self.selection.is_some()
+            || self.visual.as_ref().is_some_and(|v| v.has_selection())
+            || !self.search.query.trim().is_empty()
+            || lib_filter_active;
     }
 
     pub fn step_search(&mut self, forward: bool, effects: &mut Vec<EngineEffect>) {

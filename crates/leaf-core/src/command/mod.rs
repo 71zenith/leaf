@@ -538,6 +538,31 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         aliases: &[],
     },
     CommandSpec {
+        name: "visual.enter",
+        aliases: &[],
+        description: "Enter visual mode (caret) to select text with the keyboard",
+    },
+    CommandSpec {
+        name: "visual.enter_line",
+        aliases: &[],
+        description: "Enter visual mode with the caret line selected",
+    },
+    CommandSpec {
+        name: "visual.reselect",
+        aliases: &[],
+        description: "Re-enter visual mode with the last selection (gv)",
+    },
+    CommandSpec {
+        name: "visual.exit",
+        aliases: &[],
+        description: "Exit visual mode, keeping the last selection for gv",
+    },
+    CommandSpec {
+        name: "visual.yank",
+        aliases: &[],
+        description: "Yank the visual selection (or start a yank operator)",
+    },
+    CommandSpec {
         name: "app.quit",
         description: "Flush state and quit immediately (:qa)",
         aliases: &["qa", "qall"],

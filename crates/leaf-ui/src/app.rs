@@ -327,6 +327,11 @@ impl LeafApp {
                             );
                         }
                     }
+                } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
+                    let mut effs = Vec::new();
+                    for tok in keys.split_whitespace() {
+                        engine.on_visual_key(tok, &mut effs);
+                    }
                 } else if let Some(ch_s) = raw_cmd.strip_prefix("hint.char ") {
                     if let Some(ch) = ch_s.chars().next() {
                         let _ = engine.on_link_hint_char(ch);
@@ -1183,6 +1188,11 @@ impl LeafApp {
             RouteOutcome::LinkHintBackspace => {
                 self.engine.on_link_hint_backspace();
                 Task::none()
+            }
+            RouteOutcome::VisualKey(token) => {
+                let mut effs = Vec::new();
+                self.engine.on_visual_key(&token, &mut effs);
+                self.apply_effects(effs)
             }
             RouteOutcome::LinkHintChar(ch) => {
                 let effs = self.engine.on_link_hint_char(ch);
@@ -2162,6 +2172,35 @@ impl LeafApp {
                             None
                         },
                     });
+                }
+
+                // Visual-mode selection + caret overlays.
+                {
+                    let (vis_rects, vis_caret) = self.engine.visual_page_rects(buf.id, p.page_idx);
+                    for r in vis_rects {
+                        overlay_rects.push(DrawSolidRect {
+                            rect: Rectangle {
+                                x: page_x + r[0] * p.width_px,
+                                y: page_y + r[1] * p.height_px,
+                                width: (r[2] - r[0]) * p.width_px,
+                                height: (r[3] - r[1]) * p.height_px,
+                            },
+                            color: [sel_rgb.r, sel_rgb.g, sel_rgb.b, 0.32],
+                            border_color: None,
+                        });
+                    }
+                    if let Some(r) = vis_caret {
+                        overlay_rects.push(DrawSolidRect {
+                            rect: Rectangle {
+                                x: page_x + r[0] * p.width_px,
+                                y: page_y + r[1] * p.height_px,
+                                width: (r[2] - r[0]) * p.width_px,
+                                height: (r[3] - r[1]) * p.height_px,
+                            },
+                            color: [sel_rgb.r, sel_rgb.g, sel_rgb.b, 0.0],
+                            border_color: Some([sel_rgb.r, sel_rgb.g, sel_rgb.b, 0.95]),
+                        });
+                    }
                 }
 
                 // Dictionary match underline (`2px` base0D).

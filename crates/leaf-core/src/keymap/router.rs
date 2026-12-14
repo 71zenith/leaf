@@ -49,6 +49,7 @@ pub enum RouteOutcome {
     SwallowByFloat,
     LinkHintChar(char),
     LinkHintBackspace,
+    VisualKey(String),
     MarkRegisterKey(char),
     Unbound {
         redraw_dirty: bool,
@@ -94,6 +95,7 @@ impl InputRouter {
                 | InputMode::LinkHints
                 | InputMode::MarkSet
                 | InputMode::MarkJump
+                | InputMode::Visual
         ) {
             return EscAction::ExitSubmodeToNormal;
         }
@@ -147,6 +149,18 @@ impl InputRouter {
                 }
             },
             OverlayTier::None => match mode {
+                InputMode::Visual => {
+                    if token.chars().count() == 1
+                        || matches!(
+                            token.as_str(),
+                            "Up" | "Down" | "Left" | "Right" | "Home" | "End"
+                        )
+                    {
+                        RouteOutcome::VisualKey(token)
+                    } else {
+                        RouteOutcome::Ignored
+                    }
+                }
                 InputMode::LinkHints => {
                     if token == "BS" {
                         RouteOutcome::LinkHintBackspace

@@ -6,6 +6,7 @@ mod picker;
 mod pointer;
 mod render;
 mod search;
+mod visual;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -70,6 +71,7 @@ pub const MAX_LINK_CACHE_PAGES: usize = 128;
 pub enum InputMode {
     Welcome,
     Normal,
+    Visual,
     Magnify,
     RegionSelect,
     LinkHints,
@@ -83,6 +85,7 @@ impl InputMode {
         match self {
             InputMode::Welcome => "WELCOME",
             InputMode::Normal => "NORMAL",
+            InputMode::Visual => "VISUAL",
             InputMode::Magnify => "MAGNIFY",
             InputMode::RegionSelect => "REGION",
             InputMode::LinkHints => "FOLLOW",
@@ -152,6 +155,8 @@ pub struct AppState {
     pub bookmarks: BookmarkStore,
     pub mru_ex_commands: Vec<String>,
     pub selection: Option<SelectionState>,
+    pub visual: Option<crate::pane::visual::VisualState>,
+    pub visual_last: Option<crate::pane::visual::VisualState>,
     pub search: SearchState,
     /// Monotonic seq for debounced search starts; stale timers are ignored.
     pub search_debounce_seq: u64,
@@ -284,6 +289,8 @@ impl AppState {
             bookmarks,
             mru_ex_commands: Vec::new(),
             selection: None,
+            visual: None,
+            visual_last: None,
             search: SearchState::default(),
             search_debounce_seq: 0,
             yank_ring: initial_data.yank_ring,
@@ -1440,6 +1447,21 @@ impl AppState {
     }
 
     pub fn exit_submode_to_base(&mut self) {
+        if self.mode == InputMode::Visual
+            && let Some(vis) = &mut self.visual
+            && vis.yank_pending
+        {
+            vis.yank_pending = false;
+            vis.count = None;
+            vis.pending_find = None;
+            vis.pending_obj_around = None;
+            vis.pending_g = false;
+            return;
+        }
+        if self.visual.is_some() {
+            self.save_visual_last();
+        }
+        self.visual = None;
         self.magnify = None;
         self.region_select = None;
         self.link_hints = None;
@@ -1470,17 +1492,30 @@ impl AppState {
                 self.magnify = None;
                 self.region_select = None;
                 self.link_hints = None;
+                self.visual = None;
                 self.mode = InputMode::Welcome;
             }
             PaneContent::Library(_) => {
                 self.magnify = None;
                 self.region_select = None;
                 self.link_hints = None;
+                self.visual = None;
                 self.mode = InputMode::Library;
             }
             PaneContent::Document(_) => {
                 if matches!(self.mode, InputMode::Welcome | InputMode::Library) {
                     self.mode = InputMode::Normal;
+                }
+                // Visual state is tied to its buffer; drop it on pane switch.
+                let stale = self
+                    .visual
+                    .as_ref()
+                    .is_some_and(|v| Some(v.buffer_id) != self.active_pane().buffer_id);
+                if stale {
+                    self.visual = None;
+                    if self.mode == InputMode::Visual {
+                        self.mode = InputMode::Normal;
+                    }
                 }
             }
         }

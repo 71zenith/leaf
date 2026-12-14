@@ -464,6 +464,28 @@ impl AppState {
             "selection.yank" => {
                 self.yank_selection(effects);
             }
+            "visual.enter" => {
+                if self.require_open_doc(effects) {
+                    self.enter_visual(crate::pane::visual::VisualKind::Caret, effects);
+                }
+            }
+            "visual.enter_line" => {
+                if self.require_open_doc(effects) {
+                    self.enter_visual(crate::pane::visual::VisualKind::Line, effects);
+                }
+            }
+            "visual.reselect" => {
+                self.reselect_visual(effects);
+            }
+            "visual.exit" => {
+                if self.mode == InputMode::Visual {
+                    self.exit_visual();
+                }
+            }
+            "visual.yank" => {
+                let count = inv.count.unwrap_or(1);
+                self.visual_yank(count, effects);
+            }
             "mode.magnify" => {
                 if self.mode == InputMode::Magnify || self.require_open_doc(effects) {
                     self.toggle_magnify(inv.cursor_pane_pos);

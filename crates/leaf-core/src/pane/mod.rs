@@ -2,6 +2,7 @@ pub mod jumplist;
 pub mod layout;
 pub mod magnify;
 pub mod split;
+pub mod visual;
 
 use serde::{Deserialize, Serialize};
 use slotmap::SlotMap;
