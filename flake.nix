@@ -48,6 +48,9 @@
             zlib
             libpng
             brotli
+
+            # rfd's xdg-desktop-portal backend dlopens libdbus at runtime
+            dbus
           ];
 
           # bindgen (used by mupdf-sys/clang-sys) invokes libclang directly,
@@ -57,13 +60,15 @@
           BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.glibc.dev}/include -I${pkgs.llvmPackages.clang}/resource-root/include";
 
           # winit/ash/xkbcommon-dl dlopen libwayland-client, libvulkan and
-          # libxkbcommon at runtime — these are not DT_NEEDED, so the stdenv
-          # wrapper does not add them to RUNPATH (without this, the binary
-          # panics with NoWaylandLib outside a shell that sets the paths).
+          # libxkbcommon at runtime, and rfd's portal backend dlopens
+          # libdbus-1 for the file dialog — these are not DT_NEEDED, so the
+          # stdenv wrapper does not add them to RUNPATH (without this, the
+          # binary panics with NoWaylandLib / the dialog silently fails).
           RUSTFLAGS = "-C link-arg=-Wl,-rpath,${pkgs.lib.makeLibraryPath (with pkgs; [
             wayland
             vulkan-loader
             libxkbcommon
+            dbus
           ])}";
 
           shellHook = ''
@@ -72,6 +77,7 @@
               vulkan-loader
               libxkbcommon
               libX11
+              dbus
             ])}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           '';
         };
