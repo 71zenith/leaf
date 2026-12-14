@@ -192,7 +192,7 @@ fn pdf_open_labels_and_rasterize() {
     assert_eq!(snap.page_labels[1].as_deref(), Some("ii"));
     assert_eq!(snap.page_labels[2].as_deref(), Some("1"));
 
-    let rgba = rasterize_mupdf_page(&doc, 0, 100, 141, &|| false, &mut None)
+    let rgba = rasterize_mupdf_page(&doc, 0, 100, 141, &|| false, &mut None, &|_| {})
         .unwrap()
         .unwrap();
     assert_eq!(rgba.len(), 100 * 141 * 4);
@@ -202,13 +202,13 @@ fn pdf_open_labels_and_rasterize() {
     // Display-list path (shared slot) must match direct rasterization,
     // including at upscale where a wrong run-area would clip to blank.
     let mut slot = None;
-    let direct_big = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut None)
+    let direct_big = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut None, &|_| {})
         .unwrap()
         .unwrap();
-    let via_list1 = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut slot)
+    let via_list1 = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut slot, &|_| {})
         .unwrap()
         .unwrap();
-    let via_list2 = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut slot)
+    let via_list2 = rasterize_mupdf_page(&doc, 0, 800, 1128, &|| false, &mut slot, &|_| {})
         .unwrap()
         .unwrap();
     assert!(slot.is_some(), "display list should be cached in the slot");
@@ -246,7 +246,7 @@ fn cbz_natural_sort_remap_and_rtl_spread_math() {
     assert_eq!(remap.len(), 4);
 
     // Rasterize logical page 0 (1.png = red) and page 1 (2.png = green) through MuPDF.
-    let rgba0 = rasterize_mupdf_page(&doc, remap[0], 16, 16, &|| false, &mut None)
+    let rgba0 = rasterize_mupdf_page(&doc, remap[0], 16, 16, &|| false, &mut None, &|_| {})
         .unwrap()
         .unwrap();
     assert!(
@@ -254,7 +254,7 @@ fn cbz_natural_sort_remap_and_rtl_spread_math() {
         "logical page 0 must be red 1.png"
     );
 
-    let rgba1 = rasterize_mupdf_page(&doc, remap[1], 16, 16, &|| false, &mut None)
+    let rgba1 = rasterize_mupdf_page(&doc, remap[1], 16, 16, &|| false, &mut None, &|_| {})
         .unwrap()
         .unwrap();
     assert!(

@@ -45,11 +45,19 @@ pub struct PendingTextureUpload {
     pub rgba: Arc<[u8]>,
 }
 
+/// Ordered GPU-side operations. Uploads/evictions/clears MUST be
+/// replayed in enqueue order: draining all evictions before uploads
+/// would resurrect tiles already evicted CPU-side (permanent VRAM leak).
 #[derive(Debug, Default)]
 pub struct GpuSyncQueue {
-    pub uploads: Vec<PendingTextureUpload>,
-    pub evictions: Vec<TileId>,
-    pub clear_all: bool,
+    pub ops: Vec<GpuSyncOp>,
+}
+
+#[derive(Debug)]
+pub enum GpuSyncOp {
+    Upload(PendingTextureUpload),
+    Evict(TileId),
+    ClearAll,
 }
 
 pub type SharedGpuSync = Arc<Mutex<GpuSyncQueue>>;
@@ -690,20 +698,36 @@ impl Primitive for ViewportPrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        // 1. Drain GPU evictions + texture uploads in strict lockstep with CPU LRU.
+        // 1. Replay GPU sync ops in enqueue order (lockstep with CPU LRU):
+        // an eviction enqueued after an upload must remove that texture,
+        // and a clear must not be undone by an earlier-queued upload.
         {
             let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-            if sync.clear_all {
-                pipeline.textures.clear();
-                sync.clear_all = false;
+            let ops = std::mem::take(&mut sync.ops);
+            // Dedupe uploads keeping the last per tile (preserving the
+            // position of that last occurrence for correct ordering).
+            let mut last_upload_at: FxHashMap<TileId, usize> = FxHashMap::default();
+            for (i, op) in ops.iter().enumerate() {
+                if let GpuSyncOp::Upload(u) = op {
+                    last_upload_at.insert(u.tile_id, i);
+                }
             }
-            for evicted in sync.evictions.drain(..) {
-                pipeline.textures.remove(&evicted);
-            }
-            let pending_uploads = std::mem::take(&mut sync.uploads);
-            let mut seen_tiles: HashSet<TileId> = HashSet::with_capacity(pending_uploads.len());
-            for upload in pending_uploads.into_iter().rev() {
-                if upload.width == 0 || upload.height == 0 || !seen_tiles.insert(upload.tile_id) {
+            for (i, op) in ops.into_iter().enumerate() {
+                let upload = match op {
+                    GpuSyncOp::ClearAll => {
+                        pipeline.textures.clear();
+                        continue;
+                    }
+                    GpuSyncOp::Evict(tid) => {
+                        pipeline.textures.remove(&tid);
+                        continue;
+                    }
+                    GpuSyncOp::Upload(u) => u,
+                };
+                if upload.width == 0
+                    || upload.height == 0
+                    || last_upload_at.get(&upload.tile_id).copied() != Some(i)
+                {
                     continue;
                 }
                 let size = wgpu::Extent3d {
@@ -763,8 +787,10 @@ impl Primitive for ViewportPrimitive {
 
         let phys_x0 = (bounds.x * scale).floor() as i64;
         let phys_y0 = (bounds.y * scale).floor() as i64;
-        let phys_x1 = ((bounds.x + bounds.width) * scale).ceil() as i64;
-        let phys_y1 = ((bounds.y + bounds.height) * scale).ceil() as i64;
+        // Floor both edges: ceil on the far edge can paint 1px past the
+        // pane into the header/statusline at fractional scale factors.
+        let phys_x1 = ((bounds.x + bounds.width) * scale).floor() as i64;
+        let phys_y1 = ((bounds.y + bounds.height) * scale).floor() as i64;
 
         let sx0 = phys_x0.clamp(0, target_w as i64) as u32;
         let sy0 = phys_y0.clamp(0, target_h as i64) as u32;

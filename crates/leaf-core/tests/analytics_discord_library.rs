@@ -634,19 +634,19 @@ fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
     mailbox.set_pane_requests(p_pdf, vec![pdf_job.clone()], vec![]);
     mailbox.set_pane_requests(p_epub, vec![epub_job.clone()], vec![]);
 
-    // Worker 1 must skip EPUB jobs and take the PDF job instead.
+    // EPUB jobs are no longer pinned to worker 0 (a long EPUB search
+    // there starved visible tiles); any worker may pop any job, most
+    // recently requested pane first.
     let w1_job = mailbox.pop_blocking_for_worker(1).expect("worker 1 job");
     let leaf_core::render::WorkerJob::RenderPage { job: j1, .. } = w1_job else {
         panic!("expected RenderPage");
     };
-    assert_eq!(j1.format, DocFormat::Pdf);
-
-    // Worker 0 handles EPUB jobs cleanly.
+    assert_eq!(j1.format, DocFormat::Epub);
     let w0_job = mailbox.pop_blocking_for_worker(0).expect("worker 0 job");
     let leaf_core::render::WorkerJob::RenderPage { job: j0, .. } = w0_job else {
         panic!("expected RenderPage");
     };
-    assert_eq!(j0.format, DocFormat::Epub);
+    assert_eq!(j0.format, DocFormat::Pdf);
     mailbox.shutdown();
 
     // End-to-end async document open completes via WorkerPool -> handle_worker_event.

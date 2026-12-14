@@ -35,7 +35,7 @@ use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity, expand_tilde}
 use crate::input::{physical_key_to_code, to_raw_key_input};
 use crate::theme::{UiTheme, build_iced_theme, sharp_border, to_iced};
 use crate::viewport::{
-    DrawPageQuad, DrawSolidRect, GpuSyncQueue, PendingTextureUpload, SharedGpuSync,
+    DrawPageQuad, DrawSolidRect, GpuSyncOp, GpuSyncQueue, PendingTextureUpload, SharedGpuSync,
     ViewportInteraction, ViewportProgram,
 };
 use crate::widgets::float::floating_surface_card;
@@ -454,12 +454,12 @@ impl LeafApp {
                     if valid {
                         self.gpu_resident_tiles.insert(*tile_id);
                         let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-                        sync.uploads.push(PendingTextureUpload {
+                        sync.ops.push(GpuSyncOp::Upload(PendingTextureUpload {
                             tile_id: *tile_id,
                             width: *width,
                             height: *height,
                             rgba: Arc::clone(rgba),
-                        });
+                        }));
                     }
                 } else if let WorkerEvent::CoverReady {
                     item_key,
@@ -1410,9 +1410,9 @@ impl LeafApp {
         }
         let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
         if orphan_clear {
-            sync.clear_all = true;
+            sync.ops.push(GpuSyncOp::ClearAll);
         }
-        sync.evictions.extend(evictions);
+        sync.ops.extend(evictions.into_iter().map(GpuSyncOp::Evict));
     }
 
     fn stage_missing_gpu_tiles(&mut self) {
@@ -1424,7 +1424,7 @@ impl LeafApp {
             self.gpu_resident_tiles.clear();
             self.last_staged_pages.clear();
             let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-            sync.clear_all = true;
+            sync.ops.push(GpuSyncOp::ClearAll);
         }
         let metrics = self.engine.layout_metrics();
         let mut uploads = Vec::new();
@@ -1500,7 +1500,7 @@ impl LeafApp {
         }
         if !uploads.is_empty() {
             let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-            sync.uploads.extend(uploads);
+            sync.ops.extend(uploads.into_iter().map(GpuSyncOp::Upload));
         }
     }
 

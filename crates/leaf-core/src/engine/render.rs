@@ -1,6 +1,12 @@
 use super::*;
 
 impl AppState {
+    pub(super) fn tile_failed_recently(&self, tile_id: &TileId) -> bool {
+        self.failed_tiles
+            .get(tile_id)
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5))
+    }
+
     pub fn schedule_all_pane_renders(&self) {
         match &self.layout {
             SplitLayout::Single(p) => self.schedule_renders_for_pane(p),
@@ -85,7 +91,7 @@ impl AppState {
                         zoom_bucket: bucket,
                     };
                     protected_tiles.insert(tile_id);
-                    if !self.tiles.contains(&tile_id) {
+                    if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
                         let sz = buf.page_sizes[page.page_idx as usize];
                         let (tw, th) = clamp_raster_dimensions(
                             sz.width,
@@ -116,11 +122,23 @@ impl AppState {
         {
             let mag_bucket =
                 quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.scale_factor);
+            // Mirror the view (app.rs view_magnify_lens): clamped lens
+            // centre against effective (smooth-scroll) display scroll,
+            // not the raw reticle against the settled scroll.
+            let (disp_sx, disp_sy) = {
+                let max_sx = (layout.total_width_px - vw).max(0.0);
+                let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
+                (
+                    (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_sx),
+                    (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy),
+                )
+            };
+            let [lx, ly, lw, lh] = mag.lens_rect_in_pane(vw, vh);
+            let (cx, cy) = (lx + lw * 0.5, ly + lh * 0.5);
             for row in &layout.rows {
                 for p in &row.pages {
-                    let px = p.doc_x - layout.scroll_x;
-                    let py = p.doc_y - layout.scroll_y;
-                    let (cx, cy) = mag.center_pane_pos;
+                    let px = p.doc_x - disp_sx;
+                    let py = p.doc_y - disp_sy;
                     if cx >= px && cx <= px + p.width_px && cy >= py && cy <= py + p.height_px {
                         let mag_tid = TileId {
                             buffer_id: buf.id,
@@ -129,7 +147,8 @@ impl AppState {
                             page_idx: p.page_idx,
                             zoom_bucket: mag_bucket,
                         };
-                        if !self.tiles.contains(&mag_tid) {
+                        protected_tiles.insert(mag_tid);
+                        if !self.tiles.contains(&mag_tid) && !self.tile_failed_recently(&mag_tid) {
                             let sz = buf.page_sizes[p.page_idx as usize];
                             let (tw, th) = clamp_raster_dimensions(
                                 sz.width,
@@ -175,6 +194,7 @@ impl AppState {
             };
             protected_tiles.insert(peek_tid);
             if !self.tiles.contains(&peek_tid)
+                && !self.tile_failed_recently(&peek_tid)
                 && !visible_jobs.iter().any(|j| j.tile_id == peek_tid)
             {
                 let sz = tb.page_sizes[*target_page as usize];
@@ -234,7 +254,7 @@ impl AppState {
                         page_idx: slot.page_idx,
                         zoom_bucket: bucket,
                     };
-                    if !self.tiles.contains(&tile_id) {
+                    if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
                         let sz = buf.page_sizes[slot.page_idx as usize];
                         let (tw, th) = clamp_raster_dimensions(
                             sz.width,

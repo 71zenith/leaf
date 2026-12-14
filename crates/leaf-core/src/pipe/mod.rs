@@ -130,7 +130,8 @@ pub fn rasterize_page_region_png(
     let dpi_scale = 300.0_f32 / 72.0_f32;
     let pw = ((bounds.width() * dpi_scale).round() as u32).clamp(1, 4096);
     let ph = ((bounds.height() * dpi_scale).round() as u32).clamp(1, 4096);
-    let Some(samples) = rasterize_mupdf_page(&doc, mupdf_page_idx, pw, ph, &|| false, &mut None)?
+    let Some(samples) =
+        rasterize_mupdf_page(&doc, mupdf_page_idx, pw, ph, &|| false, &mut None, &|_| {})?
     else {
         return Err(crate::error::LeafError::Io(std::io::Error::other(
             "region raster aborted",

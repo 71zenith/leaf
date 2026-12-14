@@ -181,6 +181,10 @@ pub struct AppState {
     hover_grace_seq: u64,
     last_pane_cursor_pos: Option<(f32, f32)>,
     click_state: Option<(Instant, PaneId, (f32, f32), u8)>,
+    /// Negative cache: tiles whose rasterization just failed, with the
+    /// failure instant. Scheduling skips them briefly instead of
+    /// re-decoding a corrupt page on every scroll/mouse-move.
+    failed_tiles: HashMap<TileId, Instant>,
     pointer_drag_moved: bool,
     pointer_drag_origin: Option<(f32, f32)>,
     pending_open_seq: u64,
@@ -314,6 +318,7 @@ impl AppState {
             hover_grace_seq: 0,
             last_pane_cursor_pos: None,
             click_state: None,
+            failed_tiles: HashMap::new(),
             pointer_drag_moved: false,
             pointer_drag_origin: None,
             pending_open_seq: 0,
@@ -748,6 +753,7 @@ impl AppState {
                 error,
             } => {
                 tracing::warn!(?tile_id, %error, "worker failed to rasterize page");
+                self.failed_tiles.insert(tile_id, Instant::now());
                 Vec::new()
             }
             WorkerEvent::SearchProgress {

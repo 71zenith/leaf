@@ -107,6 +107,11 @@ struct MailboxState {
     background_open: VecDeque<OpenDocumentJob>,
     background_covers: VecDeque<RenderCoverJob>,
     in_flight_tiles: HashSet<TileId>,
+    /// Live MuPDF cookie pointers (as usize) for in-flight renders,
+    /// registered by the owning worker so unwanted renders can be
+    /// aborted mid-run from any thread.
+    cookie_ptrs: HashMap<TileId, usize>,
+    cancel_requeues: HashMap<TileId, u32>,
     removed_seq: u64,
     removed_buffers: VecDeque<(u64, BufferId)>,
 }
@@ -217,6 +222,16 @@ impl RenderMailbox {
             st.wanted_by_pane.remove(&pane_id);
         } else {
             st.wanted_by_pane.insert(pane_id, wanted);
+        }
+        // Abort in-flight renders nobody wants anymore, mid-run.
+        let unwanted_cookies: Vec<usize> = st
+            .cookie_ptrs
+            .iter()
+            .filter(|(tid, _)| !st.wanted_by_pane.values().any(|w| w.contains(tid)))
+            .map(|(_, ptr)| *ptr)
+            .collect();
+        for ptr in unwanted_cookies {
+            abort_cookie_ptr(ptr);
         }
 
         visible.retain(|j| !st.in_flight_tiles.contains(&j.tile_id));
@@ -390,7 +405,11 @@ impl RenderMailbox {
     }
 
     pub fn pop_blocking_for_worker(&self, worker_idx: usize) -> Option<WorkerJob> {
-        let allow_epub = worker_idx == 0;
+        let _ = worker_idx;
+        // No EPUB taboo worker: pinning EPUB to worker 0 let one long
+        // search starve every visible EPUB tile while other workers
+        // idled. Any worker may open the document into its own cache.
+        let allow_epub = true;
         let mut guard = self.inner.lock().expect("mailbox lock poisoned");
         loop {
             let st = &mut *guard;
@@ -479,14 +498,40 @@ impl RenderMailbox {
         }
     }
 
+    pub fn register_cookie(&self, tile_id: TileId, ptr: usize) {
+        let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        st.cookie_ptrs.insert(tile_id, ptr);
+    }
+
+    pub fn unregister_cookie(&self, tile_id: TileId) {
+        let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        st.cookie_ptrs.remove(&tile_id);
+    }
+
     pub fn finish_in_flight(&self, tile_id: &TileId) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         st.in_flight_tiles.remove(tile_id);
+        st.cancel_requeues.remove(tile_id);
     }
 
     pub fn finish_in_flight_cancelled(&self, job: RenderPageJob) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         st.in_flight_tiles.remove(&job.tile_id);
+        // Epoch-stale jobs must never requeue (the busy-spin loop: old
+        // epoch -> popped -> stale -> requeued forever). Cap total
+        // cancel-requeues per tile as well so a persistently aborting
+        // run cannot spin the mailbox either.
+        if let Some(&min_epoch) = st.buffer_epoch.get(&job.tile_id.buffer_id)
+            && job.tile_id.reload_epoch < min_epoch
+        {
+            st.cancel_requeues.remove(&job.tile_id);
+            return;
+        }
+        let attempts = st.cancel_requeues.entry(job.tile_id).or_insert(0);
+        *attempts += 1;
+        if *attempts > 3 {
+            return;
+        }
         if !st.shutdown
             && st
                 .wanted_by_pane
@@ -495,7 +540,9 @@ impl RenderMailbox {
         {
             let q = st.visible_by_pane.entry(job.pane_id).or_default();
             if !q.iter().any(|existing| existing.tile_id == job.tile_id) {
-                q.push_front(job);
+                // Back of the visible queue: a cancelled job must not be
+                // promoted ahead of never-started visible work.
+                q.push_back(job);
                 self.cv.notify_all();
             }
         }
@@ -521,6 +568,10 @@ impl RenderMailbox {
 
     pub fn shutdown(&self) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        // Abort live renders so worker joins in Drop are prompt.
+        for ptr in st.cookie_ptrs.values().copied().collect::<Vec<_>>() {
+            abort_cookie_ptr(ptr);
+        }
         st.shutdown = true;
         st.wanted_by_pane.clear();
         st.visible_by_pane.clear();
@@ -599,4 +650,20 @@ fn pop_from_pane_queues(
         }
     }
     None
+}
+
+/// Abort a MuPDF cookie owned by a worker thread. mupdf-rs documents
+/// cookies as explicitly designed for cross-thread abort ("another
+/// thread wants to read progress feedback or abort a job... The
+/// communication is unsynchronized without locking"). The owning
+/// worker unregisters the pointer before the cookie is dropped, so
+/// the pointer stays valid for the cookie's whole registered life.
+fn abort_cookie_ptr(ptr: usize) {
+    if ptr != 0 {
+        // SAFETY: see above; `ptr` is `&Cookie` at a live, registered site.
+        unsafe {
+            let cookie = &mut *(ptr as *mut mupdf::Cookie);
+            cookie.abort();
+        }
+    }
 }

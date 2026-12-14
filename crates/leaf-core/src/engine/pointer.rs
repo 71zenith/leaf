@@ -776,7 +776,7 @@ impl AppState {
                 page_idx,
                 norm_x,
                 norm_y,
-            } => (*page_idx, norm_x.unwrap_or(0.0), norm_y.unwrap_or(0.0)),
+            } => (*page_idx, norm_x.unwrap_or(0.5), norm_y.unwrap_or(0.5)),
             LinkTarget::External(_) => return,
         };
 

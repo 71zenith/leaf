@@ -35,11 +35,38 @@ impl FontEntry {
     }
 }
 
+static ENTRY_DEDUPE: Mutex<Option<HashMap<(std::path::PathBuf, u32), FontEntry>>> =
+    Mutex::new(None);
+
 fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
     use font_kit::handle::Handle;
     let font_index = match handle {
         Handle::Path { font_index, .. } | Handle::Memory { font_index, .. } => *font_index as i32,
     };
+    // Share one copy of the file bytes per (path, index): CJK collections
+    // are tens of megabytes and fallback may ask for the same face often.
+    if let Handle::Path {
+        path,
+        font_index: idx,
+    } = handle
+    {
+        let key = (path.clone(), *idx);
+        let mut guard = ENTRY_DEDUPE.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(HashMap::new);
+        if let Some(hit) = map.get(&key) {
+            return Some(hit.clone());
+        }
+        let loaded = handle.load().ok()?;
+        let entry = FontEntry {
+            family: loaded.family_name(),
+            font_index,
+            data: loaded.copy_font_data()?,
+        };
+        if map.len() < 64 {
+            map.insert(key, entry.clone());
+        }
+        return Some(entry);
+    }
     let loaded = handle.load().ok()?;
     Some(FontEntry {
         family: loaded.family_name(),
@@ -152,8 +179,13 @@ fn all_families() -> &'static [String] {
     ALL_FAMILIES.get_or_init(|| SystemSource::new().all_families().unwrap_or_default())
 }
 
-fn entry_with_glyph(sample: char, serif: bool, tokens: &[&str]) -> Option<FontEntry> {
-    FONT_SOURCE.with(|src| entry_with_glyph_using(src, sample, serif, tokens))
+fn entry_with_glyph(
+    sample: char,
+    serif: bool,
+    tokens: &[&str],
+    allow_large: bool,
+) -> Option<FontEntry> {
+    FONT_SOURCE.with(|src| entry_with_glyph_using(src, sample, serif, tokens, allow_large))
 }
 
 fn entry_with_glyph_using(
@@ -161,14 +193,23 @@ fn entry_with_glyph_using(
     sample: char,
     serif: bool,
     tokens: &[&str],
+    allow_large: bool,
 ) -> Option<FontEntry> {
     use font_kit::family_name::FamilyName;
     use font_kit::properties::Properties;
+    const SMALL: u64 = 16_000_000;
     let families = all_families();
-    let covers = |family: &str| -> Option<FontEntry> {
+    let covers = |family: &str, max_size: u64| -> Option<FontEntry> {
         let handle = src
             .select_best_match(&[FamilyName::Title(family.to_owned())], &Properties::new())
             .ok()?;
+        if let font_kit::handle::Handle::Path { path, .. } = &handle
+            && std::fs::metadata(path)
+                .map(|m| m.len() > max_size)
+                .unwrap_or(false)
+        {
+            return None;
+        }
         let loaded = handle.load().ok()?;
         // Glyph 0 is .notdef: this font does not cover the codepoint.
         match loaded.glyph_for_char(sample) {
@@ -176,6 +217,40 @@ fn entry_with_glyph_using(
             Some(_) => entry_from_handle(&handle),
         }
     };
+    // Fontconfig generics first: one match, usually the right small font.
+    let generics: &[FamilyName] = if serif {
+        &[
+            FamilyName::Serif,
+            FamilyName::SansSerif,
+            FamilyName::Monospace,
+        ]
+    } else {
+        &[
+            FamilyName::SansSerif,
+            FamilyName::Serif,
+            FamilyName::Monospace,
+        ]
+    };
+    for generic in generics {
+        let Ok(handle) = src.select_best_match(std::slice::from_ref(generic), &Properties::new())
+        else {
+            continue;
+        };
+        if let font_kit::handle::Handle::Path { path, .. } = &handle
+            && std::fs::metadata(path)
+                .map(|m| m.len() > SMALL)
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        let Ok(loaded) = handle.load() else { continue };
+        if loaded.glyph_for_char(sample).is_some_and(|g| g != 0)
+            && let Some(entry) = entry_from_handle(&handle)
+        {
+            return Some(entry);
+        }
+    }
+
     // Rank families mentioning this script first (coverage still decides),
     // serif-named families earlier when serif was requested.
     let mut ranked: Vec<&String> = families
@@ -189,13 +264,25 @@ fn entry_with_glyph_using(
         let low = f.to_ascii_lowercase();
         (!serif || low.contains("serif")) as u8
     });
-    for family in ranked {
-        if let Some(entry) = covers(family) {
+    // Small faces first; giant collections only when nothing else covers
+    // and the script genuinely needs them (CJK).
+    for family in &ranked {
+        if let Some(entry) = covers(family, SMALL) {
             return Some(entry);
         }
     }
-    // Last resort: any installed font with the glyph.
-    families.iter().filter_map(|f| covers(f)).next()
+    if let Some(entry) = families.iter().filter_map(|f| covers(f, SMALL)).next() {
+        return Some(entry);
+    }
+    if allow_large {
+        for family in &ranked {
+            if let Some(entry) = covers(family, u64::MAX) {
+                return Some(entry);
+            }
+        }
+        return families.iter().filter_map(|f| covers(f, u64::MAX)).next();
+    }
+    None
 }
 
 /// Family-name tokens used only to rank fallback candidates per script.
@@ -234,17 +321,14 @@ fn script_tokens(script: u32) -> &'static [&'static str] {
         27 => &["canadian", "aboriginal"],
         30 => &["khmer"],
         31 => &["mongolian"],
-        _ => &["noto"],
+        _ => &[],
     }
 }
 
 type LoadKey = (String, bool, bool, bool);
-type FallbackKey = (u32, bool, bool, bool);
-
 #[derive(Default)]
 struct CachingFontLoader {
     cache: Mutex<HashMap<LoadKey, Option<FontEntry>>>,
-    fallback_cache: Mutex<HashMap<FallbackKey, Option<FontEntry>>>,
 }
 
 impl MupdfFontLoader for CachingFontLoader {
@@ -272,24 +356,11 @@ impl MupdfFontLoader for CachingFontLoader {
     }
 
     fn load_fallback_font(&self, script: u32, _language: u32, hints: FontHints) -> Option<Font> {
-        let key = (script, hints.serif, hints.bold, hints.italic);
-        if let Some(hit) = self
-            .fallback_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-        {
-            return hit.as_ref().and_then(FontEntry::font);
-        }
+        // No retention here: MuPDF caches the returned font itself, and
+        // CJK collections are tens of megabytes per face.
+        let allow_large = matches!(script, 24 | 32 | 33 | 34 | 35 | 36);
         let entry = script_sample(script)
-            .and_then(|s| entry_with_glyph(s, hints.serif, script_tokens(script)));
-        let mut guard = self
-            .fallback_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if guard.len() < 256 {
-            guard.insert(key, entry.clone());
-        }
+            .and_then(|s| entry_with_glyph(s, hints.serif, script_tokens(script), allow_large));
         entry.and_then(|e| e.font())
     }
 
@@ -305,7 +376,7 @@ impl MupdfFontLoader for CachingFontLoader {
             CjkFontOrdering::AdobeKorea => '\u{d55c}',
             _ => '\u{4e2d}',
         };
-        entry_with_glyph(sample, serif, script_tokens(cjk_script_id(ordering)))
+        entry_with_glyph(sample, serif, script_tokens(cjk_script_id(ordering)), true)
             .and_then(|e| e.font())
     }
 }
@@ -774,7 +845,9 @@ pub fn chapter_for_page(toc: &[TocEntry], page_idx: u32) -> Option<&TocEntry> {
 /// Rasterize a single MuPDF page into tightly packed RGBA8 bytes, honoring
 /// `should_abort` via `mupdf::Cookie`. When `list_slot` is given, a display
 /// list is built once and reused across zoom buckets (as in Zathura);
-/// otherwise the page runs directly.
+/// otherwise the page runs directly. `cookie_hook` receives the live
+/// cookie pointer while it runs (0 when done) so a canceller on another
+/// thread can abort the run mid-execution.
 pub fn rasterize_mupdf_page(
     doc: &Document,
     mupdf_page_idx: usize,
@@ -782,55 +855,28 @@ pub fn rasterize_mupdf_page(
     target_h: u32,
     should_abort: &dyn Fn() -> bool,
     list_slot: &mut Option<mupdf::DisplayList>,
+    cookie_hook: &dyn Fn(usize),
 ) -> Result<Option<Vec<u8>>> {
     if should_abort() {
         return Ok(None);
     }
-
     let w = target_w.max(1);
     let h = target_h.max(1);
-
     let page = doc.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
-    let bw = bounds.width().max(1.0);
-    let bh = bounds.height().max(1.0);
-
     if should_abort() {
         return Ok(None);
     }
-
     let cookie = Cookie::new()?;
-    let cs = Colorspace::device_rgb();
-    let mut pixmap = Pixmap::new_with_w_h(&cs, w as i32, h as i32, true)?;
-    pixmap.clear_with(255)?;
-
-    let sx = w as f32 / bw;
-    let sy = h as f32 / bh;
-    let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
-    ctm.concat(Matrix::new_scale(sx, sy));
-
-    let device = Device::from_pixmap(&pixmap)?;
-    if list_slot.is_none()
-        && let Ok(list) = page.to_display_list(true)
-    {
-        *list_slot = Some(list);
-    }
-    if let Some(list) = list_slot.as_ref() {
-        list.run_with_cookie(&device, &ctm, mupdf::Rect::INF, &cookie)?;
-    } else {
-        page.run_contents_with_cookie(&device, &ctm, &cookie)?;
-        if should_abort() {
-            drop(device);
-            return Ok(None);
-        }
-        page.run_annotations_with_cookie(&device, &ctm, &cookie)?;
-    }
-    drop(device);
-
+    cookie_hook(&cookie as *const Cookie as usize);
+    let run_result = rasterize_with_cookie(&cookie, &page, w, h, &bounds, list_slot);
+    // Unregister before the cookie drops: the registry must never hold
+    // a dangling pointer.
+    cookie_hook(0);
+    let pixmap = run_result?;
     if should_abort() || cookie.incomplete() {
         return Ok(None);
     }
-
     let stride = pixmap.stride().max(0) as usize;
     let row_bytes = (w as usize) * 4;
     let samples = pixmap.samples();
@@ -849,8 +895,40 @@ pub fn rasterize_mupdf_page(
         }
         out
     };
-
     Ok(Some(rgba))
+}
+
+fn rasterize_with_cookie(
+    cookie: &Cookie,
+    page: &mupdf::Page,
+    w: u32,
+    h: u32,
+    bounds: &mupdf::Rect,
+    list_slot: &mut Option<mupdf::DisplayList>,
+) -> Result<mupdf::Pixmap> {
+    let cs = Colorspace::device_rgb();
+    let mut pixmap = Pixmap::new_with_w_h(&cs, w as i32, h as i32, true)?;
+    pixmap.clear_with(255)?;
+    let bw = bounds.width().max(1.0);
+    let bh = bounds.height().max(1.0);
+    let sx = w as f32 / bw;
+    let sy = h as f32 / bh;
+    let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
+    ctm.concat(Matrix::new_scale(sx, sy));
+    let device = Device::from_pixmap(&pixmap)?;
+    if list_slot.is_none()
+        && let Ok(list) = page.to_display_list(true)
+    {
+        *list_slot = Some(list);
+    }
+    if let Some(list) = list_slot.as_ref() {
+        list.run_with_cookie(&device, &ctm, mupdf::Rect::INF, cookie)?;
+    } else {
+        page.run_contents_with_cookie(&device, &ctm, cookie)?;
+        page.run_annotations_with_cookie(&device, &ctm, cookie)?;
+    }
+    drop(device);
+    Ok(pixmap)
 }
 
 #[derive(Debug, Clone, PartialEq)]
