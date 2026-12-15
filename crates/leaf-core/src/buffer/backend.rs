@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mupdf::pdf::PdfDocument;
 use mupdf::{
-    Colorspace, Context, Cookie, DestinationKind, Device, Document, Font, Image, ImageFormat,
-    Matrix, NativeDevice, Outline, Pixmap,
+    Colorspace, Context, Cookie, DestinationKind, Device, DisplayList, DisplayListDevice, Document,
+    Font, Image, ImageFormat, Matrix, NativeDevice, Outline, Pixmap,
 };
 
 // Font loading: upstream font-kit matching plus a cache (upstream's own
@@ -1056,6 +1056,26 @@ pub fn rasterize_mupdf_page(
     Ok(Some(rgba))
 }
 
+/// Build a display list by recording contents+annotations through a
+/// `DisplayListDevice` with the job cookie, so the *build* is also
+/// cancellable mid-run (the crate's `Page::to_display_list` takes no
+/// cookie). Returns None on error or abort — a partially recorded
+/// list is never cached. Byte-identical replay vs the direct path is
+/// covered by tests/engine.rs (`via_list == direct_big`).
+fn build_display_list(page: &mupdf::Page, cookie: &Cookie) -> Option<DisplayList> {
+    let bounds = page.bounds().ok()?;
+    let mut list = DisplayList::new(bounds).ok()?;
+    let dev = Device::from_display_list(&mut list).ok()?;
+    let built = page
+        .run_contents_with_cookie(&dev, &Matrix::IDENTITY, cookie)
+        .and_then(|()| page.run_annotations_with_cookie(&dev, &Matrix::IDENTITY, cookie));
+    drop(dev);
+    if built.is_err() || cookie.incomplete() {
+        return None;
+    }
+    Some(list)
+}
+
 fn rasterize_with_cookie(
     cookie: &Cookie,
     page: &mupdf::Page,
@@ -1075,7 +1095,7 @@ fn rasterize_with_cookie(
     ctm.concat(Matrix::new_scale(sx, sy));
     let device = Device::from_pixmap(&pixmap)?;
     if list_slot.is_none()
-        && let Ok(list) = page.to_display_list(true)
+        && let Some(list) = build_display_list(page, cookie)
     {
         *list_slot = Some(list);
     }
