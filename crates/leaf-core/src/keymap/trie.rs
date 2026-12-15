@@ -409,3 +409,49 @@ impl KeyResolver {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::InputMode;
+
+    fn trie_with(bindings: &[(&[&str], &str)]) -> KeyTrie {
+        let mut root = TrieNode::default();
+        for (seq, cmd) in bindings {
+            root.insert_sequence(seq, vec![CommandInvocation::new(*cmd)], (*cmd).to_owned());
+        }
+        KeyTrie {
+            normal: root,
+            welcome: TrieNode::default(),
+            magnify: TrieNode::default(),
+            library: TrieNode::default(),
+        }
+    }
+
+    // Intentional, documented semantics (warned at config load): root
+    // digit bindings 1-9 are unreachable because digits accumulate a
+    // count first; a binding that is also a chord prefix fires
+    // immediately, shadowing the longer chord.
+    #[test]
+    fn digit_bindings_are_shadowed_by_counts() {
+        let trie = trie_with(&[(&["1"], "view.zoom_in")]);
+        let mut resolver = KeyResolver::default();
+        match resolver.feed("1", &trie, InputMode::Normal) {
+            KeyResolution::Pending { .. } => {}
+            other => panic!("digit must start a count, got {other:?}"),
+        }
+        assert_eq!(resolver.pending_count(), Some(1));
+    }
+
+    #[test]
+    fn prefix_action_fires_immediately() {
+        let trie = trie_with(&[(&["g"], "nav.goto_first"), (&["g", "g"], "view.zoom_in")]);
+        let mut resolver = KeyResolver::default();
+        match resolver.feed("g", &trie, InputMode::Normal) {
+            KeyResolution::Matched { commands, .. } => {
+                assert_eq!(commands[0].name, "nav.goto_first");
+            }
+            other => panic!("prefix binding must fire immediately, got {other:?}"),
+        }
+    }
+}
