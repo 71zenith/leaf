@@ -751,9 +751,17 @@ impl LeafApp {
             task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
         }
         if !was_picker_open && self.engine.picker().is_some() {
-            task = Task::batch([task, operation::focus(PICKER_INPUT_ID)]);
+            task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
         }
         task
+    }
+
+    fn current_picker_input_id(&self) -> &'static str {
+        picker_input_id(
+            self.engine
+                .picker()
+                .map_or(0, |picker| picker.query_generation),
+        )
     }
 
     fn apply_effects(&mut self, effects: Vec<EngineEffect>) -> Task<Message> {

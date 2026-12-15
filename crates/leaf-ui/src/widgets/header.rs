@@ -12,7 +12,7 @@ use crate::theme::{SPACING_LG, SPACING_MD, SPACING_XS, UiTheme, to_iced_color};
 
 pub fn header_bar<'a, M: Clone + 'a>(
     theme: &UiTheme,
-    title: &str,
+    title: Option<&str>,
     chapter: Option<&str>,
     window_width: f32,
     on_menu: M,
@@ -29,15 +29,20 @@ pub fn header_bar<'a, M: Clone + 'a>(
     let max_title_chars = ((avail_width * 0.50) / theme.char_advance(theme.sizes.header_title))
         .floor()
         .max(12.0) as usize;
-    let title_str = super::truncate_ellipsis(title, max_title_chars);
-
-    let title_widget = text(title_str)
-        .font(font)
-        .size(theme.sizes.header_title)
-        .color(to_iced_color(palette.base05))
-        .wrapping(text::Wrapping::None);
-
-    let mut bar = row![title_widget._boxed()].align_y(Vertical::Center);
+    // No title text on welcome/library panes (None): the bar shows
+    // only the (optional) chapter/filter slot and the menu button.
+    let mut bar = row![].align_y(Vertical::Center);
+    if let Some(title) = title {
+        let title_str = super::truncate_ellipsis(title, max_title_chars);
+        bar = bar.push(
+            text(title_str)
+                .font(font)
+                .size(theme.sizes.header_title)
+                .color(to_iced_color(palette.base05))
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
+        );
+    }
     bar = bar.push(space::horizontal().width(Length::Fill)._boxed());
 
     // Small vertical three-dot quick-settings button (top-right).

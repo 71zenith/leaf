@@ -29,7 +29,7 @@ impl LeafApp {
             hovered_link: None,
             pending_keys: self.engine.input_router().resolver.pending_display(),
             zoom_label: String::new(),
-            physical_page_label: "0/0".to_owned(),
+            physical_page_label: String::new(),
             logical_page_label: None,
         };
 
@@ -127,7 +127,6 @@ impl LeafApp {
                 leaf_core::config::LibraryViewMode::Grid => "GRID",
                 leaf_core::config::LibraryViewMode::List => "LIST",
             };
-            data.format_label = Some("LIB");
             data.scroll_flags = vec![view_label];
             data.physical_page_label = format!("{} books", library.total_visible_items());
         }
