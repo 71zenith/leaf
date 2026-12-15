@@ -122,11 +122,51 @@ impl KeyTrie {
             }
         }
 
-        Self {
+        let trie = Self {
             normal,
             welcome,
             magnify,
             library,
+        };
+        trie.warn_shadowed_bindings();
+        trie
+    }
+
+    /// Config sanity warnings (startup only): bindings that can never
+    /// fire because trie semantics shadow them — a node that is both a
+    /// bound action and a chord prefix (the action wins immediately),
+    /// and root digit bindings 1-9 (parsed as counts first).
+    fn warn_shadowed_bindings(&self) {
+        fn walk(node: &TrieNode, path: &mut Vec<String>, mode: &str) {
+            if node.action.is_some() && !node.children.is_empty() {
+                tracing::warn!(
+                    mode,
+                    binding = path.join(" "),
+                    "binding is shadowed by its own action (longer chord unreachable)"
+                );
+            }
+            for (key, child) in &node.children {
+                path.push(key.clone());
+                walk(child, path, mode);
+                path.pop();
+            }
+        }
+        for (mode, root) in [
+            ("normal", &self.normal),
+            ("welcome", &self.welcome),
+            ("magnify", &self.magnify),
+            ("library", &self.library),
+        ] {
+            walk(root, &mut Vec::new(), mode);
+            for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
+                if root.children.get(digit).is_some_and(|n| n.action.is_some()) {
+                    tracing::warn!(
+                        mode,
+                        binding = digit,
+                        "digit binding unreachable (leading digits are counts)"
+                    );
+                }
+            }
         }
     }
 
