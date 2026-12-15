@@ -967,7 +967,11 @@ impl LeafApp {
                 modifiers,
                 ..
             }) = &ev
-            && let Some(ctrl) = match_picker_control_key(modified_key, *modifiers)
+            && let Some(ctrl) = match_picker_control_key(
+                modified_key,
+                *modifiers,
+                &self.engine.config().raw.keymap.picker,
+            )
         {
             if status == iced::event::Status::Ignored {
                 return self.handle_picker_control(ctrl);
@@ -1970,6 +1974,7 @@ impl LeafApp {
             layers.push(picker_modal(
                 ui,
                 picker,
+                &self.engine.config().raw.keymap.picker,
                 self.engine.config().raw.picker.max_width,
                 self.window_size.width,
                 self.engine.input_router().ime_preedit_active,

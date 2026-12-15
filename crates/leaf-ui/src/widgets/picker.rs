@@ -7,6 +7,9 @@ use iced::mouse;
 use iced::widget::{column, container, mouse_area, rich_text, row, space, span, text, text_input};
 use iced::{Background, Element, Event, Length, Rectangle, Size};
 
+use std::collections::BTreeMap;
+
+use leaf_core::config::BindingValue;
 use leaf_core::picker::{PickerCandidate, PickerState};
 
 use crate::theme::{SPACING_MD, UiTheme, sharp_border, to_iced};
@@ -17,6 +20,7 @@ struct InterceptedInput<'a, M> {
     inner: Element<'a, M>,
     ime_preedit: bool,
     on_control: fn(PickerControlKey) -> M,
+    picker_bindings: &'a BTreeMap<String, BindingValue>,
 }
 
 impl<'a, M: 'a> widget::Meta for InterceptedInput<'a, M> {}
@@ -85,7 +89,8 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
                 repeat,
                 ..
             }) = event
-            && let Some(ctrl) = match_picker_control_key(modified_key, *modifiers)
+            && let Some(ctrl) =
+                match_picker_control_key(modified_key, *modifiers, self.picker_bindings)
         {
             // Held Enter/Esc must not re-commit a freshly opened picker
             // (or unwind two tiers) on autorepeat. Navigation repeats
@@ -139,10 +144,84 @@ pub enum PickerControlKey {
     DeleteWord,
 }
 
+/// Canonical picker token for a key event, mirroring
+/// `leaf_core::keymap::canonicalize_key` forms for the keys the
+/// picker cares about (`C-n`, `S-TAB`, `C-SPC`, named keys…).
+fn picker_key_token(key: &Key, modifiers: keyboard::Modifiers) -> Option<String> {
+    let named = match key {
+        Key::Named(named) => Some(match named {
+            Named::Escape => "ESC",
+            Named::Enter => "RET",
+            Named::Tab => "TAB",
+            Named::Space => "SPC",
+            Named::ArrowUp => "Up",
+            Named::ArrowDown => "Down",
+            Named::PageUp => "PageUp",
+            Named::PageDown => "PageDown",
+            Named::Home => "Home",
+            Named::End => "End",
+            _ => return None,
+        }),
+        Key::Character(_) => None,
+        _ => return None,
+    };
+    let mut tok = String::new();
+    if modifiers.control() {
+        tok.push_str("C-");
+    }
+    // Shift is preserved for named keys and alongside Ctrl (canonical
+    // forms like `S-TAB`, `C-S-RET`); for plain characters the shift
+    // is already embodied in the delivered char.
+    if modifiers.shift() && (modifiers.control() || named.is_some()) {
+        tok.push_str("S-");
+    }
+    match key {
+        Key::Named(_) => {
+            tok.push_str(named.expect("named token computed"));
+            Some(tok)
+        }
+        Key::Character(s) => {
+            if s == " " {
+                tok.push_str("SPC");
+            } else {
+                tok.push_str(&s.to_ascii_lowercase());
+            }
+            Some(tok)
+        }
+        _ => None,
+    }
+}
+
+fn picker_action_name(bindings: &BTreeMap<String, BindingValue>, token: &str) -> Option<String> {
+    match bindings.get(token)? {
+        BindingValue::Command(name) => Some(name.clone()),
+        BindingValue::Detailed { cmd, .. } => cmd.clone(),
+        BindingValue::Chain(_) => None,
+    }
+}
+
 pub fn match_picker_control_key(
     key: &Key,
     modifiers: keyboard::Modifiers,
+    bindings: &BTreeMap<String, BindingValue>,
 ) -> Option<PickerControlKey> {
+    // Configured bindings first ([keymap.picker]); unmapped tokens
+    // keep the built-in behavior below.
+    if let Some(token) = picker_key_token(key, modifiers)
+        && let Some(action) = picker_action_name(bindings, &token)
+    {
+        return match action.as_str() {
+            "cancel" => Some(PickerControlKey::Esc),
+            "confirm" => Some(PickerControlKey::Enter { secondary: false }),
+            "confirm-split" => Some(PickerControlKey::Enter { secondary: true }),
+            "next" => Some(PickerControlKey::Down),
+            "prev" => Some(PickerControlKey::Up),
+            "tab" => Some(PickerControlKey::Tab),
+            "clear-line" => Some(PickerControlKey::ClearLine),
+            "delete-word" => Some(PickerControlKey::DeleteWord),
+            _ => None,
+        };
+    }
     // Alt/Super-modified keys belong to the text input, not the picker.
     if modifiers.alt() || modifiers.logo() {
         return None;
@@ -180,6 +259,7 @@ pub fn match_picker_control_key(
 pub fn picker_modal<'a, M: Clone + 'a>(
     theme: &UiTheme,
     picker: &'a PickerState,
+    picker_bindings: &'a BTreeMap<String, BindingValue>,
     max_card_width: f32,
     window_width: f32,
     ime_preedit: bool,
@@ -251,6 +331,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         inner: input._boxed(),
         ime_preedit,
         on_control,
+        picker_bindings,
     }
     ._boxed();
 
