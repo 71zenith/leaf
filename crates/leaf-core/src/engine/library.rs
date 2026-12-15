@@ -331,6 +331,8 @@ impl AppState {
         };
 
         self.saved_docs.remove(&path);
+        self.cover_cache
+            .remove(&crate::library::local_book_key(&path));
         self.recent_files.retain(|r| r.path != path);
         self.analytics.remove_doc(&path);
         if let Some(store) = &self.store {

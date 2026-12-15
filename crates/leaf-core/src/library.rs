@@ -542,7 +542,7 @@ pub fn build_library_items_and_sections(
             // Key by lowercase only: "Saga"/"saga" are one series
             // (display name = first-seen spelling).
             series_groups
-                .entry(sname.to_ascii_lowercase())
+                .entry(sname.to_lowercase())
                 .or_insert_with(|| (sname.clone(), Vec::new()))
                 .1
                 .push(idx);
@@ -1394,6 +1394,13 @@ impl CoverCache {
 
     pub fn clear_failures(&mut self) {
         self.failed.clear();
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.entries.remove(key);
+        self.lru.retain(|k| k != key);
+        self.failed.remove(key);
+        self.in_flight.remove(key);
     }
 
     /// Drop cached covers + failure marks (in-flight jobs keep their
