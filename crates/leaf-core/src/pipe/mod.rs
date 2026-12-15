@@ -23,12 +23,12 @@ pub struct RegionSelectState {
 
 impl RegionSelectState {
     pub fn normalized_pane_rect(&self) -> Option<[f32; 4]> {
-        let (sx, sy) = self.start_pos?;
-        let (cx, cy) = self.cur_pos?;
-        let x0 = sx.min(cx);
-        let y0 = sy.min(cy);
-        let w = (sx - cx).abs();
-        let h = (sy - cy).abs();
+        let (start_x, start_y) = self.start_pos?;
+        let (point_x, point_y) = self.cur_pos?;
+        let x0 = start_x.min(point_x);
+        let y0 = start_y.min(point_y);
+        let w = (start_x - point_x).abs();
+        let h = (start_y - point_y).abs();
         Some([x0, y0, w, h])
     }
 }

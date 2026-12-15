@@ -1164,11 +1164,16 @@ impl LeafApp {
                     buffer_id,
                     target_page,
                     ..
-                } => self.engine.buffers().get(*buffer_id).and_then(|tb| {
-                    tb.page_sizes
-                        .get(*target_page as usize)
-                        .map(|s| s.width / s.height.max(1.0))
-                }),
+                } => self
+                    .engine
+                    .buffers()
+                    .get(*buffer_id)
+                    .and_then(|target_buffer| {
+                        target_buffer
+                            .page_sizes
+                            .get(*target_page as usize)
+                            .map(|s| s.width / s.height.max(1.0))
+                    }),
                 _ => None,
             };
             let peek_tile_id = match &f.payload {
@@ -1176,31 +1181,35 @@ impl LeafApp {
                     buffer_id,
                     target_page,
                     ..
-                } => self.engine.buffers().get(*buffer_id).and_then(|tb| {
-                    let scale = if Some(tb.id) == buf.map(|b| b.id) {
-                        doc_layout.as_ref().map(|l| l.scale).unwrap_or(1.0)
-                    } else {
-                        compute_layout_with_metrics(
-                            tb,
-                            &view,
-                            pane.anchor,
-                            pane.just_jumped,
-                            pane.last_viewport.0,
-                            pane.last_viewport.1,
-                            metrics,
-                        )
-                        .scale
-                    };
-                    let bucket = quantize_zoom_bucket(scale, self.engine.scale_factor());
-                    self.engine
-                        .tiles()
-                        .best_available_with_epoch_fallback_cached(
-                            tb.id,
-                            tb.reload_epoch,
-                            *target_page,
-                            bucket,
-                        )
-                }),
+                } => self
+                    .engine
+                    .buffers()
+                    .get(*buffer_id)
+                    .and_then(|target_buffer| {
+                        let scale = if Some(target_buffer.id) == buf.map(|b| b.id) {
+                            doc_layout.as_ref().map(|l| l.scale).unwrap_or(1.0)
+                        } else {
+                            compute_layout_with_metrics(
+                                target_buffer,
+                                &view,
+                                pane.anchor,
+                                pane.just_jumped,
+                                pane.last_viewport.0,
+                                pane.last_viewport.1,
+                                metrics,
+                            )
+                            .scale
+                        };
+                        let bucket = quantize_zoom_bucket(scale, self.engine.scale_factor());
+                        self.engine
+                            .tiles()
+                            .best_available_with_epoch_fallback_cached(
+                                target_buffer.id,
+                                target_buffer.reload_epoch,
+                                *target_page,
+                                bucket,
+                            )
+                    }),
                 _ => None,
             };
             pane_layers.push(floating_surface_card(

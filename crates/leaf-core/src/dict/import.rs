@@ -462,9 +462,9 @@ pub fn import_yomitan_zip(
                 if expr_norm.is_empty() {
                     continue;
                 }
-                if let Some((disp, rank)) = arr.get(2).and_then(extract_freq_meta) {
+                if let Some((display_value, rank)) = arr.get(2).and_then(extract_freq_meta) {
                     meta_stmt
-                        .execute(params![dict_id, expr_norm, disp, rank])
+                        .execute(params![dict_id, expr_norm, display_value, rank])
                         .map_err(|e| format!("term_meta insert failed: {e}"))?;
                     meta_count += 1;
                 }

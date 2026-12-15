@@ -676,10 +676,10 @@ fn rasterize_with_cookie(
     pixmap.clear_with(255)?;
     let bounds_width = bounds.width().max(1.0);
     let bounds_height = bounds.height().max(1.0);
-    let sx = w as f32 / bounds_width;
-    let sy = h as f32 / bounds_height;
+    let scale_x = w as f32 / bounds_width;
+    let scale_y = h as f32 / bounds_height;
     let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
-    ctm.concat(Matrix::new_scale(sx, sy));
+    ctm.concat(Matrix::new_scale(scale_x, scale_y));
     let device = Device::from_pixmap(&pixmap)?;
     // MuPDF abort breaks the recording loop WITHOUT setting the
     // cookie's incomplete flag, so a build aborted mid-way yields a

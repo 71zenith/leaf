@@ -624,8 +624,8 @@ impl LibraryState {
         if self.visible_sections.is_empty() {
             self.scroll_y = 0.0;
         }
-        if let Some(sel) = &self.selected_key
-            && let Some(&idx) = self.key_to_idx.get(sel)
+        if let Some(selected_key) = &self.selected_key
+            && let Some(&idx) = self.key_to_idx.get(selected_key)
             && self.visible_pos_by_idx.get(idx).and_then(|o| *o).is_some()
         {
             return;
@@ -719,8 +719,8 @@ impl LibraryState {
     }
 
     fn selected_coords(&self, cols: usize) -> Option<CursorCoords> {
-        let sel = self.selected_key.as_deref()?;
-        let &item_idx = self.key_to_idx.get(sel)?;
+        let selected_key = self.selected_key.as_deref()?;
+        let &item_idx = self.key_to_idx.get(selected_key)?;
         let (sec_idx, pos) = self.visible_pos_by_idx.get(item_idx).and_then(|o| *o)?;
         let cols = cols.max(1);
         Some(CursorCoords {

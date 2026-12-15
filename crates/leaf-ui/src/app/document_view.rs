@@ -24,7 +24,8 @@ impl LeafApp {
         hints: &leaf_core::keymap::LinkHintState,
     ) -> Vec<Element<'a, Message>> {
         let (viewport_w, viewport_h) = pane.last_viewport;
-        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, viewport_w, viewport_h);
+        let (display_scroll_x, display_scroll_y) =
+            effective_display_scroll(pane, layout, viewport_w, viewport_h);
         let palette = &ui.palette;
         let font = ui.font();
         let bold_font = ui.bold_font();
@@ -44,12 +45,12 @@ impl LeafApp {
                 .rows
                 .iter()
                 .flat_map(|r| r.pages.iter())
-                .find(|pg| pg.page_idx == item.link.source_page)
+                .find(|page| page.page_idx == item.link.source_page)
             else {
                 continue;
             };
-            let px = page_pos.doc_x - disp_sx;
-            let py = page_pos.doc_y - disp_sy;
+            let px = page_pos.doc_x - display_scroll_x;
+            let py = page_pos.doc_y - display_scroll_y;
             let link_x = px + item.link.rect_norm[0] * page_pos.width_px;
             let link_y = py + item.link.rect_norm[1] * page_pos.height_px;
             let badge_w = (item.label.len() as f32 * char_advance + 10.0).ceil();
@@ -110,7 +111,8 @@ impl LeafApp {
     ) -> Element<'_, Message> {
         let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
-        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, viewport_w, viewport_h);
+        let (display_scroll_x, display_scroll_y) =
+            effective_display_scroll(pane, layout, viewport_w, viewport_h);
 
         let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
         let epoch = buf.reload_epoch;
@@ -125,7 +127,7 @@ impl LeafApp {
         let mut overlay_rects = Vec::new();
 
         for row in &layout.rows {
-            let sy_top = row.doc_y - disp_sy;
+            let sy_top = row.doc_y - display_scroll_y;
             let sy_bot = sy_top + row.height_px;
             if sy_bot < -20.0 || sy_top > viewport_h + 20.0 {
                 continue;
@@ -133,7 +135,7 @@ impl LeafApp {
 
             frame_rects.push(DrawSolidRect {
                 rect: Rectangle {
-                    x: row.doc_x - disp_sx,
+                    x: row.doc_x - display_scroll_x,
                     y: sy_top,
                     width: row.width_px,
                     height: row.height_px,
@@ -147,8 +149,8 @@ impl LeafApp {
                     .engine
                     .tiles()
                     .best_available_with_epoch_fallback_cached(buf.id, epoch, p.page_idx, bucket);
-                let page_x = p.doc_x - disp_sx;
-                let page_y = p.doc_y - disp_sy;
+                let page_x = p.doc_x - display_scroll_x;
+                let page_y = p.doc_y - display_scroll_y;
                 pages.push(DrawPageQuad {
                     tile_id,
                     rect: Rectangle {
@@ -401,22 +403,23 @@ impl LeafApp {
     ) -> Option<Element<'_, Message>> {
         let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
-        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, viewport_w, viewport_h);
+        let (display_scroll_x, display_scroll_y) =
+            effective_display_scroll(pane, layout, viewport_w, viewport_h);
         let [lens_x, lens_y, lens_w, lens_h] = magnify.lens_rect_in_pane(viewport_w, viewport_h);
         // Anchor on the lens box's clamped centre, not the raw reticle:
         // at pane edges the box is displaced inward.
         let (center_x, center_y) = (lens_x + lens_w * 0.5, lens_y + lens_h * 0.5);
         let target_page = layout.rows.iter().flat_map(|r| r.pages.iter()).find(|p| {
-            let px = p.doc_x - disp_sx;
-            let py = p.doc_y - disp_sy;
+            let px = p.doc_x - display_scroll_x;
+            let py = p.doc_y - display_scroll_y;
             center_x >= px
                 && center_x <= px + p.width_px
                 && center_y >= py
                 && center_y <= py + p.height_px
         })?;
 
-        let px = target_page.doc_x - disp_sx;
-        let py = target_page.doc_y - disp_sy;
+        let px = target_page.doc_x - display_scroll_x;
+        let py = target_page.doc_y - display_scroll_y;
         let nx = ((center_x - px) / target_page.width_px.max(1.0)).clamp(0.0, 1.0);
         let ny = ((center_y - py) / target_page.height_px.max(1.0)).clamp(0.0, 1.0);
 

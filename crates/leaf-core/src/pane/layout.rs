@@ -811,8 +811,8 @@ pub(crate) fn effective_raster_scale(logical_scale: f32, scale_factor: f32) -> f
 /// Discretize effective physical raster scale into cacheable ZoomBuckets so
 /// progressive zoom reuses buckets cleanly and settles on crisp tiles.
 pub fn quantize_zoom_bucket(logical_scale: f32, scale_factor: f32) -> u16 {
-    let eff = effective_raster_scale(logical_scale, scale_factor).clamp(0.1, 12.0);
-    (eff * 100.0).round().clamp(10.0, 1200.0) as u16
+    let effective_scale = effective_raster_scale(logical_scale, scale_factor).clamp(0.1, 12.0);
+    (effective_scale * 100.0).round().clamp(10.0, 1200.0) as u16
 }
 
 /// Display scroll including the transient smooth-scroll offset

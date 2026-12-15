@@ -75,9 +75,10 @@ impl LeafApp {
             );
             let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
             let epoch = buf.reload_epoch;
-            let (_, disp_sy) = effective_display_scroll(pane, &layout, viewport_w, viewport_h);
-            let vis_top = layout.scroll_y.min(disp_sy) - 20.0;
-            let vis_bot = layout.scroll_y.max(disp_sy) + viewport_h + 20.0;
+            let (_, display_scroll_y) =
+                effective_display_scroll(pane, &layout, viewport_w, viewport_h);
+            let vis_top = layout.scroll_y.min(display_scroll_y) - 20.0;
+            let vis_bot = layout.scroll_y.max(display_scroll_y) + viewport_h + 20.0;
             let mut min_vis = u32::MAX;
             let mut max_vis = 0u32;
             for row in &layout.rows {

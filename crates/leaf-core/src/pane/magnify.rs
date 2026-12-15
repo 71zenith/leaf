@@ -123,22 +123,22 @@ impl MagnifyState {
         let h = self.box_size_px.1.min((pane_h - 16.0).max(60.0));
         // Clamp the centre first (with box/2 + 8px inset where the pane
         // can accommodate the box), then centre the box on that clamped
-        let cx = if pane_w >= w + 16.0 {
+        let center_x = if pane_w >= w + 16.0 {
             self.center_pane_pos
                 .0
                 .clamp(8.0 + w * 0.5, pane_w - 8.0 - w * 0.5)
         } else {
             clamp_to_pane(self.center_pane_pos.0, pane_w)
         };
-        let cy = if pane_h >= h + 16.0 {
+        let center_y = if pane_h >= h + 16.0 {
             self.center_pane_pos
                 .1
                 .clamp(8.0 + h * 0.5, pane_h - 8.0 - h * 0.5)
         } else {
             clamp_to_pane(self.center_pane_pos.1, pane_h)
         };
-        let x = (cx - w * 0.5).clamp(8.0, (pane_w - w - 8.0).max(8.0));
-        let y = (cy - h * 0.5).clamp(8.0, (pane_h - h - 8.0).max(8.0));
+        let x = (center_x - w * 0.5).clamp(8.0, (pane_w - w - 8.0).max(8.0));
+        let y = (center_y - h * 0.5).clamp(8.0, (pane_h - h - 8.0).max(8.0));
         [x, y, w, h]
     }
 

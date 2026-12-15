@@ -330,21 +330,21 @@ impl PickerState {
             self.scroll_offset = 0;
         } else {
             self.selected = self.selected.min(self.candidates.len() - 1);
-            let vis = self.visible_rows.max(1);
+            let visible = self.visible_rows.max(1);
             self.scroll_offset = self
                 .scroll_offset
-                .min(self.candidates.len().saturating_sub(vis));
+                .min(self.candidates.len().saturating_sub(visible));
             self.ensure_selected_visible();
         }
     }
 
     /// Slide the scroll window just enough to keep `selected` visible.
     fn ensure_selected_visible(&mut self) {
-        let vis = self.visible_rows.max(1);
+        let visible = self.visible_rows.max(1);
         if self.selected < self.scroll_offset {
             self.scroll_offset = self.selected;
-        } else if self.selected >= self.scroll_offset + vis {
-            self.scroll_offset = self.selected + 1 - vis;
+        } else if self.selected >= self.scroll_offset + visible {
+            self.scroll_offset = self.selected + 1 - visible;
         }
     }
 
@@ -377,13 +377,13 @@ impl PickerState {
         if self.candidates.is_empty() {
             return (0, &[]);
         }
-        let vis = self.visible_rows.max(1);
+        let visible = self.visible_rows.max(1);
         // Backfill the window after shrink: clamp to `len - ROWS`, not
         // `len - 1`, so the tail does not render as a single row .
         let start = self
             .scroll_offset
-            .min(self.candidates.len().saturating_sub(vis));
-        let end = (start + vis).min(self.candidates.len());
+            .min(self.candidates.len().saturating_sub(visible));
+        let end = (start + visible).min(self.candidates.len());
         (start, &self.candidates[start..end])
     }
 
