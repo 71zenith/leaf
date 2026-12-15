@@ -112,8 +112,7 @@ pub enum EngineEffect {
     Toast(ToastItem),
     CopyToClipboard(String),
     /// Copy raw RGBA pixels to the clipboard as an image (image
-    /// hints in follow mode); the yank ring records a file:// URI
-    /// for the same capture.
+    /// hints in follow mode).
     CopyImageToClipboard {
         rgba: std::sync::Arc<[u8]>,
         width: u32,

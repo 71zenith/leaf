@@ -1,22 +1,5 @@
 use super::*;
 
-/// `file://` URI for a local path (RFC 8089), percent-encoding
-/// everything except unreserved characters and `/`. Clipboard and
-/// yank-ring entries carrying files use this form so pasting into
-/// browsers/apps opens the file instead of inserting a bare path.
-fn file_uri(path: &Path) -> String {
-    let mut out = String::from("file://");
-    for &b in path.to_string_lossy().as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-
 impl AppState {
     pub fn split_active(&mut self) {
         if self.layout.is_dual() {
@@ -793,9 +776,7 @@ impl AppState {
                 return effects;
             }
             // Follow mode on an image hint copies the image itself
-            // (RGBA pixels to the clipboard). The yank ring records
-            // a file:// URI for the saved PNG so the capture stays
-            // pasteable as a link, not a bare path.
+            // (RGBA pixels to the clipboard).
             let page = matched.link.source_page;
             let copied = self
                 .layout
@@ -814,9 +795,6 @@ impl AppState {
                 });
             match copied {
                 Some((rgba, width, height)) => {
-                    if let Ok(png_path) = crate::pipe::save_crop_png(&rgba, width, height) {
-                        self.record_yank(file_uri(&png_path));
-                    }
                     effects.push(EngineEffect::CopyImageToClipboard {
                         rgba: std::sync::Arc::from(rgba),
                         width,
