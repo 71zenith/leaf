@@ -145,52 +145,13 @@ pub enum PickerControlKey {
     DeleteWord,
 }
 
-/// Canonical picker token for a key event, mirroring
-/// `leaf_core::keymap::canonicalize_key` forms for the keys the
-/// picker cares about (`C-n`, `S-TAB`, `C-SPC`, named keys…).
+/// Canonical picker token for a key event. Delegates to the one
+/// token builder (`leaf_core::keymap::canonicalize_key_parts`) via
+/// the shared raw-key conversion, so picker tokens and keymap
+/// tokens can never drift apart again.
 fn picker_key_token(key: &Key, modifiers: keyboard::Modifiers) -> Option<String> {
-    let named = match key {
-        Key::Named(named) => Some(match named {
-            Named::Escape => "ESC",
-            Named::Enter => "RET",
-            Named::Tab => "TAB",
-            Named::Space => "SPC",
-            Named::ArrowUp => "Up",
-            Named::ArrowDown => "Down",
-            Named::PageUp => "PageUp",
-            Named::PageDown => "PageDown",
-            Named::Home => "Home",
-            Named::End => "End",
-            _ => return None,
-        }),
-        Key::Character(_) => None,
-        _ => return None,
-    };
-    let mut tok = String::new();
-    if modifiers.control() {
-        tok.push_str("C-");
-    }
-    // Shift is preserved for named keys and alongside Ctrl (canonical
-    // forms like `S-TAB`, `C-S-RET`); for plain characters the shift
-    // is already embodied in the delivered char.
-    if modifiers.shift() && (modifiers.control() || named.is_some()) {
-        tok.push_str("S-");
-    }
-    match key {
-        Key::Named(_) => {
-            tok.push_str(named.expect("named token computed"));
-            Some(tok)
-        }
-        Key::Character(s) => {
-            if s == " " {
-                tok.push_str("SPC");
-            } else {
-                tok.push_str(&s.to_ascii_lowercase());
-            }
-            Some(tok)
-        }
-        _ => None,
-    }
+    let raw = crate::input::to_raw_key_input(key, modifiers, None, false);
+    leaf_core::keymap::canonicalize_key_parts(&raw.key, &raw.modifiers)
 }
 
 fn picker_action_name(bindings: &BTreeMap<String, BindingValue>, token: &str) -> Option<String> {

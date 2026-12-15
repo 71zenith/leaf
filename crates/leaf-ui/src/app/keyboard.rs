@@ -484,10 +484,10 @@ impl LeafApp {
                 };
                 let content = self.content_bounds();
                 let ui = &self.ui_theme;
-                let strip_h = if self.engine.zen_mode() {
-                    0.0
-                } else {
+                let strip_h = if self.progress_bar_visible() {
                     ui.progress_bar_height()
+                } else {
+                    0.0
                 };
                 let avail_w = content.width.max(2.0);
                 let (pane_w, x_off) = match &self.engine.layout() {

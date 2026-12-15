@@ -1163,6 +1163,8 @@ impl LeafApp {
                 peek_tile_id,
                 peek_page_aspect,
                 view.shader,
+                self.engine.config().raw.view.wheel_scroll_px,
+                self.engine.config().raw.view.wheel_zoom_step,
                 Arc::clone(&self.gpu_sync),
                 self.modifiers,
                 Message::Viewport,

@@ -26,6 +26,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     peek_tile_id: Option<TileId>,
     peek_page_aspect: Option<f32>,
     pane_shader: ShaderMode,
+    wheel_scroll_px: f32,
+    wheel_zoom_step: f32,
     gpu_sync: SharedGpuSync,
     modifiers: Modifiers,
     on_viewport: fn(ViewportInteraction) -> M,
@@ -97,8 +99,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 dark_ink: palette.base05,
                 sepia_paper: palette.sepia_paper,
                 sepia_ink: palette.sepia_ink,
-                wheel_scroll_px: 48.0,
-                wheel_zoom_step: 1.10,
+                wheel_scroll_px,
+                wheel_zoom_step,
                 pages: vec![DrawPageQuad {
                     tile_id: peek_tile_id,
                     rect: Rectangle {
