@@ -148,24 +148,24 @@ impl AppState {
     }
 
     pub(super) fn schedule_renders_for_pane_impl(&self, pane: &Pane, include_prefetch: bool) {
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             self.clear_pane_render_state(pane.id);
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             self.clear_pane_render_state(pane.id);
             return;
         };
 
         let view = pane.effective_view();
-        let (vw, vh) = pane.last_viewport;
+        let (viewport_w, viewport_h) = pane.last_viewport;
         let layout = compute_layout_with_metrics(
             buf,
             &view,
             pane.anchor,
             pane.just_jumped,
-            vw,
-            vh,
+            viewport_w,
+            viewport_h,
             self.layout_metrics(),
         );
         if layout.rows.is_empty() {
@@ -181,10 +181,10 @@ impl AppState {
         let mut visible_jobs = Vec::new();
         let mut visible_rows = Vec::new();
         let mut protected_tiles: HashSet<TileId> = HashSet::new();
-        let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
+        let max_sy = (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
         let disp_sy = (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy);
         let vis_top = layout.scroll_y.min(disp_sy) - ROW_GAP_PX;
-        let vis_bot = layout.scroll_y.max(disp_sy) + vh + ROW_GAP_PX;
+        let vis_bot = layout.scroll_y.max(disp_sy) + viewport_h + ROW_GAP_PX;
 
         for row in &layout.rows {
             let is_visible = match view.scroll_mode {
@@ -220,14 +220,14 @@ impl AppState {
             // centre against effective (smooth-scroll) display scroll,
             // not the raw reticle against the settled scroll.
             let (disp_sx, disp_sy) = {
-                let max_sx = (layout.total_width_px - vw).max(0.0);
-                let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
+                let max_sx = (layout.total_width_px - viewport_w).max(0.0);
+                let max_sy = (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
                 (
                     (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_sx),
                     (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy),
                 )
             };
-            let [lx, ly, lw, lh] = mag.lens_rect_in_pane(vw, vh);
+            let [lx, ly, lw, lh] = mag.lens_rect_in_pane(viewport_w, viewport_h);
             let (cx, cy) = (lx + lw * 0.5, ly + lh * 0.5);
             for row in &layout.rows {
                 for p in &row.pages {

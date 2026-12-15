@@ -69,7 +69,7 @@ impl AppState {
             return;
         }
         let pane = self.active_pane().clone();
-        let (vw, _vh) = pane.last_viewport;
+        let (viewport_w, _viewport_h) = pane.last_viewport;
         let settings_w = self.config.raw.floats.settings_width;
         self.float = Some(FloatSurfaceState {
             pane_id: pane.id,
@@ -77,7 +77,12 @@ impl AppState {
             // Card top lands at pane-local y=14 (anchor -12 + height 20
             // + gap 6): tucked just under the header button, above the
             // command-palette card line.
-            anchor_pane_rect: [(vw - settings_w - 16.0).max(8.0), -12.0, settings_w, 20.0],
+            anchor_pane_rect: [
+                (viewport_w - settings_w - 16.0).max(8.0),
+                -12.0,
+                settings_w,
+                20.0,
+            ],
             preferred_w: settings_w,
             preferred_h: self.config.raw.floats.settings_height,
             hover_seq: self.hover_grace_seq,

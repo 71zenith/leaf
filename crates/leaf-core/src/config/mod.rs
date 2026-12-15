@@ -123,6 +123,10 @@ pub struct GeneralConfig {
     pub toast_position: ToastPosition,
     pub hint_chars: String,
     pub min_hint_image_pt: f32,
+    pub fallback_viewport_width: f32,
+    pub fallback_viewport_height: f32,
+    pub visual_walk_cap: usize,
+    pub visual_probe_cap: usize,
 }
 
 impl Default for GeneralConfig {
@@ -229,8 +233,15 @@ pub struct FloatsConfig {
     pub version_width: f32,
     pub version_height: f32,
     pub pipe_width: f32,
+    pub pipe_height: f32,
     pub settings_width: f32,
     pub settings_height: f32,
+    pub peek_link_width: f32,
+    pub peek_link_height: f32,
+    pub peek_footnote_width: f32,
+    pub peek_footnote_height: f32,
+    pub dict_list_width: f32,
+    pub dict_list_height: f32,
 }
 
 impl Default for FloatsConfig {
@@ -635,6 +646,20 @@ impl ConfigFile {
             0.0,
             200.0,
         );
+        self.general.fallback_viewport_width = clamp_finite(
+            self.general.fallback_viewport_width,
+            defaults.general.fallback_viewport_width,
+            320.0,
+            7680.0,
+        );
+        self.general.fallback_viewport_height = clamp_finite(
+            self.general.fallback_viewport_height,
+            defaults.general.fallback_viewport_height,
+            240.0,
+            4320.0,
+        );
+        self.general.visual_walk_cap = self.general.visual_walk_cap.clamp(1, 512);
+        self.general.visual_probe_cap = self.general.visual_probe_cap.clamp(1, 1024);
 
         self.window.width = clamp_finite(self.window.width, defaults.window.width, 320.0, 7680.0);
         self.window.height =
@@ -852,6 +877,12 @@ impl ConfigFile {
             120.0,
             1200.0,
         );
+        self.floats.pipe_height = clamp_finite(
+            self.floats.pipe_height,
+            defaults.floats.pipe_height,
+            80.0,
+            900.0,
+        );
         self.floats.settings_width = clamp_finite(
             self.floats.settings_width,
             defaults.floats.settings_width,
@@ -861,6 +892,42 @@ impl ConfigFile {
         self.floats.settings_height = clamp_finite(
             self.floats.settings_height,
             defaults.floats.settings_height,
+            80.0,
+            900.0,
+        );
+        self.floats.peek_link_width = clamp_finite(
+            self.floats.peek_link_width,
+            defaults.floats.peek_link_width,
+            120.0,
+            1200.0,
+        );
+        self.floats.peek_link_height = clamp_finite(
+            self.floats.peek_link_height,
+            defaults.floats.peek_link_height,
+            80.0,
+            900.0,
+        );
+        self.floats.peek_footnote_width = clamp_finite(
+            self.floats.peek_footnote_width,
+            defaults.floats.peek_footnote_width,
+            120.0,
+            1200.0,
+        );
+        self.floats.peek_footnote_height = clamp_finite(
+            self.floats.peek_footnote_height,
+            defaults.floats.peek_footnote_height,
+            80.0,
+            900.0,
+        );
+        self.floats.dict_list_width = clamp_finite(
+            self.floats.dict_list_width,
+            defaults.floats.dict_list_width,
+            120.0,
+            1200.0,
+        );
+        self.floats.dict_list_height = clamp_finite(
+            self.floats.dict_list_height,
+            defaults.floats.dict_list_height,
             80.0,
             900.0,
         );

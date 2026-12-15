@@ -43,15 +43,15 @@ impl AppState {
                     env!("CARGO_PKG_VERSION")
                 );
                 let pane = self.active_pane();
-                let (vw, vh) = pane.last_viewport;
+                let (viewport_w, viewport_h) = pane.last_viewport;
                 let version_w = self.config.raw.floats.version_width;
                 let lines: Vec<String> = text.lines().map(str::to_owned).collect();
                 self.float = Some(FloatSurfaceState {
                     pane_id: pane.id,
                     tier: FloatTier::Tier3Focused,
                     anchor_pane_rect: [
-                        ((vw - version_w).max(16.0)) * 0.5,
-                        (vh * 0.35).max(16.0),
+                        ((viewport_w - version_w).max(16.0)) * 0.5,
+                        (viewport_h * 0.35).max(16.0),
                         version_w,
                         0.0,
                     ],
@@ -124,37 +124,43 @@ impl AppState {
             "library.open" => {
                 self.open_library_in_active_pane();
             }
-            "library.left" => self.with_active_library(|lib, vw, vh| lib.move_left(vw, vh)),
+            "library.left" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.move_left(viewport_w, viewport_h)
+            }),
             "library.right" => {
-                if self.with_active_library_bool(|lib, vw, vh| lib.move_right(vw, vh)) {
+                if self.with_active_library_bool(|lib, viewport_w, viewport_h| {
+                    lib.move_right(viewport_w, viewport_h)
+                }) {
                     self.open_selected_library_item(false);
                 }
             }
-            "library.down" => {
-                self.with_active_library(|lib, vw, vh| lib.move_down(repeat as usize, vw, vh))
-            }
-            "library.up" => {
-                self.with_active_library(|lib, vw, vh| lib.move_up(repeat as usize, vw, vh))
-            }
-            "library.prev_section" => {
-                self.with_active_library(|lib, vw, vh| lib.prev_section(repeat as usize, vw, vh))
-            }
-            "library.next_section" => {
-                self.with_active_library(|lib, vw, vh| lib.next_section(repeat as usize, vw, vh))
-            }
-            "library.first" => {
-                self.with_active_library(|lib, vw, vh| lib.goto_first(count, vw, vh))
-            }
-            "library.last" => self.with_active_library(|lib, vw, vh| lib.goto_last(count, vw, vh)),
-            "library.half_page_down" => {
-                self.with_active_library(|lib, vw, vh| lib.half_page_down(vw, vh))
-            }
-            "library.half_page_up" => {
-                self.with_active_library(|lib, vw, vh| lib.half_page_up(vw, vh))
-            }
-            "library.toggle_view" => {
-                self.with_active_library(|lib, vw, vh| lib.toggle_view_mode(vw, vh))
-            }
+            "library.down" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.move_down(repeat as usize, viewport_w, viewport_h)
+            }),
+            "library.up" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.move_up(repeat as usize, viewport_w, viewport_h)
+            }),
+            "library.prev_section" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.prev_section(repeat as usize, viewport_w, viewport_h)
+            }),
+            "library.next_section" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.next_section(repeat as usize, viewport_w, viewport_h)
+            }),
+            "library.first" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.goto_first(count, viewport_w, viewport_h)
+            }),
+            "library.last" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.goto_last(count, viewport_w, viewport_h)
+            }),
+            "library.half_page_down" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.half_page_down(viewport_w, viewport_h)
+            }),
+            "library.half_page_up" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.half_page_up(viewport_w, viewport_h)
+            }),
+            "library.toggle_view" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.toggle_view_mode(viewport_w, viewport_h)
+            }),
             "library.filter" => {
                 if let Some(lib) = self.active_pane_mut().library_mut() {
                     if !lib.filter_editing {
@@ -165,12 +171,12 @@ impl AppState {
                 }
                 self.refresh_selection_or_search_flag();
             }
-            "library.filter_next" => {
-                self.with_active_library(|lib, vw, vh| lib.step_item(true, vw, vh))
-            }
-            "library.filter_prev" => {
-                self.with_active_library(|lib, vw, vh| lib.step_item(false, vw, vh))
-            }
+            "library.filter_next" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.step_item(true, viewport_w, viewport_h)
+            }),
+            "library.filter_prev" => self.with_active_library(|lib, viewport_w, viewport_h| {
+                lib.step_item(false, viewport_w, viewport_h)
+            }),
             "library.open_selected" => {
                 self.open_selected_library_item(false);
             }
@@ -343,14 +349,14 @@ impl AppState {
                 } else {
                     -1
                 };
-                let vh = self.active_pane().last_viewport.1;
+                let viewport_h = self.active_pane().last_viewport.1;
                 let view = self.active_pane().effective_view();
                 let ratio = self.config.raw.view.half_page_ratio;
                 let n = dir * repeat as isize;
                 match view.scroll_mode {
                     ScrollMode::Paged => self.turn_row(self.active_slot, n),
                     ScrollMode::Continuous => {
-                        self.scroll_pane_by(self.active_slot, 0.0, vh * ratio * n as f32)
+                        self.scroll_pane_by(self.active_slot, 0.0, viewport_h * ratio * n as f32)
                     }
                 }
             }
@@ -765,9 +771,9 @@ impl AppState {
         let Some(cfg) = self.resolve_pipe_config(name) else {
             return;
         };
-        let (source_page, file_str, bid) = {
+        let (source_page, file_str, buffer_id) = {
             let pane = self.active_pane();
-            let Some(bid) = pane.buffer_id else {
+            let Some(buffer_id) = pane.buffer_id else {
                 self.push_toast(
                     NotifySeverity::Warn,
                     "No open buffer",
@@ -777,10 +783,10 @@ impl AppState {
             };
             let file_s = self
                 .buffers
-                .get(bid)
+                .get(buffer_id)
                 .map(|b| b.path.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            (pane.active_page, file_s, bid)
+            (pane.active_page, file_s, buffer_id)
         };
         let sel_text = if let Some(sel) = self.selection.clone() {
             self.selection_yank_text(&sel).unwrap_or_default()
@@ -789,7 +795,7 @@ impl AppState {
         } else {
             String::new()
         };
-        let page_text = if let Some(text) = self.ensure_page_text(bid, source_page) {
+        let page_text = if let Some(text) = self.ensure_page_text(buffer_id, source_page) {
             crate::text::normalize_selected_text(&text.chars)
         } else {
             String::new()

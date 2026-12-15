@@ -186,13 +186,13 @@ impl AppState {
             dismiss_dict_hover(self, effects);
             return;
         };
-        let bid = page_key.version.buffer_id;
+        let buffer_id = page_key.version.buffer_id;
         let page_idx = page_key.page;
 
         // Ensure text layer is cached, then release `&mut self` borrow cleanly.
         let scan_context = self.config.raw.dict.scan_context_lines;
         let hit_data = {
-            let Some(page_text) = self.ensure_page_text(bid, page_idx) else {
+            let Some(page_text) = self.ensure_page_text(buffer_id, page_idx) else {
                 dismiss_dict_hover(self, effects);
                 return;
             };
@@ -217,7 +217,8 @@ impl AppState {
             return;
         };
 
-        let same_span = self.last_dict_scan.as_ref() == Some(&(bid, page_idx, page_span.clone()))
+        let same_span = self.last_dict_scan.as_ref()
+            == Some(&(buffer_id, page_idx, page_span.clone()))
             && self
                 .float
                 .as_ref()
@@ -231,7 +232,7 @@ impl AppState {
             return;
         }
 
-        self.last_dict_scan = Some((bid, page_idx, page_span));
+        self.last_dict_scan = Some((buffer_id, page_idx, page_span));
         let max_words = self.config.raw.dict.max_phrase_words;
         let lookup = self
             .dict_reader
@@ -287,12 +288,15 @@ impl AppState {
     /// limits and entry starts must use the same wrap as rendering or
     /// the bottom of the card becomes unreachable at narrow widths.
     pub fn dict_wrap_cols_for_float(&self, f: &FloatSurfaceState) -> usize {
-        let (vw, vh) = self
+        let (viewport_w, viewport_h) = self
             .layout
             .pane_by_id(f.pane_id)
             .map(|p| p.last_viewport)
-            .unwrap_or((800.0, 600.0));
-        let card_w = f.compute_rect_in_pane(vw, vh)[2];
+            .unwrap_or((
+                self.config.raw.general.fallback_viewport_width,
+                self.config.raw.general.fallback_viewport_height,
+            ));
+        let card_w = f.compute_rect_in_pane(viewport_w, viewport_h)[2];
         let content_w = (card_w - 2.0 - 28.0).max(40.0);
         let advance = (self.config.raw.theme.font_sizes.which_key * 0.62).max(4.0);
         (content_w / advance).floor().max(20.0) as usize
@@ -373,8 +377,8 @@ impl AppState {
             .first()
             .and_then(|&(pg, r)| self.page_norm_rect_to_pane(pane_id, pg, r))
             .unwrap_or_else(|| {
-                let (vw, vh) = self.active_pane().last_viewport;
-                [vw * 0.5 - 120.0, vh * 0.35, 240.0, 20.0]
+                let (viewport_w, viewport_h) = self.active_pane().last_viewport;
+                [viewport_w * 0.5 - 120.0, viewport_h * 0.35, 240.0, 20.0]
             });
         self.dict_lookup_and_install(
             sel_text,
@@ -430,10 +434,10 @@ impl AppState {
         let Some(vis) = self.visual.clone() else {
             return;
         };
-        let bid = vis.buffer_id;
+        let buffer_id = vis.buffer_id;
         let pane_id = self.active_pane().id;
         let (first, last) = if vis.kind == crate::pane::visual::VisualKind::Caret {
-            let Some(text) = self.ensure_page_text(bid, vis.cursor.page).cloned() else {
+            let Some(text) = self.ensure_page_text(buffer_id, vis.cursor.page).cloned() else {
                 return;
             };
             if text.chars.is_empty() {
@@ -458,7 +462,7 @@ impl AppState {
         let mut rects: Vec<(u32, [f32; 4])> = Vec::new();
         let mut scan_win: Option<crate::dict::lookup::ScanWindow> = None;
         for page in first.page..=last.page {
-            let Some(text) = self.ensure_page_text(bid, page).cloned() else {
+            let Some(text) = self.ensure_page_text(buffer_id, page).cloned() else {
                 continue;
             };
             if text.chars.is_empty() {
@@ -484,7 +488,7 @@ impl AppState {
                 )
                 .map(|(w, _, _)| w);
             }
-            for r in self.visual_page_rects(bid, page).0 {
+            for r in self.visual_page_rects(buffer_id, page).0 {
                 rects.push((page, r));
             }
         }
@@ -496,8 +500,8 @@ impl AppState {
             .first()
             .and_then(|&(pg, r)| self.page_norm_rect_to_pane(pane_id, pg, r))
             .unwrap_or_else(|| {
-                let (vw, vh) = self.active_pane().last_viewport;
-                [vw * 0.5 - 120.0, vh * 0.35, 240.0, 20.0]
+                let (viewport_w, viewport_h) = self.active_pane().last_viewport;
+                [viewport_w * 0.5 - 120.0, viewport_h * 0.35, 240.0, 20.0]
             });
         self.dict_lookup_and_install(text, scan_win, rects, anchor_pane_rect, pane_id);
     }
@@ -561,7 +565,7 @@ impl AppState {
         };
         let pane = self.active_pane();
         let pane_id = pane.id;
-        let (vw, vh) = pane.last_viewport;
+        let (viewport_w, viewport_h) = pane.last_viewport;
         let float_width = self.config.raw.dict.float_max_width;
         let float_height = self.config.raw.dict.float_max_height;
         // A manual lookup is not the hover-scanned span: clear the
@@ -571,8 +575,8 @@ impl AppState {
         self.install_dict_float(
             pane_id,
             [
-                (vw - float_width).max(16.0) * 0.5,
-                (vh - float_height).max(16.0) * 0.35,
+                (viewport_w - float_width).max(16.0) * 0.5,
+                (viewport_h - float_height).max(16.0) * 0.35,
                 float_width,
                 0.0,
             ],
@@ -633,13 +637,19 @@ impl AppState {
             .collect();
         let full_text = lines.join("\n");
         let pane = self.active_pane();
-        let (vw, vh) = pane.last_viewport;
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let dict_list_width = self.config.raw.floats.dict_list_width;
         self.float = Some(FloatSurfaceState {
             pane_id: pane.id,
             tier: FloatTier::Tier3Focused,
-            anchor_pane_rect: [vw * 0.5 - 260.0, vh * 0.25, 520.0, 20.0],
-            preferred_w: 520.0,
-            preferred_h: 340.0,
+            anchor_pane_rect: [
+                viewport_w * 0.5 - dict_list_width * 0.5,
+                viewport_h * 0.25,
+                dict_list_width,
+                20.0,
+            ],
+            preferred_w: dict_list_width,
+            preferred_h: self.config.raw.floats.dict_list_height,
             hover_seq: self.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,

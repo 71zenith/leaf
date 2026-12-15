@@ -81,19 +81,19 @@ impl AppState {
             self.toggle_visual(kind);
             return;
         }
-        let Some(bid) = self.visual_active_buffer() else {
+        let Some(buffer_id) = self.visual_active_buffer() else {
             return;
         };
         let start_page = self.active_pane().active_page;
-        let total = self.buffer_page_count(bid);
+        let total = self.buffer_page_count(buffer_id);
         let mut page = start_page;
         let mut start_idx = 0usize;
         let mut found = false;
         while page < total {
-            if let Some(text) = self.ensure_page_text(bid, page).cloned()
+            if let Some(text) = self.ensure_page_text(buffer_id, page).cloned()
                 && !text.chars.is_empty()
             {
-                start_idx = self.visual_start_index(bid, page, &text);
+                start_idx = self.visual_start_index(buffer_id, page, &text);
                 found = true;
                 break;
             }
@@ -111,7 +111,7 @@ impl AppState {
             page,
             idx: start_idx,
         };
-        self.visual = Some(VisualState::new(bid, pos, kind));
+        self.visual = Some(VisualState::new(buffer_id, pos, kind));
         if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);
         }
@@ -120,9 +120,9 @@ impl AppState {
         self.schedule_renders_for_slot(self.active_slot);
     }
 
-    fn visual_start_index(&self, bid: BufferId, page: u32, text: &PageTextData) -> usize {
+    fn visual_start_index(&self, buffer_id: BufferId, page: u32, text: &PageTextData) -> usize {
         // Start at the current search result when it is on this page.
-        if self.search.buffer_id == Some(bid)
+        if self.search.buffer_id == Some(buffer_id)
             && let Some(hit_idx) = self.search.active_hit
             && let Some(hit) = self.search.hits.get(hit_idx)
             && hit.page_idx == page
@@ -178,9 +178,9 @@ impl AppState {
         if Some(last.buffer_id) != self.visual_active_buffer() {
             return;
         }
-        let bid = last.buffer_id;
+        let buffer_id = last.buffer_id;
         let ok = [last.cursor, last.anchor].iter().all(|p| {
-            self.ensure_page_text(bid, p.page)
+            self.ensure_page_text(buffer_id, p.page)
                 .is_some_and(|t| !t.chars.is_empty() && p.idx < t.chars.len())
         });
         if !ok {
@@ -227,12 +227,12 @@ impl AppState {
         last: VisualPos,
         linewise: bool,
     ) -> String {
-        let Some(bid) = self.visual.as_ref().map(|v| v.buffer_id) else {
+        let Some(buffer_id) = self.visual.as_ref().map(|v| v.buffer_id) else {
             return String::new();
         };
         let mut out = String::new();
         for page in first.page..=last.page {
-            let Some(text) = self.ensure_page_text(bid, page).cloned() else {
+            let Some(text) = self.ensure_page_text(buffer_id, page).cloned() else {
                 continue;
             };
             if text.chars.is_empty() {
@@ -290,13 +290,13 @@ impl AppState {
         };
         if lines {
             // Expand to whole lines (zathura visual_yank_selection(lines=true)).
-            let bid = self.visual.as_ref().expect("visual").buffer_id;
-            if let Some(t) = self.ensure_page_text(bid, first.page).cloned()
+            let buffer_id = self.visual.as_ref().expect("visual").buffer_id;
+            if let Some(t) = self.ensure_page_text(buffer_id, first.page).cloned()
                 && !t.chars.is_empty()
             {
                 first.idx = visual_range(&t, VisualKind::Line, first.idx, first.idx).0;
             }
-            if let Some(t) = self.ensure_page_text(bid, last.page).cloned()
+            if let Some(t) = self.ensure_page_text(buffer_id, last.page).cloned()
                 && !t.chars.is_empty()
             {
                 last.idx = visual_range(&t, VisualKind::Line, last.idx, last.idx).1;
@@ -328,9 +328,9 @@ impl AppState {
         } else {
             (cursor, origin)
         };
-        let bid = vis.buffer_id;
-        let first_text = self.ensure_page_text(bid, first.page)?.clone();
-        let last_text = self.ensure_page_text(bid, last.page)?.clone();
+        let buffer_id = vis.buffer_id;
+        let first_text = self.ensure_page_text(buffer_id, first.page)?.clone();
+        let last_text = self.ensure_page_text(buffer_id, last.page)?.clone();
         if first_text.chars.is_empty() || last_text.chars.is_empty() {
             return None;
         }
@@ -356,7 +356,7 @@ impl AppState {
                 let mut page = last.page;
                 while page > first.page {
                     page -= 1;
-                    let text = self.ensure_page_text(bid, page)?.clone();
+                    let text = self.ensure_page_text(buffer_id, page)?.clone();
                     if text.chars.is_empty() {
                         continue;
                     }
@@ -409,9 +409,9 @@ impl AppState {
         if (origin.page, origin.idx) >= (vis.cursor.page, vis.cursor.idx) {
             return OperatorRange::Exclusive;
         }
-        let bid = vis.buffer_id;
+        let buffer_id = vis.buffer_id;
         let cursor = vis.cursor;
-        let Some(text) = self.ensure_page_text(bid, cursor.page).cloned() else {
+        let Some(text) = self.ensure_page_text(buffer_id, cursor.page).cloned() else {
             return OperatorRange::Exclusive;
         };
         if cursor.page != origin.page {
@@ -491,8 +491,8 @@ impl AppState {
         if let Some(v) = &mut self.visual {
             v.yank_pending = false;
         }
-        let bid = vis.buffer_id;
-        let Some(text) = self.ensure_page_text(bid, vis.cursor.page).cloned() else {
+        let buffer_id = vis.buffer_id;
+        let Some(text) = self.ensure_page_text(buffer_id, vis.cursor.page).cloned() else {
             return;
         };
         if text.chars.is_empty() {
@@ -562,7 +562,7 @@ impl AppState {
         let mut page = vis.cursor.page;
         // Bound the walk: crossing hundreds of blank pages (image-only
         // CBZ spreads) must not freeze the UI extracting every page.
-        for _ in 0..64 {
+        for _ in 0..self.config.raw.general.visual_walk_cap {
             if forward {
                 page += 1;
                 if page >= total {
@@ -728,8 +728,8 @@ impl AppState {
         if let Some(v) = &mut self.visual {
             v.yank_pending = false;
         }
-        let bid = vis.buffer_id;
-        let Some(text) = self.ensure_page_text(bid, vis.cursor.page).cloned() else {
+        let buffer_id = vis.buffer_id;
+        let Some(text) = self.ensure_page_text(buffer_id, vis.cursor.page).cloned() else {
             return;
         };
         if text.chars.is_empty() {
@@ -778,12 +778,12 @@ impl AppState {
         } else {
             count
         };
-        let bid = vis.buffer_id;
+        let buffer_id = vis.buffer_id;
         let page = vis.cursor.page;
         if let Some(v) = &mut self.visual {
             v.yank_pending = false;
         }
-        let Some(text) = self.ensure_page_text(bid, page).cloned() else {
+        let Some(text) = self.ensure_page_text(buffer_id, page).cloned() else {
             return;
         };
         if text.chars.is_empty() {
@@ -819,11 +819,13 @@ impl AppState {
             return;
         };
         let slot = self.active_slot;
-        let (bid, active_page, anchor, just_jumped, last_viewport, view) = {
+        let (buffer_id, active_page, anchor, just_jumped, last_viewport, view) = {
             let pane = self.layout.active_pane(slot);
-            let Some(bid) = pane.buffer_id else { return };
+            let Some(buffer_id) = pane.buffer_id else {
+                return;
+            };
             (
-                bid,
+                buffer_id,
                 pane.active_page,
                 pane.anchor,
                 pane.just_jumped,
@@ -831,11 +833,11 @@ impl AppState {
                 pane.effective_view(),
             )
         };
-        if vis.buffer_id != bid {
+        if vis.buffer_id != buffer_id {
             return;
         }
         let caret_page = vis.cursor.page;
-        let text = self.ensure_page_text(bid, caret_page).cloned();
+        let text = self.ensure_page_text(buffer_id, caret_page).cloned();
         let caret_norm_y = text
             .as_ref()
             .filter(|t| !t.chars.is_empty())
@@ -849,17 +851,24 @@ impl AppState {
             return;
         }
         // Same page: scroll when the caret leaves the viewport window.
-        let (vw, vh) = last_viewport;
-        if vh <= 0.0 {
+        let (viewport_w, viewport_h) = last_viewport;
+        if viewport_h <= 0.0 {
             return;
         }
         let metrics = self.layout_metrics();
         let (active_page, new_anchor, visible_pages) = {
-            let Some(buf) = self.buffers.get(bid) else {
+            let Some(buf) = self.buffers.get(buffer_id) else {
                 return;
             };
-            let layout =
-                compute_layout_with_metrics(buf, &view, anchor, just_jumped, vw, vh, metrics);
+            let layout = compute_layout_with_metrics(
+                buf,
+                &view,
+                anchor,
+                just_jumped,
+                viewport_w,
+                viewport_h,
+                metrics,
+            );
             let Some(row) = layout
                 .rows
                 .iter()
@@ -870,11 +879,11 @@ impl AppState {
             let caret_doc_y = row.doc_y + caret_norm_y * row.height_px;
             let margin = (row.height_px * 0.05).min(60.0);
             let anchor = if caret_doc_y < layout.scroll_y + margin
-                || caret_doc_y > layout.scroll_y + vh - margin
+                || caret_doc_y > layout.scroll_y + viewport_h - margin
             {
-                let target = (caret_doc_y - vh * 0.35).clamp(
+                let target = (caret_doc_y - viewport_h * 0.35).clamp(
                     0.0,
-                    (layout.total_height_px + layout.overscroll_px - vh).max(0.0),
+                    (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0),
                 );
                 Some(crate::pane::layout::anchor_from_scroll(
                     &layout,
@@ -890,7 +899,8 @@ impl AppState {
                 .rows
                 .iter()
                 .filter(|r| {
-                    r.doc_y + r.height_px >= layout.scroll_y && r.doc_y <= layout.scroll_y + vh
+                    r.doc_y + r.height_px >= layout.scroll_y
+                        && r.doc_y <= layout.scroll_y + viewport_h
                 })
                 .flat_map(|r| r.pages.iter().map(|pg| pg.page_idx))
                 .collect();
@@ -907,7 +917,7 @@ impl AppState {
         if let Some((first, last)) = self.visual_bounds() {
             for page in first.page..=last.page {
                 if visible_pages.contains(&page) {
-                    let _ = self.ensure_page_text(bid, page);
+                    let _ = self.ensure_page_text(buffer_id, page);
                 }
             }
         }
@@ -1004,38 +1014,38 @@ impl AppState {
         }
         // Resolve to the nearest text-bearing page at/after the
         // target (blank pages have no entry position to land on).
-        let bid = vis.buffer_id;
+        let buffer_id = vis.buffer_id;
         // Probe for the nearest text-bearing page, bounded: a
         // textless document (image-only CBZ) must not extract every
         // page just to discover there is nothing to land on.
-        const PROBE_CAP: u32 = 128;
+        let probe_cap = self.config.raw.general.visual_probe_cap;
         let mut effective_page = target.min(total - 1);
         let mut probe = effective_page;
-        let mut scanned = 0u32;
+        let mut scanned = 0usize;
         while probe < total
-            && scanned < PROBE_CAP
+            && scanned < probe_cap
             && self
-                .ensure_page_text(bid, probe)
+                .ensure_page_text(buffer_id, probe)
                 .is_none_or(|t| t.chars.is_empty())
         {
             probe += 1;
             scanned += 1;
         }
-        if probe < total && scanned < PROBE_CAP {
+        if probe < total && scanned < probe_cap {
             effective_page = probe;
         } else {
             let mut probe = effective_page;
-            let mut scanned = 0u32;
+            let mut scanned = 0usize;
             while probe > 0
-                && scanned < PROBE_CAP
+                && scanned < probe_cap
                 && self
-                    .ensure_page_text(bid, probe)
+                    .ensure_page_text(buffer_id, probe)
                     .is_none_or(|t| t.chars.is_empty())
             {
                 probe -= 1;
                 scanned += 1;
             }
-            if scanned < PROBE_CAP {
+            if scanned < probe_cap {
                 effective_page = probe;
             }
         }
@@ -1047,7 +1057,7 @@ impl AppState {
                 idx: 0,
             };
         }
-        if let Some(text) = self.ensure_page_text(bid, effective_page).cloned()
+        if let Some(text) = self.ensure_page_text(buffer_id, effective_page).cloned()
             && !text.chars.is_empty()
             && let Some(v) = &mut self.visual
         {
@@ -1093,10 +1103,10 @@ impl AppState {
         let total = total.max(1);
         // Fraction of the page-row visible in the viewport.
         let pane = self.layout.active_pane(self.active_slot);
-        let (vw, vh) = pane.last_viewport;
+        let (viewport_w, viewport_h) = pane.last_viewport;
         let fraction = pane
             .buffer_id
-            .and_then(|bid| self.buffers.get(bid))
+            .and_then(|buffer_id| self.buffers.get(buffer_id))
             .map(|buf| {
                 let view = pane.effective_view();
                 let layout = compute_layout_with_metrics(
@@ -1104,8 +1114,8 @@ impl AppState {
                     &view,
                     pane.anchor,
                     pane.just_jumped,
-                    vw,
-                    vh,
+                    viewport_w,
+                    viewport_h,
                     self.layout_metrics(),
                 );
                 layout
@@ -1113,7 +1123,7 @@ impl AppState {
                     .iter()
                     .flat_map(|r| r.pages.iter())
                     .find(|p| p.page_idx == vis.cursor.page)
-                    .map(|p| (vh / p.height_px.max(1.0)).clamp(0.05, 1.0))
+                    .map(|p| (viewport_h / p.height_px.max(1.0)).clamp(0.05, 1.0))
                     .unwrap_or(1.0)
             })
             .unwrap_or(1.0);

@@ -31,13 +31,13 @@ impl AppState {
             return;
         }
 
-        let Some(bid) = self.active_pane().buffer_id else {
+        let Some(buffer_id) = self.active_pane().buffer_id else {
             self.search.total_pages = 0;
             self.search.done = true;
             self.search.pending_jump = false;
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             self.search.pending_jump = false;
             return;
         };
@@ -47,8 +47,8 @@ impl AppState {
         let max_hits = self.config.raw.search.max_hits;
         let total_pages = buf.page_count();
         let job = SearchDocumentJob {
-            buffer_id: bid,
-            generation: buffer_generation(bid),
+            buffer_id,
+            generation: buffer_generation(buffer_id),
             reload_epoch: buf.reload_epoch,
             search_gen: generation,
             active_search_gen: Arc::clone(&self.search.active_gen),
@@ -61,7 +61,7 @@ impl AppState {
             cbz_remap: buf.cbz_remap.clone(),
         };
 
-        self.search.buffer_id = Some(bid);
+        self.search.buffer_id = Some(buffer_id);
         self.search.total_pages = total_pages as u32;
         self.search.done = false;
         self.search.pending_jump = pending_jump;

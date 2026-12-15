@@ -256,12 +256,12 @@ impl AppState {
             }
             WorkerEvent::SignalQuit => Vec::new(),
             WorkerEvent::FileChangedOnDisk(path) => {
-                if let Some(bid) = self.buffers.find_by_canonical_path(&path)
-                    && let Some(buf) = self.buffers.get(bid)
+                if let Some(buffer_id) = self.buffers.find_by_canonical_path(&path)
+                    && let Some(buf) = self.buffers.get(buffer_id)
                 {
                     self.pool.mailbox().enqueue_verify_reload(VerifyReloadJob {
-                        buffer_id: bid,
-                        generation: buffer_generation(bid),
+                        buffer_id,
+                        generation: buffer_generation(buffer_id),
                         expected_epoch: buf.reload_epoch,
                         seq: 0, // assigned by the mailbox at enqueue
                         path: buf.path.clone(),
@@ -384,14 +384,19 @@ impl AppState {
                         }
                         _ => {
                             let pane = self.active_pane();
-                            let (vw, vh) = pane.last_viewport;
+                            let (viewport_w, viewport_h) = pane.last_viewport;
                             let lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
                             self.float = Some(FloatSurfaceState {
                                 pane_id: pane.id,
                                 tier: FloatTier::Tier3Focused,
-                                anchor_pane_rect: [vw * 0.5 - 240.0, vh * 0.2, 480.0, 20.0],
+                                anchor_pane_rect: [
+                                    viewport_w * 0.5 - 240.0,
+                                    viewport_h * 0.2,
+                                    480.0,
+                                    20.0,
+                                ],
                                 preferred_w: self.config.raw.floats.pipe_width,
-                                preferred_h: 360.0,
+                                preferred_h: self.config.raw.floats.pipe_height,
                                 hover_seq: self.hover_grace_seq,
                                 pointer_over_link: false,
                                 pointer_over_card: false,
@@ -493,7 +498,7 @@ impl AppState {
                     .layout
                     .pane_by_id(pane_id)
                     .and_then(|p| p.buffer_id)
-                    .and_then(|bid| self.buffers.get(bid))
+                    .and_then(|buffer_id| self.buffers.get(buffer_id))
                     .map(|b| b.version());
                 if current_version != Some(version) {
                     self.push_toast(

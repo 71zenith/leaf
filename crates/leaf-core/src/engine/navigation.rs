@@ -148,28 +148,36 @@ impl AppState {
         let pane_id = self.layout.active_pane(slot).id;
         self.clear_hover_for_pane(pane_id);
         let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return;
         };
         let view = pane.effective_view();
-        let (vw, vh) = pane.last_viewport;
+        let (viewport_w, viewport_h) = pane.last_viewport;
         let metrics = self.layout_metrics();
-        let layout =
-            compute_layout_with_metrics(buf, &view, pane.anchor, pane.just_jumped, vw, vh, metrics);
+        let layout = compute_layout_with_metrics(
+            buf,
+            &view,
+            pane.anchor,
+            pane.just_jumped,
+            viewport_w,
+            viewport_h,
+            metrics,
+        );
         let old_page = pane.active_page;
         let old_disp_sx = layout.scroll_x + pane.smooth_offset_x;
         let old_disp_sy = layout.scroll_y + pane.smooth_offset_y;
-        let max_sx = (layout.total_width_px - vw).max(0.0);
-        let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
+        let max_sx = (layout.total_width_px - viewport_w).max(0.0);
+        let max_sy = (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
         let new_sx = (layout.scroll_x + dx).clamp(0.0, max_sx);
         let new_sy = (layout.scroll_y + dy).clamp(0.0, max_sy);
 
         let new_anchor = anchor_from_scroll(&layout, view.scroll_mode, new_sx, new_sy);
-        let new_layout =
-            compute_layout_with_metrics(buf, &view, new_anchor, false, vw, vh, metrics);
+        let new_layout = compute_layout_with_metrics(
+            buf, &view, new_anchor, false, viewport_w, viewport_h, metrics,
+        );
 
         let pane_mut = self.layout.active_pane_mut(slot);
         pane_mut.anchor = new_anchor;
@@ -177,9 +185,9 @@ impl AppState {
         pane_mut.just_jumped = false;
         if view.smooth_scroll && view.scroll_mode == ScrollMode::Continuous {
             pane_mut.smooth_offset_x =
-                (old_disp_sx - new_layout.scroll_x).clamp(-vw * 2.5, vw * 2.5);
+                (old_disp_sx - new_layout.scroll_x).clamp(-viewport_w * 2.5, viewport_w * 2.5);
             pane_mut.smooth_offset_y =
-                (old_disp_sy - new_layout.scroll_y).clamp(-vh * 2.5, vh * 2.5);
+                (old_disp_sy - new_layout.scroll_y).clamp(-viewport_h * 2.5, viewport_h * 2.5);
         } else {
             pane_mut.stop_smooth_scroll();
         }
@@ -217,25 +225,25 @@ impl AppState {
 
     pub(super) fn pan_or_turn_horizontal(&mut self, slot: SplitSlot, dir_sign: isize, count: u32) {
         let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return;
         };
         let view = pane.effective_view();
-        let (vw, vh) = pane.last_viewport;
+        let (viewport_w, viewport_h) = pane.last_viewport;
         let layout = compute_layout_with_metrics(
             buf,
             &view,
             pane.anchor,
             pane.just_jumped,
-            vw,
-            vh,
+            viewport_w,
+            viewport_h,
             self.layout_metrics(),
         );
 
-        let can_pan_h = layout.total_width_px > vw + 1.0;
+        let can_pan_h = layout.total_width_px > viewport_w + 1.0;
         if view.scroll_mode == ScrollMode::Continuous || can_pan_h {
             let step = view.scroll_step_px * count as f32 * dir_sign as f32;
             self.scroll_pane_by(slot, step, 0.0);
@@ -250,10 +258,10 @@ impl AppState {
 
     pub fn turn_row(&mut self, slot: SplitSlot, row_delta: isize) {
         let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return;
         };
         let view = pane.effective_view();
@@ -391,20 +399,20 @@ impl AppState {
         record_jump: bool,
         is_sequential: bool,
     ) {
-        let (pane_id, bid, origin_anchor) = {
+        let (pane_id, buffer_id, origin_anchor) = {
             let pane = self.layout.active_pane(slot);
             (pane.id, pane.buffer_id, pane.anchor)
         };
         self.clear_hover_for_pane(pane_id);
-        let Some(bid) = bid else {
+        let Some(buffer_id) = buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return;
         };
         let clamped_page = clamp_page(page_0based, buf);
         let origin_entry = JumpTarget::document(
-            bid,
+            buffer_id,
             origin_anchor.anchor_page,
             None,
             origin_anchor.norm_y,
@@ -454,10 +462,10 @@ impl AppState {
         norm_y: f32,
     ) {
         let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return;
         };
         let clamped_page = clamp_page(page_0based, buf);
@@ -470,44 +478,58 @@ impl AppState {
     /// stored page after zoom, resize, or `:set` view changes.
     pub(super) fn refresh_active_page(&mut self, slot: SplitSlot) {
         let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             return;
         };
         let view = pane.effective_view();
         let anchor = pane.anchor;
         let just_jumped = pane.just_jumped;
-        let (vw, vh) = pane.last_viewport;
-        let Some(buf) = self.buffers.get(bid) else {
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return;
         };
         let metrics = self.layout_metrics();
-        let active_page =
-            compute_layout_with_metrics(buf, &view, anchor, just_jumped, vw, vh, metrics)
-                .active_page;
+        let active_page = compute_layout_with_metrics(
+            buf,
+            &view,
+            anchor,
+            just_jumped,
+            viewport_w,
+            viewport_h,
+            metrics,
+        )
+        .active_page;
         self.layout.active_pane_mut(slot).active_page = active_page;
     }
 
     pub fn step_zoom(&mut self, slot: SplitSlot, factor: f32, cursor_pane_pos: Option<(f32, f32)>) {
         let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return;
         };
         let view = pane.effective_view();
-        let (vw, vh) = pane.last_viewport;
+        let (viewport_w, viewport_h) = pane.last_viewport;
         let metrics = self.layout_metrics();
-        let layout =
-            compute_layout_with_metrics(buf, &view, pane.anchor, pane.just_jumped, vw, vh, metrics);
+        let layout = compute_layout_with_metrics(
+            buf,
+            &view,
+            pane.anchor,
+            pane.just_jumped,
+            viewport_w,
+            viewport_h,
+            metrics,
+        );
         let new_scale = (layout.scale * factor).clamp(metrics.min_zoom, metrics.max_zoom);
-        let (cx, cy) = cursor_pane_pos.unwrap_or((vw * 0.5, vh * 0.5));
+        let (cx, cy) = cursor_pane_pos.unwrap_or((viewport_w * 0.5, viewport_h * 0.5));
         let (new_zoom, new_anchor) = zoom_around_cursor_with_metrics(
             buf,
             &view,
             new_scale,
             pane.anchor,
-            (vw, vh),
+            (viewport_w, viewport_h),
             (cx, cy),
             metrics,
         );
@@ -527,9 +549,9 @@ impl AppState {
             let pane = self.active_pane();
             if let Some(lib) = pane.library() {
                 JumpTarget::library(lib.selected_key.clone().unwrap_or_default(), lib.scroll_y)
-            } else if let Some(bid) = pane.buffer_id {
+            } else if let Some(buffer_id) = pane.buffer_id {
                 JumpTarget::document(
-                    bid,
+                    buffer_id,
                     pane.anchor.anchor_page,
                     None,
                     pane.anchor.norm_y,
@@ -613,7 +635,7 @@ impl AppState {
             }
             JumpTarget::Library { item_key, scroll_y } => {
                 let pane_id = self.active_pane().id;
-                let (vw, vh) = self.active_pane().last_viewport;
+                let (viewport_w, viewport_h) = self.active_pane().last_viewport;
                 let mut state = match self.parked_libraries.remove(&pane_id) {
                     Some(mut parked) => {
                         parked.card_width = self.config.raw.calibre.card_width;
@@ -632,12 +654,12 @@ impl AppState {
                 };
                 state.scroll_y = scroll_y.max(0.0);
                 if !item_key.is_empty() {
-                    let _ = state.select_by_key(&item_key, vw, vh);
+                    let _ = state.select_by_key(&item_key, viewport_w, viewport_h);
                 }
                 // Clamp the restored scroll to the (possibly
                 // resized) pane.
-                if vw > 0.0 && vh > 0.0 {
-                    state.clamp_scroll(vw, vh);
+                if viewport_w > 0.0 && viewport_h > 0.0 {
+                    state.clamp_scroll(viewport_w, viewport_h);
                 }
                 self.active_pane_mut().set_library(state);
                 self.tiles.clear_pane_protected(pane_id);
@@ -648,11 +670,11 @@ impl AppState {
     }
 
     pub fn enter_link_hints(&mut self, peek_only: bool) {
-        let (pane_id, bid, vw, vh) = {
+        let (pane_id, buffer_id, viewport_w, viewport_h) = {
             let p = self.active_pane();
             (p.id, p.buffer_id, p.last_viewport.0, p.last_viewport.1)
         };
-        let Some(bid) = bid else {
+        let Some(buffer_id) = buffer_id else {
             self.push_toast(
                 NotifySeverity::Warn,
                 "No open buffer",
@@ -662,7 +684,7 @@ impl AppState {
         };
 
         let visible_pages = {
-            let Some(buf) = self.buffers.get(bid) else {
+            let Some(buf) = self.buffers.get(buffer_id) else {
                 return;
             };
             let pane = self.active_pane();
@@ -672,8 +694,8 @@ impl AppState {
                 &view,
                 pane.anchor,
                 pane.just_jumped,
-                vw,
-                vh,
+                viewport_w,
+                viewport_h,
                 self.layout_metrics(),
             );
             let mut pages = Vec::new();
@@ -681,7 +703,11 @@ impl AppState {
                 for p in &row.pages {
                     let px = p.doc_x - layout.scroll_x;
                     let py = p.doc_y - layout.scroll_y;
-                    if px + p.width_px >= 0.0 && px <= vw && py + p.height_px >= 0.0 && py <= vh {
+                    if px + p.width_px >= 0.0
+                        && px <= viewport_w
+                        && py + p.height_px >= 0.0
+                        && py <= viewport_h
+                    {
                         pages.push((p.page_idx, px, py, p.width_px, p.height_px));
                     }
                 }
@@ -691,28 +717,28 @@ impl AppState {
 
         // Links and images share the hint alphabet: an image hint
         // copies the image (follow mode) or peeks it (peek mode).
-        let hint_version = self.buffers.get(bid).map(|b| b.version()).unwrap_or(
-            crate::buffer::BufferVersion::new(bid, crate::buffer::ReloadEpoch(0)),
+        let hint_version = self.buffers.get(buffer_id).map(|b| b.version()).unwrap_or(
+            crate::buffer::BufferVersion::new(buffer_id, crate::buffer::ReloadEpoch(0)),
         );
         let mut candidates: Vec<(PageLink, [f32; 4], Option<[f32; 4]>)> = Vec::new();
         for (page_idx, px, py, page_w, page_h) in visible_pages {
-            let links = self.ensure_page_links(bid, page_idx).to_vec();
+            let links = self.ensure_page_links(buffer_id, page_idx).to_vec();
             for link in links {
                 let lx = px + link.rect_norm[0] * page_w;
                 let ly = py + link.rect_norm[1] * page_h;
                 let lw = ((link.rect_norm[2] - link.rect_norm[0]) * page_w).max(4.0);
                 let lh = ((link.rect_norm[3] - link.rect_norm[1]) * page_h).max(4.0);
-                if lx + lw >= 0.0 && lx <= vw && ly + lh >= 0.0 && ly <= vh {
+                if lx + lw >= 0.0 && lx <= viewport_w && ly + lh >= 0.0 && ly <= viewport_h {
                     candidates.push((link, [lx, ly, lw, lh], None));
                 }
             }
-            if let Some(images) = self.ensure_page_images(bid, page_idx) {
+            if let Some(images) = self.ensure_page_images(buffer_id, page_idx) {
                 for rect in images.iter() {
                     let lx = px + rect[0] * page_w;
                     let ly = py + rect[1] * page_h;
                     let lw = ((rect[2] - rect[0]) * page_w).max(4.0);
                     let lh = ((rect[3] - rect[1]) * page_h).max(4.0);
-                    if lx + lw >= 0.0 && lx <= vw && ly + lh >= 0.0 && ly <= vh {
+                    if lx + lw >= 0.0 && lx <= viewport_w && ly + lh >= 0.0 && ly <= viewport_h {
                         let synthetic = PageLink {
                             rect_norm: *rect,
                             source_page: page_idx,
@@ -811,10 +837,10 @@ impl AppState {
             // can't apply this rect to new content.
             let page = matched.link.source_page;
             let version = matched.version;
-            let Some(bid) = self.layout.pane_by_id(pane_id).and_then(|p| p.buffer_id) else {
+            let Some(buffer_id) = self.layout.pane_by_id(pane_id).and_then(|p| p.buffer_id) else {
                 return effects;
             };
-            let Some(buf) = self.buffers.get(bid) else {
+            let Some(buf) = self.buffers.get(buffer_id) else {
                 return effects;
             };
             if buf.version() != version {
@@ -921,10 +947,10 @@ impl AppState {
         }
         let (path, title, label, page, norm_y, norm_x) = {
             let pane = self.active_pane();
-            let Some(bid) = pane.buffer_id else {
+            let Some(buffer_id) = pane.buffer_id else {
                 return;
             };
-            let Some(buf) = self.buffers.get(bid) else {
+            let Some(buf) = self.buffers.get(buffer_id) else {
                 return;
             };
             let ch_label = buf
@@ -1015,9 +1041,9 @@ impl AppState {
         // Record current position before switching document so `C-o` can return across buffers.
         let origin_jump = {
             let pane = self.active_pane();
-            pane.buffer_id.map(|bid| {
+            pane.buffer_id.map(|buffer_id| {
                 JumpTarget::document(
-                    bid,
+                    buffer_id,
                     pane.anchor.anchor_page,
                     None,
                     pane.anchor.norm_y,

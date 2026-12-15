@@ -5,12 +5,12 @@ impl AppState {
     /// refresh visible covers — the shared tail of every `library.*`
     /// movement command arm.
     pub(super) fn with_active_library(&mut self, f: impl FnOnce(&mut LibraryState, f32, f32)) {
-        let (pid, vw, vh) = {
+        let (pid, viewport_w, viewport_h) = {
             let p = self.active_pane();
             (p.id, p.last_viewport.0, p.last_viewport.1)
         };
         if let Some(lib) = self.active_pane_mut().library_mut() {
-            f(lib, vw, vh);
+            f(lib, viewport_w, viewport_h);
         }
         self.request_visible_covers_for_pane_id(pid);
     }
@@ -21,14 +21,14 @@ impl AppState {
         &mut self,
         f: impl FnOnce(&mut LibraryState, f32, f32) -> bool,
     ) -> bool {
-        let (pid, vw, vh) = {
+        let (pid, viewport_w, viewport_h) = {
             let p = self.active_pane();
             (p.id, p.last_viewport.0, p.last_viewport.1)
         };
         let opened = self
             .active_pane_mut()
             .library_mut()
-            .is_some_and(|lib| f(lib, vw, vh));
+            .is_some_and(|lib| f(lib, viewport_w, viewport_h));
         if !opened {
             self.request_visible_covers_for_pane_id(pid);
         }
@@ -74,9 +74,9 @@ impl AppState {
             state
         };
         // Clamp restored scroll to the current pane size.
-        let (vw, vh) = self.layout.active_pane(slot).last_viewport;
-        if vw > 0.0 && vh > 0.0 {
-            state.clamp_scroll(vw, vh);
+        let (viewport_w, viewport_h) = self.layout.active_pane(slot).last_viewport;
+        if viewport_w > 0.0 && viewport_h > 0.0 {
+            state.clamp_scroll(viewport_w, viewport_h);
         }
 
         let pane_id = {
@@ -153,8 +153,8 @@ impl AppState {
         let mut keep_keys: HashSet<String> = HashSet::new();
         for p in self.layout.iter() {
             if let Some(lib) = p.library() {
-                let (vw, vh) = p.last_viewport;
-                keep_keys.extend(lib.visible_item_keys_with_prefetch(vw, vh));
+                let (viewport_w, viewport_h) = p.last_viewport;
+                keep_keys.extend(lib.visible_item_keys_with_prefetch(viewport_w, viewport_h));
             }
         }
 
@@ -164,8 +164,8 @@ impl AppState {
         let Some(lib) = pane.library() else {
             return;
         };
-        let (vw, vh) = pane.last_viewport;
-        let visible_keys = lib.visible_item_keys_with_prefetch(vw, vh);
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let visible_keys = lib.visible_item_keys_with_prefetch(viewport_w, viewport_h);
         let covers_dir = self.xdg.covers_cache_dir();
         let priority = &self.config.raw.calibre.format_priority;
 
@@ -211,7 +211,7 @@ impl AppState {
     /// changed; only then is the filter re-applied and the cursor
     /// kept visible. Covers refresh either way.
     fn edit_active_library_filter(&mut self, edit: impl FnOnce(&mut LibraryState) -> bool) {
-        let (pane_id, vw, vh) = {
+        let (pane_id, viewport_w, viewport_h) = {
             let pane = self.active_pane();
             (pane.id, pane.last_viewport.0, pane.last_viewport.1)
         };
@@ -220,7 +220,7 @@ impl AppState {
             && edit(lib)
         {
             lib.apply_filter();
-            lib.ensure_cursor_visible(vw, vh);
+            lib.ensure_cursor_visible(viewport_w, viewport_h);
         }
         self.refresh_selection_or_search_flag();
         self.request_visible_covers_for_pane_id(pane_id);

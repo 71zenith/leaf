@@ -2,6 +2,7 @@ mod commands;
 mod dict;
 mod library;
 mod navigation;
+mod open_path;
 mod picker;
 mod pointer;
 mod reload;
@@ -470,8 +471,8 @@ impl AppState {
         }
         if defer_if_cached
             && let Some(pane) = self.layout.pane_by_id(pane_id)
-            && let Some(bid) = pane.buffer_id
-            && let Some(buf) = self.buffers.get(bid)
+            && let Some(buffer_id) = pane.buffer_id
+            && let Some(buf) = self.buffers.get(buffer_id)
             && self
                 .tiles
                 .best_available_with_epoch_fallback_cached(
@@ -513,7 +514,7 @@ impl AppState {
         for pane in self.layout.iter() {
             let path = pane
                 .buffer_id
-                .and_then(|bid| self.buffers.get(bid))
+                .and_then(|buffer_id| self.buffers.get(buffer_id))
                 .map(|b| b.path.clone());
             pane_paths.push((pane.id, path));
         }
@@ -588,273 +589,6 @@ impl AppState {
         Ok(())
     }
 
-    pub fn open_path_in_active_pane(&mut self, raw_path: &Path) -> Result<BufferId> {
-        self.open_path_in_slot(raw_path, self.active_slot)
-    }
-
-    fn canonicalize_open_path(raw_path: &Path) -> Result<PathBuf> {
-        let expanded = expand_tilde(raw_path);
-        let abs = if expanded.is_absolute() {
-            expanded
-        } else {
-            std::env::current_dir()?.join(expanded)
-        };
-        std::fs::canonicalize(&abs).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                LeafError::FileNotFound(abs.clone())
-            } else {
-                LeafError::Io(e)
-            }
-        })
-    }
-
-    pub fn open_path_in_slot(&mut self, raw_path: &Path, slot: SplitSlot) -> Result<BufferId> {
-        let canonical = Self::canonicalize_open_path(raw_path)?;
-        let pane_id = self.layout.active_pane(slot).id;
-        self.pending_open_by_pane.remove(&pane_id);
-
-        if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
-            return Ok(self.attach_existing_buffer_in_slot(&canonical, existing_id, slot));
-        }
-        let (doc, snapshot) = open_mupdf_document(&canonical, &self.config.raw.epub)?;
-        Ok(self.attach_snapshot_in_slot(canonical, snapshot, Some(doc), slot))
-    }
-
-    /// Open a document asynchronously on the worker pool (returns `Ok(Some(id))`
-    /// immediately if already loaded, or `Ok(None)` when queued). EPUBs run on
-    /// Worker 0 and reuse the pre-laid-out handle so only a single layout pass runs.
-    pub fn open_path_on_worker_in_slot(
-        &mut self,
-        raw_path: &Path,
-        slot: SplitSlot,
-    ) -> Result<Option<BufferId>> {
-        self.open_path_on_worker_in_slot_with_jump(raw_path, slot, None)
-    }
-
-    fn open_path_on_worker_in_slot_with_jump(
-        &mut self,
-        raw_path: &Path,
-        slot: SplitSlot,
-        jump_origin: Option<JumpTarget>,
-    ) -> Result<Option<BufferId>> {
-        let canonical = Self::canonicalize_open_path(raw_path)?;
-        let pane_id = self.layout.active_pane(slot).id;
-        if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
-            self.pending_open_by_pane.remove(&pane_id);
-            let bid = self.attach_existing_buffer_in_slot(&canonical, existing_id, slot);
-            if let Some(origin) = jump_origin {
-                self.layout.active_pane_mut(slot).jumplist.push(origin);
-            }
-            return Ok(Some(bid));
-        }
-
-        let format = DocFormat::detect(&canonical)?;
-        self.pending_open_seq = self.pending_open_seq.wrapping_add(1);
-        let req_seq = self.pending_open_seq;
-        self.pending_open_by_pane
-            .insert(pane_id, (req_seq, canonical.clone(), jump_origin));
-        self.pool.mailbox().enqueue_open_document(OpenDocumentJob {
-            slot,
-            pane_id,
-            path: canonical,
-            format,
-            request_seq: req_seq,
-        });
-        Ok(None)
-    }
-
-    fn attach_existing_buffer_in_slot(
-        &mut self,
-        canonical: &Path,
-        existing_id: BufferId,
-        slot: SplitSlot,
-    ) -> BufferId {
-        let pid = self.layout.active_pane(slot).id;
-        self.pending_open_by_pane.remove(&pid);
-        self.buffers.touch_mru(existing_id);
-        let sibling_state = self
-            .layout
-            .iter()
-            .into_iter()
-            .find(|p| p.buffer_id == Some(existing_id))
-            .map(|p| (p.anchor, p.active_page, p.overrides));
-        self.finish_attach_buffer_in_slot(canonical, existing_id, sibling_state, slot)
-    }
-
-    fn attach_snapshot_in_slot(
-        &mut self,
-        canonical: PathBuf,
-        snapshot: DocumentMetadataSnapshot,
-        main_doc: Option<mupdf::Document>,
-        slot: SplitSlot,
-    ) -> BufferId {
-        let id = self.buffers.insert_or_replace(canonical.clone(), snapshot);
-        if let Some(buf) = self.buffers.get(id) {
-            let epoch = buf.reload_epoch;
-            let version = buf.version();
-            if let Some(doc) = main_doc {
-                self.main_docs.insert(version, doc);
-            }
-            self.main_docs
-                .retain(|v, _| version_survives_reload(v, id, epoch));
-            self.pool.mailbox().set_buffer_epoch(id, epoch);
-            let unmeasured_pages: Vec<usize> = buf
-                .page_sizes
-                .iter()
-                .enumerate()
-                .filter(|(_, sz)| !sz.measured)
-                .map(|(lp, _)| lp)
-                .collect();
-            let measure_jobs: Vec<MeasurePageJob> = self
-                .capped_measure_pages(id, &unmeasured_pages)
-                .into_iter()
-                .map(|logical_page| Self::make_measure_job(buf, epoch, logical_page))
-                .collect();
-            // enqueue_measure_jobs marks the requested set, so the
-            // immediately following render scheduling doesn't duplicate jobs.
-            self.enqueue_measure_jobs(measure_jobs);
-        }
-        self.finish_attach_buffer_in_slot(&canonical, id, None, slot)
-    }
-
-    /// Switch the slot pane to the welcome screen (empty content):
-    /// parks any library state and drops document transient state.
-    pub fn show_welcome_in_slot(&mut self, slot: SplitSlot) {
-        self.persist_pane_doc_state(slot);
-        self.park_pane_library(slot);
-        // Cancel any in-flight async open for this pane so a late
-        // completion can't overwrite the welcome screen.
-        let pid = self.layout.active_pane(slot).id;
-        self.pending_open_by_pane.remove(&pid);
-        self.clear_pointer_drag_state();
-        {
-            let pane = self.layout.active_pane_mut(slot);
-            pane.set_empty();
-            pane.anchor = ScrollAnchor::default();
-            pane.active_page = 0;
-            pane.overrides = Default::default();
-            pane.just_jumped = true;
-        }
-        if slot == self.active_slot {
-            self.clear_search();
-            self.selection = None;
-            self.visual = None;
-            self.float = None;
-            self.hovered_link = None;
-            self.sync_mode_for_active_pane();
-            self.sync_discord_immediate();
-        }
-        self.schedule_renders_for_slot(slot);
-    }
-
-    /// Park the slot pane's library state (if any) before its
-    /// content is replaced by a document.
-    pub(super) fn park_pane_library(&mut self, slot: SplitSlot) {
-        let pane_id = self.layout.active_pane(slot).id;
-        if let Some(state) = self.layout.active_pane_mut(slot).take_library() {
-            self.parked_libraries.insert(pane_id, state);
-        }
-    }
-
-    fn finish_attach_buffer_in_slot(
-        &mut self,
-        canonical: &Path,
-        buffer_id: BufferId,
-        cloned_state: Option<(ScrollAnchor, u32, WindowOverrides)>,
-        slot: SplitSlot,
-    ) -> BufferId {
-        let restored_state = if cloned_state.is_none() {
-            self.saved_docs.get(canonical).map(|saved| {
-                let mut overrides = saved.overrides;
-                overrides.zoom_mode = Some(saved.zoom_mode);
-                let max_p = self
-                    .buffers
-                    .get(buffer_id)
-                    .map(last_page_index)
-                    .unwrap_or(0);
-                let pg = saved.page.min(max_p);
-                (
-                    ScrollAnchor {
-                        anchor_page: pg,
-                        norm_y: saved.norm_y.clamp(0.0, 1.0),
-                        norm_x: saved.norm_x.clamp(0.0, 1.0),
-                    },
-                    pg,
-                    overrides,
-                )
-            })
-        } else {
-            None
-        };
-
-        let base_view = self.config.view_settings_for_path(Some(canonical));
-        let prev_bid = self.layout.active_pane(slot).buffer_id;
-        self.park_pane_library(slot);
-        let pane = self.layout.active_pane_mut(slot);
-        pane.set_document(buffer_id);
-        pane.base_view = base_view;
-        if let Some((anchor, active_page, overrides)) = cloned_state.or(restored_state) {
-            pane.anchor = anchor;
-            pane.active_page = active_page;
-            pane.overrides = overrides;
-        } else {
-            pane.anchor = ScrollAnchor::default();
-            pane.active_page = 0;
-            // Fresh attach from Welcome/Library: keep the pane's
-            // existing overrides (toggles made on the pseudo-buffer
-            // apply to the document about to open). A doc->doc
-            // switch still resets.
-            if prev_bid.is_some() {
-                pane.overrides = Default::default();
-            }
-        }
-        pane.just_jumped = true;
-        pane.stop_smooth_scroll();
-        let recorded_page = pane.active_page;
-        if slot == self.active_slot && prev_bid != Some(buffer_id) {
-            // hits belong to the previous buffer; invalidate the
-            // search (generation bump drops in-flight batches). The
-            // mouse selection does too (it would yank invisible text).
-            self.clear_search();
-            self.selection = None;
-            self.hovered_link = None;
-        }
-        if slot == self.active_slot
-            && let Some(z) = self.config.zen_override_for_path(Some(canonical))
-        {
-            self.zen_mode = z;
-        }
-
-        if let Some(buf) = self.buffers.get(buffer_id) {
-            if let Some(w) = &self.watcher {
-                w.watch(&buf.path);
-            }
-            let entry = RecentFileEntry {
-                path: buf.path.clone(),
-                title: buf.title.clone(),
-                page: recorded_page,
-                format: buf.format.as_str().to_owned(),
-            };
-            self.record_recent_entry(entry);
-        }
-
-        self.persist_pane_doc_state(slot);
-        if slot == self.active_slot {
-            self.after_pane_switch();
-        }
-        self.prune_inactive_main_docs();
-        self.schedule_all_pane_renders();
-        buffer_id
-    }
-
-    fn record_recent_entry(&mut self, entry: RecentFileEntry) {
-        self.recent_files.retain(|r| r.path != entry.path);
-        self.recent_files.insert(0, entry);
-        if self.recent_files.len() > 100 {
-            self.recent_files.truncate(100);
-        }
-    }
-
     /// Invalidate cached covers/failures and bump the cover
     /// generation so in-flight pre-reload cover jobs cannot insert
     /// stale rasters or re-mark failures after a reload.
@@ -863,39 +597,12 @@ impl AppState {
         self.cover_cache.clear_all();
     }
 
-    pub fn pane_has_pending_open(&self, pane_id: PaneId) -> bool {
-        self.pending_open_by_pane.contains_key(&pane_id)
-    }
-
-    /// Cap attach/reload measurement fan-out: the first 128 unmeasured
-    /// pages plus a window around every pane anchor showing the buffer.
-    /// (Enqueueing a job per page for a 100k-page PDF at open is pure
-    /// waste; remaining pages measure when approached... they are
-    /// covered by the anchor window as the reader moves.)
-    fn capped_measure_pages(&self, buffer_id: BufferId, pages: &[usize]) -> Vec<usize> {
-        let anchors: Vec<u32> = self
-            .layout
-            .iter()
-            .iter()
-            .filter(|p| p.buffer_id == Some(buffer_id))
-            .map(|p| p.anchor.anchor_page)
-            .collect();
-        pages
-            .iter()
-            .enumerate()
-            .filter(|(i, p)| {
-                *i < 128 || anchors.iter().any(|a| (**p as i64 - *a as i64).abs() <= 16)
-            })
-            .map(|(_, p)| *p)
-            .collect()
-    }
-
     pub fn persist_pane_doc_state(&mut self, slot: SplitSlot) {
         let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return;
         };
         let eff = pane.effective_view();
@@ -962,7 +669,7 @@ impl AppState {
     }
 
     fn build_discord_snapshot(&mut self) -> PresenceSnapshot {
-        let (is_library, active_page, bid) = {
+        let (is_library, active_page, buffer_id) = {
             let pane = self.active_pane();
             (pane.is_library(), pane.active_page, pane.buffer_id)
         };
@@ -970,12 +677,12 @@ impl AppState {
             self.discord_session_doc = None;
             return PresenceSnapshot::Library;
         }
-        let Some(bid) = bid else {
+        let Some(buffer_id) = buffer_id else {
             self.discord_session_doc = None;
             return PresenceSnapshot::Empty;
         };
         let Some((file_path, title, format, total_pages, chapter)) =
-            self.buffers.get(bid).map(|buf| {
+            self.buffers.get(buffer_id).map(|buf| {
                 (
                     buf.path.clone(),
                     buf.title.clone(),
@@ -1055,10 +762,10 @@ impl AppState {
     fn visible_pages_for_slot(&self, slot: SplitSlot) -> SmallVec<[usize; 2]> {
         let mut pages = SmallVec::new();
         let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             return pages;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             return pages;
         };
         let view = pane.effective_view();
@@ -1088,12 +795,12 @@ impl AppState {
         let now_unix = now_unix_secs();
         let pane = self.active_pane();
         let pane_id = pane.id;
-        let Some(bid) = pane.buffer_id else {
+        let Some(buffer_id) = pane.buffer_id else {
             self.analytics
                 .clear_active_pane(now, now_unix, self.store.as_ref());
             return;
         };
-        let Some(buf) = self.buffers.get(bid) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
             self.analytics
                 .clear_active_pane(now, now_unix, self.store.as_ref());
             return;
@@ -1211,7 +918,8 @@ impl AppState {
     }
 
     fn buffer_for_pane(&self, pane: &Pane) -> Option<&Buffer> {
-        pane.buffer_id.and_then(|bid| self.buffers.get(bid))
+        pane.buffer_id
+            .and_then(|buffer_id| self.buffers.get(buffer_id))
     }
 
     fn active_buffer(&self) -> Option<&Buffer> {

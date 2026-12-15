@@ -10,6 +10,10 @@ toast_error_duration_ms = 5000     # Warn/Error notification lifetime (ms)
 toast_position = "top-right"       # "top-right" | "top-left" | "bottom-right" | "bottom-left"
 hint_chars = "asdfghjklweruiop"    # on-canvas link hint alphabet
 min_hint_image_pt = 16.0           # minimum image size (pt, both axes) for hint labels
+fallback_viewport_width = 800.0    # viewport assumed when pane size is unknown (px)
+fallback_viewport_height = 600.0   # viewport assumed when pane size is unknown (px)
+visual_walk_cap = 64               # max pages a cross-page visual motion walks
+visual_probe_cap = 128             # max pages a visual goto probes for a text-bearing page
 
 [window]
 width = 1280.0                     # initial window width (px)
@@ -141,8 +145,15 @@ float_max_height = 360.0
 version_width = 420.0              # app.version float preferred width (px)
 version_height = 140.0             # app.version float preferred height (px)
 pipe_width = 520.0                 # pipe output float preferred width (px)
+pipe_height = 360.0                # pipe output float preferred height (px)
 settings_width = 280.0             # settings menu float preferred width (px)
 settings_height = 420.0            # settings menu float preferred height (px)
+peek_link_width = 420.0            # link peek float preferred width (px)
+peek_link_height = 240.0           # link peek float preferred height (px)
+peek_footnote_width = 440.0        # EPUB footnote peek float preferred width (px)
+peek_footnote_height = 240.0       # EPUB footnote peek float preferred height (px)
+dict_list_width = 520.0            # installed-dictionaries float preferred width (px)
+dict_list_height = 340.0           # installed-dictionaries float preferred height (px)
 
 # Shared leader bindings, merged under normal/welcome/library
 # (mode-specific bindings win on the same chord). Magnify excluded.
