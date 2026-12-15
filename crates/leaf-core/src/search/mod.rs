@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU64;
 
 use crate::buffer::BufferId;
 use crate::config::SearchCaseMode;
-use crate::text::{PageTextData, merge_line_union_rects, push_expanded_char};
+use crate::text::{PageTextData, TextCharBox, merge_line_union_rects, push_expanded_char};
 
 pub const MAX_SEARCH_QUERY_CHARS: usize = 512;
 pub const MAX_SEARCH_HITS: usize = 20_000;
@@ -32,6 +32,22 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
+/// Push one source char into a search string in NFD form: canonical
+/// decomposition is per-char context-free, so composed query text
+/// (caf\u{e9}) matches decomposed PDF text (e + U+0301) and vice
+/// versa. Ligature expansion (compatibility) stays in
+/// `push_expanded_char`, applied per decomposed char.
+fn push_search_char(out: &mut String, ch: char, lowercase: bool) {
+    let mut any = false;
+    unicode_normalization::char::decompose_canonical(ch, |d| {
+        any = true;
+        push_expanded_char(out, d, lowercase);
+    });
+    if !any {
+        push_expanded_char(out, ch, lowercase);
+    }
+}
+
 /// Normalize a user query string identically to the document haystack.
 pub fn normalize_search_query_with_case(raw: &str, case_sensitive: bool) -> String {
     let mut out = String::with_capacity(raw.len());
@@ -44,7 +60,7 @@ pub fn normalize_search_query_with_case(raw: &str, case_sensitive: bool) -> Stri
             }
         } else {
             prev_space = false;
-            push_expanded_char(&mut out, ch, !case_sensitive);
+            push_search_char(&mut out, ch, !case_sensitive);
         }
     }
     if out.ends_with(' ') {
@@ -64,17 +80,11 @@ pub fn search_page_normalized(
 }
 
 /// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
-pub fn search_page_with_case(
-    page_idx: u32,
-    text: &PageTextData,
-    norm_query: &str,
-    case_sensitive: bool,
-) -> Vec<SearchHit> {
-    if norm_query.is_empty() || text.chars.is_empty() {
-        return Vec::new();
-    }
 
-    let chars = &text.chars;
+/// Build the normalized search haystack for one page plus its
+/// byte->source-char index map (shared by per-page and cross-page
+/// search). Caller guarantees `chars` is non-empty.
+fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<usize>) {
     let mut hay = String::with_capacity(chars.len());
     // Byte index in `hay` -> char index in `text.chars`.
     let mut byte_to_char_idx: Vec<usize> = Vec::with_capacity(chars.len());
@@ -152,13 +162,28 @@ pub fn search_page_with_case(
         joining_hyphen = false;
         prev_space = false;
         let before = hay.len();
-        push_expanded_char(&mut hay, box_ch.ch, !case_sensitive);
+        push_search_char(&mut hay, box_ch.ch, !case_sensitive);
         let added = hay.len() - before;
         for _ in 0..added {
             byte_to_char_idx.push(idx);
         }
     }
 
+    (hay, byte_to_char_idx)
+}
+
+pub fn search_page_with_case(
+    page_idx: u32,
+    text: &PageTextData,
+    norm_query: &str,
+    case_sensitive: bool,
+) -> Vec<SearchHit> {
+    if norm_query.is_empty() || text.chars.is_empty() {
+        return Vec::new();
+    }
+
+    let chars = &text.chars;
+    let (hay, byte_to_char_idx) = build_haystack(chars, case_sensitive);
     let mut hits = Vec::new();
     let mut last_span: Option<(usize, usize)> = None;
     let mut search_from = 0usize;
@@ -213,6 +238,101 @@ pub fn search_page_with_case(
         search_from = end_b.max(start_b + 1);
     }
 
+    hits
+}
+
+/// Cross-page phrase hits: matches that start on `prev` page and end
+/// on `cur` page (fixed-layout EPUBs split sentences across pages).
+/// Tries both boundary joins — with a separator space (word-boundary
+/// split) and concatenated (mid-word split). The hit anchors on the
+/// prev page (jump lands at the phrase start); rects cover only the
+/// prev-page segment since hit rects are single-page coordinates.
+pub fn search_cross_page_hits(
+    prev_page_idx: u32,
+    prev_text: &PageTextData,
+    cur_text: &PageTextData,
+    norm_query: &str,
+    case_sensitive: bool,
+) -> Vec<SearchHit> {
+    if norm_query.is_empty() || prev_text.chars.is_empty() || cur_text.chars.is_empty() {
+        return Vec::new();
+    }
+    let (hay_a, map_a) = build_haystack(&prev_text.chars, case_sensitive);
+    let (hay_b, map_b) = build_haystack(&cur_text.chars, case_sensitive);
+    if hay_a.is_empty() || hay_b.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<SearchHit> = Vec::new();
+    let mut seen: Vec<(usize, usize)> = Vec::new();
+    for with_space in [true, false] {
+        let sep = hay_a.len(); // byte offset where B starts is sep (+1 with space)
+        let combined = if with_space {
+            format!("{hay_a} {hay_b}")
+        } else {
+            format!("{hay_a}{hay_b}")
+        };
+        let b_start = if with_space { sep + 1 } else { sep };
+        let q_len = norm_query.len();
+        let mut from = 0usize;
+        while let Some(rel) = combined[from..].find(norm_query) {
+            let s_b = from + rel;
+            let e_b = s_b + q_len;
+            from = e_b.max(s_b + 1);
+            if !(s_b < sep && e_b > b_start) {
+                continue;
+            }
+            let (Some(&c_start), Some(&c_end)) = (map_a.get(s_b), map_a.get(sep - 1)) else {
+                continue;
+            };
+            let lo = c_start.min(c_end);
+            let hi = c_end.max(c_start).min(prev_text.chars.len() - 1);
+            if seen.contains(&(lo, hi)) {
+                continue;
+            }
+            let line_rects = merge_line_union_rects(&prev_text.chars[lo..=hi]);
+            let Some(first) = line_rects.first() else {
+                continue;
+            };
+            seen.push((lo, hi));
+            let blo = map_b
+                .get(s_b.saturating_sub(b_start))
+                .copied()
+                .unwrap_or(0)
+                .min(cur_text.chars.len() - 1);
+            let bhi = map_b
+                .get(e_b.saturating_sub(b_start).saturating_sub(1))
+                .copied()
+                .unwrap_or(blo)
+                .min(cur_text.chars.len() - 1);
+            let mut snip = String::new();
+            for c in &prev_text.chars[lo.saturating_sub(24)..=hi] {
+                snip.push(if c.ch.is_whitespace() { ' ' } else { c.ch });
+            }
+            snip.push(' ');
+            let b_snip_hi = (bhi + 36).min(cur_text.chars.len() - 1);
+            for c in &cur_text.chars[blo..=b_snip_hi] {
+                snip.push(if c.ch.is_whitespace() { ' ' } else { c.ch });
+            }
+            let snippet = format!(
+                "{}{}{}",
+                if lo > 0 { "\u{2026}" } else { "" },
+                snip.trim(),
+                if b_snip_hi + 1 < cur_text.chars.len() {
+                    "\u{2026}"
+                } else {
+                    ""
+                },
+            );
+            hits.push(SearchHit {
+                hit_idx: 0,
+                page_idx: prev_page_idx,
+                norm_x: first[0],
+                norm_y: first[1],
+                line_rects,
+                snippet,
+            });
+        }
+    }
     hits
 }
 

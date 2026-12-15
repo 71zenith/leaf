@@ -818,3 +818,54 @@ fn test_visual_enter_skips_leading_blank_block() {
         "w lands on 'world'"
     );
 }
+
+fn synthetic_page(text: &str) -> leaf_core::text::PageTextData {
+    let chars = text
+        .chars()
+        .enumerate()
+        .map(|(i, ch)| leaf_core::text::TextCharBox {
+            ch,
+            rect_norm: [i as f32 * 0.01, 0.1, i as f32 * 0.01 + 0.01, 0.2],
+            block_idx: 0,
+            line_idx: 0,
+        })
+        .collect();
+    leaf_core::text::PageTextData { chars }
+}
+
+#[test]
+fn test_search_nfd_composed_query_matches_decomposed_text() {
+    use leaf_core::search::{normalize_search_query_with_case, search_page_with_case};
+    // PDF text stores e + combining acute (decomposed); user types
+    // composed é (U+00E9). NFD on both sides must match.
+    let page = synthetic_page("the cafe\u{301} opens");
+    let q = normalize_search_query_with_case("caf\u{e9}", false);
+    let hits = search_page_with_case(0, &page, &q, false);
+    assert_eq!(hits.len(), 1, "composed query must match decomposed text");
+    // And the reverse direction.
+    let page2 = synthetic_page("the caf\u{e9} opens");
+    let q2 = normalize_search_query_with_case("cafe\u{301}", false);
+    let hits2 = search_page_with_case(0, &page2, &q2, false);
+    assert_eq!(hits2.len(), 1, "decomposed query must match composed text");
+}
+
+#[test]
+fn test_search_cross_page_hits() {
+    use leaf_core::search::{normalize_search_query_with_case, search_cross_page_hits};
+    let prev = synthetic_page("the quick brown");
+    let cur = synthetic_page("fox jumps over");
+    let q = normalize_search_query_with_case("brown fox", false);
+    let hits = search_cross_page_hits(3, &prev, &cur, &q, false);
+    assert_eq!(hits.len(), 1, "word-boundary split across pages must hit");
+    assert_eq!(hits[0].page_idx, 3, "cross hit anchors on the prev page");
+    // Mid-word split (no space at the boundary).
+    let prev2 = synthetic_page("an exam");
+    let cur2 = synthetic_page("ple finished");
+    let q2 = normalize_search_query_with_case("example", false);
+    let hits2 = search_cross_page_hits(0, &prev2, &cur2, &q2, false);
+    assert_eq!(hits2.len(), 1, "mid-word split across pages must hit");
+    // Non-crossing phrases produce no cross hits (per-page search owns them).
+    let q3 = normalize_search_query_with_case("quick brown", false);
+    let hits3 = search_cross_page_hits(3, &prev, &cur, &q3, false);
+    assert!(hits3.is_empty(), "within-page matches are not cross hits");
+}

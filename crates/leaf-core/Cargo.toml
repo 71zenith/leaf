@@ -33,6 +33,7 @@ roxmltree = "0.21.3"
 serde_json = "1.0"
 smallvec = "1.16"
 discord-rich-presence = "1.1"
+unicode-normalization = "0.1"
 blake3 = "1.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # rustc-hash = "2.0"

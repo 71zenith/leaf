@@ -227,7 +227,8 @@ fn worker_loop(
     let mut doc_cache: HashMap<(BufferId, u32, u64), Document> = HashMap::new();
     let mut dl_cache: HashMap<(BufferId, u32, u64, usize), Option<DisplayList>> = HashMap::new();
     let mut dl_order: VecDeque<(BufferId, u32, u64, usize)> = VecDeque::new();
-    let mut preopened_docs: HashMap<PathBuf, (EpubConfig, Document, Instant)> = HashMap::new();
+    let mut preopened_docs: HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)> =
+        HashMap::new();
     let mut text_cache = WorkerTextCache::default();
     let mut seen_removed_seq = 0u64;
 
@@ -381,7 +382,7 @@ fn worker_loop(
 fn handle_search_job(
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
-    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant)>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     text_cache: &mut WorkerTextCache,
     job: &SearchDocumentJob,
     tx: &UnboundedSender<WorkerEvent>,
@@ -426,6 +427,7 @@ fn handle_search_job(
 
     let mut batch_hits: Vec<SearchHit> = Vec::new();
     let mut total_hits_sent: usize = 0;
+    let mut prev_page_text: Option<(u32, Arc<PageTextData>)> = None;
     for page_idx in 0..job.total_pages {
         if job.active_search_gen.load(Ordering::Relaxed) != job.search_gen {
             return;
@@ -447,6 +449,23 @@ fn handle_search_job(
             None
         };
         if let Some(page_text) = page_text_opt {
+            // Phrases split across the page boundary (fixed-layout
+            // EPUBs) anchor on the previous page.
+            if let Some((prev_idx, prev_arc)) = &prev_page_text {
+                let mut cross = crate::search::search_cross_page_hits(
+                    *prev_idx,
+                    prev_arc,
+                    &page_text,
+                    &norm_query,
+                    job.case_sensitive,
+                );
+                let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
+                if cross.len() >= remaining {
+                    cross.truncate(remaining);
+                    capped = cross.is_empty() && remaining == 0;
+                }
+                batch_hits.extend(cross);
+            }
             let mut page_hits =
                 search_page_with_case(page_idx as u32, &page_text, &norm_query, job.case_sensitive);
             let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
@@ -455,6 +474,9 @@ fn handle_search_job(
                 capped = true;
             }
             batch_hits.extend(page_hits);
+            prev_page_text = Some((page_idx as u32, Arc::clone(&page_text)));
+        } else {
+            prev_page_text = None;
         }
 
         let scanned = (page_idx + 1) as u32;
@@ -500,9 +522,27 @@ fn handle_search_job(
     }
 }
 
+/// (len, mtime_nanos) identity stamp for pre-opened doc adoption: a
+/// close + external edit + reopen of the same path must never adopt
+/// the previous handle within the freshness window.
+fn file_stamp(path: &Path) -> (u64, u128) {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let nanos = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (m.len(), nanos)
+        }
+        Err(_) => (0, 0),
+    }
+}
+
 fn handle_open_document(
     epub_config: &Arc<RwLock<EpubConfig>>,
-    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant)>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     job: &OpenDocumentJob,
     tx: &UnboundedSender<WorkerEvent>,
 ) {
@@ -517,7 +557,11 @@ fn handle_open_document(
             {
                 preopened_docs.remove(&evict_key);
             }
-            preopened_docs.insert(job.path.clone(), (cfg, doc, Instant::now()));
+            let stamp = file_stamp(&job.path);
+            preopened_docs.insert(
+                job.path.clone(),
+                (cfg, doc, Instant::now(), stamp.0, stamp.1),
+            );
             Ok(snapshot)
         }
         Err(err) => Err(err.to_string()),
@@ -534,7 +578,7 @@ fn handle_open_document(
 fn handle_verify_reload(
     mailbox: &RenderMailbox,
     epub_config: &Arc<RwLock<EpubConfig>>,
-    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant)>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     job: &VerifyReloadJob,
     tx: &UnboundedSender<WorkerEvent>,
 ) {
@@ -550,7 +594,11 @@ fn handle_verify_reload(
         {
             preopened_docs.remove(&evict_key);
         }
-        preopened_docs.insert(job.path.clone(), (cfg, doc, Instant::now()));
+        let stamp = file_stamp(&job.path);
+        preopened_docs.insert(
+            job.path.clone(),
+            (cfg, doc, Instant::now(), stamp.0, stamp.1),
+        );
         let _ = tx.unbounded_send(WorkerEvent::ReloadVerified {
             buffer_id: job.buffer_id,
             generation: job.generation,
@@ -576,7 +624,7 @@ fn handle_render_job(
     doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
     dl_cache: &mut HashMap<(BufferId, u32, u64, usize), Option<DisplayList>>,
     dl_order: &mut VecDeque<(BufferId, u32, u64, usize)>,
-    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant)>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
     let key = (
@@ -642,7 +690,7 @@ fn handle_render_job(
 
 fn get_or_open_worker_doc<'a>(
     doc_cache: &'a mut HashMap<(BufferId, u32, u64), Document>,
-    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant)>,
+    preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     key: (BufferId, u32, u64),
     path: &Path,
     format: DocFormat,
@@ -669,8 +717,9 @@ fn get_or_open_worker_doc<'a>(
         // Freshness bound: a pre-opened handle is only adopted for the
         // work it was opened for (first render / post-reload render),
         // never resurrected after a close + external edit + reopen.
-        if let Some((saved_cfg, doc, opened_at)) = preopened_docs.remove(path)
+        if let Some((saved_cfg, doc, opened_at, len0, mtime0)) = preopened_docs.remove(path)
             && opened_at.elapsed() <= Duration::from_secs(30)
+            && file_stamp(path) == (len0, mtime0)
             && (format != DocFormat::Epub || saved_cfg == cfg)
         {
             entry.insert(doc);
