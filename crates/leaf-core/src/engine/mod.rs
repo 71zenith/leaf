@@ -428,7 +428,6 @@ impl AppState {
                 .tiles
                 .best_available_with_epoch_fallback_readonly(
                     buf.id,
-                    buffer_generation(buf.id),
                     buf.reload_epoch.0,
                     pane.active_page,
                     quantize_zoom_bucket(1.0, self.scale_factor),
@@ -846,10 +845,12 @@ impl AppState {
                 height,
                 rgba,
             } => {
-                let valid = self.buffers.get(tile_id.buffer_id).is_some_and(|b| {
-                    buffer_generation(b.id) == tile_id.generation
-                        && b.reload_epoch.0 == tile_id.reload_epoch
-                });
+                // buffers.get on a stale slotmap id returns None, so
+                // generation needs no separate check.
+                let valid = self
+                    .buffers
+                    .get(tile_id.buffer_id)
+                    .is_some_and(|b| b.reload_epoch.0 == tile_id.reload_epoch);
                 if !valid {
                     return Vec::new();
                 }

@@ -18,7 +18,7 @@ use iced::window;
 use iced::{Background, Element, Length, Padding, Point, Rectangle, Size, Subscription, Task};
 use rustc_hash::FxHashSet;
 
-use leaf_core::buffer::{Buffer, BufferId, PageLink, buffer_generation};
+use leaf_core::buffer::{Buffer, BufferId, PageLink};
 #[cfg(feature = "qa-harness")]
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
@@ -415,10 +415,11 @@ impl LeafApp {
                     ..
                 } = &ev
                 {
-                    let valid = self.engine.buffers.get(tile_id.buffer_id).is_some_and(|b| {
-                        buffer_generation(b.id) == tile_id.generation
-                            && b.reload_epoch.0 == tile_id.reload_epoch
-                    });
+                    let valid = self
+                        .engine
+                        .buffers
+                        .get(tile_id.buffer_id)
+                        .is_some_and(|b| b.reload_epoch.0 == tile_id.reload_epoch);
                     if valid {
                         self.gpu_resident_tiles.insert(*tile_id);
                         let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
@@ -1675,7 +1676,6 @@ impl LeafApp {
                 metrics,
             );
             let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor);
-            let generation = buffer_generation(buf.id);
             let epoch = buf.reload_epoch.0;
             let (_, disp_sy) = effective_display_scroll(pane, &layout, vw, vh);
             let vis_top = layout.scroll_y.min(disp_sy) - 20.0;
@@ -1708,7 +1708,7 @@ impl LeafApp {
                         .engine
                         .tiles
                         .best_available_with_epoch_fallback_readonly(
-                            buf.id, generation, epoch, p.page_idx, bucket,
+                            buf.id, epoch, p.page_idx, bucket,
                         )
                         && !self.gpu_resident_tiles.contains(&tid)
                         && let Some(cached) = self.engine.tiles.get_readonly(&tid)
@@ -2125,13 +2125,7 @@ impl LeafApp {
                         .scale
                     };
                     let bkt = quantize_zoom_bucket(scale, self.engine.scale_factor);
-                    self.find_best_tile_readonly(
-                        tb.id,
-                        buffer_generation(tb.id),
-                        tb.reload_epoch.0,
-                        *target_page,
-                        bkt,
-                    )
+                    self.find_best_tile_readonly(tb.id, tb.reload_epoch.0, *target_page, bkt)
                 }),
                 _ => None,
             };
@@ -2373,7 +2367,6 @@ impl LeafApp {
         let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, vw, vh);
 
         let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor);
-        let generation = buffer_generation(buf.id);
         let epoch = buf.reload_epoch.0;
         let frame_rgba = ui.palette.page_frame.to_array();
         let is_dark = view.shader == leaf_core::pane::ShaderMode::Dark;
@@ -2404,8 +2397,7 @@ impl LeafApp {
             });
 
             for p in &row.pages {
-                let tile_id =
-                    self.find_best_tile_readonly(buf.id, generation, epoch, p.page_idx, bucket);
+                let tile_id = self.find_best_tile_readonly(buf.id, epoch, p.page_idx, bucket);
                 let page_x = p.doc_x - disp_sx;
                 let page_y = p.doc_y - disp_sy;
                 pages.push(DrawPageQuad {
@@ -2687,7 +2679,6 @@ impl LeafApp {
             quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.engine.scale_factor);
         let tile_id = self.find_best_tile_readonly(
             buf.id,
-            buffer_generation(buf.id),
             buf.reload_epoch.0,
             target_page.page_idx,
             mag_bucket,
@@ -2765,7 +2756,6 @@ impl LeafApp {
     fn find_best_tile_readonly(
         &self,
         buffer_id: leaf_core::buffer::BufferId,
-        generation: u32,
         reload_epoch: u64,
         page_idx: u32,
         target_bucket: u16,
@@ -2774,7 +2764,6 @@ impl LeafApp {
             .tiles
             .best_available_with_epoch_fallback_readonly(
                 buffer_id,
-                generation,
                 reload_epoch,
                 page_idx,
                 target_bucket,

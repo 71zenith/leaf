@@ -54,7 +54,6 @@ impl AppState {
     ) -> (TileId, RenderPageJob) {
         let tile_id = TileId {
             buffer_id: buf.id,
-            generation: buffer_generation(buf.id),
             reload_epoch: buf.reload_epoch.0,
             page_idx,
             zoom_bucket: bucket,
@@ -140,7 +139,6 @@ impl AppState {
         }
 
         let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
-        let generation = buffer_generation(buf.id);
         let epoch = buf.reload_epoch.0;
 
         let mut visible_jobs = Vec::new();
@@ -229,7 +227,6 @@ impl AppState {
         {
             let peek_tid = TileId {
                 buffer_id: tb.id,
-                generation: buffer_generation(tb.id),
                 reload_epoch: tb.reload_epoch.0,
                 page_idx: *target_page,
                 zoom_bucket: bucket,
@@ -275,7 +272,6 @@ impl AppState {
                 for slot in &row.slots {
                     let tile_id = TileId {
                         buffer_id: buf.id,
-                        generation,
                         reload_epoch: epoch,
                         page_idx: slot.page_idx,
                         zoom_bucket: bucket,

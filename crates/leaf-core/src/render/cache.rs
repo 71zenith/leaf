@@ -7,8 +7,9 @@ use crate::pane::PaneId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TileId {
+    // No generation field: BufferId's slotmap generation already
+    // distinguishes stale occupants of a reused slot.
     pub buffer_id: BufferId,
-    pub generation: u32,
     pub reload_epoch: u64,
     pub page_idx: u32,
     pub zoom_bucket: u16,
@@ -160,14 +161,12 @@ impl TileCache {
     pub fn best_available_readonly(
         &self,
         buffer_id: BufferId,
-        generation: u32,
         reload_epoch: u64,
         page_idx: u32,
         target_bucket: u16,
     ) -> Option<TileId> {
         let exact = TileId {
             buffer_id,
-            generation,
             reload_epoch,
             page_idx,
             zoom_bucket: target_bucket,
@@ -179,7 +178,6 @@ impl TileCache {
         let mut best: Option<(u16, TileId)> = None;
         for &id in self.entries.keys() {
             if id.buffer_id == buffer_id
-                && id.generation == generation
                 && id.reload_epoch == reload_epoch
                 && id.page_idx == page_idx
             {
@@ -202,24 +200,18 @@ impl TileCache {
     pub fn best_available_with_epoch_fallback_readonly(
         &self,
         buffer_id: BufferId,
-        generation: u32,
         reload_epoch: u64,
         page_idx: u32,
         target_bucket: u16,
     ) -> Option<TileId> {
-        if let Some(exact_epoch) = self.best_available_readonly(
-            buffer_id,
-            generation,
-            reload_epoch,
-            page_idx,
-            target_bucket,
-        ) {
+        if let Some(exact_epoch) =
+            self.best_available_readonly(buffer_id, reload_epoch, page_idx, target_bucket)
+        {
             return Some(exact_epoch);
         }
         let mut best: Option<(u64, u16, TileId)> = None;
         for &id in self.entries.keys() {
             if id.buffer_id == buffer_id
-                && id.generation == generation
                 && id.reload_epoch < reload_epoch
                 && id.page_idx == page_idx
             {
@@ -357,7 +349,6 @@ mod tests {
     fn tile(buffer_id: BufferId, page_idx: u32, reload_epoch: u64, zoom_bucket: u16) -> TileId {
         TileId {
             buffer_id,
-            generation: 1,
             reload_epoch,
             page_idx,
             zoom_bucket,
@@ -401,7 +392,7 @@ mod tests {
         cache.insert(t2, 10, 10, Arc::clone(&chunk));
 
         // Closest-bucket hit on t1 counts as a use.
-        assert_eq!(cache.best_available_readonly(bid, 1, 1, 0, 100), Some(t1));
+        assert_eq!(cache.best_available_readonly(bid, 1, 0, 100), Some(t1));
 
         cache.insert(t3, 10, 10, Arc::clone(&chunk));
         assert_eq!(cache.take_evictions(), vec![t2]);
@@ -423,7 +414,7 @@ mod tests {
 
         // Zero-flicker fallback to the previous epoch also counts as a use.
         assert_eq!(
-            cache.best_available_with_epoch_fallback_readonly(bid, 1, 2, 0, 100),
+            cache.best_available_with_epoch_fallback_readonly(bid, 2, 0, 100),
             Some(t1)
         );
 

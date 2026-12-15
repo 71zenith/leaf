@@ -9,7 +9,6 @@ use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-use leaf_core::buffer::buffer_generation;
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, XdgDirs};
 use leaf_core::float::{FloatPayload, FloatSurfaceState, FloatTier};
@@ -501,13 +500,11 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
     let pdf = tmp.path().join("live_tex.pdf");
     write_text_pdf(&pdf, &["Draft v1"]);
     let pdf_bid = app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
-    let generation = buffer_generation(pdf_bid);
     let epoch1 = app.buffers.get(pdf_bid).unwrap().reload_epoch.0;
 
     // Seed an epoch-1 tile in TileCache to verify fallback while epoch-2 renders.
     let tile_e1 = TileId {
         buffer_id: pdf_bid,
-        generation,
         reload_epoch: epoch1,
         page_idx: 0,
         zoom_bucket: 100,
@@ -543,13 +540,12 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
     // Epoch-1 fallback remains available before new epoch-2 tile is cached!
     assert_eq!(
         app.tiles
-            .best_available_with_epoch_fallback_readonly(pdf_bid, generation, epoch2, 0, 100),
+            .best_available_with_epoch_fallback_readonly(pdf_bid, epoch2, 0, 100),
         Some(tile_e1)
     );
     // When epoch-2 tile finishes rendering, epoch-1 tile for page 0 is evicted in lockstep!
     let tile_e2 = TileId {
         buffer_id: pdf_bid,
-        generation,
         reload_epoch: epoch2,
         page_idx: 0,
         zoom_bucket: 100,

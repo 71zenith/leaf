@@ -9,9 +9,7 @@ use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
 use leaf_core::AppState;
-use leaf_core::buffer::{
-    DocFormat, PageSizePt, buffer_generation, open_mupdf_document, rasterize_mupdf_page,
-};
+use leaf_core::buffer::{DocFormat, PageSizePt, open_mupdf_document, rasterize_mupdf_page};
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, EpubConfig, XdgDirs};
 use leaf_core::pane::{
@@ -384,14 +382,12 @@ fn coalescing_mailbox_and_tile_lru_eviction() {
     write_test_pdf(&pdf_path);
     let (_d, snap) = open_mupdf_document(&pdf_path, &EpubConfig::default()).unwrap();
     let bid = bufs.insert_or_replace(pdf_path.clone(), snap);
-    let generation = buffer_generation(bid);
 
     let mb = RenderMailbox::new();
     let mk_job = |page_idx| RenderPageJob {
         pane_id: p1,
         tile_id: TileId {
             buffer_id: bid,
-            generation,
             reload_epoch: 1,
             page_idx,
             zoom_bucket: 100,

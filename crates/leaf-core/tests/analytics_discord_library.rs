@@ -590,7 +590,6 @@ fn bugfix_mailbox_cancelled_tile_requeues_if_still_wanted() {
     let buffer_id = bids.insert(());
     let tile_id = leaf_core::render::TileId {
         buffer_id,
-        generation: 1,
         reload_epoch: 0,
         page_idx: 3,
         zoom_bucket: 100,
@@ -638,7 +637,6 @@ fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
         pane_id: p_epub,
         tile_id: leaf_core::render::TileId {
             buffer_id: b1,
-            generation: 1,
             reload_epoch: 0,
             page_idx: 0,
             zoom_bucket: 100,
@@ -653,7 +651,6 @@ fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
         pane_id: p_pdf,
         tile_id: leaf_core::render::TileId {
             buffer_id: b2,
-            generation: 1,
             reload_epoch: 0,
             page_idx: 0,
             zoom_bucket: 100,
