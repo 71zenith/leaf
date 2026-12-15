@@ -23,8 +23,8 @@ impl LeafApp {
         layout: &ComputedLayout,
         hints: &leaf_core::keymap::LinkHintState,
     ) -> Vec<Element<'a, Message>> {
-        let (vw, vh) = pane.last_viewport;
-        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, vw, vh);
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, viewport_w, viewport_h);
         let palette = &ui.palette;
         let font = ui.font();
         let bold_font = ui.bold_font();
@@ -53,8 +53,8 @@ impl LeafApp {
             let link_x = px + item.link.rect_norm[0] * page_pos.width_px;
             let link_y = py + item.link.rect_norm[1] * page_pos.height_px;
             let badge_w = (item.label.len() as f32 * char_advance + 10.0).ceil();
-            let clamped_x = link_x.clamp(4.0, (vw - badge_w - 4.0).max(4.0));
-            let clamped_y = link_y.clamp(4.0, (vh - badge_h - 4.0).max(4.0));
+            let clamped_x = link_x.clamp(4.0, (viewport_w - badge_w - 4.0).max(4.0));
+            let clamped_y = link_y.clamp(4.0, (viewport_h - badge_h - 4.0).max(4.0));
 
             let typed_len = hints.typed.len().min(item.label.len());
             let (typed_part, rem_part) = item.label.split_at(typed_len);
@@ -109,8 +109,8 @@ impl LeafApp {
         is_focused: bool,
     ) -> Element<'_, Message> {
         let view = pane.effective_view();
-        let (vw, vh) = pane.last_viewport;
-        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, vw, vh);
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, viewport_w, viewport_h);
 
         let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
         let epoch = buf.reload_epoch;
@@ -127,7 +127,7 @@ impl LeafApp {
         for row in &layout.rows {
             let sy_top = row.doc_y - disp_sy;
             let sy_bot = sy_top + row.height_px;
-            if sy_bot < -20.0 || sy_top > vh + 20.0 {
+            if sy_bot < -20.0 || sy_top > viewport_h + 20.0 {
                 continue;
             }
 
@@ -332,8 +332,8 @@ impl LeafApp {
                 rect: Rectangle {
                     x: 0.0,
                     y: 0.0,
-                    width: vw,
-                    height: vh,
+                    width: viewport_w,
+                    height: viewport_h,
                 },
                 color: [0.0, 0.0, 0.0, 0.42],
                 border_color: None,
@@ -397,12 +397,12 @@ impl LeafApp {
         pane: &Pane,
         buf: &Buffer,
         layout: &ComputedLayout,
-        mag: &leaf_core::pane::MagnifyState,
+        magnify: &leaf_core::pane::MagnifyState,
     ) -> Option<Element<'_, Message>> {
         let view = pane.effective_view();
-        let (vw, vh) = pane.last_viewport;
-        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, vw, vh);
-        let [lens_x, lens_y, lens_w, lens_h] = mag.lens_rect_in_pane(vw, vh);
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, viewport_w, viewport_h);
+        let [lens_x, lens_y, lens_w, lens_h] = magnify.lens_rect_in_pane(viewport_w, viewport_h);
         // Anchor on the lens box's clamped centre, not the raw reticle:
         // at pane edges the box is displaced inward.
         let (center_x, center_y) = (lens_x + lens_w * 0.5, lens_y + lens_h * 0.5);
@@ -420,13 +420,15 @@ impl LeafApp {
         let nx = ((center_x - px) / target_page.width_px.max(1.0)).clamp(0.0, 1.0);
         let ny = ((center_y - py) / target_page.height_px.max(1.0)).clamp(0.0, 1.0);
 
-        let zoomed_w = target_page.width_px * mag.zoom_factor;
-        let zoomed_h = target_page.height_px * mag.zoom_factor;
+        let zoomed_w = target_page.width_px * magnify.zoom_factor;
+        let zoomed_h = target_page.height_px * magnify.zoom_factor;
         let draw_x = lens_w * 0.5 - nx * zoomed_w;
         let draw_y = lens_h * 0.5 - ny * zoomed_h;
 
-        let mag_bucket =
-            quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.engine.scale_factor());
+        let mag_bucket = quantize_zoom_bucket(
+            layout.scale * magnify.zoom_factor,
+            self.engine.scale_factor(),
+        );
         let tile_id = self
             .engine
             .tiles()

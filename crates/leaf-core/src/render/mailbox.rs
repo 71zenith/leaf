@@ -215,7 +215,7 @@ impl RenderMailbox {
             .removed_buffers
             .iter()
             .filter(|(seq, _)| *seq > *seen_seq)
-            .map(|(_, bid)| *bid)
+            .map(|(_, buffer_id)| *buffer_id)
             .collect();
         *seen_seq = state.removed_seq;
         ids

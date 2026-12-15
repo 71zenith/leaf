@@ -155,7 +155,7 @@ mod tests {
     fn lens_rect_centre_matches_clamped_centre_at_pane_edge() {
         // Default box 280x180 in a 1000x800 pane, source at the corner:
         // clamped centre is (8+140, 8+90) and the rect is centred on it.
-        let mag = MagnifyState::centered_in(
+        let magnify = MagnifyState::centered_in(
             1000.0,
             800.0,
             Some((0.0, 0.0)),
@@ -169,13 +169,13 @@ mod tests {
                 box_max: (720.0, 540.0),
             },
         );
-        let [x, y, w, h] = mag.lens_rect_in_pane(1000.0, 800.0);
+        let [x, y, w, h] = magnify.lens_rect_in_pane(1000.0, 800.0);
         assert_eq!((x, y, w, h), (8.0, 8.0, 280.0, 180.0));
         assert_eq!(x + w * 0.5, 148.0);
         assert_eq!(y + h * 0.5, 98.0);
 
         // Interior centre is unchanged.
-        let mag = MagnifyState::centered_in(
+        let magnify = MagnifyState::centered_in(
             1000.0,
             800.0,
             Some((500.0, 400.0)),
@@ -189,12 +189,12 @@ mod tests {
                 box_max: (720.0, 540.0),
             },
         );
-        let [x, y, w, h] = mag.lens_rect_in_pane(1000.0, 800.0);
+        let [x, y, w, h] = magnify.lens_rect_in_pane(1000.0, 800.0);
         assert_eq!(x + w * 0.5, 500.0);
         assert_eq!(y + h * 0.5, 400.0);
 
         // Tiny-pane floors are preserved (rect may overflow the pane).
-        let mag = MagnifyState::centered_in(
+        let magnify = MagnifyState::centered_in(
             50.0,
             40.0,
             Some((25.0, 20.0)),
@@ -208,13 +208,13 @@ mod tests {
                 box_max: (720.0, 540.0),
             },
         );
-        let [x, y, w, h] = mag.lens_rect_in_pane(50.0, 40.0);
+        let [x, y, w, h] = magnify.lens_rect_in_pane(50.0, 40.0);
         assert_eq!((x, y, w, h), (8.0, 8.0, 80.0, 60.0));
     }
 
     #[test]
     fn reticle_anchor_does_not_ratchet_on_jitter_or_nudges() {
-        let mut mag = MagnifyState::centered_in(
+        let mut magnify = MagnifyState::centered_in(
             1000.0,
             800.0,
             Some((500.0, 400.0)),
@@ -228,16 +228,16 @@ mod tests {
                 box_max: (720.0, 540.0),
             },
         );
-        mag.move_reticle(24.0, 0.0, 1000.0, 800.0, (500.0, 400.0));
-        mag.on_mouse_move((504.0, 400.0), 1000.0, 800.0);
-        assert!(mag.keyboard_reticle);
+        magnify.move_reticle(24.0, 0.0, 1000.0, 800.0, (500.0, 400.0));
+        magnify.on_mouse_move((504.0, 400.0), 1000.0, 800.0);
+        assert!(magnify.keyboard_reticle);
 
         // A later keyboard nudge with drifted last_mouse keeps the
         // original anchor, so 9px from the original anchor is accepted.
-        mag.move_reticle(24.0, 0.0, 1000.0, 800.0, (504.0, 400.0));
-        assert_eq!(mag.reticle_anchor_mouse, Some((500.0, 400.0)));
-        mag.on_mouse_move((509.0, 400.0), 1000.0, 800.0);
-        assert!(!mag.keyboard_reticle);
-        assert_eq!(mag.center_pane_pos.0, 509.0);
+        magnify.move_reticle(24.0, 0.0, 1000.0, 800.0, (504.0, 400.0));
+        assert_eq!(magnify.reticle_anchor_mouse, Some((500.0, 400.0)));
+        magnify.on_mouse_move((509.0, 400.0), 1000.0, 800.0);
+        assert!(!magnify.keyboard_reticle);
+        assert_eq!(magnify.center_pane_pos.0, 509.0);
     }
 }

@@ -220,8 +220,8 @@ fn global_keymap_layers_under_modes() {
         );
     }
     // ...but not in magnify (own minimal map).
-    let mag = feed_trie(&trie, InputMode::Magnify, "SPC t q");
-    assert_ne!(mag.as_deref(), Some("view.settings_menu"));
+    let magnify = feed_trie(&trie, InputMode::Magnify, "SPC t q");
+    assert_ne!(magnify.as_deref(), Some("view.settings_menu"));
 
     // Mode-specific binding overrides the global one on collision.
     let custom = Config::from_toml_str(

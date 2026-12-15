@@ -63,21 +63,21 @@ impl LeafApp {
                 continue;
             };
             let view = pane.effective_view();
-            let (vw, vh) = pane.last_viewport;
+            let (viewport_w, viewport_h) = pane.last_viewport;
             let layout = compute_layout_with_metrics(
                 buf,
                 &view,
                 pane.anchor,
                 pane.just_jumped,
-                vw,
-                vh,
+                viewport_w,
+                viewport_h,
                 metrics,
             );
             let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
             let epoch = buf.reload_epoch;
-            let (_, disp_sy) = effective_display_scroll(pane, &layout, vw, vh);
+            let (_, disp_sy) = effective_display_scroll(pane, &layout, viewport_w, viewport_h);
             let vis_top = layout.scroll_y.min(disp_sy) - 20.0;
-            let vis_bot = layout.scroll_y.max(disp_sy) + vh + 20.0;
+            let vis_bot = layout.scroll_y.max(disp_sy) + viewport_h + 20.0;
             let mut min_vis = u32::MAX;
             let mut max_vis = 0u32;
             for row in &layout.rows {

@@ -703,10 +703,11 @@ impl LeafApp {
                 self.last_library_click = Some((now, pid, key.clone()));
 
                 if let Some(slot) = self.slot_for_pane(pid) {
-                    let (vw, vh) = self.engine.layout().active_pane(slot).last_viewport;
+                    let (viewport_w, viewport_h) =
+                        self.engine.layout().active_pane(slot).last_viewport;
                     if let Some(lib) = self.engine.layout_mut().active_pane_mut(slot).library_mut()
                     {
-                        let _ = lib.select_by_key(&key, vw, vh);
+                        let _ = lib.select_by_key(&key, viewport_w, viewport_h);
                     }
                     if is_double {
                         self.engine.open_selected_library_item(false);
@@ -1122,8 +1123,8 @@ impl LeafApp {
                     }
                     if is_active
                         && self.engine.mode() == InputMode::Magnify
-                        && let Some(mag) = &self.engine.magnify()
-                        && let Some(lens) = self.view_magnify_lens(ui, pane, buf, layout, mag)
+                        && let Some(magnify) = &self.engine.magnify()
+                        && let Some(lens) = self.view_magnify_lens(ui, pane, buf, layout, magnify)
                     {
                         layers.push(lens);
                     }

@@ -528,10 +528,11 @@ impl LeafApp {
                         mouse::ScrollDelta::Lines { y, .. } => -y * line_px,
                         mouse::ScrollDelta::Pixels { y, .. } => -y,
                     };
-                    let (vw, vh) = self.engine.layout().active_pane(slot).last_viewport;
+                    let (viewport_w, viewport_h) =
+                        self.engine.layout().active_pane(slot).last_viewport;
                     if let Some(lib) = self.engine.layout_mut().active_pane_mut(slot).library_mut()
                     {
-                        lib.scroll_by_wheel(dy_px, vw, vh);
+                        lib.scroll_by_wheel(dy_px, viewport_w, viewport_h);
                     }
                     self.engine.request_visible_covers_for_pane_id(pane_id);
                 }
