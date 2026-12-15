@@ -232,7 +232,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .padding([6.0, SPACING_MD])
     .align_y(Vertical::Center);
 
-    let input = text_input("Type to filter...", &picker.query)
+    let input = text_input(picker.source.query_placeholder(), &picker.query)
         .id(PICKER_INPUT_ID)
         .on_input(on_query)
         .font(font)
@@ -273,7 +273,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     if visible.is_empty() {
         list_col = list_col.push(
             container(
-                text("No matching candidates")
+                text(picker.source.empty_text(!picker.query.is_empty()))
                     .font(font)
                     .size(theme.sizes.picker_label)
                     .color(marg_col)

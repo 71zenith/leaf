@@ -206,9 +206,9 @@ impl AppState {
         last: VisualPos,
         linewise: bool,
         effects: &mut Vec<EngineEffect>,
-    ) {
+    ) -> usize {
         let Some(bid) = self.visual.as_ref().map(|v| v.buffer_id) else {
-            return;
+            return 0;
         };
         let mut out = String::new();
         for page in first.page..=last.page {
@@ -247,11 +247,13 @@ impl AppState {
             out.pop();
         }
         if out.is_empty() {
-            return;
+            return 0;
         }
         // Record with the active pane's buffer (selection's buffer).
         self.record_yank(out.clone());
+        let yank_chars = out.chars().count();
         effects.push(EngineEffect::CopyToClipboard(out));
+        yank_chars
     }
 
     fn visual_yank_selection(&mut self, lines: bool, effects: &mut Vec<EngineEffect>) {
@@ -272,8 +274,14 @@ impl AppState {
                 last.idx = visual_range(&t, VisualKind::Line, last.idx, last.idx).1;
             }
         }
-        self.visual_copy_range(first, last, false, effects);
-        self.push_toast(NotifySeverity::Ok, "Yanked selection", "");
+        let yank_chars = self.visual_copy_range(first, last, false, effects);
+        if yank_chars > 0 {
+            self.push_toast(
+                NotifySeverity::Ok,
+                "Yanked selection",
+                format!("{yank_chars} chars"),
+            );
+        }
         self.exit_visual();
     }
 

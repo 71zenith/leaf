@@ -360,8 +360,13 @@ impl AppState {
                 }
             }
             PickerPayload::Yank(text) => {
+                let yank_chars = text.chars().count();
                 effects.push(EngineEffect::CopyToClipboard(text));
-                self.push_toast(NotifySeverity::Ok, "Copied yank item", "");
+                self.push_toast(
+                    NotifySeverity::Ok,
+                    "Copied yank item",
+                    format!("{yank_chars} chars"),
+                );
             }
         }
         effects

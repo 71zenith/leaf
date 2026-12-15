@@ -1095,10 +1095,15 @@ impl AppState {
             return;
         }
         self.record_yank(yanked.clone());
+        let yank_chars = yanked.chars().count();
         effects.push(EngineEffect::CopyToClipboard(yanked));
         self.selection = None;
         self.refresh_selection_or_search_flag();
-        self.push_toast(NotifySeverity::Ok, "Yanked selection", "");
+        self.push_toast(
+            NotifySeverity::Ok,
+            "Yanked selection",
+            format!("{yank_chars} chars"),
+        );
     }
 
     pub fn record_yank(&mut self, text: String) {
@@ -1477,8 +1482,13 @@ impl AppState {
             && let Some(txt) = f.yank_text()
         {
             self.record_yank(txt.clone());
+            let yank_chars = txt.chars().count();
             effects.push(EngineEffect::CopyToClipboard(txt));
-            self.push_toast(NotifySeverity::Ok, "Yanked float text", "");
+            self.push_toast(
+                NotifySeverity::Ok,
+                "Yanked float text",
+                format!("{yank_chars} chars"),
+            );
         }
     }
 

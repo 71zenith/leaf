@@ -43,6 +43,72 @@ impl PickerSource {
         }
     }
 
+    /// Placeholder hint for the query input, named for what this
+    /// picker actually matches (not one generic "type to filter").
+    pub fn query_placeholder(self) -> &'static str {
+        match self {
+            PickerSource::Commands => "command name",
+            PickerSource::ExCommand => "ex command",
+            PickerSource::Buffers => "buffer name",
+            PickerSource::RecentFiles => "recent file",
+            PickerSource::Toc => "chapter title",
+            PickerSource::Bookmarks => "bookmark label",
+            PickerSource::Search | PickerSource::SearchBackward => "text to find",
+            PickerSource::Yanks => "yanked text",
+        }
+    }
+
+    /// Empty-list message for this picker: when nothing was filtered
+    /// (empty query) it names the missing thing; when a query
+    /// filtered everything out it says so.
+    pub fn empty_text(self, has_query: bool) -> &'static str {
+        match self {
+            PickerSource::Commands | PickerSource::ExCommand => {
+                if has_query {
+                    "No matching commands"
+                } else {
+                    "No commands"
+                }
+            }
+            PickerSource::Buffers => {
+                if has_query {
+                    "No matching buffers"
+                } else {
+                    "No buffers"
+                }
+            }
+            PickerSource::RecentFiles => {
+                if has_query {
+                    "No matching recent files"
+                } else {
+                    "No recent files"
+                }
+            }
+            PickerSource::Toc => {
+                if has_query {
+                    "No matching chapters"
+                } else {
+                    "No chapters in this document"
+                }
+            }
+            PickerSource::Bookmarks => {
+                if has_query {
+                    "No matching bookmarks"
+                } else {
+                    "No bookmarks set"
+                }
+            }
+            PickerSource::Search | PickerSource::SearchBackward => "No matches",
+            PickerSource::Yanks => {
+                if has_query {
+                    "No matching yanks"
+                } else {
+                    "Yank ring is empty"
+                }
+            }
+        }
+    }
+
     pub fn prompt_prefix(self) -> &'static str {
         match self {
             PickerSource::ExCommand => ":",
@@ -700,7 +766,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 let single_line = sanitize_single_line(text);
                 RawCandidate {
                     primary: single_line,
-                    marginalia: format!("{} chars  [RET copy]", text.chars().count()),
+                    marginalia: format!("{} chars", text.chars().count()),
                     mru_rank: None,
                     payload: PickerPayload::Yank(text.clone()),
                 }
