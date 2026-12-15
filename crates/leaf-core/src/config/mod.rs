@@ -15,8 +15,34 @@ pub use xdg::{XdgDirs, init_logging, install_panic_hook, prune_old_logs};
 
 pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.toml");
 
+/// The embedded defaults/config.toml parsed once as a TOML value.
+/// Every config section's `Default` deserializes its subsection
+/// from here, so the TOML file is the single place defaults are
+/// written down (they used to be hand-copied into ~13 Default impls
+/// and had already drifted from the file).
+fn embedded_defaults_value() -> &'static toml::Value {
+    static VALUE: std::sync::OnceLock<toml::Value> = std::sync::OnceLock::new();
+    VALUE.get_or_init(|| {
+        toml::from_str(DEFAULT_CONFIG_TOML).expect("embedded defaults/config.toml must parse")
+    })
+}
+
+fn section_default<T>(path: &[&str]) -> T
+where
+    T: serde::de::DeserializeOwned,
+{
+    let mut v = embedded_defaults_value();
+    for key in path {
+        v = v
+            .get(*key)
+            .unwrap_or_else(|| panic!("embedded defaults missing section {path:?}"));
+    }
+    v.clone()
+        .try_into()
+        .unwrap_or_else(|e| panic!("embedded defaults section {path:?} must deserialize: {e}"))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct GeneralConfig {
     pub which_key_delay_ms: u64,
     pub reload_debounce_ms: u64,
@@ -28,22 +54,14 @@ pub struct GeneralConfig {
 
 impl Default for GeneralConfig {
     fn default() -> Self {
-        Self {
-            which_key_delay_ms: 250,
-            reload_debounce_ms: 200,
-            hover_grace_ms: 250,
-            toast_duration_ms: 3500,
-            toast_error_duration_ms: 5000,
-            hint_chars: "asdfghjklweruiop".to_owned(),
-        }
+        section_default(&["general"])
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct ViewConfig {
     pub scroll_mode: ScrollMode,
-    pub zoom_mode: ZoomModeSetting,
+    pub zoom_mode: ZoomMode,
     pub spread: SpreadMode,
     pub direction: ReadingDirection,
     pub spread_offset: bool,
@@ -68,30 +86,7 @@ pub struct ViewConfig {
 
 impl Default for ViewConfig {
     fn default() -> Self {
-        Self {
-            scroll_mode: ScrollMode::Continuous,
-            zoom_mode: ZoomModeSetting::FitWidth,
-            spread: SpreadMode::Single,
-            direction: ReadingDirection::Ltr,
-            spread_offset: false,
-            shader: ShaderMode::None,
-            zen_mode: false,
-            scroll_step_px: 64.0,
-            smooth_scroll: true,
-            wheel_scroll_px: 48.0,
-            smooth_scroll_speed: 22.0,
-            half_page_ratio: 0.5,
-            zoom_step: 1.15,
-            wheel_zoom_step: 1.10,
-            min_zoom: 0.10,
-            max_zoom: 8.0,
-            page_gap_px: 12.0,
-            pane_padding_px: 24.0,
-            overscroll_ratio: 0.35,
-            show_header: true,
-            show_statusline: true,
-            show_progress_bar: true,
-        }
+        section_default(&["view"])
     }
 }
 
@@ -105,7 +100,6 @@ pub enum SearchCaseMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct SearchConfig {
     pub case_mode: SearchCaseMode,
     pub incremental: bool,
@@ -116,18 +110,11 @@ pub struct SearchConfig {
 
 impl Default for SearchConfig {
     fn default() -> Self {
-        Self {
-            case_mode: SearchCaseMode::Smart,
-            incremental: true,
-            wrap: true,
-            debounce_ms: 50,
-            max_hits: 5_000,
-        }
+        section_default(&["search"])
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct MagnifyConfig {
     pub default_zoom: f32,
     pub zoom_step: f32,
@@ -138,18 +125,11 @@ pub struct MagnifyConfig {
 
 impl Default for MagnifyConfig {
     fn default() -> Self {
-        Self {
-            default_zoom: 3.0,
-            zoom_step: 0.5,
-            width: 280.0,
-            height: 180.0,
-            nudge_px: 24.0,
-        }
+        section_default(&["magnify"])
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct PickerConfig {
     pub visible_rows: usize,
     pub max_width: f32,
@@ -157,15 +137,11 @@ pub struct PickerConfig {
 
 impl Default for PickerConfig {
     fn default() -> Self {
-        Self {
-            visible_rows: 18,
-            max_width: 680.0,
-        }
+        section_default(&["picker"])
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct WindowConfig {
     pub width: f32,
     pub height: f32,
@@ -173,31 +149,11 @@ pub struct WindowConfig {
 
 impl Default for WindowConfig {
     fn default() -> Self {
-        Self {
-            width: 1280.0,
-            height: 820.0,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ZoomModeSetting {
-    FitWidth,
-    FitPage,
-}
-
-impl From<ZoomModeSetting> for ZoomMode {
-    fn from(value: ZoomModeSetting) -> Self {
-        match value {
-            ZoomModeSetting::FitWidth => ZoomMode::FitWidth,
-            ZoomModeSetting::FitPage => ZoomMode::FitPage,
-        }
+        section_default(&["window"])
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct EpubConfig {
     pub page_width: f32,
     pub page_height: f32,
@@ -207,12 +163,7 @@ pub struct EpubConfig {
 
 impl Default for EpubConfig {
     fn default() -> Self {
-        Self {
-            page_width: 480.0,
-            page_height: 680.0,
-            margin: 36.0,
-            font_size: 11.5,
-        }
+        section_default(&["epub"])
     }
 }
 
@@ -233,7 +184,6 @@ impl EpubConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct RenderConfig {
     pub worker_threads: usize,
     pub vram_budget_mb: usize,
@@ -244,18 +194,11 @@ pub struct RenderConfig {
 
 impl Default for RenderConfig {
     fn default() -> Self {
-        Self {
-            worker_threads: 2,
-            vram_budget_mb: 384,
-            ram_budget_mb: 512,
-            max_texture_edge: 2816,
-            prefetch_pages: 12,
-        }
+        section_default(&["render"])
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct FontSizes {
     pub header_title: f32,
     pub header_chapter: f32,
@@ -271,18 +214,7 @@ pub struct FontSizes {
 
 impl Default for FontSizes {
     fn default() -> Self {
-        Self {
-            header_title: 18.0,
-            header_chapter: 18.0,
-            statusline: 18.0,
-            float_footer: 15.0,
-            which_key: 16.0,
-            notify_title: 17.0,
-            notify_body: 15.0,
-            picker_prompt: 18.0,
-            picker_label: 18.0,
-            picker_marginalia: 16.0,
-        }
+        section_default(&["theme", "font_sizes"])
     }
 }
 
@@ -345,7 +277,6 @@ pub enum LibraryViewMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct CalibreConfig {
     pub library_path: String,
     pub default_mode: LibraryViewMode,
@@ -355,17 +286,11 @@ pub struct CalibreConfig {
 
 impl Default for CalibreConfig {
     fn default() -> Self {
-        Self {
-            library_path: String::new(),
-            default_mode: LibraryViewMode::Grid,
-            card_width: 160.0,
-            format_priority: vec!["epub".to_owned(), "pdf".to_owned(), "cbz".to_owned()],
-        }
+        section_default(&["calibre"])
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct DiscordConfig {
     pub enabled: bool,
     pub client_id: String,
@@ -377,19 +302,11 @@ pub struct DiscordConfig {
 
 impl Default for DiscordConfig {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            client_id: String::new(),
-            hide_title: false,
-            show_library: false,
-            debounce_secs: 15,
-            ignore_paths: Vec::new(),
-        }
+        section_default(&["discord"])
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct AnalyticsConfig {
     pub enabled: bool,
     pub statusline_eta: bool,
@@ -398,11 +315,7 @@ pub struct AnalyticsConfig {
 
 impl Default for AnalyticsConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            statusline_eta: true,
-            ignore_paths: Vec::new(),
-        }
+        section_default(&["analytics"])
     }
 }
 
@@ -417,7 +330,6 @@ pub enum DictScanModifier {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct DictConfig {
     pub enabled: bool,
     pub scan_modifier: DictScanModifier,
@@ -428,13 +340,7 @@ pub struct DictConfig {
 
 impl Default for DictConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            scan_modifier: DictScanModifier::Shift,
-            max_phrase_words: 4,
-            float_max_width: 460.0,
-            float_max_height: 360.0,
-        }
+        section_default(&["dict"])
     }
 }
 
@@ -454,7 +360,7 @@ pub struct PipeConfig {
 pub struct RuleConfig {
     pub pattern: String,
     pub scroll_mode: Option<ScrollMode>,
-    pub zoom_mode: Option<ZoomModeSetting>,
+    pub zoom_mode: Option<ZoomMode>,
     pub spread: Option<SpreadMode>,
     pub direction: Option<ReadingDirection>,
     pub spread_offset: Option<bool>,
@@ -712,21 +618,35 @@ impl Config {
         })
     }
 
-    pub fn is_discord_private(&self, path: &Path) -> bool {
+    /// First rule (in order) whose pattern matches `path` and whose
+    /// `pick` yields a value — per-field rule resolution used by every
+    /// rule consumer below. Patterns match the file name or the full
+    /// path string; the match glue lives only here.
+    fn first_rule_field<T>(
+        &self,
+        path: &Path,
+        pick: impl Fn(&RuleConfig) -> Option<T>,
+    ) -> Option<T> {
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let full_str = path.to_string_lossy();
-        // First matching rule that specifies the field wins (explicit
-        // false whitelists against later rules AND the glob set); the
-        // glob ignore set applies only when no rule specifies.
-        if let Some(v) = self.compiled_rules.iter().find_map(|c| {
+        self.compiled_rules.iter().find_map(|c| {
             if c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()) {
-                c.rule.discord_private
+                pick(&c.rule)
             } else {
                 None
             }
-        }) {
+        })
+    }
+
+    pub fn is_discord_private(&self, path: &Path) -> bool {
+        // First matching rule that specifies the field wins (explicit
+        // false whitelists against later rules AND the glob set); the
+        // glob ignore set applies only when no rule specifies.
+        if let Some(v) = self.first_rule_field(path, |r| r.discord_private) {
             return v;
         }
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let full_str = path.to_string_lossy();
         self.discord_ignore_set.is_match(file_name)
             || self.discord_ignore_set.is_match(full_str.as_ref())
     }
@@ -735,17 +655,11 @@ impl Config {
         if !self.raw.analytics.enabled {
             return true;
         }
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let full_str = path.to_string_lossy();
-        if let Some(v) = self.compiled_rules.iter().find_map(|c| {
-            if c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()) {
-                c.rule.analytics_ignore
-            } else {
-                None
-            }
-        }) {
+        if let Some(v) = self.first_rule_field(path, |r| r.analytics_ignore) {
             return v;
         }
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let full_str = path.to_string_lossy();
         self.analytics_ignore_set.is_match(file_name)
             || self.analytics_ignore_set.is_match(full_str.as_ref())
     }
@@ -753,7 +667,7 @@ impl Config {
     pub fn view_settings_for_path(&self, path: Option<&Path>) -> PaneViewSettings {
         let mut settings = PaneViewSettings {
             scroll_mode: self.raw.view.scroll_mode,
-            zoom_mode: self.raw.view.zoom_mode.into(),
+            zoom_mode: self.raw.view.zoom_mode,
             spread: self.raw.view.spread,
             direction: self.raw.view.direction,
             spread_offset: self.raw.view.spread_offset,
@@ -765,104 +679,37 @@ impl Config {
         let Some(path) = path else {
             return settings;
         };
-
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let full_str = path.to_string_lossy();
-
-        // First matching rule wins *per field*: a partial user [[rules]]
-        // entry must not shadow the remaining fields of a later matching
-        let mut scroll_mode = None;
-        let mut zoom_mode = None;
-        let mut spread = None;
-        let mut direction = None;
-        let mut spread_offset = None;
-        let mut shader = None;
-        let mut smooth_scroll = None;
-        let mut scroll_step_px = None;
-        for compiled in &self.compiled_rules {
-            if compiled.matcher.is_match(file_name) || compiled.matcher.is_match(full_str.as_ref())
-            {
-                let r = &compiled.rule;
-                if scroll_mode.is_none() {
-                    scroll_mode = r.scroll_mode;
-                }
-                if zoom_mode.is_none() {
-                    zoom_mode = r.zoom_mode;
-                }
-                if spread.is_none() {
-                    spread = r.spread;
-                }
-                if direction.is_none() {
-                    direction = r.direction;
-                }
-                if spread_offset.is_none() {
-                    spread_offset = r.spread_offset;
-                }
-                if shader.is_none() {
-                    shader = r.shader;
-                }
-                if smooth_scroll.is_none() {
-                    smooth_scroll = r.smooth_scroll;
-                }
-                if scroll_step_px.is_none() {
-                    scroll_step_px = r
-                        .scroll_step_px
-                        .map(|v| clamp_finite(v, settings.scroll_step_px, 1.0, 2000.0));
-                }
-                if scroll_mode.is_some()
-                    && zoom_mode.is_some()
-                    && spread.is_some()
-                    && direction.is_some()
-                    && spread_offset.is_some()
-                    && shader.is_some()
-                    && smooth_scroll.is_some()
-                    && scroll_step_px.is_some()
-                {
-                    break;
-                }
-            }
-        }
-        if let Some(v) = scroll_mode {
+        // First matching rule wins *per field*: a partial [[rules]]
+        // entry must not shadow the remaining fields of later rules.
+        if let Some(v) = self.first_rule_field(path, |r| r.scroll_mode) {
             settings.scroll_mode = v;
         }
-        if let Some(v) = zoom_mode {
-            settings.zoom_mode = v.into();
+        if let Some(v) = self.first_rule_field(path, |r| r.zoom_mode) {
+            settings.zoom_mode = v;
         }
-        if let Some(v) = spread {
+        if let Some(v) = self.first_rule_field(path, |r| r.spread) {
             settings.spread = v;
         }
-        if let Some(v) = direction {
+        if let Some(v) = self.first_rule_field(path, |r| r.direction) {
             settings.direction = v;
         }
-        if let Some(v) = spread_offset {
+        if let Some(v) = self.first_rule_field(path, |r| r.spread_offset) {
             settings.spread_offset = v;
         }
-        if let Some(v) = shader {
+        if let Some(v) = self.first_rule_field(path, |r| r.shader) {
             settings.shader = v;
         }
-        if let Some(v) = smooth_scroll {
+        if let Some(v) = self.first_rule_field(path, |r| r.smooth_scroll) {
             settings.smooth_scroll = v;
         }
-        if let Some(v) = scroll_step_px {
-            settings.scroll_step_px = v;
+        if let Some(v) = self.first_rule_field(path, |r| r.scroll_step_px) {
+            settings.scroll_step_px = clamp_finite(v, settings.scroll_step_px, 1.0, 2000.0);
         }
-
         settings
     }
 
     pub fn zen_override_for_path(&self, path: Option<&Path>) -> Option<bool> {
-        let path = path?;
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let full_str = path.to_string_lossy();
-        for compiled in &self.compiled_rules {
-            if (compiled.matcher.is_match(file_name)
-                || compiled.matcher.is_match(full_str.as_ref()))
-                && let Some(zen) = compiled.rule.zen_mode
-            {
-                return Some(zen);
-            }
-        }
-        None
+        self.first_rule_field(path?, |r| r.zen_mode)
     }
 }
 
@@ -924,4 +771,57 @@ fn is_unbind(val: &toml::Value) -> bool {
         toml::Value::Table(map)
             if matches!(map.get("unbind"), Some(toml::Value::Boolean(true)))
     )
+}
+#[cfg(test)]
+mod defaults_tests {
+    use super::*;
+
+    /// Every delegated section Default must serialize back to exactly
+    /// the embedded TOML subsection — this is the drift guard that
+    /// keeps defaults/config.toml the single source of truth.
+    fn assert_matches<T>(path: &[&str], value: &T)
+    where
+        T: Serialize,
+    {
+        let mut want = embedded_defaults_value().clone();
+        for key in path {
+            want = want.get(*key).expect("section present").clone();
+        }
+        let got = toml::Value::try_from(value).expect("section serializes");
+        // TOML floats are f64; struct fields are f32 — compare after
+        // f32-normalizing both sides so representation noise (0.1 vs
+        // 0.10000000149011612) doesn't read as drift.
+        fn normalize(v: &toml::Value) -> toml::Value {
+            match v {
+                toml::Value::Float(f) => toml::Value::Float((*f as f32) as f64),
+                toml::Value::Array(a) => toml::Value::Array(a.iter().map(normalize).collect()),
+                toml::Value::Table(t) => {
+                    toml::Value::Table(t.iter().map(|(k, v)| (k.clone(), normalize(v))).collect())
+                }
+                other => other.clone(),
+            }
+        }
+        assert_eq!(
+            normalize(&got),
+            normalize(&want),
+            "section {path:?} default drifted from TOML"
+        );
+    }
+
+    #[test]
+    fn section_defaults_match_embedded_toml() {
+        assert_matches(&["general"], &GeneralConfig::default());
+        assert_matches(&["view"], &ViewConfig::default());
+        assert_matches(&["search"], &SearchConfig::default());
+        assert_matches(&["magnify"], &MagnifyConfig::default());
+        assert_matches(&["picker"], &PickerConfig::default());
+        assert_matches(&["window"], &WindowConfig::default());
+        assert_matches(&["epub"], &EpubConfig::default());
+        assert_matches(&["render"], &RenderConfig::default());
+        assert_matches(&["calibre"], &CalibreConfig::default());
+        assert_matches(&["discord"], &DiscordConfig::default());
+        assert_matches(&["analytics"], &AnalyticsConfig::default());
+        assert_matches(&["dict"], &DictConfig::default());
+        assert_matches(&["theme", "font_sizes"], &FontSizes::default());
+    }
 }
