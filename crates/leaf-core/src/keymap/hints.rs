@@ -6,6 +6,9 @@ const DEFAULT_HINT_ALPHABET: &str = "asdfghjklweruiop";
 #[derive(Debug, Clone)]
 pub struct LinkHintItem {
     pub label: String,
+    /// Buffer revision the hints were captured against; activation
+    /// re-checks it so a reload can't apply stale rects to new content.
+    pub version: crate::buffer::BufferVersion,
     pub link: PageLink,
     /// Visual anchor inside the active pane `[x, y, w, h]` computed when entering hint mode.
     pub pane_rect: [f32; 4],

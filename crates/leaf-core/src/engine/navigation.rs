@@ -667,6 +667,9 @@ impl AppState {
 
         // Links and images share the hint alphabet: an image hint
         // copies the image (follow mode) or peeks it (peek mode).
+        let hint_version = self.buffers.get(bid).map(|b| b.version()).unwrap_or(
+            crate::buffer::BufferVersion::new(bid, crate::buffer::ReloadEpoch(0)),
+        );
         let mut candidates: Vec<(PageLink, [f32; 4], Option<[f32; 4]>)> = Vec::new();
         for (page_idx, px, py, pw, ph) in visible_pages {
             let links = self.ensure_page_links(bid, page_idx).to_vec();
@@ -720,6 +723,7 @@ impl AppState {
             .zip(labels)
             .map(|((link, pane_rect, image_rect), label)| LinkHintItem {
                 label,
+                version: hint_version,
                 link,
                 pane_rect,
                 image_rect,
@@ -776,39 +780,55 @@ impl AppState {
                 return effects;
             }
             // Follow mode on an image hint copies the image itself
-            // (RGBA pixels to the clipboard).
+            // (RGBA pixels to the clipboard). Rasterization runs on a
+            // helper thread (it opens its own document handle); the
+            // result returns as WorkerEvent::ImageCopied and is
+            // version-checked there, so a reload landing meanwhile
+            // can't apply this rect to new content.
             let page = matched.link.source_page;
-            let copied = self
-                .layout
-                .pane_by_id(pane_id)
-                .and_then(|p| p.buffer_id)
-                .and_then(|bid| {
-                    let buf = self.buffers.get(bid)?;
-                    crate::pipe::rasterize_page_region_rgba(
-                        &buf.path.clone(),
-                        buf.format,
-                        &self.config.raw.epub.clone(),
-                        buf.mupdf_page_index(page as usize),
-                        rect,
+            let version = matched.version;
+            let Some(bid) = self.layout.pane_by_id(pane_id).and_then(|p| p.buffer_id) else {
+                return effects;
+            };
+            let Some(buf) = self.buffers.get(bid) else {
+                return effects;
+            };
+            if buf.version() != version {
+                self.push_toast(
+                    NotifySeverity::Warn,
+                    "Image copy failed",
+                    "Document changed since the hint was shown",
+                );
+                return effects;
+            }
+            let path = buf.path.clone();
+            let format = buf.format;
+            let epub_cfg = self.config.raw.epub.clone();
+            let mu_idx = buf.mupdf_page_index(page as usize);
+            let tx = self.worker_events_tx.clone();
+            let spawn_result = std::thread::Builder::new()
+                .name("leaf-image-copy".to_owned())
+                .spawn(move || {
+                    let result = crate::pipe::rasterize_page_region_rgba(
+                        &path, format, &epub_cfg, mu_idx, rect,
                     )
-                    .ok()
-                });
-            match copied {
-                Some((rgba, width, height)) => {
-                    effects.push(EngineEffect::CopyImageToClipboard {
-                        rgba: std::sync::Arc::from(rgba),
-                        width,
-                        height,
-                    });
-                    self.push_toast(NotifySeverity::Ok, "Image copied", "PNG image on clipboard");
-                }
-                None => {
-                    self.push_toast(
-                        NotifySeverity::Warn,
-                        "Image copy failed",
-                        "Could not rasterize the hinted image region",
+                    .map(|(rgba, w, h)| (std::sync::Arc::from(rgba), w, h))
+                    .map_err(|e| e.to_string());
+                    crate::render::pool::send_event(
+                        &tx,
+                        WorkerEvent::ImageCopied {
+                            pane_id,
+                            version,
+                            result,
+                        },
                     );
-                }
+                });
+            if spawn_result.is_err() {
+                self.push_toast(
+                    NotifySeverity::Warn,
+                    "Image copy failed",
+                    "Could not start the image rasterizer thread",
+                );
             }
             return effects;
         }

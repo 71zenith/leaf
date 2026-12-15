@@ -147,6 +147,21 @@ pub fn rasterize_page_region_rgba(
     let bounds = page.bounds()?;
     let pw = ((bounds.width() * dpi_scale).round() as u32).clamp(1, 4096);
     let ph = ((bounds.height() * dpi_scale).round() as u32).clamp(1, 4096);
+    // Work cap: shrink the render so the cropped region lands near
+    // 1600px max edge instead of rasterizing a full 300-DPI page
+    // just to crop a stamp-sized image out of it.
+    let region_w = (norm_rect[2] - norm_rect[0]).clamp(0.0, 1.0) * pw as f32;
+    let region_h = (norm_rect[3] - norm_rect[1]).clamp(0.0, 1.0) * ph as f32;
+    let longest = region_w.max(region_h);
+    let (pw, ph) = if longest > 1600.0 {
+        let scale = 1600.0 / longest;
+        (
+            ((pw as f32 * scale).round() as u32).clamp(1, 4096),
+            ((ph as f32 * scale).round() as u32).clamp(1, 4096),
+        )
+    } else {
+        (pw, ph)
+    };
     let Some(samples) =
         rasterize_mupdf_page(&doc, mupdf_page_idx, pw, ph, &|| false, &mut None, &|_| {})?
     else {
@@ -250,7 +265,7 @@ pub fn spawn_pipe_command(
         if let Some(crop) = &temp_crop {
             let _ = std::fs::remove_file(crop);
         }
-        crate::render::pool::send_event(
+        crate::render::pool::try_send_event(
             &events_tx,
             WorkerEvent::PipeFinished {
                 seq,
@@ -446,7 +461,7 @@ pub fn spawn_pipe_command(
         if let Some(crop) = &err_crop {
             let _ = std::fs::remove_file(crop);
         }
-        crate::render::pool::send_event(
+        crate::render::pool::try_send_event(
             &err_tx,
             WorkerEvent::PipeFinished {
                 seq,

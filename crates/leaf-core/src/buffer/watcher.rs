@@ -207,6 +207,9 @@ impl DocumentWatcher {
                             }
                             if exhausted {
                                 pending_rewatch.remove(&dir);
+                                // Let a future Watch re-attempt the watch
+                                // instead of counting a phantom watch.
+                                dir_counts.remove(&dir);
                             }
                         }
                     }

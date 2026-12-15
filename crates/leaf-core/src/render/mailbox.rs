@@ -547,6 +547,10 @@ impl RenderMailbox {
             .get(&job.pane_id)
             .is_some_and(|q| q.iter().any(|existing| existing.tile_id == job.tile_id));
         if already_queued {
+            // The queued run must not inherit this run's abort mark:
+            // the worker pre-checks should_abort (incl. the mark)
+            // before registering a fresh cookie.
+            st.cookie_aborted.remove(&job.tile_id);
             return;
         }
         let attempts = st.cancel_requeues.entry(job.tile_id).or_insert(0);
@@ -556,6 +560,8 @@ impl RenderMailbox {
             return;
         }
         *attempts += 1;
+        // Fresh run, fresh mark (see already_queued above).
+        st.cookie_aborted.remove(&job.tile_id);
         // Back of the visible queue: a cancelled job must not be
         // promoted ahead of never-started visible work.
         st.visible_by_pane
@@ -609,6 +615,10 @@ impl RenderMailbox {
         {
             st.reload_in_flight.remove(pos);
         }
+    }
+
+    pub fn is_shutdown(&self) -> bool {
+        self.inner.lock().expect("mailbox lock poisoned").shutdown
     }
 
     pub fn shutdown(&self) {

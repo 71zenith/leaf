@@ -350,6 +350,7 @@ impl AppState {
                 pane.overrides.spread = Some(next);
                 pane.anchor.anchor_page = pane.active_page;
                 pane.anchor.norm_y = 0.0;
+                pane.anchor.norm_x = 0.0;
                 pane.just_jumped = true;
                 self.sync_analytics_for_active_pane(false);
                 self.schedule_renders_for_slot(self.active_slot);
@@ -360,6 +361,7 @@ impl AppState {
                 pane.overrides.spread_offset = Some(next);
                 pane.anchor.anchor_page = pane.active_page;
                 pane.anchor.norm_y = 0.0;
+                pane.anchor.norm_x = 0.0;
                 pane.just_jumped = true;
                 self.sync_analytics_for_active_pane(false);
                 self.schedule_renders_for_slot(self.active_slot);
@@ -373,6 +375,7 @@ impl AppState {
                 pane.overrides.scroll_mode = Some(next);
                 pane.anchor.anchor_page = pane.active_page;
                 pane.anchor.norm_y = 0.0;
+                pane.anchor.norm_x = 0.0;
                 pane.just_jumped = true;
                 self.schedule_renders_for_slot(self.active_slot);
             }
@@ -383,6 +386,8 @@ impl AppState {
                     ReadingDirection::Rtl => ReadingDirection::Ltr,
                 };
                 pane.overrides.direction = Some(next);
+                // Pairing flips: a stored row-relative x would mirror.
+                pane.anchor.norm_x = 0.0;
                 self.schedule_renders_for_slot(self.active_slot);
             }
             "view.zoom_fit_width" => {
@@ -681,10 +686,12 @@ impl AppState {
             "spread" => match val {
                 "single" => {
                     pane.overrides.spread = Some(SpreadMode::Single);
+                    pane.anchor.norm_x = 0.0;
                     self.schedule_renders_for_slot(self.active_slot);
                 }
                 "dual" => {
                     pane.overrides.spread = Some(SpreadMode::Dual);
+                    pane.anchor.norm_x = 0.0;
                     self.schedule_renders_for_slot(self.active_slot);
                 }
                 _ => {}
@@ -692,10 +699,12 @@ impl AppState {
             "direction" => match val {
                 "ltr" => {
                     pane.overrides.direction = Some(ReadingDirection::Ltr);
+                    pane.anchor.norm_x = 0.0;
                     self.schedule_renders_for_slot(self.active_slot);
                 }
                 "rtl" => {
                     pane.overrides.direction = Some(ReadingDirection::Rtl);
+                    pane.anchor.norm_x = 0.0;
                     self.schedule_renders_for_slot(self.active_slot);
                 }
                 _ => {}

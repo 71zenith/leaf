@@ -6,7 +6,6 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::Sender;
-use futures::sink::SinkExt as _;
 use mupdf::{DisplayList, Document};
 
 use crate::buffer::{
@@ -109,6 +108,14 @@ pub enum WorkerEvent {
     /// SIGINT/SIGTERM observed by the UI's signal watcher thread:
     /// flush state and exit through the normal path.
     SignalQuit,
+    /// Off-thread region rasterization for clipboard image copy
+    /// finished (hint activation spawns the work; the engine
+    /// re-validates `version` against the pane's current buffer).
+    ImageCopied {
+        pane_id: PaneId,
+        version: crate::buffer::BufferVersion,
+        result: Result<(std::sync::Arc<[u8]>, u32, u32), String>,
+    },
     ReloadVerified {
         buffer_id: BufferId,
         generation: u32,
@@ -158,15 +165,36 @@ pub enum WorkerEvent {
 /// Capacity of the bounded worker→UI completion channel. Tile events
 /// carry multi-megabyte rasters; bounding the channel (instead of
 /// buffering unbounded) keeps a stalled UI from accumulating them.
-/// Workers block on send when full — safe here because in-flight
-/// bookkeeping is finished before every send.
 pub const WORKER_EVENT_CHANNEL_CAPACITY: usize = 32;
 
-/// Send one worker event, waiting for capacity. Fails silently only
-/// when the receiver is gone (shutdown).
+/// Send one worker event, waiting briefly for capacity (~5s of
+/// retries) but never parking forever: shutdown joins depend on
+/// workers making progress, and a disconnected receiver fails fast.
+/// A dropped event self-heals (tiles re-request on the next schedule
+/// pass, searches restart) — a hung quit does not.
 pub fn send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) {
     let mut tx = tx.clone();
-    let _ = futures::executor::block_on(tx.send(event));
+    let mut event = event;
+    for _ in 0..1000 {
+        match tx.try_send(event) {
+            Ok(()) => return,
+            Err(e) if e.is_disconnected() => return,
+            Err(e) => {
+                event = e.into_inner();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+    tracing::warn!("worker event channel full for ~5s; dropping event");
+}
+
+/// Single-attempt send for main-thread producers (pipe error paths):
+/// the UI thread must never block waiting for its own channel.
+pub fn try_send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) {
+    let mut tx = tx.clone();
+    if tx.try_send(event).is_err() {
+        tracing::warn!("worker event channel full/disconnected; dropping event (main-thread send)");
+    }
 }
 
 pub struct WorkerPool {
@@ -399,6 +427,7 @@ fn worker_loop(
                 }
                 WorkerJob::SearchDocument(sjob) => {
                     handle_search_job(
+                        &mailbox,
                         &epub_config,
                         &mut doc_cache,
                         &mut preopened_docs,
@@ -542,6 +571,7 @@ fn worker_loop(
 }
 
 fn handle_search_job(
+    mailbox: &RenderMailbox,
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut HashMap<crate::buffer::BufferVersion, WorkerDoc>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
@@ -602,6 +632,26 @@ fn handle_search_job(
     let mut prev_page_text: Option<(u32, Arc<PageTextData>)> = None;
     for page_idx in 0..job.total_pages {
         if job.active_search_gen.load(Ordering::Relaxed) != job.search_gen {
+            return;
+        }
+        if mailbox.is_shutdown() {
+            return;
+        }
+        // Cap reached on textless/failed pages too: stop scanning
+        // instead of walking to the last page doing no useful work.
+        if total_hits_sent + batch_hits.len() >= max_hits {
+            send_event(
+                tx,
+                WorkerEvent::SearchProgress {
+                    buffer_id: job.buffer_id,
+                    search_gen: job.search_gen,
+                    reload_epoch: job.reload_epoch,
+                    scanned_pages: page_idx as u32,
+                    total_pages: job.total_pages as u32,
+                    new_hits: batch_hits,
+                    done: true,
+                },
+            );
             return;
         }
         let mu_idx = job

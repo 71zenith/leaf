@@ -896,13 +896,23 @@ impl AppState {
                 if aspect_stale {
                     // The app already GPU-uploaded this raster (it
                     // enqueues before the engine sees the event):
-                    // queue its eviction or the texture leaks. The
-                    // failed-tile timestamp suppresses immediate
-                    // re-render (a persistent >5% mismatch after
-                    // the dimension clamp would otherwise busy-loop);
-                    // a PageMeasured for this page clears it.
+                    // queue its eviction or the texture leaks.
+                    // Stamp the failed-tile suppression ONLY while the
+                    // page is still unmeasured: a PageMeasured clears
+                    // it when it lands. If measurement already landed
+                    // (the common race — cheap measure beats slow
+                    // raster), the re-render below uses the corrected
+                    // size, so suppressing it would strand a blank
+                    // page until the next user input.
                     self.tiles.note_external_upload(tile_id);
-                    self.failed_tiles.insert(tile_id, Instant::now());
+                    let unmeasured = self
+                        .buffers
+                        .get(tile_id.buffer_id)
+                        .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize))
+                        .is_some_and(|sz| !sz.measured);
+                    if unmeasured {
+                        self.failed_tiles.insert(tile_id, Instant::now());
+                    }
                     for pane in self.layout.iter() {
                         if pane.buffer_id == Some(tile_id.buffer_id) {
                             self.schedule_renders_for_pane(pane);
@@ -1323,6 +1333,46 @@ impl AppState {
                     self.cover_cache.mark_failed(&item_key);
                 }
                 Vec::new()
+            }
+            WorkerEvent::ImageCopied {
+                pane_id,
+                version,
+                result,
+            } => {
+                let current_version = self
+                    .layout
+                    .pane_by_id(pane_id)
+                    .and_then(|p| p.buffer_id)
+                    .and_then(|bid| self.buffers.get(bid))
+                    .map(|b| b.version());
+                if current_version != Some(version) {
+                    self.push_toast(
+                        NotifySeverity::Warn,
+                        "Image copy failed",
+                        "Document changed since the hint was shown",
+                    );
+                    return Vec::new();
+                }
+                match result {
+                    Ok((rgba, width, height)) => {
+                        self.push_toast(
+                            NotifySeverity::Ok,
+                            "Image copied",
+                            "PNG image on clipboard",
+                        );
+                        self.pending_effects
+                            .push(EngineEffect::CopyImageToClipboard {
+                                rgba,
+                                width,
+                                height,
+                            });
+                        Vec::new()
+                    }
+                    Err(err) => {
+                        self.push_toast(NotifySeverity::Warn, "Image copy failed", err);
+                        Vec::new()
+                    }
+                }
             }
             WorkerEvent::DictImportFinished { results } => {
                 self.dict_reader = DictReader::open_readonly(&self.xdg.dicts_db());

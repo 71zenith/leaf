@@ -361,6 +361,7 @@ impl AppState {
             .remove(&crate::library::local_book_key(&path));
         self.recent_files.retain(|r| r.path != path);
         self.analytics.remove_doc(&path);
+        self.bookmarks.purge_path(&path);
         if let Some(store) = &self.store {
             store.delete_doc_state(path.clone());
         }

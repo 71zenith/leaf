@@ -175,12 +175,18 @@ impl BufferManager {
                 // buffer has lazy-measured ones — that alone is not
                 // a change (else epoch bumps spuriously and lazy
                 // measurements are lost).
-                let sizes_changed = buf.page_sizes.len() != snapshot.page_sizes.len()
-                    || buf
-                        .page_sizes
+                // Seed sizes (unmeasured snapshot pages, e.g. past
+                // the eager window) are guesses, not evidence of
+                // change: only pages measured on BOTH sides count.
+                let measured_changed =
+                    buf.page_sizes
                         .iter()
                         .zip(&snapshot.page_sizes)
-                        .any(|(a, b)| a.width != b.width || a.height != b.height);
+                        .any(|(a, b)| {
+                            a.measured && b.measured && (a.width != b.width || a.height != b.height)
+                        });
+                let sizes_changed =
+                    measured_changed || buf.page_sizes.len() != snapshot.page_sizes.len();
                 let changed = sizes_changed
                     || buf.format != snapshot.format
                     || buf.title != snapshot.title
@@ -195,8 +201,11 @@ impl BufferManager {
                 buf.format = snapshot.format;
                 buf.title = snapshot.title;
                 // Keep lazy-measured sizes where the snapshot only
-                // has seeds for the same page.
-                if buf.page_sizes.len() == snapshot.page_sizes.len() {
+                // has seeds for the same page — but only when the
+                // measured pages agree (same file). If they differ,
+                // the file really changed: take the snapshot sizes
+                // wholesale so stale measurements can't pin layouts.
+                if buf.page_sizes.len() == snapshot.page_sizes.len() && !measured_changed {
                     let mut merged = snapshot.page_sizes;
                     for (m, old) in merged.iter_mut().zip(buf.page_sizes.iter()) {
                         if !m.measured && old.measured {

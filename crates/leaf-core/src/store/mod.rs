@@ -417,49 +417,48 @@ fn migrate_path_storage(conn: &Connection) {
 }
 
 /// One-time migration to user_version 3 (breaking, by design):
-/// - bookmarks: pre-v3 rows stored ROW-relative fractions (dual-spread
-///   marks on the right-hand page carry norm_x in [0.5, 1]); convert
-///   those to page-relative. Odd page index = right page of an LTR
-///   spread pair. Single-page marks on odd pages with norm_x > 0.5
-///   are indistinguishable and also converted — accepted breakage,
-///   documented here. norm_y stays as stored (row-relative recovery
-///   would need partner page heights).
+/// - bookmarks: intentionally NOT converted. v2 rows span two
+///   storage eras with no version marker (row-relative before the
+///   page-norm fix, page-relative after), and no formula inverts
+///   row-relative correctly across single/spread-offset/RTL modes —
+///   converting would corrupt the page-relative majority to maybe
+///   fix a shrinking minority of dual-spread marks. Rows keep their
+///   stored values; new marks are page-relative.
 /// - reading_sessions dropped (session recording was removed; the
 ///   table was created-but-unused legacy).
 /// - document_state gains norm_x (row-relative pair of norm_y) so
 ///   horizontal anchor position persists and restores.
 fn migrate_to_v3(conn: &Connection) {
-    let version: i64 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap_or(0);
-    if version >= 3 {
-        return;
-    }
     let work = || -> rusqlite::Result<()> {
         conn.execute_batch("BEGIN IMMEDIATE")?;
+        // Version re-read INSIDE the transaction: two processes racing
+        // the migration can't both pass the check (BEGIN IMMEDIATE
+        // serializes writers; the loser re-reads version 3 here).
         let res = (|| {
+            let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if version >= 3 {
+                return Ok(());
+            }
             let _ = exec_add_column_if_missing(
                 conn,
                 "ALTER TABLE document_state ADD COLUMN norm_x REAL NOT NULL DEFAULT 0.0",
             );
-            conn.execute(
-                "UPDATE bookmarks SET norm_x = (norm_x - 0.5) * 2.0 \
-                 WHERE (page % 2) = 1 AND norm_x > 0.5",
-                [],
-            )?;
             conn.execute_batch("DROP TABLE IF EXISTS reading_sessions;")?;
             Ok::<(), rusqlite::Error>(())
         })();
-        match &res {
-            Ok(()) => {
-                conn.pragma_update(None, "user_version", 3)?;
-                conn.execute_batch("COMMIT")?;
-            }
-            Err(_) => {
+        match res {
+            Ok(()) => conn
+                .pragma_update(None, "user_version", 3)
+                .and_then(|()| conn.execute_batch("COMMIT"))
+                .map_err(|e| {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    e
+                }),
+            Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
             }
         }
-        res
     };
     if let Err(e) = work() {
         tracing::error!(%e, "v3 migration failed; continuing with v2 schema semantics");
@@ -1026,10 +1025,19 @@ fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result
             "DELETE FROM page_dwell WHERE file_path = ?1",
             params![path_s],
         )?;
+        conn.execute(
+            "DELETE FROM bookmarks WHERE scope_path = ?1 OR target_path = ?1",
+            params![path_s],
+        )?;
         Ok(())
     })();
     if res.is_ok() {
-        conn.execute_batch("COMMIT;")?;
+        // A failed COMMIT must not leave the writer connection in an
+        // open transaction (it is reused for every later flush).
+        if let Err(e) = conn.execute_batch("COMMIT;") {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(e);
+        }
     } else {
         let _ = conn.execute_batch("ROLLBACK;");
     }

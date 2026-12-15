@@ -38,6 +38,13 @@ pub struct BookmarkStore {
 }
 
 impl BookmarkStore {
+    /// Drop every mark scoped to or targeting `path` (used when a
+    /// library item is deleted so its marks don't resurrect).
+    pub fn purge_path(&mut self, path: &Path) {
+        self.local.retain(|(scope, _), _| scope != path);
+        self.global.retain(|_, entry| entry.target_path != path);
+    }
+
     pub fn load_all(&mut self, entries: Vec<BookmarkEntry>) {
         self.local.clear();
         self.global.clear();

@@ -27,6 +27,45 @@ fn embedded_defaults_value() -> &'static toml::Value {
     })
 }
 
+/// Refill any delegated-section keys deleted by a field-level
+/// `{unbind = true}` merge (or otherwise missing) from the embedded
+/// defaults, so deserialization stays total. Sections are exactly
+/// the ones whose `Default` delegates to `section_default`.
+fn backfill_section_defaults(base: &mut toml::Value) {
+    fn fill(dst: &mut toml::Value, src: &toml::Value, path: &[&str]) {
+        if path.is_empty() {
+            if let (Some(dst_map), Some(src_map)) = (dst.as_table_mut(), src.as_table()) {
+                for (k, v) in src_map {
+                    dst_map.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+            return;
+        }
+        if let (Some(d), Some(s)) = (dst.get_mut(path[0]), src.get(path[0])) {
+            fill(d, s, &path[1..]);
+        }
+    }
+    let embedded = embedded_defaults_value();
+    let sections: &[&[&str]] = &[
+        &["general"],
+        &["view"],
+        &["search"],
+        &["magnify"],
+        &["picker"],
+        &["window"],
+        &["epub"],
+        &["render"],
+        &["calibre"],
+        &["discord"],
+        &["analytics"],
+        &["dict"],
+        &["theme", "font_sizes"],
+    ];
+    for path in sections {
+        fill(base, embedded, path);
+    }
+}
+
 fn section_default<T>(path: &[&str]) -> T
 where
     T: serde::de::DeserializeOwned,
@@ -565,6 +604,7 @@ impl Config {
                     .cloned();
             }
             deep_merge_toml(&mut base_val, user_val);
+            backfill_section_defaults(&mut base_val);
         }
 
         let mut raw: ConfigFile = base_val.try_into()?;
