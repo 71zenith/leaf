@@ -185,6 +185,9 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         } => {
             let label_col = to_iced(p.base04);
             let value_col = to_iced(p.base0d);
+            // Selected row = active emphasis (base06), not the blue
+            // reserved for values/links (AGENTS.md palette rule).
+            let selected_col = to_iced(p.base06);
             let on_off = |b: bool| if b { "ON" } else { "OFF" };
             // Row actions come from core's SETTINGS_MENU_ACTIONS by
             // position — the widget only supplies labels/values, so
@@ -209,7 +212,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             for (row_idx, (label, value)) in rows.into_iter().enumerate() {
                 let action = SETTINGS_MENU_ACTIONS[row_idx];
                 let row_label_col = if row_idx == *selected {
-                    value_col
+                    selected_col
                 } else {
                     label_col
                 };
