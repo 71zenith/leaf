@@ -765,7 +765,7 @@ impl AppState {
         let Some(cfg) = self.resolve_pipe_config(name) else {
             return;
         };
-        let (source_page, file_str, selection_str, bid) = {
+        let (source_page, file_str, bid) = {
             let pane = self.active_pane();
             let Some(bid) = pane.buffer_id else {
                 self.push_toast(
@@ -780,12 +780,14 @@ impl AppState {
                 .get(bid)
                 .map(|b| b.path.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            (pane.active_page, file_s, String::new(), bid)
+            (pane.active_page, file_s, bid)
         };
         let sel_text = if let Some(sel) = self.selection.clone() {
             self.selection_yank_text(&sel).unwrap_or_default()
+        } else if let Some((first, last)) = self.visual_bounds() {
+            self.visual_range_text(first, last, false)
         } else {
-            selection_str
+            String::new()
         };
         let page_text = if let Some(text) = self.ensure_page_text(bid, source_page) {
             crate::text::normalize_selected_text(&text.chars)

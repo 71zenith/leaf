@@ -211,7 +211,7 @@ impl AppState {
     }
 
     /// Sorted (first, last) positions of the current selection.
-    fn visual_bounds(&self) -> Option<(VisualPos, VisualPos)> {
+    pub(super) fn visual_bounds(&self) -> Option<(VisualPos, VisualPos)> {
         let vis = self.visual.as_ref()?;
         if !vis.has_selection() {
             return None;
@@ -219,15 +219,16 @@ impl AppState {
         Some(Self::visual_selection_bounds(vis))
     }
 
-    fn visual_copy_range(
+    /// Text of a visual range, without clipboard side effects
+    /// (pipes consume selections the same way yank does).
+    pub(super) fn visual_range_text(
         &mut self,
         first: VisualPos,
         last: VisualPos,
         linewise: bool,
-        effects: &mut Vec<EngineEffect>,
-    ) -> usize {
+    ) -> String {
         let Some(bid) = self.visual.as_ref().map(|v| v.buffer_id) else {
-            return 0;
+            return String::new();
         };
         let mut out = String::new();
         for page in first.page..=last.page {
@@ -265,6 +266,17 @@ impl AppState {
         while out.ends_with('\n') {
             out.pop();
         }
+        out
+    }
+
+    fn visual_copy_range(
+        &mut self,
+        first: VisualPos,
+        last: VisualPos,
+        linewise: bool,
+        effects: &mut Vec<EngineEffect>,
+    ) -> usize {
+        let out = self.visual_range_text(first, last, linewise);
         if out.is_empty() {
             return 0;
         }
