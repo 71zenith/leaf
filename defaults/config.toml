@@ -159,6 +159,7 @@ float_max_height = 360.0
 "SPC f r" = "picker.recent"
 "SPC f l" = { cmd = "library.open", desc = "library" }
 "SPC t z" = "view.toggle_zen"
+"SPC t q" = "view.settings_menu"
 "SPC t d" = "view.toggle_dark"
 "SPC t m" = "view.toggle_smooth_scroll"
 "c i" = "view.toggle_shader"
@@ -200,6 +201,7 @@ float_max_height = 360.0
 "SPC f l" = { cmd = "library.open", desc = "library" }
 "SPC s y" = "picker.yanks"
 "SPC t z" = "view.toggle_zen"
+"SPC t q" = "view.settings_menu"
 "SPC w v" = "pane.split_vertical"
 "SPC w w" = "pane.focus_next"
 "SPC w h" = "pane.focus_left"
@@ -250,6 +252,7 @@ float_max_height = 360.0
 "q" = "pane.close"
 ":" = "picker.ex"
 "M-x" = "picker.commands"
+"SPC t q" = "view.settings_menu"
 "SPC SPC" = "picker.commands"
 "SPC ," = "picker.buffers"
 "SPC b" = "picker.bookmarks"
