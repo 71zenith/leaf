@@ -201,7 +201,7 @@ impl AppState {
         };
 
         let base_view = self.config.view_settings_for_path(Some(canonical));
-        let prev_bid = self.layout.active_pane(slot).buffer_id;
+        let previous_buffer_id = self.layout.active_pane(slot).buffer_id;
         self.park_pane_library(slot);
         let pane = self.layout.active_pane_mut(slot);
         pane.set_document(buffer_id);
@@ -217,14 +217,14 @@ impl AppState {
             // existing overrides (toggles made on the pseudo-buffer
             // apply to the document about to open). A doc->doc
             // switch still resets.
-            if prev_bid.is_some() {
+            if previous_buffer_id.is_some() {
                 pane.overrides = Default::default();
             }
         }
         pane.just_jumped = true;
         pane.stop_smooth_scroll();
         let recorded_page = pane.active_page;
-        if slot == self.active_slot && prev_bid != Some(buffer_id) {
+        if slot == self.active_slot && previous_buffer_id != Some(buffer_id) {
             // hits belong to the previous buffer; invalidate the
             // search (generation bump drops in-flight batches). The
             // mouse selection does too (it would yank invisible text).
@@ -272,8 +272,10 @@ impl AppState {
         self.pending_open_by_pane.contains_key(&pane_id)
     }
 
-    /// Cap attach/reload measurement fan-out: the first 128 unmeasured
-    /// pages plus a window around every pane anchor showing the buffer.
+    /// Cap attach/reload measurement fan-out: the first
+    /// `measure_max_pages` unmeasured pages plus a
+    /// `measure_anchor_window` window around every pane anchor showing
+    /// the buffer.
     /// (Enqueueing a job per page for a 100k-page PDF at open is pure
     /// waste; remaining pages measure when approached... they are
     /// covered by the anchor window as the reader moves.)
@@ -289,11 +291,16 @@ impl AppState {
             .filter(|p| p.buffer_id == Some(buffer_id))
             .map(|p| p.anchor.anchor_page)
             .collect();
+        let measure_max_pages = self.config.raw.render.measure_max_pages;
+        let measure_anchor_window = self.config.raw.render.measure_anchor_window as i64;
         pages
             .iter()
             .enumerate()
             .filter(|(i, p)| {
-                *i < 128 || anchors.iter().any(|a| (**p as i64 - *a as i64).abs() <= 16)
+                *i < measure_max_pages
+                    || anchors
+                        .iter()
+                        .any(|a| (**p as i64 - *a as i64).abs() <= measure_anchor_window)
             })
             .map(|(_, p)| *p)
             .collect()

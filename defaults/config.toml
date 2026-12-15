@@ -96,6 +96,8 @@ max_texture_edge = 2816            # max raster dimension (2560..3072 px)
 prefetch_pages = 12                # adjacent pages prefetched ahead/behind
 region_copy_dpi = 300              # raster DPI for region/image clipboard copies
 region_copy_max_edge = 1600        # max edge (px) of a region/image copy raster
+measure_max_pages = 128            # max pages in the measure/anchor scan
+measure_anchor_window = 16         # pages around the anchor in the measure scan
 
 [theme]
 name = "base16_mono"               # theme name under $XDG_CONFIG_HOME/leaf/themes/
@@ -283,6 +285,7 @@ magnify_click_exit = true          # plain click exits magnify
 click_drag_px = 4.0                # pointer travel before a press becomes a drag (px)
 double_click_ms = 380              # double-click acceptance window (ms)
 double_click_px = 6.0              # double-click max pointer travel (px)
+edge_step_ratio = 0.12             # drag edge auto-scroll step (fraction of pane dimension)
 
 [keymap.picker]
 "ESC" = "cancel"

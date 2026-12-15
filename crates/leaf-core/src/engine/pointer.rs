@@ -27,12 +27,12 @@ impl AppState {
         let (px, py) = pane_pos;
         // Hit-test against the DISPLAY scroll (smooth offset included),
         // matching what is drawn this frame.
-        let (disp_sx, disp_sy) =
+        let (display_scroll_x, display_scroll_y) =
             crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
         for row in &layout.rows {
             for p in &row.pages {
-                let left = p.doc_x - disp_sx;
-                let top = p.doc_y - disp_sy;
+                let left = p.doc_x - display_scroll_x;
+                let top = p.doc_y - display_scroll_y;
                 if px >= left && px <= left + p.width_px && py >= top && py <= top + p.height_px {
                     let nx = ((px - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
                     let ny = ((py - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
@@ -847,7 +847,8 @@ impl AppState {
         match view.scroll_mode {
             ScrollMode::Paged => self.turn_row(slot, dir as isize),
             ScrollMode::Continuous => {
-                let step = (viewport_h * 0.12).max(view.scroll_step_px);
+                let step =
+                    (viewport_h * self.config.raw.mouse.edge_step_ratio).max(view.scroll_step_px);
                 self.scroll_pane_by(slot, 0.0, dir as f32 * step);
             }
         }

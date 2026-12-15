@@ -114,8 +114,8 @@ impl AppState {
     pub(in crate::engine) fn prune_inactive_main_docs(&mut self) {
         let mut active: SmallVec<[crate::buffer::BufferVersion; 2]> = SmallVec::new();
         for pane in self.layout.iter() {
-            if let Some(bid) = pane.buffer_id
-                && let Some(buf) = self.buffers.get(bid)
+            if let Some(buffer_id) = pane.buffer_id
+                && let Some(buf) = self.buffers.get(buffer_id)
             {
                 let key = buf.version();
                 if !active.contains(&key) {

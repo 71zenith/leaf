@@ -112,13 +112,13 @@ impl AppState {
             viewport_h,
             self.layout_metrics(),
         );
-        let (disp_sx, disp_sy) =
+        let (display_scroll_x, display_scroll_y) =
             crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
         for row in &layout.rows {
             for p in &row.pages {
                 if p.page_idx == page_idx {
-                    let px = p.doc_x - disp_sx;
-                    let py = p.doc_y - disp_sy;
+                    let px = p.doc_x - display_scroll_x;
+                    let py = p.doc_y - display_scroll_y;
                     return Some([
                         px + rect_norm[0] * p.width_px,
                         py + rect_norm[1] * p.height_px,
