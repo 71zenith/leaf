@@ -640,6 +640,11 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         description: "Yank the visual selection (or start a yank operator)",
     },
     CommandSpec {
+        name: "app.version",
+        description: "Show leaf version and build information",
+        aliases: &["version"],
+    },
+    CommandSpec {
         name: "app.quit",
         description: "Flush state and quit immediately (:qa)",
         aliases: &["qa", "qall"],

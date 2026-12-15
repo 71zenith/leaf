@@ -276,8 +276,9 @@ impl AppState {
                         self.selection = Some(SelectionState {
                             buffer_id: bid,
                             reload_epoch: epoch,
-                            page_idx,
+                            anchor_page: page_idx,
                             anchor_idx: idx,
+                            head_page: page_idx,
                             head_idx: idx,
                             is_dragging: true,
                         });
@@ -295,21 +296,21 @@ impl AppState {
             }
         }
 
-        if let Some((sel_bid, sel_epoch, sel_page)) = self
+        if let Some((sel_bid, sel_epoch)) = self
             .selection
             .as_ref()
             .filter(|s| s.is_dragging)
-            .map(|s| (s.buffer_id, s.reload_epoch, s.page_idx))
+            .map(|s| (s.buffer_id, s.reload_epoch))
             && let Some(slot) = self.slot_for_pane_id(pane_id)
             && let Some((bid, epoch, page_idx, nx, ny)) =
                 self.page_point_at_pane_pos(slot, pane_pos)
             && bid == sel_bid
             && epoch == sel_epoch
-            && page_idx == sel_page
-            && let Some(text) = self.ensure_page_text(sel_bid, sel_page)
+            && let Some(text) = self.ensure_page_text(sel_bid, page_idx)
             && let Some(idx) = hit_test_char(text, nx, ny)
             && let Some(s) = &mut self.selection
         {
+            s.head_page = page_idx;
             s.head_idx = idx;
         }
         effects
@@ -411,8 +412,9 @@ impl AppState {
                 self.selection = Some(SelectionState {
                     buffer_id: bid,
                     reload_epoch: epoch,
-                    page_idx,
+                    anchor_page: page_idx,
                     anchor_idx,
+                    head_page: page_idx,
                     head_idx,
                     is_dragging: false,
                 });
@@ -435,8 +437,9 @@ impl AppState {
                 self.selection = Some(SelectionState {
                     buffer_id: bid,
                     reload_epoch: epoch,
-                    page_idx,
+                    anchor_page: page_idx,
                     anchor_idx: idx,
+                    head_page: page_idx,
                     head_idx: idx,
                     is_dragging: true,
                 });
@@ -548,6 +551,99 @@ impl AppState {
         effects
     }
 
+    /// Gather yank text across every page the selection spans
+    /// (segments joined with newlines).
+    pub fn selection_yank_text(&mut self, sel: &SelectionState) -> Option<String> {
+        let ((p0, _), (p1, _)) = sel.ordered();
+        let mut parts: Vec<String> = Vec::new();
+        for page in p0..=p1 {
+            let text = self.ensure_page_text(sel.buffer_id, page)?;
+            if text.chars.is_empty() {
+                continue;
+            }
+            let (start, end) = sel.segment_range(page)?;
+            let hi = end.min(text.chars.len().saturating_sub(1));
+            if start > hi {
+                continue;
+            }
+            let seg = crate::text::normalize_selected_text(&text.chars[start..=hi]);
+            if !seg.is_empty() {
+                parts.push(seg);
+            }
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("\n"))
+        }
+    }
+
+    /// Selection edge auto-scroll state: Some(dir) while a drag
+    /// selection's pointer is within 28px of the pane's top/bottom.
+    pub fn selection_edge_dir(&self, pane_id: PaneId) -> Option<i32> {
+        let sel = self.selection.as_ref()?;
+        if !sel.is_dragging {
+            return None;
+        }
+        let pos = self.last_pane_cursor_pos?;
+        let slot = self.slot_for_pane_id(pane_id)?;
+        let pane = self.layout.active_pane(slot);
+        if pane.id != pane_id {
+            return None;
+        }
+        let vh = pane.last_viewport.1;
+        if pos.1 < 28.0 {
+            Some(-1)
+        } else if pos.1 > vh - 28.0 {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// One edge auto-scroll step: scroll the pane toward the edge the
+    /// pointer is held at and extend the selection head to the text
+    /// now under the (stationary) pointer. Returns true while the
+    /// pointer remains in the edge zone (caller re-arms a timer).
+    pub fn selection_edge_step(&mut self, pane_id: PaneId) -> bool {
+        let Some(dir) = self.selection_edge_dir(pane_id) else {
+            return false;
+        };
+        let Some(sel) = self.selection.clone() else {
+            return false;
+        };
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return false;
+        };
+        let (vh, view) = {
+            let pane = self.layout.active_pane(slot);
+            (pane.last_viewport.1, pane.effective_view())
+        };
+        match view.scroll_mode {
+            ScrollMode::Paged => self.turn_row(slot, dir as isize),
+            ScrollMode::Continuous => {
+                let step = (vh * 0.12).max(view.scroll_step_px);
+                self.scroll_pane_by(slot, 0.0, dir as f32 * step);
+            }
+        }
+        self.schedule_renders_for_slot(slot);
+        // Extend/retract the head to whatever text is now under the
+        // stationary pointer after the scroll.
+        if let Some(pos) = self.last_pane_cursor_pos
+            && let Some((bid, epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
+            && bid == sel.buffer_id
+            && epoch == sel.reload_epoch
+            && let Some(text) = self.ensure_page_text(sel.buffer_id, page_idx)
+            && let Some(idx) = hit_test_char(text, nx, ny)
+            && let Some(s) = &mut self.selection
+        {
+            s.head_page = page_idx;
+            s.head_idx = idx;
+        }
+        self.refresh_selection_or_search_flag();
+        self.selection_edge_dir(pane_id).is_some()
+    }
+
     pub fn yank_selection(&mut self, effects: &mut Vec<EngineEffect>) {
         let Some(sel) = self.selection.clone() else {
             return;
@@ -563,10 +659,9 @@ impl AppState {
             effects.push(EngineEffect::Toast(t));
             return;
         }
-        let Some(text) = self.ensure_page_text(sel.buffer_id, sel.page_idx) else {
+        let Some(yanked) = self.selection_yank_text(&sel) else {
             return;
         };
-        let yanked = sel.yank_text(text);
         if yanked.is_empty() {
             return;
         }
@@ -974,7 +1069,10 @@ impl AppState {
         let Some(sel) = &self.selection else {
             return Vec::new();
         };
-        if sel.buffer_id != buffer_id || sel.reload_epoch != epoch || sel.page_idx != page_idx {
+        if sel.buffer_id != buffer_id
+            || sel.reload_epoch != epoch
+            || sel.segment_range(page_idx).is_none()
+        {
             return Vec::new();
         }
         if !sel.is_dragging && sel.anchor_idx == sel.head_idx {
@@ -982,7 +1080,7 @@ impl AppState {
         }
         self.text_cache
             .get(&(buffer_id, epoch, page_idx))
-            .map(|text| sel.line_rects(text))
+            .map(|text| sel.line_rects(page_idx, text))
             .unwrap_or_default()
     }
 

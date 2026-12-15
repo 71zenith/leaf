@@ -292,11 +292,11 @@ impl AppState {
         let pane_id = self.active_pane().id;
         let max_words = self.config.raw.dict.max_phrase_words;
         let extracted = {
-            let Some(pt) = self.ensure_page_text(sel.buffer_id, sel.page_idx) else {
+            let sel_text = self.selection_yank_text(&sel).unwrap_or_default();
+            let Some(pt) = self.ensure_page_text(sel.buffer_id, sel.anchor_page) else {
                 return;
             };
-            let sel_text = sel.yank_text(pt);
-            let sel_rects = sel.line_rects(pt);
+            let sel_rects = sel.line_rects(sel.anchor_page, pt);
             let start_idx = sel.anchor_idx.min(sel.head_idx);
             let scan_res = Self::build_scan_window_from_page(pt, start_idx).map(|(w, _, _)| w);
             (sel_text, sel_rects, scan_res)
@@ -334,12 +334,15 @@ impl AppState {
 
         let anchor_pane_rect = sel_rects
             .first()
-            .and_then(|&r| self.page_norm_rect_to_pane(pane_id, sel.page_idx, r))
+            .and_then(|&r| self.page_norm_rect_to_pane(pane_id, sel.anchor_page, r))
             .unwrap_or_else(|| {
                 let (vw, vh) = self.active_pane().last_viewport;
                 [vw * 0.5 - 120.0, vh * 0.35, 240.0, 20.0]
             });
-        let page_underline_rects = sel_rects.into_iter().map(|r| (sel.page_idx, r)).collect();
+        let page_underline_rects = sel_rects
+            .into_iter()
+            .map(|r| (sel.anchor_page, r))
+            .collect();
         self.float = Some(FloatSurfaceState {
             pane_id,
             tier: FloatTier::Tier3Focused,

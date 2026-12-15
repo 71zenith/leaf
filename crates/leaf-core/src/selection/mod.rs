@@ -1,47 +1,54 @@
 use crate::buffer::BufferId;
-use crate::text::{PageTextData, merge_line_union_rects, normalize_selected_text};
+use crate::text::{PageTextData, merge_line_union_rects};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectionState {
     pub buffer_id: BufferId,
     pub reload_epoch: u64,
-    pub page_idx: u32,
+    pub anchor_page: u32,
     pub anchor_idx: usize,
+    pub head_page: u32,
     pub head_idx: usize,
     pub is_dragging: bool,
 }
 
 impl SelectionState {
-    pub fn ordered_range(&self) -> (usize, usize) {
-        if self.anchor_idx <= self.head_idx {
-            (self.anchor_idx, self.head_idx)
+    /// Ordered (start, end) endpoints as (page, char idx) pairs.
+    pub fn ordered(&self) -> ((u32, usize), (u32, usize)) {
+        let a = (self.anchor_page, self.anchor_idx);
+        let b = (self.head_page, self.head_idx);
+        if a <= b { (a, b) } else { (b, a) }
+    }
+
+    /// Char range of this selection within `page`, if it intersects.
+    pub fn segment_range(&self, page: u32) -> Option<(usize, usize)> {
+        let ((p0, i0), (p1, i1)) = self.ordered();
+        if page < p0 || page > p1 {
+            return None;
+        }
+        if p0 == p1 {
+            Some((i0.min(i1), i0.max(i1)))
+        } else if page == p0 {
+            Some((i0, usize::MAX))
+        } else if page == p1 {
+            Some((0, i1))
         } else {
-            (self.head_idx, self.anchor_idx)
+            Some((0, usize::MAX))
         }
     }
 
-    pub fn line_rects(&self, text: &PageTextData) -> Vec<[f32; 4]> {
+    pub fn line_rects(&self, page: u32, text: &PageTextData) -> Vec<[f32; 4]> {
         if text.chars.is_empty() {
             return Vec::new();
         }
-        let (start, end) = self.ordered_range();
+        let Some((start, end)) = self.segment_range(page) else {
+            return Vec::new();
+        };
         let hi = end.min(text.chars.len().saturating_sub(1));
         if start > hi {
             return Vec::new();
         }
         merge_line_union_rects(&text.chars[start..=hi])
-    }
-
-    pub fn yank_text(&self, text: &PageTextData) -> String {
-        if text.chars.is_empty() {
-            return String::new();
-        }
-        let (start, end) = self.ordered_range();
-        let hi = end.min(text.chars.len().saturating_sub(1));
-        if start > hi {
-            return String::new();
-        }
-        normalize_selected_text(&text.chars[start..=hi])
     }
 }
 

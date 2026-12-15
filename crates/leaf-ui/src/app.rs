@@ -68,6 +68,7 @@ pub enum Message {
     SmoothScrollFrame(Instant),
     FontLoaded(std::result::Result<(), iced::font::Error>),
     WhichKeyTimer(u64),
+    SelectionEdgeTick(leaf_core::pane::PaneId),
     WhichKeyHideTimer(u64),
     HoverGraceTimer(u64),
     DiscordDebounce(u64),
@@ -286,8 +287,9 @@ impl LeafApp {
                         engine.selection = Some(leaf_core::selection::SelectionState {
                             buffer_id: bid,
                             reload_epoch: epoch,
-                            page_idx: p_idx,
+                            anchor_page: p_idx,
                             anchor_idx: a,
+                            head_page: p_idx,
                             head_idx: b,
                             is_dragging: false,
                         });
@@ -570,7 +572,23 @@ impl LeafApp {
                         let effs = self
                             .engine
                             .on_pane_pointer_moved_with_mods(pane_id, pos, mods);
-                        return self.apply_effects(effs);
+                        let mut task = self.apply_effects(effs);
+                        // Dragging near the pane edge: start the
+                        // auto-scroll ticker (it self-sustains while
+                        // the pointer stays in the edge zone).
+                        if self.engine.selection_edge_dir(pane_id).is_some() {
+                            task = Task::batch([
+                                task,
+                                Task::perform(
+                                    async move {
+                                        async_sleep(Duration::from_millis(50)).await;
+                                        pane_id
+                                    },
+                                    Message::SelectionEdgeTick,
+                                ),
+                            ]);
+                        }
+                        return task;
                     }
                     ViewportInteraction::PointerLeft => {
                         return self.clear_hover_on_pointer_left();
@@ -695,6 +713,19 @@ impl LeafApp {
                             seq
                         },
                         Message::WhichKeyHideTimer,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
+            Message::SelectionEdgeTick(pane_id) => {
+                if self.engine.selection_edge_step(pane_id) {
+                    Task::perform(
+                        async move {
+                            async_sleep(Duration::from_millis(50)).await;
+                            pane_id
+                        },
+                        Message::SelectionEdgeTick,
                     )
                 } else {
                     Task::none()
