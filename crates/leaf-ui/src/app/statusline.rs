@@ -34,14 +34,14 @@ impl LeafApp {
         };
 
         if let Some(buf) = buf {
-            let (viewport_w, viewport_h) = pane.last_viewport;
+            let (viewport_width, viewport_height) = pane.last_viewport;
             let layout = compute_layout_with_metrics(
                 buf,
                 &view,
                 pane.anchor,
                 pane.just_jumped,
-                viewport_w,
-                viewport_h,
+                viewport_width,
+                viewport_height,
                 self.engine.layout_metrics(),
             );
             let active_row = layout

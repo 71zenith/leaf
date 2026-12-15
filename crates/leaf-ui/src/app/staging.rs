@@ -10,8 +10,13 @@ use crate::viewport::{GpuSyncOp, PendingTextureUpload};
 
 use super::LeafApp;
 
-fn row_is_visible(doc_y: f32, height_px: f32, vis_top: f32, vis_bot: f32) -> bool {
-    doc_y + height_px >= vis_top && doc_y <= vis_bot
+fn row_is_visible(
+    document_y: f32,
+    height_px: f32,
+    visible_doc_top: f32,
+    visible_doc_bottom: f32,
+) -> bool {
+    document_y + height_px >= visible_doc_top && document_y <= visible_doc_bottom
 }
 
 impl LeafApp {
@@ -63,44 +68,54 @@ impl LeafApp {
                 continue;
             };
             let view = pane.effective_view();
-            let (viewport_w, viewport_h) = pane.last_viewport;
+            let (viewport_width, viewport_height) = pane.last_viewport;
             let layout = compute_layout_with_metrics(
                 buf,
                 &view,
                 pane.anchor,
                 pane.just_jumped,
-                viewport_w,
-                viewport_h,
+                viewport_width,
+                viewport_height,
                 metrics,
             );
             let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
             let epoch = buf.reload_epoch;
             let (_, display_scroll_y) =
-                effective_display_scroll(pane, &layout, viewport_w, viewport_h);
-            let vis_top = layout.scroll_y.min(display_scroll_y) - 20.0;
-            let vis_bot = layout.scroll_y.max(display_scroll_y) + viewport_h + 20.0;
-            let mut min_vis = u32::MAX;
-            let mut max_vis = 0u32;
+                effective_display_scroll(pane, &layout, viewport_width, viewport_height);
+            let visible_doc_top = layout.scroll_y.min(display_scroll_y) - 20.0;
+            let visible_doc_bottom = layout.scroll_y.max(display_scroll_y) + viewport_height + 20.0;
+            let mut min_visible_page = u32::MAX;
+            let mut max_visible_page = 0u32;
             for row in &layout.rows {
-                if !row_is_visible(row.doc_y, row.height_px, vis_top, vis_bot) {
+                if !row_is_visible(
+                    row.doc_y,
+                    row.height_px,
+                    visible_doc_top,
+                    visible_doc_bottom,
+                ) {
                     continue;
                 }
                 for page in &row.pages {
-                    min_vis = min_vis.min(page.page_idx);
-                    max_vis = max_vis.max(page.page_idx);
+                    min_visible_page = min_visible_page.min(page.page_idx);
+                    max_visible_page = max_visible_page.max(page.page_idx);
                 }
             }
-            if min_vis == u32::MAX {
+            if min_visible_page == u32::MAX {
                 continue;
             }
-            let staged_signature = (buf.id, epoch, min_vis, max_vis, bucket);
+            let staged_signature = (buf.id, epoch, min_visible_page, max_visible_page, bucket);
             if skip_if_unchanged && self.last_staged_pages.get(&pane.id) == Some(&staged_signature)
             {
                 continue;
             }
             self.last_staged_pages.insert(pane.id, staged_signature);
             for row in &layout.rows {
-                if !row_is_visible(row.doc_y, row.height_px, vis_top, vis_bot) {
+                if !row_is_visible(
+                    row.doc_y,
+                    row.height_px,
+                    visible_doc_top,
+                    visible_doc_bottom,
+                ) {
                     continue;
                 }
                 for page in &row.pages {
@@ -144,12 +159,12 @@ impl LeafApp {
     fn sync_pane_viewports_inner(&mut self, defer_if_cached: bool) -> bool {
         let content = self.content_bounds();
         let ui = &self.ui_theme;
-        let strip_h = if self.progress_bar_visible() {
+        let progress_strip_height = if self.progress_bar_visible() {
             ui.progress_bar_height()
         } else {
             0.0
         };
-        let h = (content.height - strip_h).max(1.0);
+        let pane_height = (content.height - progress_strip_height).max(1.0);
         let mut deferred = false;
         // Borrow first, act after: collecting `(id, is_library)` avoids cloning
         // the whole layout (incl. any library) on every sync.
@@ -169,7 +184,7 @@ impl LeafApp {
                 deferred |= self.engine.set_pane_viewport_deferring_rerender(
                     *id,
                     content.width,
-                    h,
+                    pane_height,
                     defer_if_cached,
                 );
                 if *is_library {
@@ -183,17 +198,18 @@ impl LeafApp {
                 let Some(ratio) = dual_ratio else {
                     return deferred;
                 };
-                let (w1, w2) = Self::split_pane_widths(content.width, ratio);
+                let (primary_width, secondary_width) =
+                    Self::split_pane_widths(content.width, ratio);
                 deferred |= self.engine.set_pane_viewport_deferring_rerender(
                     *primary_id,
-                    w1,
-                    h,
+                    primary_width,
+                    pane_height,
                     defer_if_cached,
                 );
                 deferred |= self.engine.set_pane_viewport_deferring_rerender(
                     *secondary_id,
-                    w2,
-                    h,
+                    secondary_width,
+                    pane_height,
                     defer_if_cached,
                 );
                 if *primary_is_library {

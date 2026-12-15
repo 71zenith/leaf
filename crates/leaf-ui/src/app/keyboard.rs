@@ -455,7 +455,7 @@ impl LeafApp {
                         .region_select_state()
                         .as_ref()
                         .is_some_and(|r| r.start_pos.is_some());
-                let sel_buffer = self
+                let selection_buffer_id = self
                     .engine
                     .selection()
                     .as_ref()
@@ -463,7 +463,7 @@ impl LeafApp {
                     .map(|s| s.version.buffer_id);
                 let visual_drag = self.engine.mode() == InputMode::Visual
                     && self.engine.has_pointer_drag_origin();
-                if !in_region && sel_buffer.is_none() && !visual_drag {
+                if !in_region && selection_buffer_id.is_none() && !visual_drag {
                     return Task::none();
                 }
                 let pane_id = if in_region {
@@ -471,9 +471,9 @@ impl LeafApp {
                         .region_select_state()
                         .as_ref()
                         .map(|r| r.pane_id)
-                } else if visual_drag && sel_buffer.is_none() {
+                } else if visual_drag && selection_buffer_id.is_none() {
                     Some(self.engine.active_pane().id)
-                } else if let Some(buffer_id) = sel_buffer {
+                } else if let Some(buffer_id) = selection_buffer_id {
                     self.engine
                         .layout()
                         .iter()
@@ -492,26 +492,27 @@ impl LeafApp {
                 };
                 let content = self.content_bounds();
                 let ui = &self.ui_theme;
-                let strip_h = if self.progress_bar_visible() {
+                let progress_strip_height = if self.progress_bar_visible() {
                     ui.progress_bar_height()
                 } else {
                     0.0
                 };
-                let avail_w = content.width.max(2.0);
-                let (pane_w, x_off) = match &self.engine.layout() {
+                let available_width = content.width.max(2.0);
+                let (pane_width, pane_x_offset) = match &self.engine.layout() {
                     SplitLayout::Single(_) => (content.width, 0.0),
                     SplitLayout::Dual { ratio, .. } => {
-                        let (w1, w2) = Self::split_pane_widths(avail_w, *ratio);
+                        let (primary_width, secondary_width) =
+                            Self::split_pane_widths(available_width, *ratio);
                         match slot {
-                            SplitSlot::Primary => (w1, 0.0),
-                            SplitSlot::Secondary => (w2, w1),
+                            SplitSlot::Primary => (primary_width, 0.0),
+                            SplitSlot::Secondary => (secondary_width, primary_width),
                         }
                     }
                 };
-                let pane_h = (content.height - strip_h).max(1.0);
+                let pane_height = (content.height - progress_strip_height).max(1.0);
                 let pos = (
-                    (self.cursor_pos.x - content.x - x_off).clamp(0.0, pane_w.max(1.0)),
-                    (self.cursor_pos.y - content.y - strip_h).clamp(0.0, pane_h),
+                    (self.cursor_pos.x - content.x - pane_x_offset).clamp(0.0, pane_width.max(1.0)),
+                    (self.cursor_pos.y - content.y - progress_strip_height).clamp(0.0, pane_height),
                 );
                 let effects = self.engine.on_pane_pointer_up(pane_id, pos);
                 self.apply_effects(effects)
@@ -523,16 +524,16 @@ impl LeafApp {
                 let slot = self.slot_at_cursor();
                 let pane_id = self.engine.layout().active_pane(slot).id;
                 if self.engine.layout().active_pane(slot).is_library() {
-                    let line_px = self.engine.config().raw.view.wheel_scroll_px;
-                    let dy_px = match delta {
-                        mouse::ScrollDelta::Lines { y, .. } => -y * line_px,
+                    let line_height_px = self.engine.config().raw.view.wheel_scroll_px;
+                    let wheel_delta_y_px = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => -y * line_height_px,
                         mouse::ScrollDelta::Pixels { y, .. } => -y,
                     };
-                    let (viewport_w, viewport_h) =
+                    let (viewport_width, viewport_height) =
                         self.engine.layout().active_pane(slot).last_viewport;
                     if let Some(lib) = self.engine.layout_mut().active_pane_mut(slot).library_mut()
                     {
-                        lib.scroll_by_wheel(dy_px, viewport_w, viewport_h);
+                        lib.scroll_by_wheel(wheel_delta_y_px, viewport_width, viewport_height);
                     }
                     self.engine.request_visible_covers_for_pane_id(pane_id);
                 }

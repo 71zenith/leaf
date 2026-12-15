@@ -142,17 +142,17 @@ fn shared_timer_state() -> &'static Arc<SharedTimerState> {
 
 pub(super) async fn async_sleep(duration: Duration) {
     let (tx, rx) = futures::channel::oneshot::channel::<()>();
-    let sched = shared_timer_state();
-    let seq = sched.next_seq.fetch_add(1, Ordering::Relaxed);
+    let timer_state = shared_timer_state();
+    let seq = timer_state.next_seq.fetch_add(1, Ordering::Relaxed);
     let entry = SharedTimerEntry {
         deadline: Instant::now() + duration,
         seq,
         tx,
     };
     {
-        let mut guard = sched.heap.lock().expect("timer heap poisoned");
+        let mut guard = timer_state.heap.lock().expect("timer heap poisoned");
         guard.push(Reverse(entry));
-        sched.cvar.notify_one();
+        timer_state.cvar.notify_one();
     }
     let _ = rx.await;
 }

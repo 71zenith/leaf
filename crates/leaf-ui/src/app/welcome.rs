@@ -85,34 +85,34 @@ impl LeafApp {
         let bg = to_iced_color(palette.base00);
         let fg = to_iced_color(palette.base05);
         let muted = to_iced_color(palette.base04);
-        let key_col = to_iced_color(palette.base0d);
-        let rule_col = to_iced_color(palette.base03);
-        let user_col = to_iced_color(self.home_user_color);
+        let key_color = to_iced_color(palette.base0d);
+        let rule_color = to_iced_color(palette.base03);
+        let username_color = to_iced_color(self.home_user_color);
 
         let greeting_size = (ui.sizes.picker_prompt * 1.55).round();
         let hint_size = ui.sizes.statusline;
 
-        let welcome_cfg = &self.engine.config().raw.welcome;
+        let welcome_config = &self.engine.config().raw.welcome;
         let mut greeting = row![].align_y(Vertical::Center);
-        if !welcome_cfg.message.trim().is_empty() {
+        if !welcome_config.message.trim().is_empty() {
             greeting = greeting.push(
-                text(format!("{}, ", welcome_cfg.message.trim()))
+                text(format!("{}, ", welcome_config.message.trim()))
                     .font(font)
                     .size(greeting_size)
                     .color(fg)
                     .wrapping(text::Wrapping::None),
             );
         }
-        if welcome_cfg.show_username {
+        if welcome_config.show_username {
             greeting = greeting.push(
                 text(self.username.clone())
                     .font(bold_font)
                     .size(greeting_size)
-                    .color(user_col)
+                    .color(username_color)
                     .wrapping(text::Wrapping::None),
             );
         }
-        if welcome_cfg.message.trim().is_empty() && !welcome_cfg.show_username {
+        if welcome_config.message.trim().is_empty() && !welcome_config.show_username {
             greeting = greeting.push(
                 text("welcome")
                     .font(font)
@@ -123,20 +123,20 @@ impl LeafApp {
         }
 
         let rule_width = (greeting_size * 10.5).round().max(220.0);
-        let rule = container(crate::widgets::hairline_h(rule_col, ui.hairline()))
+        let rule = container(crate::widgets::hairline_h(rule_color, ui.hairline()))
             .width(Length::Fixed(rule_width));
 
-        let hint_row = |key: &str, desc: &str| -> Element<'a, Message> {
+        let hint_row = |key: &str, description: &str| -> Element<'a, Message> {
             row![
                 container(
                     text(key.to_owned())
                         .font(bold_font)
                         .size(hint_size)
-                        .color(key_col)
+                        .color(key_color)
                         .wrapping(text::Wrapping::None)
                 )
                 .width(Length::Fixed((ui.char_advance(hint_size) * 9.0).ceil())),
-                text(desc.to_owned())
+                text(description.to_owned())
                     .font(font)
                     .size(hint_size)
                     .color(muted)
@@ -151,7 +151,7 @@ impl LeafApp {
         // configured token resolves to its binding label, unbound
         // tokens (removed in user config) are skipped.
         let mut hints = column![].spacing(SPACING_SM);
-        for token in &welcome_cfg.shortcuts {
+        for token in &welcome_config.shortcuts {
             if let Some(label) = self.engine.welcome_shortcut_label(token) {
                 hints = hints.push(hint_row(token, &label));
             }
