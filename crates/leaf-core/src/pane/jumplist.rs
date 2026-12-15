@@ -220,9 +220,9 @@ mod tests {
         let other_buf = JumpTarget::document(b2, 3, Some("ch1.xhtml#s".into()), 0.5, 0.5);
         assert!(!base.same_location(&other_buf));
 
-        let lib = JumpTarget::library("item", 100.0);
-        assert!(lib.same_location(&JumpTarget::library("item", 100.5)));
-        assert!(!lib.same_location(&JumpTarget::library("item", 110.0)));
+        let library_target = JumpTarget::library("item", 100.0);
+        assert!(library_target.same_location(&JumpTarget::library("item", 100.5)));
+        assert!(!library_target.same_location(&JumpTarget::library("item", 110.0)));
     }
 
     #[test]

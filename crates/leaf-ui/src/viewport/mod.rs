@@ -886,15 +886,15 @@ impl Primitive for ViewportPrimitive {
             if let Some(tid) = page.tile_id
                 && pipeline.textures.contains_key(&tid)
             {
-                let (bg, fg) = match page.shader_mode {
+                let (background, foreground) = match page.shader_mode {
                     ShaderMode::Sepia => (self.sepia_paper.to_array(), self.sepia_ink.to_array()),
                     _ => (self.dark_paper.to_array(), self.dark_ink.to_array()),
                 };
                 let uniform = PageUniform {
                     rect_phys: [rect_x, rect_y, rect_w, rect_h],
                     uv_rect: page.uv_rect,
-                    dark_bg: bg,
-                    dark_fg: fg,
+                    dark_bg: background,
+                    dark_fg: foreground,
                     shader_mode: page.shader_mode.as_u32(),
                     _pad: [0; 3],
                 };

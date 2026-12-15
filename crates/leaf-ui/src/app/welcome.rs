@@ -16,8 +16,8 @@ use super::{LeafApp, Message};
 
 pub(super) fn resolve_username() -> String {
     for var in ["USER", "LOGNAME", "USERNAME"] {
-        if let Ok(val) = std::env::var(var) {
-            let trimmed = val.trim();
+        if let Ok(value) = std::env::var(var) {
+            let trimmed = value.trim();
             if !trimmed.is_empty() {
                 return trimmed.to_owned();
             }
@@ -82,8 +82,8 @@ impl LeafApp {
         let palette = &ui.palette;
         let font = ui.font();
         let bold_font = ui.bold_font();
-        let bg = to_iced_color(palette.base00);
-        let fg = to_iced_color(palette.base05);
+        let background = to_iced_color(palette.base00);
+        let foreground = to_iced_color(palette.base05);
         let muted = to_iced_color(palette.base04);
         let key_color = to_iced_color(palette.base0d);
         let rule_color = to_iced_color(palette.base03);
@@ -99,7 +99,7 @@ impl LeafApp {
                 text(format!("{}, ", welcome_config.message.trim()))
                     .font(font)
                     .size(greeting_size)
-                    .color(fg)
+                    .color(foreground)
                     .wrapping(text::Wrapping::None),
             );
         }
@@ -117,7 +117,7 @@ impl LeafApp {
                 text("welcome")
                     .font(font)
                     .size(greeting_size)
-                    .color(fg)
+                    .color(foreground)
                     .wrapping(text::Wrapping::None),
             );
         }
@@ -166,7 +166,7 @@ impl LeafApp {
             .height(Length::Fill)
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center)
-            .style(move |_| solid_fill(bg));
+            .style(move |_| solid_fill(background));
 
         mouse_area(box_el)
             .on_press(Message::Viewport(ViewportInteraction::FocusPane(pane_id)))

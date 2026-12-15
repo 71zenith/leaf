@@ -210,7 +210,7 @@ impl LeafApp {
                 }
                 Task::none()
             }
-            iced::Event::Window(wev) => match wev {
+            iced::Event::Window(window_event) => match window_event {
                 window::Event::Opened { size, .. } => {
                     self.window_size = size;
                     self.sync_pane_viewports();
@@ -275,7 +275,7 @@ impl LeafApp {
                 }
                 _ => Task::none(),
             },
-            iced::Event::Keyboard(kev) => match kev {
+            iced::Event::Keyboard(keyboard_event) => match keyboard_event {
                 keyboard::Event::ModifiersChanged(m) => {
                     self.modifiers = m;
                     Task::none()
@@ -541,9 +541,10 @@ impl LeafApp {
                     };
                     let (viewport_width, viewport_height) =
                         self.engine.layout().active_pane(slot).last_viewport;
-                    if let Some(lib) = self.engine.layout_mut().active_pane_mut(slot).library_mut()
+                    if let Some(library) =
+                        self.engine.layout_mut().active_pane_mut(slot).library_mut()
                     {
-                        lib.scroll_by_wheel(wheel_delta_y_px, viewport_width, viewport_height);
+                        library.scroll_by_wheel(wheel_delta_y_px, viewport_width, viewport_height);
                     }
                     self.engine.request_visible_covers_for_pane_id(pane_id);
                 }

@@ -89,8 +89,8 @@ impl KeyTrie {
         ) -> TrieNode {
             let mut root = TrieNode::default();
             // Global layer first: mode bindings overwrite on collision.
-            for (seq, val) in global.iter().chain(mode.iter()) {
-                if let Some((invocations, label)) = resolve_binding(val, chains) {
+            for (seq, binding_value) in global.iter().chain(mode.iter()) {
+                if let Some((invocations, label)) = resolve_binding(binding_value, chains) {
                     let tokens: Vec<&str> = seq.split_whitespace().collect();
                     if !tokens.is_empty() {
                         root.insert_sequence(&tokens, invocations, label);
@@ -161,10 +161,10 @@ impl KeyTrie {
 }
 
 fn resolve_binding(
-    val: &BindingValue,
+    binding_value: &BindingValue,
     chains: &BTreeMap<String, Vec<String>>,
 ) -> Option<(Vec<CommandInvocation>, String)> {
-    match val {
+    match binding_value {
         BindingValue::Command(cmd) => {
             let chain_key = cmd.strip_prefix("chain:").unwrap_or(cmd);
             if let Some(chain_cmds) = chains.get(chain_key) {

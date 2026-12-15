@@ -155,7 +155,7 @@ use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to
 pub fn library_pane_view<'a, M: Clone + 'a>(
     ui: &UiTheme,
     pane_id: PaneId,
-    lib: &LibraryState,
+    library: &LibraryState,
     pane_size: (f32, f32),
     format_priority: &[String],
     covers: &HashMap<String, iced_image::Handle>,
@@ -165,37 +165,37 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
-    let bg_void = to_iced_color(palette.base00);
+    let void_background = to_iced_color(palette.base00);
     let surface = to_iced_color(palette.base01);
-    let sel_bg = to_iced_color(palette.base02);
+    let selected_background = to_iced_color(palette.base02);
     let divider_col = to_iced_color(palette.base03);
     let accent = to_iced_color(palette.base0d);
-    let primary_fg = to_iced_color(palette.base05);
-    let active_fg = to_iced_color(palette.base06);
-    let secondary_fg = to_iced_color(palette.base04);
-    let muted_fg = to_iced_color(palette.base0f);
+    let primary_foreground = to_iced_color(palette.base05);
+    let active_foreground = to_iced_color(palette.base06);
+    let secondary_foreground = to_iced_color(palette.base04);
+    let muted_foreground = to_iced_color(palette.base0f);
 
     let (pane_w, pane_h) = pane_size;
-    let filter_bar_h = if lib.filter_editing { 28.0 } else { 0.0 };
+    let filter_bar_h = if library.filter_editing { 28.0 } else { 0.0 };
     let body_h = (pane_h - filter_bar_h).max(80.0);
     let inner_w = (pane_w - 24.0).max(160.0);
-    let cols = lib.cols_for_width(pane_w);
-    let selected_key = lib.selected_key.as_deref();
+    let cols = library.cols_for_width(pane_w);
+    let selected_key = library.selected_key.as_deref();
 
-    let body: Element<'a, M> = if lib.loading && lib.all_items.is_empty() {
+    let body: Element<'a, M> = if library.loading && library.all_items.is_empty() {
         container(
             text("Loading library…")
                 .font(font)
                 .size(ui.sizes.picker_label)
-                .color(secondary_fg),
+                .color(secondary_foreground),
         )
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         ._boxed()
-    } else if lib.visible_sections.is_empty() {
-        let empty_msg = if !lib.filter_query.is_empty() {
+    } else if library.visible_sections.is_empty() {
+        let empty_msg = if !library.filter_query.is_empty() {
             "No matching books — press Esc to clear filter"
         } else {
             "No books yet — set [calibre].library_path in config.toml or open a document"
@@ -204,7 +204,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             text(empty_msg)
                 .font(font)
                 .size(ui.sizes.which_key)
-                .color(secondary_fg),
+                .color(secondary_foreground),
         )
         .width(Length::Fill)
         .height(Length::Fill)
@@ -214,20 +214,20 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     } else {
         let mut content = column![].width(Length::Fill);
         let mut y_cursor = 8.0_f32;
-        let vis_top = lib.scroll_y;
-        let vis_bot = lib.scroll_y + body_h;
+        let vis_top = library.scroll_y;
+        let vis_bot = library.scroll_y + body_h;
         let mut first_drawn_y: Option<f32> = None;
 
         let label_advance = ui.char_advance(ui.sizes.picker_label);
 
-        for section in &lib.visible_sections {
+        for section in &library.visible_sections {
             if section.items.is_empty() {
                 continue;
             }
             let header_top = y_cursor;
             let header_bot = y_cursor + LIBRARY_SECTION_HEADER_H;
             y_cursor = header_bot;
-            if lib.view_mode == LibraryViewMode::Grid {
+            if library.view_mode == LibraryViewMode::Grid {
                 y_cursor += 8.0;
             }
 
@@ -244,18 +244,18 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     ui,
                     section,
                     inner_w,
-                    primary_fg,
-                    secondary_fg,
+                    primary_foreground,
+                    secondary_foreground,
                     divider_col,
                     hairline,
                 ));
-                if lib.view_mode == LibraryViewMode::Grid {
+                if library.view_mode == LibraryViewMode::Grid {
                     content = content.push(space::vertical().height(Length::Fixed(8.0))._boxed());
                 }
             }
 
-            let row_h = match lib.view_mode {
-                LibraryViewMode::Grid => lib.grid_card_height() + LIBRARY_CARD_GAP,
+            let row_h = match library.view_mode {
+                LibraryViewMode::Grid => library.grid_card_height() + LIBRARY_CARD_GAP,
                 LibraryViewMode::List => LIBRARY_LIST_ROW_H,
             };
 
@@ -275,14 +275,14 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     }
                 }
 
-                match lib.view_mode {
+                match library.view_mode {
                     LibraryViewMode::Grid => {
-                        let card_w = lib.card_width;
-                        let cover_h = lib.card_cover_height();
+                        let card_w = library.card_width;
+                        let cover_h = library.card_cover_height();
                         let mut cards_row = row![].spacing(LIBRARY_CARD_GAP);
                         for &item_idx in chunk {
-                            let item = &lib.all_items[item_idx];
-                            let is_sel = selected_key == Some(item.key.as_str());
+                            let item = &library.all_items[item_idx];
+                            let is_selected = selected_key == Some(item.key.as_str());
                             let cover_handle = covers.get(&item.key).cloned();
                             cards_row = cards_row.push(grid_card(
                                 ui,
@@ -291,7 +291,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 section.kind,
                                 card_w,
                                 cover_h,
-                                is_sel,
+                                is_selected,
                                 format_priority,
                                 cover_handle,
                                 on_click_item,
@@ -305,8 +305,8 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     }
                     LibraryViewMode::List => {
                         for &item_idx in chunk {
-                            let item = &lib.all_items[item_idx];
-                            let is_sel = selected_key == Some(item.key.as_str());
+                            let item = &library.all_items[item_idx];
+                            let is_selected = selected_key == Some(item.key.as_str());
                             let cover_handle = covers.get(&item.key).cloned();
                             content = content.push(list_row(
                                 ui,
@@ -314,17 +314,17 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 item,
                                 section.kind,
                                 inner_w,
-                                is_sel,
+                                is_selected,
                                 format_priority,
                                 cover_handle,
                                 label_advance,
-                                sel_bg,
+                                selected_background,
                                 accent,
                                 divider_col,
-                                primary_fg,
-                                active_fg,
-                                secondary_fg,
-                                muted_fg,
+                                primary_foreground,
+                                active_foreground,
+                                secondary_foreground,
+                                muted_foreground,
                                 hairline,
                                 on_click_item,
                             ));
@@ -363,15 +363,15 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
 
     let mut root_col = column![body].width(Length::Fill).height(Length::Fill);
 
-    if lib.filter_editing {
-        let match_count = format!("{} matches", lib.total_visible_items());
+    if library.filter_editing {
+        let match_count = format!("{} matches", library.total_visible_items());
         let match_count_width =
             match_count.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
         let prompt_avail = (inner_w - match_count_width - 24.0).max(40.0);
         let max_prompt_chars = (prompt_avail / ui.char_advance(ui.sizes.which_key))
             .floor()
             .max(8.0) as usize;
-        let raw_prompt = format!("/ {}_", lib.filter_query);
+        let raw_prompt = format!("/ {}_", library.filter_query);
         let prompt_line = super::truncate_left_ellipsis(&raw_prompt, max_prompt_chars);
         let filter_bar = container(
             row![
@@ -379,7 +379,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     text(prompt_line)
                         .font(font)
                         .size(ui.sizes.which_key)
-                        .color(active_fg)
+                        .color(active_foreground)
                         .wrapping(text::Wrapping::None),
                 )
                 .width(Length::Fill)
@@ -387,7 +387,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 text(match_count)
                     .font(font)
                     .size(ui.sizes.statusline)
-                    .color(secondary_fg)
+                    .color(secondary_foreground)
                     .wrapping(text::Wrapping::None),
             ]
             .spacing(8.0)
@@ -406,7 +406,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         container(root_col)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(move |_| solid_fill(bg_void)),
+            .style(move |_| solid_fill(void_background)),
     )
     .on_press(on_focus_pane)
     ._boxed()
@@ -416,8 +416,8 @@ fn section_header<'a, M: 'a>(
     ui: &UiTheme,
     section: &LibrarySection,
     inner_w: f32,
-    primary_fg: iced::Color,
-    secondary_fg: iced::Color,
+    primary_foreground: iced::Color,
+    secondary_foreground: iced::Color,
     divider_col: iced::Color,
     hairline: f32,
 ) -> Element<'a, M> {
@@ -437,7 +437,7 @@ fn section_header<'a, M: 'a>(
             text(section_title)
                 .font(bold_font)
                 .size(ui.sizes.header_title)
-                .color(primary_fg)
+                .color(primary_foreground)
                 .wrapping(text::Wrapping::None),
         )
         .width(Length::Fill)
@@ -445,7 +445,7 @@ fn section_header<'a, M: 'a>(
         text(section_count_label)
             .font(font)
             .size(ui.sizes.statusline)
-            .color(secondary_fg)
+            .color(secondary_foreground)
             .wrapping(text::Wrapping::None),
     ]
     .spacing(8.0)
@@ -482,15 +482,15 @@ fn grid_card<'a, M: Clone + 'a>(
     } else {
         palette.base03
     });
-    let well_bg = to_iced_color(palette.dark_paper);
-    let placeholder_bg = to_iced_color(palette.base01);
-    let footer_bg = to_iced_color(if selected {
+    let well_background = to_iced_color(palette.dark_paper);
+    let placeholder_background = to_iced_color(palette.base01);
+    let footer_background = to_iced_color(if selected {
         palette.base02
     } else {
         palette.base01
     });
     let accent = to_iced_color(palette.base0d);
-    let track_bg = to_iced_color(palette.base02);
+    let track_background = to_iced_color(palette.base02);
 
     let title_col = to_iced_color(if item.is_missing() {
         palette.base0f
@@ -518,7 +518,7 @@ fn grid_card<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .style(move |_| solid_fill(well_bg))
+        .style(move |_| solid_fill(well_background))
         ._boxed()
     } else {
         container(
@@ -532,7 +532,7 @@ fn grid_card<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .style(move |_| solid_fill(placeholder_bg))
+        .style(move |_| solid_fill(placeholder_background))
         ._boxed()
     };
 
@@ -542,7 +542,7 @@ fn grid_card<'a, M: Clone + 'a>(
             card_w - hairline * 2.0,
             2.0,
             accent,
-            track_bg,
+            track_background,
         ))
         .width(Length::Fill)
         .height(Length::Fixed(cover_h))
@@ -595,7 +595,7 @@ fn grid_card<'a, M: Clone + 'a>(
     .height(Length::Fixed(LIBRARY_CARD_META_H))
     .padding(Padding::from([SPACING_XS, SPACING_SM]))
     .clip(true)
-    .style(move |_| solid_fill(footer_bg));
+    .style(move |_| solid_fill(footer_background));
 
     let card = container(column![well, meta].width(Length::Fill))
         .width(Length::Fixed(card_w))
@@ -622,18 +622,18 @@ fn list_row<'a, M: Clone + 'a>(
     format_priority: &[String],
     cover_handle: Option<iced_image::Handle>,
     label_advance: f32,
-    sel_bg: iced::Color,
+    selected_background: iced::Color,
     accent: iced::Color,
     divider_col: iced::Color,
-    primary_fg: iced::Color,
-    active_fg: iced::Color,
-    secondary_fg: iced::Color,
-    muted_fg: iced::Color,
+    primary_foreground: iced::Color,
+    active_foreground: iced::Color,
+    secondary_foreground: iced::Color,
+    muted_foreground: iced::Color,
     hairline: f32,
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
 ) -> Element<'a, M> {
     let font = ui.font();
-    let placeholder_bg = to_iced_color(ui.palette.base01);
+    let placeholder_background = to_iced_color(ui.palette.base01);
     let strip_col = if selected {
         accent
     } else {
@@ -660,7 +660,7 @@ fn list_row<'a, M: Clone + 'a>(
         container(space::horizontal().width(Length::Fixed(26.0)))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(38.0))
-            .style(move |_| solid_fill(placeholder_bg))
+            .style(move |_| solid_fill(placeholder_background))
             ._boxed()
     };
 
@@ -668,16 +668,16 @@ fn list_row<'a, M: Clone + 'a>(
     let reserved_w = if show_vol { 230.0 } else { 145.0 };
     let title_budget = ((inner_w - reserved_w) / label_advance).floor().max(8.0) as usize;
     let title_col = if item.is_missing() {
-        muted_fg
+        muted_foreground
     } else if selected {
-        active_fg
+        active_foreground
     } else {
-        primary_fg
+        primary_foreground
     };
     let auth_col = if item.is_missing() {
-        muted_fg
+        muted_foreground
     } else {
-        secondary_fg
+        secondary_foreground
     };
 
     let title_block = container(
@@ -722,7 +722,7 @@ fn list_row<'a, M: Clone + 'a>(
                 text(volume_text)
                     .font(font)
                     .size(ui.sizes.statusline)
-                    .color(secondary_fg)
+                    .color(secondary_foreground)
                     .wrapping(text::Wrapping::None),
             )
             .width(Length::Fixed(80.0))
@@ -738,9 +738,9 @@ fn list_row<'a, M: Clone + 'a>(
                     .font(font)
                     .size(ui.sizes.statusline)
                     .color(if item.is_missing() {
-                        muted_fg
+                        muted_foreground
                     } else {
-                        secondary_fg
+                        secondary_foreground
                     })
                     .wrapping(text::Wrapping::None),
             )
@@ -759,7 +759,7 @@ fn list_row<'a, M: Clone + 'a>(
         .height(Length::Fixed(LIBRARY_LIST_ROW_H - hairline))
         .clip(true)
         .style(move |_| container::Style {
-            background: selected.then_some(Background::Color(sel_bg)),
+            background: selected.then_some(Background::Color(selected_background)),
             ..Default::default()
         });
 

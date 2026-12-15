@@ -29,7 +29,7 @@ type DisplayListKey = (BufferVersion, usize);
 
 type WorkerDocCache = HashMap<BufferVersion, WorkerDoc>;
 
-/// `(len, mtime_nanos)` identity stamp for pre-opened doc adoption: a
+/// `(len, mtime_nanos)` identity stamp for pre-opened document adoption: a
 /// close + external edit + reopen of the same path must never adopt
 /// the previous handle within the freshness window.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,7 +48,7 @@ struct PreopenedDoc {
 type PreopenedDocs = HashMap<PathBuf, PreopenedDoc>;
 
 /// One worker-owned document plus the display lists built from it.
-/// Lists nest inside the doc entry so evicting the doc (handle cap,
+/// Lists nest inside the document entry so evicting the document (handle cap,
 /// buffer removal) atomically drops its lists — a list can never
 /// outlive the document it was recorded against.
 struct WorkerDoc {
@@ -73,8 +73,8 @@ impl WorkerTextCache {
         self.inner.get(&key)
     }
 
-    fn insert(&mut self, key: (BufferVersion, usize), val: Arc<PageTextData>) {
-        self.inner.insert(key, val);
+    fn insert(&mut self, key: (BufferVersion, usize), page_text: Arc<PageTextData>) {
+        self.inner.insert(key, page_text);
     }
 
     fn prune_removed(&mut self, removed: &[BufferId]) {
@@ -313,7 +313,7 @@ fn worker_loop(
     while let Some(job) = mailbox.pop_blocking() {
         let removed = mailbox.removed_buffers_since(&mut seen_removed_seq);
         if !removed.is_empty() {
-            // Lists nest inside doc entries: retaining docs drops lists too.
+            // Lists nest inside document entries: retaining docs drops lists too.
             doc_cache.retain(|version, _| !removed.contains(&version.buffer_id));
             display_list_order.retain(|(version, _), _| !removed.contains(&version.buffer_id));
             text_cache.prune_removed(&removed);
@@ -792,13 +792,13 @@ fn handle_open_document(
 ) {
     let epub_config = epub_config_snapshot(epub_config);
     let result = match open_mupdf_document(&job.path, &epub_config) {
-        Ok((doc, snapshot)) => {
+        Ok((document, snapshot)) => {
             if preopened_docs.len() >= 4
                 && let Some(evict_key) = preopened_docs.keys().next().cloned()
             {
                 preopened_docs.remove(&evict_key);
             }
-            insert_preopened(preopened_docs, &job.path, epub_config, doc);
+            insert_preopened(preopened_docs, &job.path, epub_config, document);
             Ok(snapshot)
         }
         Err(err) => Err(err.to_string()),
@@ -824,14 +824,14 @@ fn handle_verify_reload(
 ) {
     let epub_config = epub_config_snapshot(epub_config);
     // Partial/corrupt writes fail cleanly here without disturbing the active document.
-    if let Ok((doc, snapshot)) = open_mupdf_document(&job.path, &epub_config) {
+    if let Ok((document, snapshot)) = open_mupdf_document(&job.path, &epub_config) {
         if preopened_docs.len() >= 4
             && !preopened_docs.contains_key(&job.path)
             && let Some(evict_key) = preopened_docs.keys().next().cloned()
         {
             preopened_docs.remove(&evict_key);
         }
-        insert_preopened(preopened_docs, &job.path, epub_config, doc);
+        insert_preopened(preopened_docs, &job.path, epub_config, document);
         send_event(
             tx,
             WorkerEvent::ReloadVerified {
@@ -879,7 +879,7 @@ fn handle_render_job(
     display_list_order.retain(|(version, _), _| {
         !(version.buffer_id == key.buffer_id && version.epoch < key.epoch)
     });
-    // LRU touch/evict runs before borrowing the doc entry below.
+    // LRU touch/evict runs before borrowing the document entry below.
     let display_list_key = (key, job.mupdf_page_idx);
     if !display_list_order.touch(&display_list_key) {
         for evicted in display_list_order.insert_evicting(display_list_key, ()) {

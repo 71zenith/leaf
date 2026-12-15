@@ -146,9 +146,9 @@ pub fn rasterize_page_region_rgba(
     dpi: u32,
     max_edge: u32,
 ) -> Result<(Vec<u8>, u32, u32)> {
-    let doc = open_doc_with_epub_config(path, format, epub_cfg)?;
+    let document = open_doc_with_epub_config(path, format, epub_cfg)?;
     let dpi_scale = dpi as f32 / 72.0_f32;
-    let page = doc.load_page(mupdf_page_idx as i32)?;
+    let page = document.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
     let pw = ((bounds.width() * dpi_scale).round() as u32).clamp(1, 4096);
     let ph = ((bounds.height() * dpi_scale).round() as u32).clamp(1, 4096);
@@ -168,8 +168,15 @@ pub fn rasterize_page_region_rgba(
     } else {
         (pw, ph)
     };
-    let Some(samples) =
-        rasterize_mupdf_page(&doc, mupdf_page_idx, pw, ph, &|| false, &mut None, &|_| {})?
+    let Some(samples) = rasterize_mupdf_page(
+        &document,
+        mupdf_page_idx,
+        pw,
+        ph,
+        &|| false,
+        &mut None,
+        &|_| {},
+    )?
     else {
         return Err(crate::error::LeafError::Io(std::io::Error::other(
             "region raster aborted",

@@ -31,7 +31,7 @@ impl LeafApp {
         let bold_font = ui.bold_font();
         let size = ui.sizes.statusline;
         let hairline = ui.hairline();
-        let bg = to_iced_color(palette.base01);
+        let background = to_iced_color(palette.base01);
         let border_color = to_iced_color(palette.base0a);
         let typed_color = to_iced_color(palette.base04);
         let remaining_color = to_iced_color(palette.base0a);
@@ -81,7 +81,7 @@ impl LeafApp {
                 .height(Length::Fixed(badge_height))
                 .padding([0.0, 5.0])
                 .align_y(Vertical::Center)
-                .style(move |_| sharp_card_style(bg, border_color, hairline));
+                .style(move |_| sharp_card_style(background, border_color, hairline));
 
             layers.push(
                 container(badge)

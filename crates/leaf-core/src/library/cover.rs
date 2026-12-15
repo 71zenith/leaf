@@ -212,8 +212,9 @@ pub fn load_or_generate_cover(
     } else {
         0
     };
-    let doc = open_doc_with_epub_config(doc_path, format, epub_cfg).map_err(|e| e.to_string())?;
-    let page = doc
+    let document =
+        open_doc_with_epub_config(doc_path, format, epub_cfg).map_err(|e| e.to_string())?;
+    let page = document
         .load_page(mupdf_page_idx as i32)
         .map_err(|e| e.to_string())?;
     let bounds = page.bounds().map_err(|e| e.to_string())?;
@@ -225,9 +226,16 @@ pub fn load_or_generate_cover(
     let tw = ((page_width * scale).round() as u32).clamp(1, COVER_MAX_W);
     let th = ((page_height * scale).round() as u32).clamp(1, COVER_MAX_H);
 
-    let Some(rgba) =
-        rasterize_mupdf_page(&doc, mupdf_page_idx, tw, th, &|| false, &mut None, &|_| {})
-            .map_err(|e| e.to_string())?
+    let Some(rgba) = rasterize_mupdf_page(
+        &document,
+        mupdf_page_idx,
+        tw,
+        th,
+        &|| false,
+        &mut None,
+        &|_| {},
+    )
+    .map_err(|e| e.to_string())?
     else {
         return Ok(None);
     };

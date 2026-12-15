@@ -50,7 +50,7 @@ pub fn statusline<'a, M: Clone + 'a>(
     let font = theme.font();
     let bold_font = theme.bold_font();
     let char_advance = theme.char_advance(size);
-    let bg = to_iced_color(palette.base01);
+    let background = to_iced_color(palette.base01);
     let border_col = to_iced_color(palette.base03);
 
     // 1. Build and measure non-truncatable right-aligned numeric section first.
@@ -305,7 +305,7 @@ pub fn statusline<'a, M: Clone + 'a>(
         .height(Length::Fixed(theme.statusline_height()))
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
-        .style(move |_| solid_fill(bg));
+        .style(move |_| solid_fill(background));
 
     column![top_rule, bar].width(Length::Fill)._boxed()
 }

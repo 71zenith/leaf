@@ -711,9 +711,10 @@ impl LeafApp {
                 if let Some(slot) = self.slot_for_pane(pid) {
                     let (viewport_width, viewport_height) =
                         self.engine.layout().active_pane(slot).last_viewport;
-                    if let Some(lib) = self.engine.layout_mut().active_pane_mut(slot).library_mut()
+                    if let Some(library) =
+                        self.engine.layout_mut().active_pane_mut(slot).library_mut()
                     {
-                        let _ = lib.select_by_key(&key, viewport_width, viewport_height);
+                        let _ = library.select_by_key(&key, viewport_width, viewport_height);
                     }
                     if is_double {
                         self.engine.open_selected_library_item(false);
@@ -1056,10 +1057,10 @@ impl LeafApp {
                     }
                     layers
                 }
-                (PaneContent::Library(lib), _, _) => vec![library_pane_view(
+                (PaneContent::Library(library), _, _) => vec![library_pane_view(
                     ui,
                     pane.id,
-                    lib,
+                    library,
                     pane.last_viewport,
                     &self.engine.config().raw.calibre.format_priority,
                     &self.cover_handles,

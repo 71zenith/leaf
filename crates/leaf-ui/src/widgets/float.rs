@@ -41,7 +41,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let hairline = ui.hairline();
     let font = ui.font();
     let bold_font = ui.bold_font();
-    let bg = to_iced_color(palette.base01);
+    let background = to_iced_color(palette.base01);
     let border_col = to_iced_color(palette.border_strong);
     let sep_col = to_iced_color(palette.base03);
     let title_col = to_iced_color(palette.base05);
@@ -448,7 +448,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         .width(Length::Fixed(float_w))
         .height(card_h)
         .clip(true)
-        .style(move |_| sharp_card_style(bg, border_col, hairline));
+        .style(move |_| sharp_card_style(background, border_col, hairline));
 
     let interactive_card = mouse_area(card)
         .on_enter(on_enter)

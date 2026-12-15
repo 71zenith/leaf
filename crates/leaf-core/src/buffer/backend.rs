@@ -187,13 +187,13 @@ pub fn open_mupdf_document(
         None
     };
 
-    let doc = open_doc_with_epub_config(path, format, epub_cfg)?;
+    let document = open_doc_with_epub_config(path, format, epub_cfg)?;
 
-    if doc.needs_password()? {
+    if document.needs_password()? {
         return Err(LeafError::PasswordProtected);
     }
 
-    let mupdf_count = doc.page_count()?.max(0) as usize;
+    let mupdf_count = document.page_count()?.max(0) as usize;
     if mupdf_count == 0 {
         return Err(LeafError::UnsupportedDocument(format!(
             "Document has 0 pages: {}",
@@ -208,7 +208,7 @@ pub fn open_mupdf_document(
         )));
     }
 
-    let mut title = doc
+    let mut title = document
         .metadata(mupdf::MetadataName::Title)
         .unwrap_or_default()
         .trim()
@@ -260,7 +260,7 @@ pub fn open_mupdf_document(
                 // One corrupt early page must not make the whole PDF
                 // unopenable: degrade to the fallback size (retried
                 // lazily as a measure job later if it stays unmeasured).
-                let size = match measure_loaded_page_size(&doc, i) {
+                let size = match measure_loaded_page_size(&document, i) {
                     Ok(size) => size,
                     Err(_) if i == 0 => PageSizePt::default(),
                     Err(_) => {
@@ -283,8 +283,8 @@ pub fn open_mupdf_document(
                 page_sizes.resize(page_count, fallback);
             }
 
-            if doc.is_pdf()
-                && let Ok(pdf_doc) = PdfDocument::try_from(doc.clone())
+            if document.is_pdf()
+                && let Ok(pdf_doc) = PdfDocument::try_from(document.clone())
             {
                 // Label lookup is per-page MuPDF work; cap the eager
                 // pass (statusline falls back to page numbers beyond).
@@ -300,7 +300,7 @@ pub fn open_mupdf_document(
         }
         DocFormat::Cbz => {
             let remap = cbz_remap.as_ref().expect("cbz_remap present");
-            let first = measure_cbz_page_size(&doc, remap[0])?;
+            let first = measure_cbz_page_size(&document, remap[0])?;
             // On probe failure `first` is PageSizePt::default() (measured:false),
             // so page 0 is also retried by lazy measurement instead of being
             // pinned at a bogus size .
@@ -333,13 +333,14 @@ pub fn open_mupdf_document(
                 .and_then(|h| h.join().ok())
                 .flatten()
         });
-        reopened.unwrap_or_else(|| extract_toc_with_format(&doc, &page_sizes, page_count, format))
+        reopened
+            .unwrap_or_else(|| extract_toc_with_format(&document, &page_sizes, page_count, format))
     } else {
-        extract_toc_with_format(&doc, &page_sizes, page_count, format)
+        extract_toc_with_format(&document, &page_sizes, page_count, format)
     };
 
     Ok((
-        doc,
+        document,
         DocumentMetadataSnapshot {
             format,
             title,
@@ -352,23 +353,23 @@ pub fn open_mupdf_document(
 }
 
 pub fn measure_page_size(
-    doc: &Document,
+    document: &Document,
     format: DocFormat,
     cbz_remap: Option<&[usize]>,
     logical_page: usize,
 ) -> Result<PageSizePt> {
     match format {
-        DocFormat::Pdf | DocFormat::Epub => measure_loaded_page_size(doc, logical_page),
+        DocFormat::Pdf | DocFormat::Epub => measure_loaded_page_size(document, logical_page),
         DocFormat::Cbz => {
             let mupdf_page_idx = remap_page_index(cbz_remap, logical_page);
-            measure_cbz_page_size(doc, mupdf_page_idx)
+            measure_cbz_page_size(document, mupdf_page_idx)
         }
     }
 }
 
 /// Page size from loaded page bounds (PDF pages and fixed-layout EPUB pages alike).
-fn measure_loaded_page_size(doc: &Document, page_idx: usize) -> Result<PageSizePt> {
-    let page = doc.load_page(page_idx as i32)?;
+fn measure_loaded_page_size(document: &Document, page_idx: usize) -> Result<PageSizePt> {
+    let page = document.load_page(page_idx as i32)?;
     let bounds = page.bounds()?;
     Ok(PageSizePt {
         width: bounds.width().max(1.0),
@@ -379,7 +380,7 @@ fn measure_loaded_page_size(doc: &Document, page_idx: usize) -> Result<PageSizeP
 
 /// Measure `.cbz` page dimensions via a lightweight `NativeDevice` that captures
 /// image pixel dimensions without decoding pixels, normalized to uniform 144 DPI.
-fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSizePt> {
+fn measure_cbz_page_size(document: &Document, mupdf_page_idx: usize) -> Result<PageSizePt> {
     #[derive(Default)]
     struct ImageProbeDevice {
         dims: Option<(u32, u32)>,
@@ -393,7 +394,7 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
         }
     }
 
-    let page = doc.load_page(mupdf_page_idx as i32)?;
+    let page = document.load_page(mupdf_page_idx as i32)?;
     let raw_bounds = page.bounds()?;
     if raw_bounds.width() <= 0.0 || raw_bounds.height() <= 0.0 {
         // Empty bounds: no trustworthy size; leave unmeasured for lazy retry .
@@ -434,12 +435,12 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
 }
 
 fn extract_toc_with_format(
-    doc: &Document,
+    document: &Document,
     page_sizes: &[PageSizePt],
     page_count: usize,
     format: DocFormat,
 ) -> Vec<TocEntry> {
-    let Ok(outlines) = doc.outlines() else {
+    let Ok(outlines) = document.outlines() else {
         return Vec::new();
     };
     let mut flat = Vec::new();
@@ -448,7 +449,7 @@ fn extract_toc_with_format(
         std::collections::HashMap::new();
     let mut outline_budget: usize = 10_000;
     flatten_outlines(
-        doc,
+        document,
         &outlines,
         0,
         &mut outline_budget,
@@ -467,7 +468,7 @@ fn extract_toc_with_format(
 
 #[allow(clippy::too_many_arguments)]
 fn flatten_outlines(
-    doc: &Document,
+    document: &Document,
     outlines: &[Outline],
     depth: usize,
     budget: &mut usize,
@@ -501,7 +502,8 @@ fn flatten_outlines(
                 (0.0, page_h)
             } else {
                 let bounds_cached = bounds_cache.entry(page_idx).or_insert_with(|| {
-                    doc.load_page(page_idx as i32)
+                    document
+                        .load_page(page_idx as i32)
                         .ok()
                         .and_then(|page| page.bounds().ok())
                         .filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0)
@@ -533,7 +535,7 @@ fn flatten_outlines(
         }
         if !item.down.is_empty() {
             flatten_outlines(
-                doc,
+                document,
                 &item.down,
                 depth + 1,
                 budget,
@@ -585,7 +587,7 @@ fn copy_strided_rows(
 /// cookie pointer while it runs (0 when done) so a canceller on another
 /// thread can abort the run mid-execution.
 pub fn rasterize_mupdf_page(
-    doc: &Document,
+    document: &Document,
     mupdf_page_idx: usize,
     target_w: u32,
     target_h: u32,
@@ -598,7 +600,7 @@ pub fn rasterize_mupdf_page(
     }
     let w = target_w.max(1);
     let h = target_h.max(1);
-    let page = doc.load_page(mupdf_page_idx as i32)?;
+    let page = document.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
     if should_abort() {
         return Ok(None);
@@ -725,12 +727,12 @@ pub struct PageLink {
 
 /// Extract normalized links from an already opened `mupdf::Document`.
 pub fn extract_page_links_from_doc(
-    doc: &Document,
+    document: &Document,
     logical_page: u32,
     mupdf_page_idx: usize,
 ) -> Result<Vec<PageLink>> {
-    let page_count = doc.page_count()?.max(1) as u32;
-    let page = doc.load_page(mupdf_page_idx as i32)?;
+    let page_count = document.page_count()?.max(1) as u32;
+    let page = document.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
     let bounds_width = bounds.width().max(1.0);
     let bounds_height = bounds.height().max(1.0);
@@ -747,7 +749,7 @@ pub fn extract_page_links_from_doc(
             let target_page = (dest.loc.page_number).min(page_count.saturating_sub(1));
             let (target_x0, target_y0, target_w, target_h) =
                 *bounds_cache.entry(target_page).or_insert_with(|| {
-                    if let Ok(target_loaded) = doc.load_page(target_page as i32)
+                    if let Ok(target_loaded) = document.load_page(target_page as i32)
                         && let Ok(target_bounds) = target_loaded.bounds()
                     {
                         (

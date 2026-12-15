@@ -422,8 +422,8 @@ pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> 
         .read_to_string(&mut xml_bytes)
         .ok()?;
 
-    let doc = roxmltree::Document::parse(&xml_bytes).ok()?;
-    let target_node = doc
+    let document = roxmltree::Document::parse(&xml_bytes).ok()?;
+    let target_node = document
         .descendants()
         .find(|n| n.attribute("id") == Some(frag_id.as_str()))?;
 
@@ -574,9 +574,9 @@ fn percent_decode_simple(s: &str) -> String {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
             && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+            && let Ok(byte) = u8::from_str_radix(hex_str, 16)
         {
-            out.push(val);
+            out.push(byte);
             i += 3;
             continue;
         }

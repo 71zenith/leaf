@@ -792,11 +792,11 @@ pub fn zoom_around_cursor_with_metrics(
     (new_zoom, final_anchor)
 }
 
-fn distance_to_interval(val: f32, start: f32, end: f32) -> f32 {
-    if val < start {
-        start - val
-    } else if val > end {
-        val - end
+fn distance_to_interval(value: f32, start: f32, end: f32) -> f32 {
+    if value < start {
+        start - value
+    } else if value > end {
+        value - end
     } else {
         0.0
     }

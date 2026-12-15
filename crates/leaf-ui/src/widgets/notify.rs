@@ -31,7 +31,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
     let hairline = theme.hairline();
     let font = theme.font();
     let bold_font = theme.bold_font();
-    let bg = to_iced_color(palette.base01);
+    let background = to_iced_color(palette.base01);
     let border_col = to_iced_color(palette.border_strong);
     let title_col = to_iced_color(palette.base05);
     let body_col = to_iced_color(palette.base04);
@@ -92,7 +92,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         let card = container(stack![body_box, strip])
             .width(Length::Fixed(340.0))
             .clip(true)
-            .style(move |_| sharp_card_style(bg, border_col, hairline));
+            .style(move |_| sharp_card_style(background, border_col, hairline));
 
         let id = item.id;
         stack_col = stack_col.push(mouse_area(card).on_press(on_dismiss(id)));

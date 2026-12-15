@@ -441,8 +441,8 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let bold_font = theme.bold_font();
     let row_h = theme.picker_row_height();
 
-    let bg = to_iced_color(palette.base01);
-    let active_bg = to_iced_color(palette.base02);
+    let background = to_iced_color(palette.base01);
+    let active_background = to_iced_color(palette.base02);
     let border_col = to_iced_color(palette.border_strong);
     let divider_col = to_iced_color(palette.base03);
     let prompt_col = to_iced_color(palette.base06);
@@ -484,13 +484,13 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         .padding([SPACING_XS, SPACING_XS])
         .width(Length::Fill)
         .style(move |_, _| text_input::Style {
-            background: Background::Color(bg),
-            border: sharp_border(bg, 0.0),
+            background: Background::Color(background),
+            border: sharp_border(background, 0.0),
             // Transparent: the wrapper overlay renders the engine
             // query (see InterceptedInput::draw_overlay).
             placeholder: iced::Color::TRANSPARENT,
             value: iced::Color::TRANSPARENT,
-            selection: active_bg,
+            selection: active_background,
         });
 
     let intercepted = InterceptedInput {
@@ -567,7 +567,11 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         for (rel_idx, candidate) in visible.iter().enumerate() {
             let abs_idx = start_idx + rel_idx;
             let is_selected = abs_idx == picker.selected;
-            let row_bg = if is_selected { active_bg } else { bg };
+            let row_background = if is_selected {
+                active_background
+            } else {
+                background
+            };
             let marginalia_width = if candidate.marginalia.is_empty() {
                 0.0
             } else {
@@ -620,7 +624,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 .height(Length::Fixed(row_h))
                 .padding([0.0, SPACING_MD])
                 .align_y(Vertical::Center)
-                .style(move |_| solid_fill(row_bg));
+                .style(move |_| solid_fill(row_background));
 
             list_col = list_col.push(
                 mouse_area(row_container)
@@ -637,7 +641,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let card = mouse_area(
         container(card_body)
             .width(Length::Fixed(card_w))
-            .style(move |_| sharp_card_style(bg, border_col, hairline)),
+            .style(move |_| sharp_card_style(background, border_col, hairline)),
     )
     .on_press(on_card_click);
 

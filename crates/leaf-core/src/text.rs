@@ -21,7 +21,7 @@ pub struct PageTextData {
 /// deduped and normalized to 0..=1. Images under `min_size_pt` on
 /// both axes are skipped (the hint-label threshold).
 pub fn extract_page_images_from_doc(
-    doc: &Document,
+    document: &Document,
     mupdf_page_idx: usize,
     min_size_pt: f32,
 ) -> Result<Vec<[f32; 4]>> {
@@ -61,7 +61,7 @@ pub fn extract_page_images_from_doc(
                 .push(mupdf::Rect::new(0.0, 0.0, 1.0, 1.0).transform(&cmt));
         }
     }
-    let page = doc.load_page(mupdf_page_idx as i32)?;
+    let page = document.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
     let bw = bounds.width().max(1.0);
     let bh = bounds.height().max(1.0);
@@ -102,8 +102,11 @@ pub fn extract_page_images_from_doc(
 }
 
 /// Extract structured normalized characters from a page via MuPDF `fz_stext_page`.
-pub fn extract_page_text_from_doc(doc: &Document, mupdf_page_idx: usize) -> Result<PageTextData> {
-    let page = doc.load_page(mupdf_page_idx as i32)?;
+pub fn extract_page_text_from_doc(
+    document: &Document,
+    mupdf_page_idx: usize,
+) -> Result<PageTextData> {
+    let page = document.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
     let bw = bounds.width().max(1.0);
     let bh = bounds.height().max(1.0);

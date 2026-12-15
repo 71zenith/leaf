@@ -53,9 +53,9 @@ pub fn normalize_expression(raw: &str) -> String {
     out
 }
 
-pub fn flatten_structured_content(val: &Value) -> String {
+pub fn flatten_structured_content(value: &Value) -> String {
     let mut out = String::new();
-    flatten_sc_inner(val, &mut out);
+    flatten_sc_inner(value, &mut out);
     collapse_blank_lines(&out)
 }
 
@@ -65,8 +65,8 @@ fn push_newline_if_needed(out: &mut String) {
     }
 }
 
-fn flatten_sc_inner(val: &Value, out: &mut String) {
-    match val {
+fn flatten_sc_inner(value: &Value, out: &mut String) {
+    match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
         Value::String(s) => out.push_str(s),
         Value::Array(items) => {
@@ -132,8 +132,8 @@ fn collapse_blank_lines(raw: &str) -> String {
     lines.join("\n").trim().to_owned()
 }
 
-fn flatten_glossary_field(val: &Value) -> String {
-    match val {
+fn flatten_glossary_field(value: &Value) -> String {
+    match value {
         Value::Array(items) => {
             let mut parts = Vec::with_capacity(items.len());
             for item in items {
@@ -191,9 +191,10 @@ fn extract_freq_meta(data: &Value) -> Option<(String, Option<i64>)> {
     }
 }
 
-fn ensure_dicts_schema(conn: &Connection) -> std::result::Result<(), String> {
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
+fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), String> {
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
          CREATE TABLE IF NOT EXISTS dictionaries (
              id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -230,8 +231,8 @@ fn ensure_dicts_schema(conn: &Connection) -> std::result::Result<(), String> {
          );
          CREATE INDEX IF NOT EXISTS idx_meta_expr_norm ON term_meta(expression_norm);
          CREATE INDEX IF NOT EXISTS idx_meta_dict      ON term_meta(dict_id);",
-    )
-    .map_err(|e| format!("dicts.db schema init failed: {e}"))
+        )
+        .map_err(|e| format!("dicts.db schema init failed: {e}"))
 }
 
 /// Decompression caps: a small archive must not expand into an
@@ -278,9 +279,10 @@ fn read_bank_json(
 
 /// Open `dicts.db` for writing with the schema ensured.
 fn open_writable_dicts(db_path: &Path) -> std::result::Result<Connection, String> {
-    let conn = Connection::open(db_path).map_err(|e| format!("failed opening dicts.db: {e}"))?;
-    ensure_dicts_schema(&conn)?;
-    Ok(conn)
+    let connection =
+        Connection::open(db_path).map_err(|e| format!("failed opening dicts.db: {e}"))?;
+    ensure_dicts_schema(&connection)?;
+    Ok(connection)
 }
 
 fn value_as_str(v: Option<&Value>) -> String {
@@ -342,13 +344,13 @@ pub fn import_yomitan_zip(
     term_bank_names.sort_by(|a, b| natord::compare(a, b));
     meta_bank_names.sort_by(|a, b| natord::compare(a, b));
 
-    let mut conn = open_writable_dicts(db_path)?;
+    let mut connection = open_writable_dicts(db_path)?;
 
-    let tx = conn
+    let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| format!("failed to begin dicts.db transaction: {e}"))?;
 
-    let (preserved_priority, preserved_enabled): (i64, i64) = tx
+    let (preserved_priority, preserved_enabled): (i64, i64) = transaction
         .query_row(
             "SELECT priority, enabled FROM dictionaries WHERE title = ?1",
             params![&title],
@@ -358,10 +360,11 @@ pub fn import_yomitan_zip(
         .map_err(|e| format!("priority query failed: {e}"))?
         .unwrap_or((100, 1));
 
-    tx.execute("DELETE FROM dictionaries WHERE title = ?1", params![&title])
+    transaction
+        .execute("DELETE FROM dictionaries WHERE title = ?1", params![&title])
         .map_err(|e| format!("failed replacing prior dictionary: {e}"))?;
 
-    tx.execute(
+    transaction.execute(
         "INSERT INTO dictionaries (title, revision, format, priority, enabled, entry_count, imported_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
         params![
@@ -374,12 +377,12 @@ pub fn import_yomitan_zip(
         ],
     )
     .map_err(|e| format!("failed inserting dictionary row: {e}"))?;
-    let dict_id = tx.last_insert_rowid();
+    let dict_id = transaction.last_insert_rowid();
 
     let mut entry_count = 0usize;
     let mut total_bank_bytes: u64 = 0;
     {
-        let mut term_stmt = tx
+        let mut term_statement = transaction
             .prepare_cached(
                 "INSERT INTO terms
                  (dict_id, expression, expression_norm, reading, definition_tags, rules, score, glossary_text, sequence, term_tags)
@@ -415,7 +418,7 @@ pub fn import_yomitan_zip(
                 let sequence = arr.get(6).and_then(Value::as_i64).unwrap_or(0);
                 let term_tags = value_as_str(arr.get(7));
 
-                term_stmt
+                term_statement
                     .execute(params![
                         dict_id,
                         expr,
@@ -436,7 +439,7 @@ pub fn import_yomitan_zip(
 
     let mut meta_count = 0usize;
     {
-        let mut meta_stmt = tx
+        let mut meta_statement = transaction
             .prepare_cached(
                 "INSERT INTO term_meta (dict_id, expression_norm, mode, display_value, numeric_rank)
                  VALUES (?1, ?2, 'freq', ?3, ?4)",
@@ -463,7 +466,7 @@ pub fn import_yomitan_zip(
                     continue;
                 }
                 if let Some((display_value, rank)) = arr.get(2).and_then(extract_freq_meta) {
-                    meta_stmt
+                    meta_statement
                         .execute(params![dict_id, expr_norm, display_value, rank])
                         .map_err(|e| format!("term_meta insert failed: {e}"))?;
                     meta_count += 1;
@@ -481,13 +484,15 @@ pub fn import_yomitan_zip(
         ));
     }
 
-    tx.execute(
-        "UPDATE dictionaries SET entry_count = ?1 WHERE id = ?2",
-        params![entry_count as i64, dict_id],
-    )
-    .map_err(|e| format!("failed updating entry_count: {e}"))?;
+    transaction
+        .execute(
+            "UPDATE dictionaries SET entry_count = ?1 WHERE id = ?2",
+            params![entry_count as i64, dict_id],
+        )
+        .map_err(|e| format!("failed updating entry_count: {e}"))?;
 
-    tx.commit()
+    transaction
+        .commit()
         .map_err(|e| format!("dicts.db commit failed: {e}"))?;
 
     Ok(ImportedDictSummary {
@@ -532,19 +537,19 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
     if !db_path.exists() {
         return Ok(Vec::new());
     }
-    let conn = Connection::open_with_flags(
+    let connection = Connection::open_with_flags(
         db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("failed opening dicts.db: {e}"))?;
-    let mut stmt = conn
+    let mut statement = connection
         .prepare(
             "SELECT id, title, revision, format, priority, enabled, entry_count
              FROM dictionaries
              ORDER BY priority ASC, id ASC",
         )
         .map_err(|e| format!("query dictionaries failed: {e}"))?;
-    let rows = stmt
+    let rows = statement
         .query_map([], |row| {
             Ok(DictMetadata {
                 id: row.get(0)?,
@@ -564,8 +569,8 @@ pub fn toggle_dictionary(db_path: &Path, title: &str) -> std::result::Result<boo
     if !db_path.exists() {
         return Err("No dictionaries installed".to_owned());
     }
-    let conn = open_writable_dicts(db_path)?;
-    let cur: Option<i64> = conn
+    let connection = open_writable_dicts(db_path)?;
+    let cur: Option<i64> = connection
         .query_row(
             "SELECT enabled FROM dictionaries WHERE title = ?1",
             params![title],
@@ -577,11 +582,12 @@ pub fn toggle_dictionary(db_path: &Path, title: &str) -> std::result::Result<boo
         return Err(format!("Dictionary \"{title}\" not found"));
     };
     let next = if cur_val == 0 { 1 } else { 0 };
-    conn.execute(
-        "UPDATE dictionaries SET enabled = ?1 WHERE title = ?2",
-        params![next, title],
-    )
-    .map_err(|e| format!("toggle failed: {e}"))?;
+    connection
+        .execute(
+            "UPDATE dictionaries SET enabled = ?1 WHERE title = ?2",
+            params![next, title],
+        )
+        .map_err(|e| format!("toggle failed: {e}"))?;
     Ok(next != 0)
 }
 
@@ -589,8 +595,8 @@ pub fn remove_dictionary(db_path: &Path, title: &str) -> std::result::Result<(),
     if !db_path.exists() {
         return Err("No dictionaries installed".to_owned());
     }
-    let conn = open_writable_dicts(db_path)?;
-    let changed = conn
+    let connection = open_writable_dicts(db_path)?;
+    let changed = connection
         .execute("DELETE FROM dictionaries WHERE title = ?1", params![title])
         .map_err(|e| format!("remove failed: {e}"))?;
     if changed == 0 {
@@ -607,8 +613,8 @@ pub fn set_dictionary_priority(
     if !db_path.exists() {
         return Err("No dictionaries installed".to_owned());
     }
-    let conn = open_writable_dicts(db_path)?;
-    let changed = conn
+    let connection = open_writable_dicts(db_path)?;
+    let changed = connection
         .execute(
             "UPDATE dictionaries SET priority = ?1 WHERE title = ?2",
             params![priority, title],

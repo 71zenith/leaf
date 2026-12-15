@@ -43,7 +43,7 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
         return Ok(Vec::new());
     }
 
-    let conn = Connection::open_with_flags(
+    let connection = Connection::open_with_flags(
         &db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
@@ -51,7 +51,7 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
 
     let mut authors_by_book: HashMap<i64, Vec<String>> = HashMap::new();
     {
-        let mut stmt = conn
+        let mut statement = connection
             .prepare(
                 "SELECT bal.book, a.name
                  FROM books_authors_link bal
@@ -59,7 +59,7 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
                  ORDER BY bal.id ASC",
             )
             .map_err(|e| format!("calibre authors query failed: {e}"))?;
-        let rows = stmt
+        let rows = statement
             .query_map([], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
@@ -71,14 +71,14 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
 
     let mut formats_by_book: HashMap<i64, Vec<(DocFormat, String)>> = HashMap::new();
     {
-        let mut stmt = conn
+        let mut statement = connection
             .prepare(
                 "SELECT d.book, UPPER(d.format), d.name
                  FROM data d
                  WHERE UPPER(d.format) IN ('PDF', 'EPUB', 'CBZ')",
             )
             .map_err(|e| format!("calibre data query failed: {e}"))?;
-        let rows = stmt
+        let rows = statement
             .query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -99,7 +99,7 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
 
     let mut books = Vec::new();
     {
-        let mut stmt = conn
+        let mut statement = connection
             .prepare(
                 "SELECT b.id, b.title, b.path, b.series_index, s.name
                  FROM books b
@@ -107,7 +107,7 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
                  LEFT JOIN series s ON s.id = bsl.series",
             )
             .map_err(|e| format!("calibre books query failed: {e}"))?;
-        let rows = stmt
+        let rows = statement
             .query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,

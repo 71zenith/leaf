@@ -364,7 +364,7 @@ impl DictReader {
              JOIN dictionaries d ON t.dict_id = d.id
              WHERE d.enabled = 1 AND t.expression_norm IN ({placeholders})"
         );
-        let mut stmt = self.conn.prepare(&sql).ok()?;
+        let mut statement = self.conn.prepare(&sql).ok()?;
         let params = rusqlite::params_from_iter(unique_norms.iter());
         #[derive(Clone)]
         struct RawRow {
@@ -381,7 +381,7 @@ impl DictReader {
         }
 
         let mut matched_rows: Vec<RawRow> = Vec::new();
-        let iter = stmt
+        let iter = statement
             .query_map(params, |row| {
                 let dict_title: String = row.get(0)?;
                 let priority: i64 = row.get(1)?;

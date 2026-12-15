@@ -641,8 +641,8 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
         PickerSource::Commands | PickerSource::ExCommand => {
             // Map command name -> first keybinding chord for Marginalia display.
             let mut key_by_cmd: HashMap<&str, String> = HashMap::new();
-            for (seq, val) in &ctx.config.raw.keymap.normal {
-                let cmd_name = match val {
+            for (seq, binding_value) in &ctx.config.raw.keymap.normal {
+                let cmd_name = match binding_value {
                     crate::config::BindingValue::Command(c) => Some(c.as_str()),
                     crate::config::BindingValue::Detailed {
                         cmd: Some(c),

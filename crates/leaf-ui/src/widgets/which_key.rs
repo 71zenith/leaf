@@ -16,7 +16,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let palette = &theme.palette;
     let hairline = theme.hairline();
-    let bg = to_iced_color(palette.base01);
+    let background = to_iced_color(palette.base01);
     let border_col = to_iced_color(palette.border_strong);
     let key_col = to_iced_color(palette.base05);
     let label_col = to_iced_color(palette.base04);
@@ -112,7 +112,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
 
     let card = container(card_content)
         .clip(true)
-        .style(move |_| sharp_card_style(bg, border_col, hairline));
+        .style(move |_| sharp_card_style(background, border_col, hairline));
 
     container(
         column![

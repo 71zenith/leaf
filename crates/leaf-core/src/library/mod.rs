@@ -360,8 +360,8 @@ impl LibraryState {
     fn rebuild_visible_positions(&mut self) {
         self.visible_pos_by_idx.clear();
         self.visible_pos_by_idx.resize(self.all_items.len(), None);
-        for (sec_idx, sec) in self.visible_sections.iter().enumerate() {
-            for (pos, &item_idx) in sec.items.iter().enumerate() {
+        for (sec_idx, section) in self.visible_sections.iter().enumerate() {
+            for (pos, &item_idx) in section.items.iter().enumerate() {
                 if let Some(slot) = self.visible_pos_by_idx.get_mut(item_idx) {
                     *slot = Some((sec_idx, pos));
                 }
@@ -431,8 +431,8 @@ impl LibraryState {
             self.visible_sections = self
                 .all_sections
                 .iter()
-                .filter_map(|sec| {
-                    let filtered: Vec<usize> = sec
+                .filter_map(|section| {
+                    let filtered: Vec<usize> = section
                         .items
                         .iter()
                         .copied()
@@ -442,8 +442,8 @@ impl LibraryState {
                         None
                     } else {
                         Some(LibrarySection {
-                            name: sec.name.clone(),
-                            kind: sec.kind,
+                            name: section.name.clone(),
+                            kind: section.kind,
                             items: filtered,
                         })
                     }
@@ -515,15 +515,15 @@ impl LibraryState {
             LibraryViewMode::List => LIBRARY_LIST_ROW_H,
         };
 
-        for sec in &self.visible_sections {
-            if sec.items.is_empty() {
+        for section in &self.visible_sections {
+            if section.items.is_empty() {
                 continue;
             }
             y += LIBRARY_SECTION_HEADER_H;
             if self.view_mode == LibraryViewMode::Grid {
                 y += 8.0;
             }
-            for (r_idx, chunk) in sec.items.chunks(cols).enumerate() {
+            for (r_idx, chunk) in section.items.chunks(cols).enumerate() {
                 out.push(RowLayout {
                     row_in_section: r_idx,
                     items: chunk.to_vec(),
@@ -635,9 +635,9 @@ impl LibraryState {
             return;
         }
         if c.col_in_section > 0 {
-            let sec = &self.visible_sections[c.section_idx];
+            let section = &self.visible_sections[c.section_idx];
             let target_pos = c.row_in_section * cols + (c.col_in_section - 1);
-            if let Some(&idx) = sec.items.get(target_pos) {
+            if let Some(&idx) = section.items.get(target_pos) {
                 self.select_item_index(idx);
                 self.preferred_col = c.col_in_section - 1;
                 self.ensure_cursor_visible(pane_w, pane_h);
@@ -654,11 +654,11 @@ impl LibraryState {
         let Some(c) = self.selected_coords(cols) else {
             return false;
         };
-        let sec = &self.visible_sections[c.section_idx];
+        let section = &self.visible_sections[c.section_idx];
         let next_col = c.col_in_section + 1;
         if next_col < cols {
             let target_pos = c.row_in_section * cols + next_col;
-            if let Some(&idx) = sec.items.get(target_pos) {
+            if let Some(&idx) = section.items.get(target_pos) {
                 self.select_item_index(idx);
                 self.preferred_col = next_col;
                 self.ensure_cursor_visible(pane_w, pane_h);
@@ -938,9 +938,9 @@ impl LibraryState {
             })
             .map(|&i| self.all_items[i].key.clone());
         self.all_items.remove(pos);
-        for sec in &mut self.all_sections {
-            sec.items.retain(|&i| i != pos);
-            for idx in &mut sec.items {
+        for section in &mut self.all_sections {
+            section.items.retain(|&i| i != pos);
+            for idx in &mut section.items {
                 if *idx > pos {
                     *idx -= 1;
                 }

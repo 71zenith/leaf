@@ -95,7 +95,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
     );
     bar = bar.push(menu_button);
 
-    let bg = to_iced_color(palette.base01);
+    let background = to_iced_color(palette.base01);
     let border_col = to_iced_color(palette.base03);
     container(bar)
         .width(Length::Fill)
@@ -103,7 +103,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
         .clip(true)
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
-        .style(move |_| sharp_card_style(bg, border_col, 0.0))
+        .style(move |_| sharp_card_style(background, border_col, 0.0))
         ._boxed()
 }
 
