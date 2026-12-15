@@ -60,8 +60,8 @@ impl MagnifyState {
             box_max,
             center_pane_pos: (clamp_to_pane(pos.0, eff_w), clamp_to_pane(pos.1, eff_h)),
             box_size_px: (
-                box_size.0.clamp(120.0, 900.0),
-                box_size.1.clamp(80.0, 700.0),
+                box_size.0.clamp(box_min.0, box_max.0),
+                box_size.1.clamp(box_min.1, box_max.1),
             ),
             keyboard_reticle: false,
             reticle_anchor_mouse: None,
