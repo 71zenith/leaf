@@ -1114,6 +1114,58 @@ impl LeafApp {
                         && !self.engine.input_router_mut().ime_preedit_active
                         && self.engine.is_library_filter_editing()
                     {
+                        // Configured filter bindings ([keymap.filter])
+                        // first; unmapped keys keep built-in behavior.
+                        let raw = to_raw_key_input(
+                            &modified_key,
+                            modifiers,
+                            physical_key_to_code(&physical_key),
+                            repeat,
+                        );
+                        let filter_action = leaf_core::keymap::canonicalize_key(&raw)
+                            .and_then(|tok| self.engine.config().raw.keymap.filter.get(&tok))
+                            .and_then(|v| match v {
+                                leaf_core::config::BindingValue::Command(c) => Some(c.clone()),
+                                leaf_core::config::BindingValue::Detailed { cmd, .. } => {
+                                    cmd.clone()
+                                }
+                                leaf_core::config::BindingValue::Chain(_) => None,
+                            });
+                        match filter_action.as_deref() {
+                            Some("cancel") => {
+                                if let Some(code) = physical_key_to_code(&physical_key) {
+                                    self.engine
+                                        .input_router_mut()
+                                        .release_guard
+                                        .suppress_on_transition([code]);
+                                }
+                                self.engine.handle_library_filter_cancel();
+                                return Task::none();
+                            }
+                            Some("confirm") => {
+                                if let Some(code) = physical_key_to_code(&physical_key) {
+                                    self.engine
+                                        .input_router_mut()
+                                        .release_guard
+                                        .suppress_on_transition([code]);
+                                }
+                                self.engine.handle_library_filter_submit();
+                                return Task::none();
+                            }
+                            Some("backspace") => {
+                                self.engine.handle_library_filter_backspace();
+                                return Task::none();
+                            }
+                            Some("delete-word") => {
+                                self.engine.handle_library_filter_delete_word();
+                                return Task::none();
+                            }
+                            Some("clear-line") => {
+                                self.engine.handle_library_filter_clear();
+                                return Task::none();
+                            }
+                            _ => {}
+                        }
                         let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
                         match &modified_key {
                             keyboard::Key::Named(keyboard::key::Named::Escape) if plain => {
@@ -2234,35 +2286,52 @@ impl LeafApp {
         let greeting_sz = (ui.sizes.picker_prompt * 1.55).round();
         let hint_sz = ui.sizes.statusline;
 
-        let greeting = row![
-            text("hello, ")
-                .font(font)
-                .size(greeting_sz)
-                .color(fg)
-                .wrapping(text::Wrapping::None),
-            text(self.username.clone())
-                .font(font_bold)
-                .size(greeting_sz)
-                .color(user_col)
-                .wrapping(text::Wrapping::None),
-        ]
-        .align_y(Vertical::Center);
+        // Config-driven greeting: [welcome] message/show_username.
+        let welcome_cfg = &self.engine.config().raw.welcome;
+        let mut greeting = row![].align_y(Vertical::Center);
+        if !welcome_cfg.message.trim().is_empty() {
+            greeting = greeting.push(
+                text(format!("{}, ", welcome_cfg.message.trim()))
+                    .font(font)
+                    .size(greeting_sz)
+                    .color(fg)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
+        if welcome_cfg.show_username {
+            greeting = greeting.push(
+                text(self.username.clone())
+                    .font(font_bold)
+                    .size(greeting_sz)
+                    .color(user_col)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
+        if welcome_cfg.message.trim().is_empty() && !welcome_cfg.show_username {
+            greeting = greeting.push(
+                text("welcome")
+                    .font(font)
+                    .size(greeting_sz)
+                    .color(fg)
+                    .wrapping(text::Wrapping::None),
+            );
+        }
 
         let rule_w = (greeting_sz * 10.5).round().max(220.0);
         let rule = container(crate::widgets::hairline_h(rule_col, ui.hairline()))
             .width(Length::Fixed(rule_w));
 
-        let hint_row = |key: &'static str, desc: &'static str| -> Element<'a, Message> {
+        let hint_row = |key: &str, desc: &str| -> Element<'a, Message> {
             row![
                 container(
-                    text(key)
+                    text(key.to_owned())
                         .font(font_bold)
                         .size(hint_sz)
                         .color(key_col)
                         .wrapping(text::Wrapping::None)
                 )
                 .width(Length::Fixed((ui.char_advance(hint_sz) * 9.0).ceil())),
-                text(desc)
+                text(desc.to_owned())
                     .font(font)
                     .size(hint_sz)
                     .color(muted)
@@ -2273,13 +2342,16 @@ impl LeafApp {
             ._boxed()
         };
 
-        let hints = column![
-            hint_row("SPC f f", "open file"),
-            hint_row("SPC f r", "recent files"),
-            hint_row("SPC b", "bookmarks"),
-            hint_row(":q", "quit"),
-        ]
-        .spacing(6.0);
+        // Shortcut rows come from the effective welcome keymap: each
+        // configured token resolves to its binding label, unbound
+        // tokens (removed in user config) are skipped.
+        let mut hints_col = column![].spacing(6.0);
+        for token in &welcome_cfg.shortcuts {
+            if let Some(label) = self.engine.welcome_shortcut_label(token) {
+                hints_col = hints_col.push(hint_row(token, &label));
+            }
+        }
+        let hints = hints_col;
 
         let body = column![greeting, rule, hints]
             .spacing(14.0)

@@ -212,6 +212,9 @@ pub struct EpubConfig {
     /// Master gate for leaf's EPUB overrides: when false, publisher
     /// CSS wins entirely (no font override, no injected user CSS).
     pub enabled: bool,
+    /// Extra user CSS appended after the baseline (margin + paper)
+    /// when enabled. Empty = baseline only.
+    pub user_css: String,
     /// Reading-font override for EPUB layout: when non-empty, named
     /// font requests resolve to this family first (publisher stacks
     /// are still tried when it fails to load). Empty = publisher CSS.
@@ -236,14 +239,19 @@ impl EpubConfig {
         if !self.enabled {
             return String::new();
         }
-        format!(
+        let baseline = format!(
             "@page {{ margin: {margin}pt; }}\n\
              html, body {{\
                background-color: #ffffff !important;\n\
                color: #000000 !important;\n\
              }}\n",
             margin = self.margin.max(0.0),
-        )
+        );
+        if self.user_css.trim().is_empty() {
+            baseline
+        } else {
+            format!("{baseline}\n{}", self.user_css)
+        }
     }
 }
 
@@ -270,8 +278,28 @@ impl Default for RenderConfig {
     }
 }
 
+/// What a mouse button does on a document pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MouseClickAction {
+    /// Follow the link under the cursor (yank-inside-selection first
+    /// on right-click; peek fallback on middle-click yank mode).
+    #[default]
+    Follow,
+    /// Peek the link/image (middle-click behavior by default).
+    Peek,
+    /// Yank the active selection.
+    Yank,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MouseConfig {
+    /// Right-click action on a document pane.
+    pub right_click: MouseClickAction,
+    /// Middle-click action on a document pane.
+    pub middle_click: MouseClickAction,
+    /// Plain (non-drag) click exits magnify mode.
+    pub magnify_click_exit: bool,
     /// Pointer travel (px) before a press becomes a drag.
     pub click_drag_px: f32,
     /// Double-click acceptance window (ms).
@@ -345,6 +373,23 @@ pub enum BindingValue {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WelcomeConfig {
+    /// Greeting prefix shown before the username (empty = username only).
+    pub message: String,
+    pub show_username: bool,
+    /// Keymap tokens displayed as shortcut hints on the welcome
+    /// screen; labels resolve from the effective welcome keymap
+    /// (global + welcome bindings), unbound tokens are skipped.
+    pub shortcuts: Vec<String>,
+}
+
+impl Default for WelcomeConfig {
+    fn default() -> Self {
+        section_default(&["welcome"])
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct KeymapConfig {
@@ -361,6 +406,9 @@ pub struct KeymapConfig {
     /// (next/prev/confirm/confirm-split/cancel/tab/clear-line/
     /// delete-word). Unmapped tokens keep built-in behavior.
     pub picker: BTreeMap<String, BindingValue>,
+    /// Library filter-editing bindings: canonical token -> action
+    /// name (confirm/cancel/backspace/delete-word/clear-line).
+    pub filter: BTreeMap<String, BindingValue>,
     pub normal: BTreeMap<String, BindingValue>,
     pub welcome: BTreeMap<String, BindingValue>,
     pub magnify: BTreeMap<String, BindingValue>,
@@ -489,6 +537,7 @@ pub struct ConfigFile {
     pub discord: DiscordConfig,
     pub analytics: AnalyticsConfig,
     pub dict: DictConfig,
+    pub welcome: WelcomeConfig,
     pub keymap: KeymapConfig,
     pub chains: BTreeMap<String, Vec<String>>,
     pub pipes: BTreeMap<String, PipeConfig>,
@@ -955,5 +1004,6 @@ mod defaults_tests {
         assert_matches(&["analytics"], &AnalyticsConfig::default());
         assert_matches(&["dict"], &DictConfig::default());
         assert_matches(&["theme", "font_sizes"], &FontSizes::default());
+        assert_matches(&["welcome"], &WelcomeConfig::default());
     }
 }

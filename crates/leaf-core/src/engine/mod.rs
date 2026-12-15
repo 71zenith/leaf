@@ -2251,6 +2251,17 @@ impl AppState {
         }
     }
 
+    /// Display label for a welcome-mode keymap token (used by the
+    /// configurable welcome-screen shortcut rows). Walks the welcome
+    /// trie (global layer already merged in); `None` when unbound.
+    pub fn welcome_shortcut_label(&self, token: &str) -> Option<String> {
+        let mut node = &self.trie.welcome;
+        for part in token.split_whitespace() {
+            node = node.children.get(part)?;
+        }
+        node.label.clone()
+    }
+
     pub fn sync_mode_for_active_pane(&mut self) {
         match &self.active_pane().content {
             PaneContent::Empty => {
