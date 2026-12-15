@@ -1,0 +1,7 @@
+# Clippy thresholds. `scripts/check.sh` runs clippy with `-D warnings`,
+# so tripping one of these fails the gate — extract a helper instead of
+# adding an `#[allow]` (allows need a comment saying why).
+msrv = "1.92"
+cognitive-complexity-threshold = 25
+too-many-lines-threshold = 200
+too-many-arguments-threshold = 8

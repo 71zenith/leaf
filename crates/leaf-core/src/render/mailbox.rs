@@ -705,6 +705,7 @@ fn pop_from_pane_queues(
 /// pointer avoids materializing `&mut Cookie` across threads; the
 /// owning worker unregisters the pointer (under this same lock)
 /// before the cookie is dropped, so the pointer stays valid.
+#[allow(unsafe_code)] // SAFETY argument on the block below
 fn abort_cookie_ptr(st: &mut MailboxState, tile_id: TileId) {
     if let Some(&ptr) = st.cookie_ptrs.get(&tile_id)
         && ptr != 0

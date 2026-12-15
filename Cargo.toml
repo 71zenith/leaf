@@ -11,6 +11,12 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+
 [profile.dev]
 debug = 1
 

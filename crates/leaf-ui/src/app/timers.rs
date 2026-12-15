@@ -17,6 +17,7 @@ use super::Message;
 /// quit path instead of dying with debounced state unflushed.
 static SIGNAL_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[allow(unsafe_code)] // _exit is async-signal-safe; see below
 extern "C" fn leaf_signal_handler(_sig: i32) {
     // Second signal while a (possibly hung) flush is running: exit
     // immediately instead of requiring SIGKILL. _exit is
@@ -29,6 +30,7 @@ extern "C" fn leaf_signal_handler(_sig: i32) {
     }
 }
 
+#[allow(unsafe_code)] // SAFETY argument on the block below
 pub(super) fn install_signal_watcher(tx: futures::channel::mpsc::Sender<WorkerEvent>) {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {

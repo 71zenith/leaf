@@ -79,3 +79,59 @@ UI direction and structural rules below; there is no other spec.
 - **Esc unwinds in order:** picker → focused float → pending
   chord/count → magnify/region-select → search/selection.
 - **Platform:** Linux.
+
+## Code standards
+
+Enforced by `scripts/check.sh` (fmt + clippy `-D warnings` + tests);
+a commit that fails the gate does not land.
+
+- **Naming:** files are `snake_case` nouns naming one responsibility;
+  functions/variables `snake_case`, types `PascalCase`, constants
+  `SCREAMING_SNAKE_CASE`. One word per concept everywhere (buffer,
+  pane, tile, epoch — never synonyms like doc/handle mixed in).
+  No stutter (`font_loader::load_font`), no cryptic abbreviations
+  (standard ones only: `id`, `uri`, `url`, `dpi`, `db`, `sql`, and
+  the normalized-coordinate pair `nx`/`ny`). Booleans read as
+  predicates (`is_open`, `has_selection`); conversions say which
+  way (`to_raw_key_input`, `into_…`); fallible lookups say so
+  (`checked_…`, `try_…`). A name that lies gets renamed, not
+  explained in a comment.
+- **One way of doing things:** before writing a helper, search for
+  the existing one and reuse it — the second implementation gets
+  deleted, call sites move. Canonical homes: tilde expansion →
+  `config::expand_tilde`; finite clamping → the `config` clamp
+  helpers; key tokens → `keymap::canonicalize_key`; toasts →
+  `push_toast`; effects drain only in `apply_effects`; lock
+  poisoning → `.expect("<name> lock poisoned")`. New shared helpers
+  live with their concept, at the narrowest visibility that works
+  (private < `pub(super)` < `pub(crate)` < `pub`); `pub` is an API
+  commitment guarded by `crates/leaf-core/tests/contracts.rs`.
+- **Shape:** one responsibility per module/file; target ≤1200
+  lines, split past ~1500 along a responsibility seam (never a
+  dumping-ground module, never fragments under ~100 lines).
+  Functions stay small enough to name in one phrase; extract
+  helpers instead of nesting. `impl AppState` spreads across
+  `engine/*.rs` by concern (pointer, visual, navigation, …).
+- **Formatting:** `cargo fmt` only, config in `rustfmt.toml`;
+  `.editorconfig` for everything else. Never hand-format, never
+  commit commented-out code.
+- **Errors:** no `unwrap`/`expect` in production code except lock
+  poisoning (above) and invariants stated in the `expect` message;
+  recoverable failures go through `LeafError`/`Result` and, on the
+  main thread, surface as toasts. Failures are never cached.
+- **Config:** `defaults/config.toml` is the single source of
+  defaults (sections delegate via `section_default`); every field
+  name matches its TOML key and `:set` name; every tunable literal
+  a user could reasonably want is a config key with a sanitize
+  clamp. Hardcoded numbers stay only when they are internal
+  invariants (caps, epochs) or truly useless to expose.
+- **Comments:** explain why, never what; concise. No TODO/FIXME
+  without a concrete next step.
+- **Tests:** pure logic gets unit tests beside the code; behaviour
+  crossing crate/module boundaries gets a `contracts.rs` test.
+  A bugfix or behaviour change ships its test in the same commit.
+- **Commits:** Conventional Commits (`type(scope): summary`,
+  imperative). One concern per commit; pure refactors carry no
+  behaviour change and say so; feature/fix commits state why.
+  Run `scripts/check.sh` first; UI-visible changes get a
+  screenshot smoke before landing.

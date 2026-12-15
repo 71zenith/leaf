@@ -1,0 +1,8 @@
+# Formatting is rustfmt's job — never hand-format. Run `cargo fmt --all`.
+# Values are pinned so a future rustfmt release can't silently reflow
+# the tree; change them only in a dedicated formatting commit.
+edition = "2024"
+max_width = 100
+hard_tabs = false
+tab_spaces = 4
+newline_style = "Unix"
