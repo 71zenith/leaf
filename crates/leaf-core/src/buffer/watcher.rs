@@ -19,6 +19,21 @@ enum WatcherMsg {
     Shutdown,
 }
 
+type PendingRewatch = HashMap<PathBuf, (Instant, u32)>;
+
+fn schedule_rewatch(pending: &mut PendingRewatch, dir: &Path) {
+    pending
+        .entry(dir.to_path_buf())
+        .or_insert_with(|| (Instant::now() + Duration::from_millis(500), 0));
+}
+
+fn watched_file_count(watched_files: &HashSet<PathBuf>, dir: &Path) -> usize {
+    watched_files
+        .iter()
+        .filter(|file| file.parent() == Some(dir))
+        .count()
+}
+
 /// Watches parent directories of open buffers via `notify` (catching atomic
 /// save-and-rename writes) and emits debounced `WorkerEvent::FileChangedOnDisk` events.
 pub struct DocumentWatcher {
@@ -33,18 +48,18 @@ impl DocumentWatcher {
 
         let mut watcher: RecommendedWatcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                if let Ok(ev) = res
-                    && !ev.paths.is_empty()
+                if let Ok(event) = res
+                    && !event.paths.is_empty()
                 {
-                    match &ev.kind {
+                    match &event.kind {
                         // Metadata-only changes (touch/chmod) must not cycle
                         // the whole reload pipeline.
                         EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {}
                         EventKind::Remove(_) => {
-                            let _ = fs_tx.send(WatcherMsg::FsRemove(ev.paths));
+                            let _ = fs_tx.send(WatcherMsg::FsRemove(event.paths));
                         }
                         EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any => {
-                            let _ = fs_tx.send(WatcherMsg::FsEvent(ev.paths));
+                            let _ = fs_tx.send(WatcherMsg::FsEvent(event.paths));
                         }
                         _ => {}
                     }
@@ -62,14 +77,14 @@ impl DocumentWatcher {
                 // Dirs whose rewatch failed because the directory was
                 // not yet recreated when FsRemove was processed.
                 // dir -> (next retry instant, failed attempts)
-                let mut pending_rewatch: HashMap<PathBuf, (Instant, u32)> = HashMap::new();
+                let mut pending_rewatch: PendingRewatch = HashMap::new();
 
                 loop {
                     let mut next_timeout = pending_deadlines
                         .values()
                         .copied()
                         .min()
-                        .map(|dl| dl.saturating_duration_since(Instant::now()));
+                        .map(|deadline| deadline.saturating_duration_since(Instant::now()));
                     if let Some(&(when, _)) = pending_rewatch.values().min_by_key(|(w, _)| *w) {
                         let retry = when.saturating_duration_since(Instant::now());
                         next_timeout = Some(match next_timeout {
@@ -96,9 +111,7 @@ impl DocumentWatcher {
                                     // Parent momentarily missing: retry
                                     // via the pending path instead of
                                     // silently never watching.
-                                    pending_rewatch.entry(parent.to_path_buf()).or_insert_with(
-                                        || (Instant::now() + Duration::from_millis(500), 0),
-                                    );
+                                    schedule_rewatch(&mut pending_rewatch, parent);
                                 }
                                 *count += 1;
                             }
@@ -117,19 +130,16 @@ impl DocumentWatcher {
                             }
                         }
                         Ok(WatcherMsg::FsRemove(paths)) => {
-                            for p in paths {
+                            for path in paths {
                                 // The inotify watch died with the old
                                 // directory inode. Re-watch: if the dir
                                 // was recreated this installs a fresh
                                 // watch; refcount recomputed from the
                                 // surviving watched files.
-                                let n = watched_files
-                                    .iter()
-                                    .filter(|f| f.parent() == Some(p.as_path()))
-                                    .count();
+                                let n = watched_file_count(&watched_files, &path);
                                 use std::collections::hash_map::Entry;
                                 let mut rewatch_failed = false;
-                                match dir_counts.entry(p.clone()) {
+                                match dir_counts.entry(path.clone()) {
                                     Entry::Occupied(mut e) => {
                                         let _ = watcher.unwatch(e.key());
                                         if n == 0 {
@@ -147,17 +157,15 @@ impl DocumentWatcher {
                                     Entry::Vacant(_) => {}
                                 }
                                 if rewatch_failed {
-                                    pending_rewatch.entry(p.clone()).or_insert_with(|| {
-                                        (Instant::now() + Duration::from_millis(500), 0)
-                                    });
+                                    schedule_rewatch(&mut pending_rewatch, &path);
                                 }
                             }
                         }
                         Ok(WatcherMsg::FsEvent(paths)) => {
-                            let dl = Instant::now() + debounce;
-                            for p in paths {
-                                if watched_files.contains(&p) {
-                                    pending_deadlines.insert(p, dl);
+                            let deadline = Instant::now() + debounce;
+                            for path in paths {
+                                if watched_files.contains(&path) {
+                                    pending_deadlines.insert(path, deadline);
                                 }
                             }
                         }
@@ -177,10 +185,7 @@ impl DocumentWatcher {
                             .map(|(d, _)| d.clone())
                             .collect();
                         for dir in due {
-                            let n = watched_files
-                                .iter()
-                                .filter(|f| f.parent() == Some(dir.as_path()))
-                                .count();
+                            let n = watched_file_count(&watched_files, &dir);
                             if n == 0 {
                                 dir_counts.remove(&dir);
                                 pending_rewatch.remove(&dir);
@@ -217,15 +222,15 @@ impl DocumentWatcher {
                     let now = Instant::now();
                     let ready: Vec<PathBuf> = pending_deadlines
                         .iter()
-                        .filter(|&(_, &dl)| now >= dl)
-                        .map(|(p, _)| p.clone())
+                        .filter(|&(_, &deadline)| now >= deadline)
+                        .map(|(path, _)| path.clone())
                         .collect();
-                    for p in ready {
-                        pending_deadlines.remove(&p);
-                        if watched_files.contains(&p) {
+                    for path in ready {
+                        pending_deadlines.remove(&path);
+                        if watched_files.contains(&path) {
                             crate::render::pool::send_event(
                                 &events_tx,
-                                WorkerEvent::FileChangedOnDisk(p),
+                                WorkerEvent::FileChangedOnDisk(path),
                             );
                         }
                     }

@@ -19,7 +19,7 @@ pub fn clamp_raster_dimensions(
     max_texture_edge: u32,
 ) -> (u32, u32) {
     let cap = max_texture_edge.clamp(2560, 3072) as f32;
-    let eff_scale = logical_scale * scale_factor.clamp(1.0, 3.0);
+    let eff_scale = crate::pane::layout::effective_raster_scale(logical_scale, scale_factor);
     let mut w = (page_w_pt * eff_scale).round().max(1.0);
     let mut h = (page_h_pt * eff_scale).round().max(1.0);
     let max_dim = w.max(h);

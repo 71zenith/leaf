@@ -17,6 +17,14 @@ pub struct CbzIndex {
     pub page_remap: Vec<usize>,
 }
 
+/// Map a logical page through a CBZ remap to its MuPDF page index;
+/// identity when there is no remap (or it is out of range).
+pub(crate) fn remap_page_index(remap: Option<&[usize]>, logical_page: usize) -> usize {
+    remap
+        .and_then(|pages| pages.get(logical_page).copied())
+        .unwrap_or(logical_page)
+}
+
 /// Read only the ZIP central directory of a `.cbz` archive (zero image decoding),
 /// mirror MuPDF's internal `mucbz.c` index order, filter `__MACOSX` / `._*` junk
 /// and non-image entries, and sort logical pages using `natord`.
@@ -27,23 +35,23 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
     // Entry names exactly as MuPDF's unzip.c decodes them (see
     // read_mupdf_entry_names): MuPDF sorts/pages by the *decoded*
     // name, so raw CD bytes would misorder legacy-encoded archives.
-    let mu_names = read_mupdf_entry_names(path)?;
-    let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(mu_names.len());
-    for raw in mu_names {
+    let mupdf_names = read_mupdf_entry_names(path)?;
+    let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(mupdf_names.len());
+    for raw in mupdf_names {
         let name = String::from_utf8_lossy(&raw).into_owned();
         if has_cbz_image_ext(&name) {
             mupdf_entries.push((raw, name));
         }
     }
 
-    // Mirror MuPDF's `cbz_create_page_list` qsort order so we know each entry's
-    // exact internal MuPDF page index. Rust `sort_by` is stable, preserving
+    // Mirror MuPDF's `cbz_create_page_list` qsort order so each entry's
+    // internal MuPDF page index is exact.
     mupdf_entries.sort_by(|a, b| mupdf_cbz_strnatcmp_bytes(&a.0, &b.0));
 
     let mut clean: Vec<(usize, Vec<u8>, String)> = mupdf_entries
         .into_iter()
         .enumerate()
-        .map(|(mu_idx, (raw, name))| (mu_idx, raw, name))
+        .map(|(mupdf_page_idx, (raw, name))| (mupdf_page_idx, raw, name))
         .filter(|(_, _, name)| !is_junk_cbz_entry(name))
         .collect();
 
@@ -58,12 +66,15 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
         )));
     }
 
-    let page_remap: Vec<usize> = clean.iter().map(|(mu_idx, _, _)| *mu_idx).collect();
+    let page_remap: Vec<usize> = clean
+        .iter()
+        .map(|(mupdf_page_idx, _, _)| *mupdf_page_idx)
+        .collect();
     Ok(CbzIndex { page_remap })
 }
 
 /// Decode one raw CD entry name the way MuPDF's `unzip.c` does:
-/// without the UTF-8 gp flag, Info-ZIP `#Uxxxx` / `#Lxxxxxx` escapes are
+/// without the UTF-8 general-purpose flag, Info-ZIP `#Uxxxx` / `#Lxxxxxx` escapes are
 /// unescaped to UTF-8 and stray high bytes are re-encoded as
 /// U+0080..U+00FF; with the flag the name is taken as-is.
 /// Encode a codepoint as UTF-8 the way MuPDF's unescape does
@@ -150,87 +161,87 @@ fn unescape_mupdf_name(raw: &[u8]) -> Vec<u8> {
 }
 
 /// Read central-directory entry names decoded exactly as MuPDF does:
-/// gp-flag `#U` unescape, then an unconditional 0x7075 (Unicode Path)
+/// general-purpose-flag `#U` unescape, then an unconditional 0x7075 (Unicode Path)
 /// extra field override when its version byte is 1.
 fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
     use std::io::{Read, Seek, SeekFrom};
     pub(crate) fn unsupported(path: &Path) -> crate::error::LeafError {
         LeafError::UnsupportedDocument(format!("Invalid ZIP archive: {}", path.display()))
     }
-    let mut f = File::open(path)?;
-    let len = f.metadata()?.len();
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
     if len < 22 {
         return Err(unsupported(path));
     }
     // Locate EOCD by scanning the tail for its signature.
     let tail_len = len.min(22 + 65_536);
     let mut tail = vec![0u8; tail_len as usize];
-    f.seek(SeekFrom::End(-(tail_len as i64)))?;
-    f.read_exact(&mut tail)?;
+    file.seek(SeekFrom::End(-(tail_len as i64)))?;
+    file.read_exact(&mut tail)?;
     let sig: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
     let Some(eocd_rel) = tail.windows(4).rposition(|w| w == sig) else {
         return Err(unsupported(path));
     };
     let eocd = eocd_rel as u64 + (len - tail_len);
-    let u16_at = |f: &mut File, off: u64| -> Result<u16> {
+    let u16_at = |file: &mut File, off: u64| -> Result<u16> {
         let mut b = [0u8; 2];
-        f.seek(SeekFrom::Start(off))?;
-        f.read_exact(&mut b)?;
+        file.seek(SeekFrom::Start(off))?;
+        file.read_exact(&mut b)?;
         Ok(u16::from_le_bytes(b))
     };
-    let u32_at = |f: &mut File, off: u64| -> Result<u32> {
+    let u32_at = |file: &mut File, off: u64| -> Result<u32> {
         let mut b = [0u8; 4];
-        f.seek(SeekFrom::Start(off))?;
-        f.read_exact(&mut b)?;
+        file.seek(SeekFrom::Start(off))?;
+        file.read_exact(&mut b)?;
         Ok(u32::from_le_bytes(b))
     };
-    let u64_at = |f: &mut File, off: u64| -> Result<u64> {
+    let u64_at = |file: &mut File, off: u64| -> Result<u64> {
         let mut b = [0u8; 8];
-        f.seek(SeekFrom::Start(off))?;
-        f.read_exact(&mut b)?;
+        file.seek(SeekFrom::Start(off))?;
+        file.read_exact(&mut b)?;
         Ok(u64::from_le_bytes(b))
     };
-    let mut count = u16_at(&mut f, eocd + 10)? as u64;
-    let mut cd_offset = u32_at(&mut f, eocd + 16)? as u64;
+    let mut count = u16_at(&mut file, eocd + 10)? as u64;
+    let mut cd_offset = u32_at(&mut file, eocd + 16)? as u64;
     if count == 0xFFFF || cd_offset == 0xFFFF_FFFF {
         // ZIP64 locator sits 20 bytes before the EOCD.
-        let Some(loc) = eocd.checked_sub(20) else {
+        let Some(locator_offset) = eocd.checked_sub(20) else {
             return Err(unsupported(path));
         };
-        if u32_at(&mut f, loc)? != 0x0706_4b50 {
+        if u32_at(&mut file, locator_offset)? != 0x0706_4b50 {
             return Err(unsupported(path));
         }
-        let rec = u64_at(&mut f, loc + 8)?;
-        if u32_at(&mut f, rec)? != 0x0606_4b50 {
+        let zip64_record_offset = u64_at(&mut file, locator_offset + 8)?;
+        if u32_at(&mut file, zip64_record_offset)? != 0x0606_4b50 {
             return Err(unsupported(path));
         }
         if count == 0xFFFF {
-            count = u64_at(&mut f, rec + 32)?;
+            count = u64_at(&mut file, zip64_record_offset + 32)?;
         }
         if cd_offset == 0xFFFF_FFFF {
-            cd_offset = u64_at(&mut f, rec + 48)?;
+            cd_offset = u64_at(&mut file, zip64_record_offset + 48)?;
         }
     }
     let mut names = Vec::new();
-    f.seek(SeekFrom::Start(cd_offset))?;
+    file.seek(SeekFrom::Start(cd_offset))?;
     for _ in 0..count {
-        let mut hdr = [0u8; 46];
-        if f.read_exact(&mut hdr).is_err()
-            || u32::from_le_bytes(hdr[0..4].try_into().unwrap()) != 0x0201_4b50
+        let mut header = [0u8; 46];
+        if file.read_exact(&mut header).is_err()
+            || u32::from_le_bytes(header[0..4].try_into().unwrap()) != 0x0201_4b50
         {
             break;
         }
-        let gp = u16::from_le_bytes([hdr[8], hdr[9]]);
-        let name_len = u16::from_le_bytes([hdr[28], hdr[29]]) as usize;
-        let extra_len = u16::from_le_bytes([hdr[30], hdr[31]]) as usize;
-        let comment_len = u16::from_le_bytes([hdr[32], hdr[33]]) as usize;
+        let flags = u16::from_le_bytes([header[8], header[9]]);
+        let name_len = u16::from_le_bytes([header[28], header[29]]) as usize;
+        let extra_len = u16::from_le_bytes([header[30], header[31]]) as usize;
+        let comment_len = u16::from_le_bytes([header[32], header[33]]) as usize;
         let mut name = vec![0u8; name_len];
-        f.read_exact(&mut name)?;
+        file.read_exact(&mut name)?;
         let mut extra = vec![0u8; extra_len];
-        f.read_exact(&mut extra)?;
+        file.read_exact(&mut extra)?;
         let mut sink = vec![0u8; comment_len];
-        f.read_exact(&mut sink)?;
-        if gp & (1 << 11) == 0 {
+        file.read_exact(&mut sink)?;
+        if flags & (1 << 11) == 0 {
             name = unescape_mupdf_name(&name);
         }
         // 0x7075 Unicode Path: MuPDF applies it unconditionally
@@ -292,33 +303,33 @@ fn raw_name_tiebreak(a: &[u8], b: &[u8]) -> Ordering {
 
 /// Bytewise form of `cbz_strnatcmp`: operates on raw CD name bytes,
 /// mirroring MuPDF comparing the undecoded `char *` names.
-fn mupdf_cbz_strnatcmp_bytes(ab: &[u8], bb: &[u8]) -> Ordering {
+fn mupdf_cbz_strnatcmp_bytes(first: &[u8], second: &[u8]) -> Ordering {
     let mut i = 0usize;
     let mut j = 0usize;
 
-    while i < ab.len() || j < bb.len() {
-        let ca = ab.get(i).copied().unwrap_or(0);
-        let cb = bb.get(j).copied().unwrap_or(0);
+    while i < first.len() || j < second.len() {
+        let ca = first.get(i).copied().unwrap_or(0);
+        let cb = second.get(j).copied().unwrap_or(0);
 
         let (x, y): (i32, i32) = if ca.is_ascii_digit() && cb.is_ascii_digit() {
             // MuPDF accumulates digit runs in C `int`; wrapping mirrors the
             // compiled overflow semantics .
             let mut vx: i32 = (ca - b'0') as i32;
             i += 1;
-            while i < ab.len() && ab[i].is_ascii_digit() {
-                vx = vx.wrapping_mul(10).wrapping_add((ab[i] - b'0') as i32);
+            while i < first.len() && first[i].is_ascii_digit() {
+                vx = vx.wrapping_mul(10).wrapping_add((first[i] - b'0') as i32);
                 i += 1;
             }
             let mut vy: i32 = (cb - b'0') as i32;
             j += 1;
-            while j < bb.len() && bb[j].is_ascii_digit() {
-                vy = vy.wrapping_mul(10).wrapping_add((bb[j] - b'0') as i32);
+            while j < second.len() && second[j].is_ascii_digit() {
+                vy = vy.wrapping_mul(10).wrapping_add((second[j] - b'0') as i32);
                 j += 1;
             }
             (vx, vy)
         } else {
-            i += usize::from(i < ab.len());
-            j += usize::from(j < bb.len());
+            i += usize::from(i < first.len());
+            j += usize::from(j < second.len());
             // MuPDF compares `toupper` of signed `char`: bytes >= 0x80 are
             // negative, so e.g. "é.png" (0xC3...) sorts before "z.png" .
             (

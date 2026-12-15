@@ -11,7 +11,7 @@ use crate::buffer::BufferId;
 use crate::config::{PaneViewSettings, WindowOverrides};
 use crate::library::LibraryState;
 
-pub use jumplist::{JumpEntry, JumpList, JumpTarget};
+pub use jumplist::{JumpList, JumpTarget};
 pub use layout::{
     ComputedLayout, LayoutMetrics, PositionedPage, PositionedRow, SpreadRow, SpreadSlot,
     anchor_from_scroll, build_spread_rows, build_spread_rows_cached, compute_layout_with_metrics,
@@ -25,21 +25,21 @@ slotmap::new_key_type! {
     pub struct PaneId;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScrollMode {
     Continuous,
     Paged,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpreadMode {
     Single,
     Dual,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadingDirection {
     Ltr,
@@ -123,9 +123,9 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn set_document(&mut self, bid: BufferId) {
-        self.buffer_id = Some(bid);
-        self.content = PaneContent::Document(bid);
+    pub fn set_document(&mut self, buffer_id: BufferId) {
+        self.buffer_id = Some(buffer_id);
+        self.content = PaneContent::Document(buffer_id);
     }
 
     /// Take the library state out (leaving the pane Empty) so the
@@ -159,7 +159,7 @@ impl Pane {
 
     pub fn library(&self) -> Option<&LibraryState> {
         match &self.content {
-            PaneContent::Library(st) => Some(st),
+            PaneContent::Library(state) => Some(state),
             _ => None,
         }
     }
@@ -180,10 +180,6 @@ impl Pane {
         view.smooth_scroll
             && view.scroll_mode == ScrollMode::Continuous
             && (self.smooth_offset_y.abs() > 0.4 || self.smooth_offset_x.abs() > 0.4)
-    }
-
-    pub fn step_smooth_scroll(&mut self, dt_secs: f32) -> bool {
-        self.step_smooth_scroll_with_speed(dt_secs, 22.0)
     }
 
     pub fn step_smooth_scroll_with_speed(&mut self, dt_secs: f32, speed: f32) -> bool {

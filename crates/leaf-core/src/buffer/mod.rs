@@ -17,8 +17,8 @@ pub fn next_sizes_version() -> u64 {
 
 pub use backend::{
     DocFormat, DocumentMetadataSnapshot, LinkTarget, PageLink, PageSizePt, TocEntry,
-    chapter_for_page, extract_page_links, extract_page_links_from_doc, measure_page_size,
-    open_doc_with_epub_cfg, open_mupdf_document, rasterize_mupdf_page, save_rgba_png,
+    chapter_for_page, extract_page_links_from_doc, measure_page_size, open_doc_with_epub_cfg,
+    open_mupdf_document, rasterize_mupdf_page, save_rgba_png,
 };
 pub use cbz::build_cbz_page_remap;
 pub use fonts::set_epub_font_family;
@@ -110,10 +110,7 @@ impl Buffer {
     }
 
     pub fn mupdf_page_index(&self, logical_page: usize) -> usize {
-        self.cbz_remap
-            .as_ref()
-            .and_then(|remap| remap.get(logical_page).copied())
-            .unwrap_or(logical_page)
+        cbz::remap_page_index(self.cbz_remap.as_deref(), logical_page)
     }
 
     pub fn chapter_title(&self, page_idx: u32) -> Option<&str> {
@@ -142,6 +139,29 @@ impl Buffer {
         }
         ticks
     }
+}
+
+/// Copy the snapshot fields shared by insert-replace and reload-apply,
+/// returning the snapshot page sizes (callers assign or merge them).
+fn apply_snapshot_metadata(
+    buf: &mut Buffer,
+    snapshot: DocumentMetadataSnapshot,
+) -> Vec<PageSizePt> {
+    let DocumentMetadataSnapshot {
+        format,
+        title,
+        page_sizes,
+        page_labels,
+        toc,
+        cbz_remap,
+    } = snapshot;
+    buf.format = format;
+    buf.title = title;
+    buf.page_labels = page_labels;
+    buf.toc = toc;
+    buf.cbz_remap = cbz_remap;
+    buf.sizes_version = next_sizes_version();
+    page_sizes
 }
 
 #[derive(Debug, Default)]
@@ -200,28 +220,23 @@ impl BufferManager {
                     return existing;
                 }
                 buf.reload_epoch.0 += 1;
-                buf.format = snapshot.format;
-                buf.title = snapshot.title;
+                let snapshot_sizes = apply_snapshot_metadata(buf, snapshot);
                 // Keep lazy-measured sizes where the snapshot only
                 // has seeds for the same page — but only when the
                 // measured pages agree (same file). If they differ,
                 // the file really changed: take the snapshot sizes
                 // wholesale so stale measurements can't pin layouts.
-                if buf.page_sizes.len() == snapshot.page_sizes.len() && !measured_changed {
-                    let mut merged = snapshot.page_sizes;
-                    for (m, old) in merged.iter_mut().zip(buf.page_sizes.iter()) {
-                        if !m.measured && old.measured {
-                            *m = *old;
+                if buf.page_sizes.len() == snapshot_sizes.len() && !measured_changed {
+                    let mut merged = snapshot_sizes;
+                    for (seed, measured) in merged.iter_mut().zip(buf.page_sizes.iter()) {
+                        if !seed.measured && measured.measured {
+                            *seed = *measured;
                         }
                     }
                     buf.page_sizes = merged;
                 } else {
-                    buf.page_sizes = snapshot.page_sizes;
+                    buf.page_sizes = snapshot_sizes;
                 }
-                buf.page_labels = snapshot.page_labels;
-                buf.toc = snapshot.toc;
-                buf.cbz_remap = snapshot.cbz_remap;
-                buf.sizes_version = next_sizes_version();
             }
             self.touch_mru(existing);
             return existing;
@@ -251,13 +266,7 @@ impl BufferManager {
     ) -> Option<u64> {
         let buf = self.buffers.get_mut(id)?;
         buf.reload_epoch.0 += 1;
-        buf.sizes_version = next_sizes_version();
-        buf.format = snapshot.format;
-        buf.title = snapshot.title;
-        buf.page_sizes = snapshot.page_sizes;
-        buf.page_labels = snapshot.page_labels;
-        buf.toc = snapshot.toc;
-        buf.cbz_remap = snapshot.cbz_remap;
+        buf.page_sizes = apply_snapshot_metadata(buf, snapshot);
         Some(buf.reload_epoch.0)
     }
 
@@ -286,13 +295,5 @@ impl BufferManager {
 
     pub fn mru_ids(&self) -> &[BufferId] {
         &self.mru
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.buffers.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.buffers.len()
     }
 }

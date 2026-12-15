@@ -131,7 +131,7 @@ struct MailboxState {
 #[derive(Debug)]
 pub struct RenderMailbox {
     inner: Mutex<MailboxState>,
-    cv: Condvar,
+    condvar: Condvar,
 }
 
 impl Default for RenderMailbox {
@@ -141,74 +141,83 @@ impl Default for RenderMailbox {
 }
 
 impl RenderMailbox {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, MailboxState> {
+        self.inner.lock().expect("mailbox lock poisoned")
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(MailboxState::default()),
-            cv: Condvar::new(),
+            condvar: Condvar::new(),
         }
     }
 
     pub fn set_buffer_epoch(&self, buffer_id: BufferId, epoch: u64) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        st.buffer_epoch.insert(buffer_id, epoch);
+        let mut state = self.lock_state();
+        state.buffer_epoch.insert(buffer_id, epoch);
     }
 
     pub fn remove_buffer(&self, buffer_id: BufferId) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        let mut state = self.lock_state();
         // Abort this buffer's in-flight renders, then purge registry
         // state so closed buffers cannot leak entries.
-        let doomed: Vec<TileId> = st
+        let doomed: Vec<TileId> = state
             .cookie_ptrs
             .keys()
             .copied()
             .filter(|t| t.buffer_id == buffer_id)
             .collect();
-        for tid in doomed {
-            abort_cookie_ptr(&mut st, tid);
+        for tile_id in doomed {
+            abort_cookie_ptr(&mut state, tile_id);
         }
-        st.cookie_ptrs.retain(|t, _| t.buffer_id != buffer_id);
-        st.cookie_aborted.retain(|t| t.buffer_id != buffer_id);
-        st.cancel_requeues.retain(|t, _| t.buffer_id != buffer_id);
-        st.buffer_epoch.remove(&buffer_id);
-        st.background_measure
+        state.cookie_ptrs.retain(|t, _| t.buffer_id != buffer_id);
+        state.cookie_aborted.retain(|t| t.buffer_id != buffer_id);
+        state
+            .cancel_requeues
+            .retain(|t, _| t.buffer_id != buffer_id);
+        state.buffer_epoch.remove(&buffer_id);
+        state
+            .background_measure
             .retain(|job| job.buffer_id != buffer_id);
         // closed buffers must not leave search/reload work queued
         // (workers would scan/verify a document that no longer exists).
-        st.background_search
+        state
+            .background_search
             .retain(|job| job.buffer_id != buffer_id);
-        st.background_reload
+        state
+            .background_reload
             .retain(|job| job.buffer_id != buffer_id);
-        st.reload_in_flight.retain(|(b, _, _)| *b != buffer_id);
-        for set in st.wanted_by_pane.values_mut() {
+        state.reload_in_flight.retain(|(b, _, _)| *b != buffer_id);
+        for set in state.wanted_by_pane.values_mut() {
             set.retain(|t| t.buffer_id != buffer_id);
         }
-        for q in st.visible_by_pane.values_mut() {
-            q.retain(|j| j.tile_id.buffer_id != buffer_id);
+        for queue in state.visible_by_pane.values_mut() {
+            queue.retain(|j| j.tile_id.buffer_id != buffer_id);
         }
-        for q in st.prefetch_by_pane.values_mut() {
-            q.retain(|j| j.tile_id.buffer_id != buffer_id);
+        for queue in state.prefetch_by_pane.values_mut() {
+            queue.retain(|j| j.tile_id.buffer_id != buffer_id);
         }
-        st.removed_seq += 1;
-        let seq = st.removed_seq;
-        st.removed_buffers.push_back((seq, buffer_id));
-        if st.removed_buffers.len() > 256 {
-            st.removed_buffers.pop_front();
+        state.removed_seq += 1;
+        let seq = state.removed_seq;
+        state.removed_buffers.push_back((seq, buffer_id));
+        if state.removed_buffers.len() > 256 {
+            state.removed_buffers.pop_front();
         }
-        self.cv.notify_all();
+        self.condvar.notify_all();
     }
 
     pub fn removed_buffers_since(&self, seen_seq: &mut u64) -> Vec<BufferId> {
-        let st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.removed_seq == *seen_seq {
+        let state = self.lock_state();
+        if state.removed_seq == *seen_seq {
             return Vec::new();
         }
-        let ids: Vec<BufferId> = st
+        let ids: Vec<BufferId> = state
             .removed_buffers
             .iter()
             .filter(|(seq, _)| *seq > *seen_seq)
             .map(|(_, bid)| *bid)
             .collect();
-        *seen_seq = st.removed_seq;
+        *seen_seq = state.removed_seq;
         ids
     }
 
@@ -221,8 +230,8 @@ impl RenderMailbox {
         mut visible: Vec<RenderPageJob>,
         mut prefetch: Vec<RenderPageJob>,
     ) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
+        let mut state = self.lock_state();
+        if state.shutdown {
             return;
         }
         let mut wanted = HashSet::with_capacity(visible.len() + prefetch.len());
@@ -232,72 +241,75 @@ impl RenderMailbox {
         for job in &prefetch {
             wanted.insert(job.tile_id);
         }
-        // U13: only wake workers when the wanted/queued sets actually changed,
-        // so compare TileIds (and the wanted
-        let wanted_changed = match st.wanted_by_pane.get(&pane_id) {
+        // Only wake workers when the wanted/queued sets actually changed.
+        let wanted_changed = match state.wanted_by_pane.get(&pane_id) {
             Some(old) => *old != wanted,
             None => !wanted.is_empty(),
         };
         if wanted.is_empty() {
-            st.wanted_by_pane.remove(&pane_id);
+            state.wanted_by_pane.remove(&pane_id);
         } else {
-            st.wanted_by_pane.insert(pane_id, wanted);
+            state.wanted_by_pane.insert(pane_id, wanted);
         }
         // Abort in-flight renders nobody wants anymore, mid-run.
-        abort_unwanted_cookies(&mut st);
+        abort_unwanted_cookies(&mut state);
 
-        visible.retain(|j| !st.in_flight_tiles.contains(&j.tile_id));
-        prefetch.retain(|j| !st.in_flight_tiles.contains(&j.tile_id));
+        visible.retain(|j| !state.in_flight_tiles.contains(&j.tile_id));
+        prefetch.retain(|j| !state.in_flight_tiles.contains(&j.tile_id));
 
-        let visible_changed = !queue_tile_ids_eq(st.visible_by_pane.get(&pane_id), &visible);
-        let prefetch_changed = !queue_tile_ids_eq(st.prefetch_by_pane.get(&pane_id), &prefetch);
+        let visible_changed = !queue_tile_ids_eq(state.visible_by_pane.get(&pane_id), &visible);
+        let prefetch_changed = !queue_tile_ids_eq(state.prefetch_by_pane.get(&pane_id), &prefetch);
 
         if visible.is_empty() {
-            st.visible_by_pane.remove(&pane_id);
+            state.visible_by_pane.remove(&pane_id);
         } else {
-            st.visible_by_pane.insert(pane_id, VecDeque::from(visible));
+            state
+                .visible_by_pane
+                .insert(pane_id, VecDeque::from(visible));
         }
 
         if prefetch.is_empty() {
-            st.prefetch_by_pane.remove(&pane_id);
+            state.prefetch_by_pane.remove(&pane_id);
         } else {
-            st.prefetch_by_pane
+            state
+                .prefetch_by_pane
                 .insert(pane_id, VecDeque::from(prefetch));
         }
 
-        st.pane_order.retain(|&p| p != pane_id);
-        st.pane_order.push_front(pane_id);
+        state.pane_order.retain(|&p| p != pane_id);
+        state.pane_order.push_front(pane_id);
 
         if wanted_changed || visible_changed || prefetch_changed {
-            self.cv.notify_all();
+            self.condvar.notify_all();
         }
     }
 
     pub fn clear_pane(&self, pane_id: PaneId) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        st.wanted_by_pane.remove(&pane_id);
-        st.visible_by_pane.remove(&pane_id);
-        st.prefetch_by_pane.remove(&pane_id);
-        st.pane_order.retain(|&p| p != pane_id);
-        abort_unwanted_cookies(&mut st);
+        let mut state = self.lock_state();
+        state.wanted_by_pane.remove(&pane_id);
+        state.visible_by_pane.remove(&pane_id);
+        state.prefetch_by_pane.remove(&pane_id);
+        state.pane_order.retain(|&p| p != pane_id);
+        abort_unwanted_cookies(&mut state);
     }
 
     pub fn enqueue_single_visible(&self, job: RenderPageJob) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
+        let mut state = self.lock_state();
+        if state.shutdown {
             return;
         }
-        st.wanted_by_pane
+        state
+            .wanted_by_pane
             .entry(job.pane_id)
             .or_default()
             .insert(job.tile_id);
-        if st.in_flight_tiles.contains(&job.tile_id) {
+        if state.in_flight_tiles.contains(&job.tile_id) {
             return;
         }
-        let q = st.visible_by_pane.entry(job.pane_id).or_default();
-        if !q.iter().any(|existing| existing.tile_id == job.tile_id) {
-            q.push_back(job);
-            self.cv.notify_all();
+        let queue = state.visible_by_pane.entry(job.pane_id).or_default();
+        if !queue.iter().any(|existing| existing.tile_id == job.tile_id) {
+            queue.push_back(job);
+            self.condvar.notify_all();
         }
     }
 
@@ -305,14 +317,14 @@ impl RenderMailbox {
         if jobs.is_empty() {
             return;
         }
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
+        let mut state = self.lock_state();
+        if state.shutdown {
             return;
         }
         // P-L4: build the queued-key set once (O(N)) instead of scanning the
         // whole queue per job (O(N^2) under the mailbox lock). Accepted jobs
         // are inserted into the set too, deduping within the batch itself.
-        let mut queued: HashSet<(BufferId, u32, u64, usize)> = st
+        let mut queued: HashSet<(BufferId, u32, u64, usize)> = state
             .background_measure
             .iter()
             .map(|existing| {
@@ -333,47 +345,49 @@ impl RenderMailbox {
                 job.logical_page,
             );
             if queued.insert(key) {
-                st.background_measure.push_back(job);
+                state.background_measure.push_back(job);
                 added = true;
             }
         }
         if added {
-            self.cv.notify_all();
+            self.condvar.notify_all();
         }
     }
 
     pub fn enqueue_search_job(&self, job: SearchDocumentJob) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
+        let mut state = self.lock_state();
+        if state.shutdown {
             return;
         }
-        st.background_search.clear();
-        st.background_search.push_back(job);
-        self.cv.notify_all();
+        state.background_search.clear();
+        state.background_search.push_back(job);
+        self.condvar.notify_all();
     }
 
     pub fn enqueue_verify_reload(&self, mut job: VerifyReloadJob) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
+        let mut state = self.lock_state();
+        if state.shutdown {
             return;
         }
-        st.next_reload_seq += 1;
-        job.seq = st.next_reload_seq;
-        st.background_reload
+        state.next_reload_seq += 1;
+        job.seq = state.next_reload_seq;
+        state
+            .background_reload
             .retain(|existing| existing.buffer_id != job.buffer_id);
-        st.background_reload.push_back(job);
-        self.cv.notify_all();
+        state.background_reload.push_back(job);
+        self.condvar.notify_all();
     }
 
     pub fn enqueue_open_document(&self, job: OpenDocumentJob) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
+        let mut state = self.lock_state();
+        if state.shutdown {
             return;
         }
-        st.background_open
+        state
+            .background_open
             .retain(|existing| existing.pane_id != job.pane_id);
-        st.background_open.push_back(job);
-        self.cv.notify_all();
+        state.background_open.push_back(job);
+        self.condvar.notify_all();
     }
 
     /// Prune queued cover jobs whose keys are not in `keep_keys`, returning the dropped keys so
@@ -383,200 +397,192 @@ impl RenderMailbox {
         keep_keys: &HashSet<String>,
         new_jobs: Vec<RenderCoverJob>,
     ) -> Vec<String> {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
+        let mut state = self.lock_state();
+        if state.shutdown {
             return Vec::new();
         }
-        let prev_len = st.background_covers.len();
+        let prev_len = state.background_covers.len();
         let mut dropped = Vec::new();
         let mut retained = VecDeque::with_capacity(prev_len);
         let mut seen = HashSet::with_capacity(prev_len + new_jobs.len());
-        while let Some(job) = st.background_covers.pop_front() {
+        while let Some(job) = state.background_covers.pop_front() {
             if keep_keys.contains(&job.item_key) && seen.insert(job.item_key.clone()) {
                 retained.push_back(job);
             } else {
                 dropped.push(job.item_key);
             }
         }
-        st.background_covers = retained;
+        state.background_covers = retained;
         let mut added = false;
         for job in new_jobs {
             if seen.insert(job.item_key.clone()) {
-                st.background_covers.push_back(job);
+                state.background_covers.push_back(job);
                 added = true;
             }
         }
         if added {
-            self.cv.notify_all();
+            self.condvar.notify_all();
         }
         dropped
     }
 
     pub fn pop_blocking(&self) -> Option<WorkerJob> {
-        self.pop_blocking_for_worker()
-    }
-
-    pub fn pop_blocking_for_worker(&self) -> Option<WorkerJob> {
         // No EPUB taboo worker: pinning EPUB to worker 0 let one long
         // search starve every visible EPUB tile while other workers
         // idled. Any worker may open the document into its own cache.
-        let mut guard = self.inner.lock().expect("mailbox lock poisoned");
+        let mut guard = self.lock_state();
         loop {
-            let st = &mut *guard;
-            if st.shutdown {
+            let state = &mut *guard;
+            if state.shutdown {
                 return None;
             }
 
             if let Some(job) = pop_from_pane_queues(
-                &mut st.visible_by_pane,
-                &st.pane_order,
-                &st.in_flight_tiles,
-                &st.wanted_by_pane,
+                &mut state.visible_by_pane,
+                &state.pane_order,
+                &state.in_flight_tiles,
+                &state.wanted_by_pane,
             ) {
-                st.in_flight_tiles.insert(job.tile_id);
+                state.in_flight_tiles.insert(job.tile_id);
                 return Some(WorkerJob::RenderPage {
                     priority: RenderPriority::Visible,
                     job,
                 });
             }
 
-            if let Some(pos) = st.background_open.iter().position(|_| true)
-                && let Some(job) = st.background_open.remove(pos)
-            {
+            if let Some(job) = state.background_open.pop_front() {
                 return Some(WorkerJob::OpenDocument(job));
             }
 
-            if let Some(pos) = st.background_reload.iter().position(|_| true)
-                && let Some(job) = st.background_reload.remove(pos)
-            {
-                st.reload_in_flight
+            if let Some(job) = state.background_reload.pop_front() {
+                state
+                    .reload_in_flight
                     .push((job.buffer_id, job.expected_epoch, job.seq));
                 return Some(WorkerJob::VerifyReload(job));
             }
 
-            st.background_search
+            state
+                .background_search
                 .retain(|job| job.active_search_gen.load(Ordering::Relaxed) == job.search_gen);
-            if let Some(pos) = st.background_search.iter().position(|_| true)
-                && let Some(job) = st.background_search.remove(pos)
-            {
+            if let Some(job) = state.background_search.pop_front() {
                 return Some(WorkerJob::SearchDocument(job));
             }
 
             if let Some(job) = pop_from_pane_queues(
-                &mut st.prefetch_by_pane,
-                &st.pane_order,
-                &st.in_flight_tiles,
-                &st.wanted_by_pane,
+                &mut state.prefetch_by_pane,
+                &state.pane_order,
+                &state.in_flight_tiles,
+                &state.wanted_by_pane,
             ) {
-                st.in_flight_tiles.insert(job.tile_id);
+                state.in_flight_tiles.insert(job.tile_id);
                 return Some(WorkerJob::RenderPage {
                     priority: RenderPriority::AdjacentPrefetch,
                     job,
                 });
             }
 
-            if let Some(pos) = st.background_measure.iter().position(|_| true)
-                && let Some(job) = st.background_measure.remove(pos)
-            {
+            if let Some(job) = state.background_measure.pop_front() {
                 return Some(WorkerJob::MeasurePage(job));
             }
 
-            if let Some(pos) = st.background_covers.iter().position(|_| true)
-                && let Some(job) = st.background_covers.remove(pos)
-            {
+            if let Some(job) = state.background_covers.pop_front() {
                 return Some(WorkerJob::RenderCover(job));
             }
 
-            guard = self.cv.wait(guard).expect("mailbox condvar wait failed");
+            guard = self
+                .condvar
+                .wait(guard)
+                .expect("mailbox condvar wait failed");
         }
     }
 
     pub fn register_cookie(&self, tile_id: TileId, ptr: usize) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        st.cookie_ptrs.insert(tile_id, ptr);
-        st.cookie_aborted.remove(&tile_id);
+        let mut state = self.lock_state();
+        state.cookie_ptrs.insert(tile_id, ptr);
+        state.cookie_aborted.remove(&tile_id);
     }
 
     pub fn cookie_was_aborted(&self, tile_id: TileId) -> bool {
-        let st = self.inner.lock().expect("mailbox lock poisoned");
-        st.cookie_aborted.contains(&tile_id)
+        let state = self.lock_state();
+        state.cookie_aborted.contains(&tile_id)
     }
 
     pub fn unregister_cookie(&self, tile_id: TileId) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        st.cookie_ptrs.remove(&tile_id);
+        let mut state = self.lock_state();
+        state.cookie_ptrs.remove(&tile_id);
     }
 
     pub fn finish_in_flight(&self, tile_id: &TileId) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        st.in_flight_tiles.remove(tile_id);
-        st.cancel_requeues.remove(tile_id);
+        let mut state = self.lock_state();
+        state.in_flight_tiles.remove(tile_id);
+        state.cancel_requeues.remove(tile_id);
         // Belt-and-braces registry cleanup (panic path never reaches
         // the worker's unregister hook).
-        st.cookie_ptrs.remove(tile_id);
-        st.cookie_aborted.remove(tile_id);
+        state.cookie_ptrs.remove(tile_id);
+        state.cookie_aborted.remove(tile_id);
     }
 
     pub fn finish_in_flight_cancelled(&self, job: RenderPageJob) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        st.in_flight_tiles.remove(&job.tile_id);
-        st.cookie_ptrs.remove(&job.tile_id);
+        let mut state = self.lock_state();
+        state.in_flight_tiles.remove(&job.tile_id);
+        state.cookie_ptrs.remove(&job.tile_id);
         // Epoch-stale jobs must never requeue (the busy-spin loop).
-        if let Some(&min_epoch) = st.buffer_epoch.get(&job.tile_id.buffer_id)
+        if let Some(&min_epoch) = state.buffer_epoch.get(&job.tile_id.buffer_id)
             && job.tile_id.reload_epoch < min_epoch
         {
-            st.cancel_requeues.remove(&job.tile_id);
-            st.cookie_aborted.remove(&job.tile_id);
+            state.cancel_requeues.remove(&job.tile_id);
+            state.cookie_aborted.remove(&job.tile_id);
             return;
         }
         // Count only aborts that actually requeue — scroll-away
         // cancellations nobody wants must not burn the budget.
-        if st.shutdown
-            || !st
+        if state.shutdown
+            || !state
                 .wanted_by_pane
                 .values()
                 .any(|wanted| wanted.contains(&job.tile_id))
         {
             // Nobody wants it: don't leak the abort mark / attempts.
-            st.cancel_requeues.remove(&job.tile_id);
-            st.cookie_aborted.remove(&job.tile_id);
+            state.cancel_requeues.remove(&job.tile_id);
+            state.cookie_aborted.remove(&job.tile_id);
             return;
         }
-        let already_queued = st
+        let already_queued = state
             .visible_by_pane
             .get(&job.pane_id)
-            .is_some_and(|q| q.iter().any(|existing| existing.tile_id == job.tile_id));
+            .is_some_and(|queue| queue.iter().any(|existing| existing.tile_id == job.tile_id));
         if already_queued {
             // The queued run must not inherit this run's abort mark:
             // the worker pre-checks should_abort (incl. the mark)
             // before registering a fresh cookie.
-            st.cookie_aborted.remove(&job.tile_id);
+            state.cookie_aborted.remove(&job.tile_id);
             return;
         }
-        let attempts = st.cancel_requeues.entry(job.tile_id).or_insert(0);
+        let attempts = state.cancel_requeues.entry(job.tile_id).or_insert(0);
         if *attempts >= 3 {
-            st.cancel_requeues.remove(&job.tile_id);
-            st.cookie_aborted.remove(&job.tile_id);
+            state.cancel_requeues.remove(&job.tile_id);
+            state.cookie_aborted.remove(&job.tile_id);
             return;
         }
         *attempts += 1;
         // Fresh run, fresh mark (see already_queued above).
-        st.cookie_aborted.remove(&job.tile_id);
+        state.cookie_aborted.remove(&job.tile_id);
         // Back of the visible queue: a cancelled job must not be
         // promoted ahead of never-started visible work.
-        st.visible_by_pane
+        state
+            .visible_by_pane
             .entry(job.pane_id)
             .or_default()
             .push_back(job);
-        self.cv.notify_all();
+        self.condvar.notify_all();
     }
 
     pub fn is_render_stale(&self, job: &RenderPageJob) -> bool {
-        let st = self.inner.lock().expect("mailbox lock poisoned");
-        if st.shutdown {
+        let state = self.lock_state();
+        if state.shutdown {
             return true;
         }
-        if let Some(&min_epoch) = st.buffer_epoch.get(&job.tile_id.buffer_id)
+        if let Some(&min_epoch) = state.buffer_epoch.get(&job.tile_id.buffer_id)
             && job.tile_id.reload_epoch < min_epoch
         {
             return true;
@@ -584,7 +590,8 @@ impl RenderMailbox {
         // Only abort an in-flight TileId when NO active pane wants it anymore.
         // This prevents rapid open/viewport-sync updates or scrolling in a sibling
         // split pane from cancelling shared visible tiles.
-        !st.wanted_by_pane
+        !state
+            .wanted_by_pane
             .values()
             .any(|wanted| wanted.contains(&job.tile_id))
     }
@@ -594,59 +601,60 @@ impl RenderMailbox {
     /// dropped or the newer one (same expected epoch) is then rejected
     /// as stale and the buffer sticks on the older content forever.
     pub fn has_newer_reload(&self, buffer_id: BufferId, my_seq: u64) -> bool {
-        let st = self.inner.lock().expect("mailbox lock poisoned");
-        let queued_newer = st
+        let state = self.lock_state();
+        let queued_newer = state
             .background_reload
             .iter()
             .any(|j| j.buffer_id == buffer_id && j.seq > my_seq);
         queued_newer
-            || st
+            || state
                 .reload_in_flight
                 .iter()
                 .any(|&(b, _, seq)| b == buffer_id && seq > my_seq)
     }
 
     pub fn finish_reload(&self, buffer_id: BufferId, seq: u64) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        if let Some(pos) = st
+        let mut state = self.lock_state();
+        if let Some(pos) = state
             .reload_in_flight
             .iter()
             .position(|&(b, _, s)| b == buffer_id && s == seq)
         {
-            st.reload_in_flight.remove(pos);
+            state.reload_in_flight.remove(pos);
         }
     }
 
     pub fn is_shutdown(&self) -> bool {
-        self.inner.lock().expect("mailbox lock poisoned").shutdown
+        self.lock_state().shutdown
     }
 
     pub fn shutdown(&self) {
-        let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        let mut state = self.lock_state();
         // Abort live renders so worker joins in Drop are prompt.
-        let live: Vec<TileId> = st.cookie_ptrs.keys().copied().collect();
-        for tid in live {
-            abort_cookie_ptr(&mut st, tid);
+        let live: Vec<TileId> = state.cookie_ptrs.keys().copied().collect();
+        for tile_id in live {
+            abort_cookie_ptr(&mut state, tile_id);
         }
-        st.shutdown = true;
-        st.wanted_by_pane.clear();
-        st.visible_by_pane.clear();
-        st.prefetch_by_pane.clear();
-        st.background_measure.clear();
-        st.background_search.clear();
-        st.background_covers.clear();
-        st.background_reload.clear();
-        st.background_open.clear();
-        self.cv.notify_all();
+        state.shutdown = true;
+        state.wanted_by_pane.clear();
+        state.visible_by_pane.clear();
+        state.prefetch_by_pane.clear();
+        state.background_measure.clear();
+        state.background_search.clear();
+        state.background_covers.clear();
+        state.background_reload.clear();
+        state.background_open.clear();
+        self.condvar.notify_all();
     }
 }
 
 fn queue_tile_ids_eq(queue: Option<&VecDeque<RenderPageJob>>, jobs: &[RenderPageJob]) -> bool {
     match queue {
         None => jobs.is_empty(),
-        Some(q) => {
-            q.len() == jobs.len()
-                && q.iter()
+        Some(queue) => {
+            queue.len() == jobs.len()
+                && queue
+                    .iter()
                     .zip(jobs.iter())
                     .all(|(existing, new)| existing.tile_id == new.tile_id)
         }
@@ -659,9 +667,9 @@ fn pop_from_pane_queues(
     in_flight: &HashSet<TileId>,
     wanted_by_pane: &HashMap<PaneId, HashSet<TileId>>,
 ) -> Option<RenderPageJob> {
-    let pop_valid = |q: &mut VecDeque<RenderPageJob>| -> Option<RenderPageJob> {
+    let pop_valid = |queue: &mut VecDeque<RenderPageJob>| -> Option<RenderPageJob> {
         let mut found = None;
-        while let Some(job) = q.pop_front() {
+        while let Some(job) = queue.pop_front() {
             if in_flight.contains(&job.tile_id)
                 || !wanted_by_pane.values().any(|s| s.contains(&job.tile_id))
             {
@@ -673,27 +681,30 @@ fn pop_from_pane_queues(
         found
     };
 
+    fn pop_valid_from(
+        map: &mut HashMap<PaneId, VecDeque<RenderPageJob>>,
+        pane_id: PaneId,
+        pop_valid: &impl Fn(&mut VecDeque<RenderPageJob>) -> Option<RenderPageJob>,
+    ) -> Option<RenderPageJob> {
+        let found = {
+            let queue = map.get_mut(&pane_id)?;
+            pop_valid(queue)
+        };
+        if map.get(&pane_id).is_some_and(|queue| queue.is_empty()) {
+            map.remove(&pane_id);
+        }
+        found
+    }
+
     for &pane_id in order {
-        if let Some(q) = map.get_mut(&pane_id) {
-            let found = pop_valid(q);
-            if q.is_empty() {
-                map.remove(&pane_id);
-            }
-            if found.is_some() {
-                return found;
-            }
+        if let Some(found) = pop_valid_from(map, pane_id, &pop_valid) {
+            return Some(found);
         }
     }
     let keys: Vec<PaneId> = map.keys().copied().collect();
-    for k in keys {
-        if let Some(q) = map.get_mut(&k) {
-            let found = pop_valid(q);
-            if q.is_empty() {
-                map.remove(&k);
-            }
-            if found.is_some() {
-                return found;
-            }
+    for pane_id in keys {
+        if let Some(found) = pop_valid_from(map, pane_id, &pop_valid) {
+            return Some(found);
         }
     }
     None
@@ -706,11 +717,11 @@ fn pop_from_pane_queues(
 /// owning worker unregisters the pointer (under this same lock)
 /// before the cookie is dropped, so the pointer stays valid.
 #[allow(unsafe_code)] // SAFETY argument on the block below
-fn abort_cookie_ptr(st: &mut MailboxState, tile_id: TileId) {
-    if let Some(&ptr) = st.cookie_ptrs.get(&tile_id)
+fn abort_cookie_ptr(state: &mut MailboxState, tile_id: TileId) {
+    if let Some(&ptr) = state.cookie_ptrs.get(&tile_id)
         && ptr != 0
     {
-        st.cookie_aborted.insert(tile_id);
+        state.cookie_aborted.insert(tile_id);
         // SAFETY: `ptr` is `&mupdf::Cookie` (single-field wrapper:
         // offset 0 holds the `*mut fz_cookie`); dereference once to
         // the C struct, whose offset 0 is `int abort`.
@@ -724,14 +735,14 @@ fn abort_cookie_ptr(st: &mut MailboxState, tile_id: TileId) {
 }
 
 /// Abort every registered cookie whose tile no pane wants anymore.
-fn abort_unwanted_cookies(st: &mut MailboxState) {
-    let unwanted: Vec<TileId> = st
+fn abort_unwanted_cookies(state: &mut MailboxState) {
+    let unwanted: Vec<TileId> = state
         .cookie_ptrs
         .keys()
         .copied()
-        .filter(|tid| !st.wanted_by_pane.values().any(|w| w.contains(tid)))
+        .filter(|tile_id| !state.wanted_by_pane.values().any(|w| w.contains(tile_id)))
         .collect();
-    for tid in unwanted {
-        abort_cookie_ptr(st, tid);
+    for tile_id in unwanted {
+        abort_cookie_ptr(state, tile_id);
     }
 }

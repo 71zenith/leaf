@@ -15,6 +15,22 @@ pub struct TileId {
     pub zoom_bucket: u16,
 }
 
+impl TileId {
+    pub(crate) fn new(
+        buffer_id: BufferId,
+        reload_epoch: u64,
+        page_idx: u32,
+        zoom_bucket: u16,
+    ) -> Self {
+        Self {
+            buffer_id,
+            reload_epoch,
+            page_idx,
+            zoom_bucket,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CachedTile {
     pub tile_id: TileId,
@@ -36,27 +52,40 @@ where
 {
     map: HashMap<K, V>,
     order: std::collections::VecDeque<K>,
-    cap: usize,
+    capacity: usize,
 }
 
 impl<K, V> LruCache<K, V>
 where
     K: Eq + std::hash::Hash + Clone,
 {
-    pub fn new(cap: usize) -> Self {
+    pub fn new(capacity: usize) -> Self {
         Self {
             map: HashMap::new(),
             order: std::collections::VecDeque::new(),
-            cap,
+            capacity,
         }
+    }
+
+    fn promote(&mut self, key: &K) {
+        self.order.retain(|candidate| candidate != key);
+        self.order.push_back(key.clone());
     }
 
     pub fn get(&mut self, key: &K) -> Option<&V> {
         if self.map.contains_key(key) {
-            self.order.retain(|k| k != key);
-            self.order.push_back(key.clone());
+            self.promote(key);
         }
         self.map.get(key)
+    }
+
+    /// Promote an existing key to most-recently-used; false when absent.
+    pub(crate) fn touch(&mut self, key: &K) -> bool {
+        if !self.map.contains_key(key) {
+            return false;
+        }
+        self.promote(key);
+        true
     }
 
     pub fn peek(&self, key: &K) -> Option<&V> {
@@ -68,17 +97,24 @@ where
     }
 
     pub fn insert(&mut self, key: K, value: V) {
+        let _ = self.insert_evicting(key, value);
+    }
+
+    /// Insert like `insert`, returning keys evicted to honour capacity.
+    pub(crate) fn insert_evicting(&mut self, key: K, value: V) -> Vec<K> {
         // Existing key: replace value and promote to MRU (a fresh
         // write must not keep its old, possibly LRU-end, position).
         self.map.insert(key.clone(), value);
-        self.order.retain(|k| k != &key);
-        self.order.push_back(key);
-        while self.order.len() > self.cap {
+        self.promote(&key);
+        let mut evicted = Vec::new();
+        while self.order.len() > self.capacity {
             let Some(old) = self.order.pop_front() else {
                 break;
             };
             self.map.remove(&old);
+            evicted.push(old);
         }
+        evicted
     }
 
     pub fn retain(&mut self, keep: impl FnMut(&K, &mut V) -> bool) {
@@ -132,16 +168,21 @@ impl TileCache {
         next
     }
 
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    pub fn total_bytes(&self) -> usize {
-        self.total_bytes
+    fn bump_recency(&self, id: &TileId) {
+        if let Some(entry) = self.entries.get(id) {
+            entry.last_used_seq.set(self.next_seq());
+        }
+    }
+
+    fn drop_entry(&mut self, victim: TileId) {
+        if let Some(removed) = self.entries.remove(&victim) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
+            self.pending_evictions.push(victim);
+        }
     }
 
     pub fn contains(&self, id: &TileId) -> bool {
@@ -161,14 +202,9 @@ impl TileCache {
         page_idx: u32,
         target_bucket: u16,
     ) -> Option<TileId> {
-        let exact = TileId {
-            buffer_id,
-            reload_epoch,
-            page_idx,
-            zoom_bucket: target_bucket,
-        };
-        if let Some(entry) = self.entries.get(&exact) {
-            entry.last_used_seq.set(self.next_seq());
+        let exact = TileId::new(buffer_id, reload_epoch, page_idx, target_bucket);
+        if self.entries.contains_key(&exact) {
+            self.bump_recency(&exact);
             return Some(exact);
         }
         let mut best: Option<(u16, TileId)> = None;
@@ -184,9 +220,7 @@ impl TileCache {
             }
         }
         best.map(|(_, id)| {
-            if let Some(entry) = self.entries.get(&id) {
-                entry.last_used_seq.set(self.next_seq());
-            }
+            self.bump_recency(&id);
             id
         })
     }
@@ -220,9 +254,7 @@ impl TileCache {
             }
         }
         best.map(|(_, _, id)| {
-            if let Some(entry) = self.entries.get(&id) {
-                entry.last_used_seq.set(self.next_seq());
-            }
+            self.bump_recency(&id);
             id
         })
     }
@@ -249,8 +281,14 @@ impl TileCache {
     }
 
     fn evict_over_budget(&mut self, protect: Option<TileId>) {
-        let protected = self.protected_by_pane.borrow();
-        let is_protected = |id: &TileId| protected.values().any(|set| set.contains(id));
+        let protected_tiles: HashSet<TileId> = self
+            .protected_by_pane
+            .borrow()
+            .values()
+            .flatten()
+            .copied()
+            .collect();
+        let is_protected = |id: &TileId| protected_tiles.contains(id);
         while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
             // Prefer evicting tiles not visible in any active pane before falling back
             // to visible tiles so memory budgets remain hard limits.
@@ -270,10 +308,7 @@ impl TileCache {
             let Some(victim) = victim else {
                 break;
             };
-            if let Some(removed) = self.entries.remove(&victim) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
-                self.pending_evictions.push(victim);
-            }
+            self.drop_entry(victim);
         }
     }
 
@@ -283,10 +318,7 @@ impl TileCache {
     fn evict_where(&mut self, mut drop: impl FnMut(&TileId) -> bool) {
         let victims: Vec<TileId> = self.entries.keys().copied().filter(|id| drop(id)).collect();
         for victim in victims {
-            if let Some(removed) = self.entries.remove(&victim) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
-                self.pending_evictions.push(victim);
-            }
+            self.drop_entry(victim);
         }
     }
 
@@ -339,12 +371,7 @@ mod tests {
     }
 
     fn tile(buffer_id: BufferId, page_idx: u32, reload_epoch: u64, zoom_bucket: u16) -> TileId {
-        TileId {
-            buffer_id,
-            reload_epoch,
-            page_idx,
-            zoom_bucket,
-        }
+        TileId::new(buffer_id, reload_epoch, page_idx, zoom_bucket)
     }
 
     #[test]

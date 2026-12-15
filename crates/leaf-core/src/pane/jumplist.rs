@@ -17,8 +17,6 @@ pub enum JumpTarget {
     },
 }
 
-pub type JumpEntry = JumpTarget;
-
 impl JumpTarget {
     pub fn document(
         buffer_id: BufferId,
@@ -82,7 +80,7 @@ impl JumpTarget {
 /// deduplication, max-200 cap, and `C-o` head-push so `C-i` returns cleanly.
 #[derive(Debug, Clone, Default)]
 pub struct JumpList {
-    entries: Vec<JumpEntry>,
+    entries: Vec<JumpTarget>,
     /// Cursor points to the current entry, or `entries.len()` when at head (beyond last jump).
     cursor: usize,
 }
@@ -103,7 +101,7 @@ impl JumpList {
         self.entries.is_empty()
     }
 
-    pub fn entries(&self) -> &[JumpEntry] {
+    pub fn entries(&self) -> &[JumpTarget] {
         &self.entries
     }
 
@@ -113,7 +111,7 @@ impl JumpList {
 
     /// Record an origin position before jumping to a new destination.
     /// Truncates any forward history after `cursor`.
-    pub fn push(&mut self, entry: JumpEntry) {
+    pub fn push(&mut self, entry: JumpTarget) {
         if self.cursor < self.entries.len() {
             self.entries.truncate(self.cursor);
         }
@@ -135,7 +133,7 @@ impl JumpList {
 
     /// `C-o`: Jump backward. If currently at head (`cursor == entries.len()`),
     /// saves `current_pos` at head first so `C-i` can return cleanly.
-    pub fn jump_back(&mut self, current_pos: JumpEntry) -> Option<JumpEntry> {
+    pub fn jump_back(&mut self, current_pos: JumpTarget) -> Option<JumpTarget> {
         if self.entries.is_empty() {
             return None;
         }
@@ -169,7 +167,7 @@ impl JumpList {
     }
 
     /// `C-i`: Jump forward.
-    pub fn jump_forward(&mut self) -> Option<JumpEntry> {
+    pub fn jump_forward(&mut self) -> Option<JumpTarget> {
         if self.entries.is_empty() || self.cursor + 1 >= self.entries.len() {
             return None;
         }

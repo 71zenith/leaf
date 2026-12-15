@@ -8,6 +8,10 @@ pub struct MagnifyLimits {
     pub box_max: (f32, f32),
 }
 
+fn clamp_to_pane(value: f32, extent: f32) -> f32 {
+    value.clamp(0.0, extent.max(1.0))
+}
+
 #[derive(Debug, Clone)]
 pub struct MagnifyState {
     pub zoom_factor: f32,
@@ -54,10 +58,7 @@ impl MagnifyState {
             jitter_px: limits.jitter_px,
             box_min,
             box_max,
-            center_pane_pos: (
-                pos.0.clamp(0.0, eff_w.max(1.0)),
-                pos.1.clamp(0.0, eff_h.max(1.0)),
-            ),
+            center_pane_pos: (clamp_to_pane(pos.0, eff_w), clamp_to_pane(pos.1, eff_h)),
             box_size_px: (
                 box_size.0.clamp(120.0, 900.0),
                 box_size.1.clamp(80.0, 700.0),
@@ -82,8 +83,8 @@ impl MagnifyState {
         if self.reticle_anchor_mouse.is_none() {
             self.reticle_anchor_mouse = Some(last_mouse);
         }
-        self.center_pane_pos.0 = (self.center_pane_pos.0 + dx).clamp(0.0, pane_w.max(1.0));
-        self.center_pane_pos.1 = (self.center_pane_pos.1 + dy).clamp(0.0, pane_h.max(1.0));
+        self.center_pane_pos.0 = clamp_to_pane(self.center_pane_pos.0 + dx, pane_w);
+        self.center_pane_pos.1 = clamp_to_pane(self.center_pane_pos.1 + dy, pane_h);
     }
 
     /// Smooth mouse tracking while ignoring mouse jitter `< 8px` after keyboard reticle movement.
@@ -99,10 +100,7 @@ impl MagnifyState {
         }
         self.keyboard_reticle = false;
         self.reticle_anchor_mouse = None;
-        self.center_pane_pos = (
-            pos.0.clamp(0.0, pane_w.max(1.0)),
-            pos.1.clamp(0.0, pane_h.max(1.0)),
-        );
+        self.center_pane_pos = (clamp_to_pane(pos.0, pane_w), clamp_to_pane(pos.1, pane_h));
     }
 
     pub fn resize_box(&mut self, dw: f32, dh: f32) {
@@ -130,14 +128,14 @@ impl MagnifyState {
                 .0
                 .clamp(8.0 + w * 0.5, pane_w - 8.0 - w * 0.5)
         } else {
-            self.center_pane_pos.0.clamp(0.0, pane_w.max(1.0))
+            clamp_to_pane(self.center_pane_pos.0, pane_w)
         };
         let cy = if pane_h >= h + 16.0 {
             self.center_pane_pos
                 .1
                 .clamp(8.0 + h * 0.5, pane_h - 8.0 - h * 0.5)
         } else {
-            self.center_pane_pos.1.clamp(0.0, pane_h.max(1.0))
+            clamp_to_pane(self.center_pane_pos.1, pane_h)
         };
         let x = (cx - w * 0.5).clamp(8.0, (pane_w - w - 8.0).max(8.0));
         let y = (cy - h * 0.5).clamp(8.0, (pane_h - h - 8.0).max(8.0));

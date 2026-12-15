@@ -110,10 +110,6 @@ fn is_line_end(text: &PageTextData, pos: usize) -> bool {
 
 /// Character classes as in vim: 0 blank, 1 punctuation, 2 word character.
 pub(crate) fn char_class_pub(text: &PageTextData, pos: usize, big: bool) -> i32 {
-    char_class(text, pos, big)
-}
-
-fn char_class(text: &PageTextData, pos: usize, big: bool) -> i32 {
     let c = text.chars[pos].ch;
     if c.is_whitespace() {
         return 0;
@@ -142,7 +138,7 @@ fn line_first_nonblank(text: &PageTextData, pos: usize) -> usize {
     let start = line_start(text, pos);
     let last = line_last(text, pos);
     for idx in start..=last {
-        if char_class(text, idx, true) != 0 {
+        if char_class_pub(text, idx, true) != 0 {
             return idx;
         }
     }
@@ -195,18 +191,18 @@ fn line_vertical(text: &PageTextData, pos: usize, down: bool, curswant: f32) -> 
 
 fn word_forward(text: &PageTextData, pos: usize, big: bool) -> usize {
     let n = text.chars.len();
-    let cls = char_class(text, pos, big);
+    let kind = char_class_pub(text, pos, big);
     let mut idx = pos;
-    if cls != 0 {
+    if kind != 0 {
         // A line boundary acts as zathura's newline blank separator.
         while idx < n
             && line_key(text, idx) == line_key(text, pos)
-            && char_class(text, idx, big) == cls
+            && char_class_pub(text, idx, big) == kind
         {
             idx += 1;
         }
     }
-    while idx < n && char_class(text, idx, big) == 0 {
+    while idx < n && char_class_pub(text, idx, big) == 0 {
         idx += 1;
     }
     if idx < n { idx } else { text_last(text) }
@@ -215,16 +211,16 @@ fn word_forward(text: &PageTextData, pos: usize, big: bool) -> usize {
 fn word_end(text: &PageTextData, pos: usize, big: bool) -> usize {
     let n = text.chars.len();
     let mut idx = pos + 1;
-    while idx < n && char_class(text, idx, big) == 0 {
+    while idx < n && char_class_pub(text, idx, big) == 0 {
         idx += 1;
     }
     if idx >= n {
         return text_last(text);
     }
-    let cls = char_class(text, idx, big);
+    let kind = char_class_pub(text, idx, big);
     while idx + 1 < n
         && line_key(text, idx + 1) == line_key(text, idx)
-        && char_class(text, idx + 1, big) == cls
+        && char_class_pub(text, idx + 1, big) == kind
     {
         idx += 1;
     }
@@ -236,13 +232,13 @@ fn word_backward(text: &PageTextData, pos: usize, big: bool) -> usize {
         return 0;
     }
     let mut idx = pos - 1;
-    while idx > 0 && char_class(text, idx, big) == 0 {
+    while idx > 0 && char_class_pub(text, idx, big) == 0 {
         idx -= 1;
     }
-    let cls = char_class(text, idx, big);
+    let kind = char_class_pub(text, idx, big);
     while idx > 0
         && line_key(text, idx - 1) == line_key(text, idx)
-        && char_class(text, idx - 1, big) == cls
+        && char_class_pub(text, idx - 1, big) == kind
     {
         idx -= 1;
     }
@@ -381,8 +377,8 @@ pub fn visual_find(
     pos
 }
 
-fn same_word(text: &PageTextData, pos: usize, cls: i32, big: bool) -> bool {
-    char_class(text, pos, big) == cls
+fn same_word(text: &PageTextData, pos: usize, kind: i32, big: bool) -> bool {
+    char_class_pub(text, pos, big) == kind
 }
 
 /// Vim `iw`/`aw`/`iW`/`aW` text object around `pos`.
@@ -397,14 +393,14 @@ pub fn visual_word_object(
         return (pos, pos);
     }
     let key = line_key(text, pos);
-    let cls = char_class(text, pos, big);
+    let kind = char_class_pub(text, pos, big);
     let in_line = |idx: usize| line_key(text, idx) == key;
     let mut lo = pos;
     let mut hi = pos;
-    while lo > 0 && in_line(lo - 1) && same_word(text, lo - 1, cls, big) {
+    while lo > 0 && in_line(lo - 1) && same_word(text, lo - 1, kind, big) {
         lo -= 1;
     }
-    while hi + 1 < text.chars.len() && in_line(hi + 1) && same_word(text, hi + 1, cls, big) {
+    while hi + 1 < text.chars.len() && in_line(hi + 1) && same_word(text, hi + 1, kind, big) {
         hi += 1;
     }
     // Count N (2iw): extend forward over N-1 more words on this line.
@@ -413,8 +409,11 @@ pub fn visual_word_object(
             break;
         }
         let mut n = hi + 1;
-        if char_class(text, n, big) == 0 {
-            while n + 1 < text.chars.len() && in_line(n + 1) && char_class(text, n + 1, big) == 0 {
+        if char_class_pub(text, n, big) == 0 {
+            while n + 1 < text.chars.len()
+                && in_line(n + 1)
+                && char_class_pub(text, n + 1, big) == 0
+            {
                 n += 1;
             }
             hi = n;
@@ -423,17 +422,17 @@ pub fn visual_word_object(
             }
             n = hi + 1;
         }
-        let ncls = char_class(text, n, big);
-        while n + 1 < text.chars.len() && in_line(n + 1) && same_word(text, n + 1, ncls, big) {
+        let next_kind = char_class_pub(text, n, big);
+        while n + 1 < text.chars.len() && in_line(n + 1) && same_word(text, n + 1, next_kind, big) {
             n += 1;
         }
         hi = n;
     }
     if around {
-        if cls == 0 {
+        if kind == 0 {
             if hi + 1 < text.chars.len() && in_line(hi + 1) {
                 hi += 1;
-                let next = char_class(text, hi, big);
+                let next = char_class_pub(text, hi, big);
                 while hi + 1 < text.chars.len()
                     && in_line(hi + 1)
                     && same_word(text, hi + 1, next, big)
@@ -460,10 +459,6 @@ pub fn visual_word_object(
 }
 
 pub fn visual_exclusive_end(text: &PageTextData, pos: usize) -> usize {
-    exclusive_end(text, pos)
-}
-
-fn exclusive_end(text: &PageTextData, pos: usize) -> usize {
     if line_start(text, pos) == pos {
         line_last(text, line_start(text, pos - 1))
     } else {
@@ -497,7 +492,7 @@ pub fn visual_operator_range(
             if first == last {
                 return None;
             }
-            last = exclusive_end(text, last);
+            last = visual_exclusive_end(text, last);
             (last >= first).then_some((first, last))
         }
     }
@@ -530,15 +525,15 @@ pub fn visual_page_entry(
                 VisualMotion::BigWordForward | VisualMotion::BigWordEnd
             );
             let mut idx = 0;
-            while idx < n && char_class(text, idx, big) == 0 {
+            while idx < n && char_class_pub(text, idx, big) == 0 {
                 idx += 1;
             }
             if idx >= n {
                 return None;
             }
             if matches!(motion, VisualMotion::WordEnd | VisualMotion::BigWordEnd) {
-                let cls = char_class(text, idx, big);
-                while idx + 1 < n && char_class(text, idx + 1, big) == cls {
+                let kind = char_class_pub(text, idx, big);
+                while idx + 1 < n && char_class_pub(text, idx + 1, big) == kind {
                     idx += 1;
                 }
             }
@@ -547,16 +542,16 @@ pub fn visual_page_entry(
         VisualMotion::WordBackward | VisualMotion::BigWordBackward => {
             let big = motion == VisualMotion::BigWordBackward;
             let mut idx = n - 1;
-            while idx > 0 && char_class(text, idx, big) == 0 {
+            while idx > 0 && char_class_pub(text, idx, big) == 0 {
                 idx -= 1;
             }
-            if char_class(text, idx, big) == 0 {
+            if char_class_pub(text, idx, big) == 0 {
                 return None;
             }
-            let cls = char_class(text, idx, big);
+            let kind = char_class_pub(text, idx, big);
             while idx > 0
                 && line_key(text, idx - 1) == line_key(text, idx)
-                && char_class(text, idx - 1, big) == cls
+                && char_class_pub(text, idx - 1, big) == kind
             {
                 idx -= 1;
             }
@@ -724,39 +719,57 @@ mod tests {
     #[test]
     fn word_motions_match_vim() {
         let t = text_of(&["foo bar baz", "qux  end"]);
-        let mut cw = -1.0f32;
-        assert_eq!(visual_motion(&t, 0, VisualMotion::WordForward, &mut cw), 4);
-        assert_eq!(visual_motion(&t, 0, VisualMotion::WordEnd, &mut cw), 2);
-        assert_eq!(visual_motion(&t, 4, VisualMotion::WordBackward, &mut cw), 0);
+        let mut curswant = -1.0f32;
         assert_eq!(
-            visual_motion(&t, 0, VisualMotion::BigWordForward, &mut cw),
+            visual_motion(&t, 0, VisualMotion::WordForward, &mut curswant),
+            4
+        );
+        assert_eq!(
+            visual_motion(&t, 0, VisualMotion::WordEnd, &mut curswant),
+            2
+        );
+        assert_eq!(
+            visual_motion(&t, 4, VisualMotion::WordBackward, &mut curswant),
+            0
+        );
+        assert_eq!(
+            visual_motion(&t, 0, VisualMotion::BigWordForward, &mut curswant),
             4
         );
         // w crosses the line boundary to the next line's first word.
-        assert_eq!(visual_motion(&t, 8, VisualMotion::WordForward, &mut cw), 11);
+        assert_eq!(
+            visual_motion(&t, 8, VisualMotion::WordForward, &mut curswant),
+            11
+        );
     }
 
     #[test]
     fn line_motions_and_vertical() {
         let t = text_of(&["abcd", "xy", "longer line"]);
-        let mut cw = -1.0f32;
-        assert_eq!(visual_motion(&t, 2, VisualMotion::LineStart, &mut cw), 0);
-        assert_eq!(visual_motion(&t, 2, VisualMotion::LineEnd, &mut cw), 3);
+        let mut curswant = -1.0f32;
+        assert_eq!(
+            visual_motion(&t, 2, VisualMotion::LineStart, &mut curswant),
+            0
+        );
+        assert_eq!(
+            visual_motion(&t, 2, VisualMotion::LineEnd, &mut curswant),
+            3
+        );
         // j keeps the horizontal position (curswant), k returns.
-        let down = visual_motion(&t, 2, VisualMotion::Down, &mut cw);
+        let down = visual_motion(&t, 2, VisualMotion::Down, &mut curswant);
         assert_eq!(down, 5); // closest to x of idx2 on line "xy" is its last char
-        let up = visual_motion(&t, down, VisualMotion::Up, &mut cw);
+        let up = visual_motion(&t, down, VisualMotion::Up, &mut curswant);
         assert_eq!(up, 2);
         // l does not cross the line end.
-        assert_eq!(visual_motion(&t, 3, VisualMotion::Right, &mut cw), 3);
-        assert_eq!(visual_motion(&t, 4, VisualMotion::Left, &mut cw), 4);
+        assert_eq!(visual_motion(&t, 3, VisualMotion::Right, &mut curswant), 3);
+        assert_eq!(visual_motion(&t, 4, VisualMotion::Left, &mut curswant), 4);
     }
 
     #[test]
     fn find_and_word_objects() {
         let t = text_of(&["foo bar foo"]);
-        let mut cw = -1.0f32;
-        let _ = &mut cw;
+        let mut curswant = -1.0f32;
+        let _ = &mut curswant;
         assert_eq!(visual_find(&t, 0, 'b', true, false, false, 1), 4);
         assert_eq!(visual_find(&t, 0, 'o', true, true, false, 1), 0);
         assert_eq!(visual_find(&t, 8, 'o', false, false, false, 1), 2);

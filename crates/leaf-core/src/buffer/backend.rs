@@ -10,14 +10,14 @@ use mupdf::{
     ImageFormat, Matrix, NativeDevice, Outline, Pixmap,
 };
 
-use crate::buffer::cbz::{CbzIndex, build_cbz_page_remap};
+use crate::buffer::cbz::{CbzIndex, build_cbz_page_remap, remap_page_index};
 use crate::buffer::fonts::init_mupdf_font_loader;
 use crate::config::EpubConfig;
 use crate::error::{LeafError, Result};
 
 /// `fz_user_css` lives in MuPDF's shared `fz_style_context`. Guard CSS setup +
 /// `Document::layout` across worker threads with a single mutex.
-pub static EPUB_LAYOUT_LOCK: Mutex<()> = Mutex::new(());
+static EPUB_LAYOUT_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DocFormat {
@@ -57,15 +57,15 @@ impl DocFormat {
                 // it to EPUB, hence the first-entry requirement.
                 let is_epub = std::fs::File::open(path)
                     .ok()
-                    .and_then(|fh| zip::ZipArchive::new(fh).ok())
+                    .and_then(|file| zip::ZipArchive::new(file).ok())
                     .is_some_and(|mut a| {
                         let first_is_mimetype = a
                             .by_index_raw(0)
-                            .is_ok_and(|e| e.name().is_ok_and(|nm| nm == "mimetype"));
+                            .is_ok_and(|e| e.name().is_ok_and(|name| name == "mimetype"));
                         first_is_mimetype
                             || (0..a.len().min(1024)).any(|i| {
                                 a.by_index_raw(i).is_ok_and(|e| {
-                                    e.name().is_ok_and(|nm| nm == "META-INF/container.xml")
+                                    e.name().is_ok_and(|name| name == "META-INF/container.xml")
                                 })
                             })
                     });
@@ -122,11 +122,15 @@ pub struct TocEntry {
     pub norm_y: f32,
 }
 
+/// `(value - origin) / extent` clamped to `0.0..=1.0`; extent floored at 1.0.
+pub(crate) fn normalized_clamped(value: f32, origin: f32, extent: f32) -> f32 {
+    ((value - origin) / extent.max(1.0)).clamp(0.0, 1.0)
+}
+
 #[derive(Debug, Clone)]
 pub struct DocumentMetadataSnapshot {
     pub format: DocFormat,
     pub title: String,
-    pub page_count: usize,
     pub page_sizes: Vec<PageSizePt>,
     pub page_labels: Vec<Option<String>>,
     pub toc: Vec<TocEntry>,
@@ -154,13 +158,13 @@ pub fn open_doc_with_epub_cfg(
             ctx.set_use_document_css(true);
             ctx.set_user_css(&css)?;
         }
-        let mut d = Document::open(path)?;
-        d.layout(
+        let mut document = Document::open(path)?;
+        document.layout(
             epub_cfg.page_width,
             epub_cfg.page_height,
             epub_cfg.font_size,
         )?;
-        Ok(d)
+        Ok(document)
     } else {
         Ok(Document::open(path)?)
     }
@@ -222,7 +226,7 @@ pub fn open_mupdf_document(
             let remap: Vec<usize> = idx
                 .page_remap
                 .into_iter()
-                .filter(|&mu_idx| mu_idx < mupdf_count)
+                .filter(|&mupdf_page_idx| mupdf_page_idx < mupdf_count)
                 .collect();
             if remap.is_empty() {
                 return Err(LeafError::UnsupportedDocument(format!(
@@ -256,8 +260,8 @@ pub fn open_mupdf_document(
                 // One corrupt early page must not make the whole PDF
                 // unopenable: degrade to the fallback size (retried
                 // lazily as a measure job later if it stays unmeasured).
-                let sz = match measure_pdf_page_size(&doc, i) {
-                    Ok(sz) => sz,
+                let size = match measure_loaded_page_size(&doc, i) {
+                    Ok(size) => size,
                     Err(_) if i == 0 => PageSizePt::default(),
                     Err(_) => {
                         page_sizes.push(PageSizePt {
@@ -270,10 +274,10 @@ pub fn open_mupdf_document(
                 if i == 0 {
                     fallback = PageSizePt {
                         measured: false,
-                        ..sz
+                        ..size
                     };
                 }
-                page_sizes.push(sz);
+                page_sizes.push(size);
             }
             if page_count > eager {
                 page_sizes.resize(page_count, fallback);
@@ -321,7 +325,9 @@ pub fn open_mupdf_document(
                 .spawn_scoped(scope, || {
                     open_doc_with_epub_cfg(path, format, epub_cfg)
                         .ok()
-                        .map(|doc2| extract_toc_with_format(&doc2, &page_sizes, page_count, format))
+                        .map(|reopened_doc| {
+                            extract_toc_with_format(&reopened_doc, &page_sizes, page_count, format)
+                        })
                 })
                 .ok()
                 .and_then(|h| h.join().ok())
@@ -337,7 +343,6 @@ pub fn open_mupdf_document(
         DocumentMetadataSnapshot {
             format,
             title,
-            page_count,
             page_sizes,
             page_labels,
             toc,
@@ -353,26 +358,16 @@ pub fn measure_page_size(
     logical_page: usize,
 ) -> Result<PageSizePt> {
     match format {
-        DocFormat::Pdf => measure_pdf_page_size(doc, logical_page),
-        DocFormat::Epub => {
-            let page = doc.load_page(logical_page as i32)?;
-            let b = page.bounds()?;
-            Ok(PageSizePt {
-                width: b.width().max(1.0),
-                height: b.height().max(1.0),
-                measured: true,
-            })
-        }
+        DocFormat::Pdf | DocFormat::Epub => measure_loaded_page_size(doc, logical_page),
         DocFormat::Cbz => {
-            let mu_idx = cbz_remap
-                .and_then(|r| r.get(logical_page).copied())
-                .unwrap_or(logical_page);
-            measure_cbz_page_size(doc, mu_idx)
+            let mupdf_page_idx = remap_page_index(cbz_remap, logical_page);
+            measure_cbz_page_size(doc, mupdf_page_idx)
         }
     }
 }
 
-fn measure_pdf_page_size(doc: &Document, page_idx: usize) -> Result<PageSizePt> {
+/// Page size from loaded page bounds (PDF pages and fixed-layout EPUB pages alike).
+fn measure_loaded_page_size(doc: &Document, page_idx: usize) -> Result<PageSizePt> {
     let page = doc.load_page(page_idx as i32)?;
     let bounds = page.bounds()?;
     Ok(PageSizePt {
@@ -405,9 +400,9 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
         return Ok(PageSizePt::default());
     }
     let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
-    let dev = Device::from_native(probe.clone())?;
-    let _ = page.run(&dev, &Matrix::IDENTITY);
-    drop(dev);
+    let device = Device::from_native(probe.clone())?;
+    let _ = page.run(&device, &Matrix::IDENTITY);
+    drop(device);
 
     let Some((px_w, px_h)) = probe.borrow().dims else {
         // Probe found no image (corrupt page / run failed): return the
@@ -420,25 +415,25 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
     // scales x/y independently — matching bounds aspect is the only
     // distortion-free choice), at the uniform 144-DPI virtual scale
     // implied by the pixel area.
-    let (eff_w, eff_h) = {
-        let bw = raw_bounds.width().max(1.0);
-        let bh = raw_bounds.height().max(1.0);
+    let (effective_width, effective_height) = {
+        let bounds_width = raw_bounds.width().max(1.0);
+        let bounds_height = raw_bounds.height().max(1.0);
         let area = px_w as f32 * px_h as f32;
-        let w = (area * bw / bh).sqrt();
+        let w = (area * bounds_width / bounds_height).sqrt();
         (
             w.round().max(1.0) as u32,
-            (w * bh / bw).round().max(1.0) as u32,
+            (w * bounds_height / bounds_width).round().max(1.0) as u32,
         )
     };
     // Normalize all CBZ pages to uniform virtual 144 DPI (72 / 144 = 0.5).
     Ok(PageSizePt {
-        width: (eff_w as f32 * 0.5).max(1.0),
-        height: (eff_h as f32 * 0.5).max(1.0),
+        width: (effective_width as f32 * 0.5).max(1.0),
+        height: (effective_height as f32 * 0.5).max(1.0),
         measured: true,
     })
 }
 
-pub fn extract_toc_with_format(
+fn extract_toc_with_format(
     doc: &Document,
     page_sizes: &[PageSizePt],
     page_count: usize,
@@ -502,15 +497,15 @@ fn flatten_outlines(
                 .max(1.0);
             // Subtract the target page's bounds origin, like the link code
             // does; fall back to the recorded size when bounds are unavailable
-            let (origin_y, eff_h) = if skip_page_bounds {
+            let (origin_y, effective_height) = if skip_page_bounds {
                 (0.0, page_h)
             } else {
                 let bounds_cached = bounds_cache.entry(page_idx).or_insert_with(|| {
                     doc.load_page(page_idx as i32)
                         .ok()
                         .and_then(|page| page.bounds().ok())
-                        .filter(|b| b.width() > 0.0 && b.height() > 0.0)
-                        .map(|b| (b.y0, b.height()))
+                        .filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0)
+                        .map(|bounds| (bounds.y0, bounds.height()))
                 });
                 bounds_cached.unwrap_or((0.0, page_h))
             };
@@ -518,12 +513,12 @@ fn flatten_outlines(
                 mupdf::DestinationKind::XYZ { top: Some(t), .. }
                 | mupdf::DestinationKind::FitH { top: Some(t) }
                 | mupdf::DestinationKind::FitBH { top: Some(t) } => {
-                    ((t - origin_y) / eff_h).clamp(0.0, 1.0)
+                    normalized_clamped(t, origin_y, effective_height)
                 }
                 // MuPDF maps the rect's first y to `bottom` (min-Y);
                 // in page space that is the visual top edge.
                 mupdf::DestinationKind::FitR { bottom, .. } => {
-                    ((bottom - origin_y) / eff_h).clamp(0.0, 1.0)
+                    normalized_clamped(bottom, origin_y, effective_height)
                 }
                 _ => 0.0,
             };
@@ -559,6 +554,28 @@ pub fn chapter_for_page(toc: &[TocEntry], page_idx: u32) -> Option<&TocEntry> {
     }
     let idx = toc.partition_point(|entry| entry.page_idx <= page_idx);
     if idx == 0 { None } else { Some(&toc[idx - 1]) }
+}
+
+/// Copy `rows` rows of `row_bytes` between packed and strided buffers,
+/// stopping each row at the shorter buffer.
+fn copy_strided_rows(
+    dst: &mut [u8],
+    dst_stride: usize,
+    src: &[u8],
+    src_stride: usize,
+    row_bytes: usize,
+    rows: usize,
+) {
+    for row in 0..rows {
+        let dst_start = row * dst_stride;
+        let src_start = row * src_stride;
+        let len = row_bytes
+            .min(src.len().saturating_sub(src_start))
+            .min(dst.len().saturating_sub(dst_start));
+        if len > 0 {
+            dst[dst_start..dst_start + len].copy_from_slice(&src[src_start..src_start + len]);
+        }
+    }
 }
 
 /// Rasterize a single MuPDF page into tightly packed RGBA8 bytes, honoring
@@ -620,21 +637,8 @@ pub fn rasterize_mupdf_page(
     let stride = pixmap.stride().max(0) as usize;
     let row_bytes = (w as usize) * 4;
     let samples = pixmap.samples();
-    let rgba = if stride == row_bytes && samples.len() == row_bytes * (h as usize) {
-        samples.to_vec()
-    } else {
-        let mut out = vec![255u8; row_bytes * (h as usize)];
-        for row in 0..(h as usize) {
-            let src_start = row * stride;
-            let src_end = (src_start + row_bytes).min(samples.len());
-            if src_start < src_end {
-                let copy_len = src_end - src_start;
-                out[row * row_bytes..row * row_bytes + copy_len]
-                    .copy_from_slice(&samples[src_start..src_end]);
-            }
-        }
-        out
-    };
+    let mut rgba = vec![255u8; row_bytes * (h as usize)];
+    copy_strided_rows(&mut rgba, row_bytes, samples, stride, row_bytes, h as usize);
     Ok(Some(rgba))
 }
 
@@ -647,11 +651,11 @@ pub fn rasterize_mupdf_page(
 fn build_display_list(page: &mupdf::Page, cookie: &Cookie) -> Option<DisplayList> {
     let bounds = page.bounds().ok()?;
     let mut list = DisplayList::new(bounds).ok()?;
-    let dev = Device::from_display_list(&mut list).ok()?;
+    let device = Device::from_display_list(&mut list).ok()?;
     let built = page
-        .run_contents_with_cookie(&dev, &Matrix::IDENTITY, cookie)
-        .and_then(|()| page.run_annotations_with_cookie(&dev, &Matrix::IDENTITY, cookie));
-    drop(dev);
+        .run_contents_with_cookie(&device, &Matrix::IDENTITY, cookie)
+        .and_then(|()| page.run_annotations_with_cookie(&device, &Matrix::IDENTITY, cookie));
+    drop(device);
     if built.is_err() || cookie.incomplete() {
         return None;
     }
@@ -667,13 +671,13 @@ fn rasterize_with_cookie(
     list_slot: &mut Option<mupdf::DisplayList>,
     should_abort: &dyn Fn() -> bool,
 ) -> Result<mupdf::Pixmap> {
-    let cs = Colorspace::device_rgb();
-    let mut pixmap = Pixmap::new_with_w_h(&cs, w as i32, h as i32, true)?;
+    let colorspace = Colorspace::device_rgb();
+    let mut pixmap = Pixmap::new_with_w_h(&colorspace, w as i32, h as i32, true)?;
     pixmap.clear_with(255)?;
-    let bw = bounds.width().max(1.0);
-    let bh = bounds.height().max(1.0);
-    let sx = w as f32 / bw;
-    let sy = h as f32 / bh;
+    let bounds_width = bounds.width().max(1.0);
+    let bounds_height = bounds.height().max(1.0);
+    let sx = w as f32 / bounds_width;
+    let sy = h as f32 / bounds_height;
     let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
     ctm.concat(Matrix::new_scale(sx, sy));
     let device = Device::from_pixmap(&pixmap)?;
@@ -728,44 +732,51 @@ pub fn extract_page_links_from_doc(
     let page_count = doc.page_count()?.max(1) as u32;
     let page = doc.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
-    let bw = bounds.width().max(1.0);
-    let bh = bounds.height().max(1.0);
+    let bounds_width = bounds.width().max(1.0);
+    let bounds_height = bounds.height().max(1.0);
 
     let mut out = Vec::new();
     let mut bounds_cache: HashMap<u32, (f32, f32, f32, f32)> = HashMap::new();
     for link in page.links()? {
-        let x0 = ((link.bounds.x0 - bounds.x0) / bw).clamp(0.0, 1.0);
-        let y0 = ((link.bounds.y0 - bounds.y0) / bh).clamp(0.0, 1.0);
-        let x1 = ((link.bounds.x1 - bounds.x0) / bw).clamp(0.0, 1.0);
-        let y1 = ((link.bounds.y1 - bounds.y0) / bh).clamp(0.0, 1.0);
+        let x0 = normalized_clamped(link.bounds.x0, bounds.x0, bounds_width);
+        let y0 = normalized_clamped(link.bounds.y0, bounds.y0, bounds_height);
+        let x1 = normalized_clamped(link.bounds.x1, bounds.x0, bounds_width);
+        let y1 = normalized_clamped(link.bounds.y1, bounds.y0, bounds_height);
 
         let target = if let Some(dest) = &link.dest {
             let target_page = (dest.loc.page_number).min(page_count.saturating_sub(1));
-            let (tb_x0, tb_y0, tb_w, tb_h) =
+            let (target_x0, target_y0, target_w, target_h) =
                 *bounds_cache.entry(target_page).or_insert_with(|| {
-                    if let Ok(tp) = doc.load_page(target_page as i32)
-                        && let Ok(tb) = tp.bounds()
+                    if let Ok(target_loaded) = doc.load_page(target_page as i32)
+                        && let Ok(target_bounds) = target_loaded.bounds()
                     {
-                        (tb.x0, tb.y0, tb.width().max(1.0), tb.height().max(1.0))
+                        (
+                            target_bounds.x0,
+                            target_bounds.y0,
+                            target_bounds.width(),
+                            target_bounds.height(),
+                        )
                     } else {
-                        (0.0, 0.0, bw, bh)
+                        (0.0, 0.0, bounds_width, bounds_height)
                     }
                 });
 
             let (nx, ny) = match dest.kind {
                 DestinationKind::XYZ { left, top, .. } => (
-                    left.map(|x| ((x - tb_x0) / tb_w).clamp(0.0, 1.0)),
-                    top.map(|y| ((y - tb_y0) / tb_h).clamp(0.0, 1.0)),
+                    left.map(|x| normalized_clamped(x, target_x0, target_w)),
+                    top.map(|y| normalized_clamped(y, target_y0, target_h)),
                 ),
-                DestinationKind::FitH { top } | DestinationKind::FitBH { top } => {
-                    (None, top.map(|y| ((y - tb_y0) / tb_h).clamp(0.0, 1.0)))
-                }
-                DestinationKind::FitV { left } | DestinationKind::FitBV { left } => {
-                    (left.map(|x| ((x - tb_x0) / tb_w).clamp(0.0, 1.0)), None)
-                }
+                DestinationKind::FitH { top } | DestinationKind::FitBH { top } => (
+                    None,
+                    top.map(|y| normalized_clamped(y, target_y0, target_h)),
+                ),
+                DestinationKind::FitV { left } | DestinationKind::FitBV { left } => (
+                    left.map(|x| normalized_clamped(x, target_x0, target_w)),
+                    None,
+                ),
                 DestinationKind::FitR { left, bottom, .. } => (
-                    Some(((left - tb_x0) / tb_w).clamp(0.0, 1.0)),
-                    Some(((bottom - tb_y0) / tb_h).clamp(0.0, 1.0)),
+                    Some(normalized_clamped(left, target_x0, target_w)),
+                    Some(normalized_clamped(bottom, target_y0, target_h)),
                 ),
                 DestinationKind::Fit | DestinationKind::FitB => (None, None),
             };
@@ -790,22 +801,10 @@ pub fn extract_page_links_from_doc(
     Ok(out)
 }
 
-/// Extract normalized links from a single logical page.
-pub fn extract_page_links(
-    path: &Path,
-    format: DocFormat,
-    epub_cfg: &EpubConfig,
-    logical_page: u32,
-    mupdf_page_idx: usize,
-) -> Result<Vec<PageLink>> {
-    let doc = open_doc_with_epub_cfg(path, format, epub_cfg)?;
-    extract_page_links_from_doc(&doc, logical_page, mupdf_page_idx)
-}
-
 /// Save raw RGBA8 pixel buffer as a PNG file using MuPDF's safe Pixmap encoder.
 pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-    let cs = Colorspace::device_rgb();
-    let mut pixmap = Pixmap::new_with_w_h(&cs, width as i32, height as i32, true)?;
+    let colorspace = Colorspace::device_rgb();
+    let mut pixmap = Pixmap::new_with_w_h(&colorspace, width as i32, height as i32, true)?;
     let expected = (width as usize) * (height as usize) * 4;
     let stride = pixmap.stride().max(0) as usize;
     let row_bytes = (width as usize) * 4;
@@ -816,11 +815,7 @@ pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resul
             format!("rgba buffer too short: {} < {expected}", rgba.len()),
         )));
     }
-    for row in 0..(height as usize) {
-        let src_off = row * row_bytes;
-        let dst_off = row * stride;
-        dst[dst_off..dst_off + row_bytes].copy_from_slice(&rgba[src_off..src_off + row_bytes]);
-    }
+    copy_strided_rows(dst, stride, rgba, row_bytes, row_bytes, height as usize);
     let path_str = path.to_string_lossy();
     pixmap.save_as(path_str.as_ref(), ImageFormat::PNG)?;
     Ok(())

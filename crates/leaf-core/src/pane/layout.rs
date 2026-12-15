@@ -1,10 +1,11 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::buffer::backend::normalized_clamped;
 use crate::buffer::{Buffer, BufferId, PageSizePt};
 use crate::config::{PaneViewSettings, ViewConfig};
 use crate::pane::{Pane, ReadingDirection, ScrollAnchor, ScrollMode, SpreadMode, ZoomMode};
+use crate::render::LruCache;
 
 const LAYOUT_CACHE_CAP: usize = 8;
 
@@ -41,7 +42,7 @@ impl From<&ViewConfig> for LayoutMetrics {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SpreadRowsCacheKey {
     buffer_id: BufferId,
     sizes_version: u64,
@@ -51,7 +52,7 @@ struct SpreadRowsCacheKey {
     direction: ReadingDirection,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct LayoutCacheKey {
     buffer_id: BufferId,
     sizes_version: u64,
@@ -81,8 +82,8 @@ impl LayoutCacheKey {
         view: &PaneViewSettings,
         anchor: ScrollAnchor,
         just_jumped: bool,
-        vw: f32,
-        vh: f32,
+        viewport_w: f32,
+        viewport_h: f32,
         metrics: LayoutMetrics,
     ) -> Self {
         let (zoom_tag, zoom_bits) = match view.zoom_mode {
@@ -104,8 +105,8 @@ impl LayoutCacheKey {
             norm_x_bits: anchor.norm_x.to_bits(),
             norm_y_bits: anchor.norm_y.to_bits(),
             just_jumped,
-            vw_bits: vw.to_bits(),
-            vh_bits: vh.to_bits(),
+            vw_bits: viewport_w.to_bits(),
+            vh_bits: viewport_h.to_bits(),
             page_gap_bits: metrics.page_gap_px.to_bits(),
             pane_pad_bits: metrics.pane_padding_px.to_bits(),
             overscroll_bits: metrics.overscroll_ratio.to_bits(),
@@ -116,28 +117,10 @@ impl LayoutCacheKey {
 }
 
 thread_local! {
-    static SPREAD_ROWS_CACHE: RefCell<VecDeque<(SpreadRowsCacheKey, Arc<Vec<SpreadRow>>)>> =
-        const { RefCell::new(VecDeque::new()) };
-    static LAYOUT_CACHE: RefCell<VecDeque<(LayoutCacheKey, Arc<ComputedLayout>)>> =
-        const { RefCell::new(VecDeque::new()) };
-}
-
-fn cache_get<K: PartialEq + Copy, V: Clone>(
-    deque: &mut VecDeque<(K, Arc<V>)>,
-    key: K,
-) -> Option<Arc<V>> {
-    let pos = deque.iter().rposition(|(k, _)| *k == key)?;
-    let entry = deque.remove(pos)?;
-    let val = Arc::clone(&entry.1);
-    deque.push_back(entry);
-    Some(val)
-}
-
-fn cache_put<K, V>(deque: &mut VecDeque<(K, Arc<V>)>, key: K, val: Arc<V>) {
-    if deque.len() >= LAYOUT_CACHE_CAP {
-        deque.pop_front();
-    }
-    deque.push_back((key, val));
+    static SPREAD_ROWS_CACHE: RefCell<LruCache<SpreadRowsCacheKey, Arc<Vec<SpreadRow>>>> =
+        RefCell::new(LruCache::new(LAYOUT_CACHE_CAP));
+    static LAYOUT_CACHE: RefCell<LruCache<LayoutCacheKey, Arc<ComputedLayout>>> =
+        RefCell::new(LruCache::new(LAYOUT_CACHE_CAP));
 }
 
 pub fn build_spread_rows_cached(
@@ -156,7 +139,7 @@ pub fn build_spread_rows_cached(
         spread_offset,
         direction,
     };
-    if let Some(hit) = SPREAD_ROWS_CACHE.with(|c| cache_get(&mut c.borrow_mut(), key)) {
+    if let Some(hit) = SPREAD_ROWS_CACHE.with(|c| c.borrow_mut().get(&key).cloned()) {
         return hit;
     }
     let rows = Arc::new(build_spread_rows(
@@ -165,7 +148,7 @@ pub fn build_spread_rows_cached(
         spread_offset,
         direction,
     ));
-    SPREAD_ROWS_CACHE.with(|c| cache_put(&mut c.borrow_mut(), key, Arc::clone(&rows)));
+    SPREAD_ROWS_CACHE.with(|c| c.borrow_mut().insert(key, Arc::clone(&rows)));
     rows
 }
 
@@ -195,7 +178,7 @@ pub struct SpreadRow {
 }
 
 impl SpreadRow {
-    pub fn contains_page(&self, page_idx: u32) -> bool {
+    fn contains_page(&self, page_idx: u32) -> bool {
         self.slots.iter().any(|s| s.page_idx == page_idx)
     }
 
@@ -323,7 +306,7 @@ pub struct ComputedLayout {
 
 /// Compute effective scale from `ZoomMode` against the active spread row (or max row width)
 /// following `zathura/adjustment.c`.
-pub fn resolve_scale_with_metrics(
+fn resolve_scale_with_metrics(
     rows: &[SpreadRow],
     anchor_row: usize,
     scroll_mode: ScrollMode,
@@ -332,8 +315,8 @@ pub fn resolve_scale_with_metrics(
     viewport_h: f32,
     metrics: LayoutMetrics,
 ) -> f32 {
-    let vw = (viewport_w - metrics.pane_padding_px).max(40.0);
-    let vh = (viewport_h - metrics.pane_padding_px).max(40.0);
+    let viewport_w = (viewport_w - metrics.pane_padding_px).max(40.0);
+    let viewport_h = (viewport_h - metrics.pane_padding_px).max(40.0);
 
     let row = rows.get(anchor_row).or_else(|| rows.first());
     let Some(row) = row else {
@@ -349,12 +332,12 @@ pub fn resolve_scale_with_metrics(
                     rows.iter().map(|r| r.width_pt).fold(row.width_pt, f32::max)
                 }
             };
-            vw / ref_w.max(1.0)
+            viewport_w / ref_w.max(1.0)
         }
         ZoomMode::FitPage => {
-            let sx = vw / row.width_pt.max(1.0);
-            let sy = vh / row.height_pt.max(1.0);
-            sx.min(sy)
+            let scale_x = viewport_w / row.width_pt.max(1.0);
+            let scale_y = viewport_h / row.height_pt.max(1.0);
+            scale_x.min(scale_y)
         }
     };
 
@@ -406,6 +389,20 @@ fn pick_active_page(
     best.page_idx
 }
 
+/// Maximum `(scroll_x, scroll_y)` for the given content/viewport extents.
+fn scroll_limits(
+    total_width_px: f32,
+    total_height_px: f32,
+    overscroll_px: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> (f32, f32) {
+    (
+        (total_width_px - viewport_w).max(0.0),
+        (total_height_px + overscroll_px - viewport_h).max(0.0),
+    )
+}
+
 pub fn compute_layout_with_metrics(
     buffer: &Buffer,
     view: &PaneViewSettings,
@@ -415,16 +412,32 @@ pub fn compute_layout_with_metrics(
     viewport_h: f32,
     metrics: LayoutMetrics,
 ) -> Arc<ComputedLayout> {
-    let vw = viewport_w.max(1.0);
-    let vh = viewport_h.max(1.0);
-    let key = LayoutCacheKey::new(buffer, view, anchor, just_jumped, vw, vh, metrics);
-    if let Some(hit) = LAYOUT_CACHE.with(|c| cache_get(&mut c.borrow_mut(), key)) {
+    let viewport_w = viewport_w.max(1.0);
+    let viewport_h = viewport_h.max(1.0);
+    let key = LayoutCacheKey::new(
+        buffer,
+        view,
+        anchor,
+        just_jumped,
+        viewport_w,
+        viewport_h,
+        metrics,
+    );
+    if let Some(hit) = LAYOUT_CACHE.with(|c| c.borrow_mut().get(&key).cloned()) {
         return hit;
     }
 
-    let computed = compute_layout_uncached(buffer, view, anchor, just_jumped, vw, vh, metrics);
+    let computed = compute_layout_uncached(
+        buffer,
+        view,
+        anchor,
+        just_jumped,
+        viewport_w,
+        viewport_h,
+        metrics,
+    );
     let arc = Arc::new(computed);
-    LAYOUT_CACHE.with(|c| cache_put(&mut c.borrow_mut(), key, Arc::clone(&arc)));
+    LAYOUT_CACHE.with(|c| c.borrow_mut().insert(key, Arc::clone(&arc)));
     arc
 }
 
@@ -433,8 +446,8 @@ fn compute_layout_uncached(
     view: &PaneViewSettings,
     anchor: ScrollAnchor,
     just_jumped: bool,
-    vw: f32,
-    vh: f32,
+    viewport_w: f32,
+    viewport_h: f32,
     metrics: LayoutMetrics,
 ) -> ComputedLayout {
     let scroll_mode = view.scroll_mode;
@@ -455,8 +468,8 @@ fn compute_layout_uncached(
         return ComputedLayout {
             scale: 1.0,
             rows: Vec::new(),
-            total_width_px: vw,
-            total_height_px: vh,
+            total_width_px: viewport_w,
+            total_height_px: viewport_h,
             overscroll_px: 0.0,
             scroll_x: 0.0,
             scroll_y: 0.0,
@@ -471,8 +484,8 @@ fn compute_layout_uncached(
         anchor_row_idx,
         scroll_mode,
         zoom_mode,
-        vw,
-        vh,
+        viewport_w,
+        viewport_h,
         metrics,
     );
 
@@ -487,24 +500,24 @@ fn compute_layout_uncached(
                 .iter()
                 .map(|r| r.width_pt * scale)
                 .fold(0.0f32, f32::max);
-            total_width_px = max_row_w_px.max(vw);
+            total_width_px = max_row_w_px.max(viewport_w);
 
             // Single centre basis for every row : when some row is
             // wider than the viewport all rows centre on the total width,
-            // when none is, total == vw so this is viewport-centring.
-            let basis = total_width_px.max(vw);
+            // when none is, total == viewport_w so this is viewport-centring.
+            let basis = total_width_px.max(viewport_w);
             let mut cursor_y = CONTINUOUS_TOP_PAD_PX;
             for row in rows.iter() {
-                let rw = row.width_pt * scale;
-                let rh = row.height_pt * scale;
-                let rx = (basis - rw) * 0.5;
+                let row_width = row.width_pt * scale;
+                let row_height = row.height_pt * scale;
+                let row_x = (basis - row_width) * 0.5;
                 let pages = row
                     .slots
                     .iter()
                     .map(|slot| PositionedPage {
                         page_idx: slot.page_idx,
                         row_idx: row.row_idx,
-                        doc_x: rx + slot.x_pt * scale,
+                        doc_x: row_x + slot.x_pt * scale,
                         doc_y: cursor_y + slot.y_pt * scale,
                         width_px: slot.size_pt.width * scale,
                         height_px: slot.size_pt.height * scale,
@@ -513,27 +526,35 @@ fn compute_layout_uncached(
 
                 positioned_rows.push(PositionedRow {
                     row_idx: row.row_idx,
-                    doc_x: rx,
+                    doc_x: row_x,
                     doc_y: cursor_y,
-                    width_px: rw,
-                    height_px: rh,
+                    width_px: row_width,
+                    height_px: row_height,
                     pages,
                 });
 
-                cursor_y += rh + metrics.page_gap_px;
+                cursor_y += row_height + metrics.page_gap_px;
             }
             total_height_px = (cursor_y - metrics.page_gap_px + CONTINUOUS_TOP_PAD_PX).max(1.0);
-            overscroll_px = vh * metrics.overscroll_ratio;
+            overscroll_px = viewport_h * metrics.overscroll_ratio;
         }
         ScrollMode::Paged => {
             let row = &rows[anchor_row_idx];
-            let rw = row.width_pt * scale;
-            let rh = row.height_pt * scale;
-            total_width_px = rw.max(vw);
-            total_height_px = rh.max(vh);
+            let row_width = row.width_pt * scale;
+            let row_height = row.height_pt * scale;
+            total_width_px = row_width.max(viewport_w);
+            total_height_px = row_height.max(viewport_h);
 
-            let rx = if rw < vw { (vw - rw) * 0.5 } else { 0.0 };
-            let ry = if rh < vh { (vh - rh) * 0.5 } else { 0.0 };
+            let row_x = if row_width < viewport_w {
+                (viewport_w - row_width) * 0.5
+            } else {
+                0.0
+            };
+            let row_y = if row_height < viewport_h {
+                (viewport_h - row_height) * 0.5
+            } else {
+                0.0
+            };
 
             let pages = row
                 .slots
@@ -541,8 +562,8 @@ fn compute_layout_uncached(
                 .map(|slot| PositionedPage {
                     page_idx: slot.page_idx,
                     row_idx: row.row_idx,
-                    doc_x: rx + slot.x_pt * scale,
-                    doc_y: ry + slot.y_pt * scale,
+                    doc_x: row_x + slot.x_pt * scale,
+                    doc_y: row_y + slot.y_pt * scale,
                     width_px: slot.size_pt.width * scale,
                     height_px: slot.size_pt.height * scale,
                 })
@@ -550,10 +571,10 @@ fn compute_layout_uncached(
 
             positioned_rows.push(PositionedRow {
                 row_idx: row.row_idx,
-                doc_x: rx,
-                doc_y: ry,
-                width_px: rw,
-                height_px: rh,
+                doc_x: row_x,
+                doc_y: row_y,
+                width_px: row_width,
+                height_px: row_height,
                 pages,
             });
         }
@@ -571,20 +592,25 @@ fn compute_layout_uncached(
                 + anchor.norm_y * anchor_row_pos.height_px
         }
         ScrollMode::Paged => {
-            if anchor_row_pos.height_px <= vh {
+            if anchor_row_pos.height_px <= viewport_h {
                 0.0
             } else {
                 anchor_row_pos.doc_y + anchor.norm_y * anchor_row_pos.height_px
             }
         }
     };
-    let max_scroll_y = (total_height_px + overscroll_px - vh).max(0.0);
+    let (max_scroll_x, max_scroll_y) = scroll_limits(
+        total_width_px,
+        total_height_px,
+        overscroll_px,
+        viewport_w,
+        viewport_h,
+    );
     let scroll_y = raw_scroll_y.clamp(0.0, max_scroll_y);
 
-    let max_scroll_x = (total_width_px - vw).max(0.0);
     // Base the pan decision on total content width, not the anchor row's
-    // width : a narrow anchor row in a book with wider rows still
-    let raw_scroll_x = if total_width_px <= vw {
+    // width: a narrow anchor row in a book with wider rows still pans.
+    let raw_scroll_x = if total_width_px <= viewport_w {
         0.0
     } else {
         anchor_row_pos.doc_x + anchor.norm_x * anchor_row_pos.width_px
@@ -593,14 +619,19 @@ fn compute_layout_uncached(
 
     // Determine active_row & active_page by largest visible vertical slice.
     let (active_row, active_page) = if scroll_mode == ScrollMode::Paged {
-        let page = pick_active_page(&anchor_row_pos.pages, scroll_y, vh, anchor.anchor_page);
+        let page = pick_active_page(
+            &anchor_row_pos.pages,
+            scroll_y,
+            viewport_h,
+            anchor.anchor_page,
+        );
         (anchor_row_idx, page)
     } else {
         let mut best_row_idx = anchor_row_idx;
         let mut best_overlap = -1.0f32;
         for row in &positioned_rows {
             let top = row.doc_y.max(scroll_y);
-            let bottom = (row.doc_y + row.height_px).min(scroll_y + vh);
+            let bottom = (row.doc_y + row.height_px).min(scroll_y + viewport_h);
             let overlap = (bottom - top).max(0.0);
             let tie_break = just_jumped && row.row_idx == anchor_row_idx;
             if overlap > best_overlap + 0.5
@@ -611,7 +642,7 @@ fn compute_layout_uncached(
             }
         }
         let best_row = &positioned_rows[best_row_idx];
-        let best_page = pick_active_page(&best_row.pages, scroll_y, vh, anchor.anchor_page);
+        let best_page = pick_active_page(&best_row.pages, scroll_y, viewport_h, anchor.anchor_page);
         (best_row_idx, best_page)
     };
 
@@ -634,7 +665,7 @@ pub fn anchor_from_scroll(
     scroll_mode: ScrollMode,
     scroll_x: f32,
     scroll_y: f32,
-    viewport_h: f32,
+    _viewport_h: f32,
 ) -> ScrollAnchor {
     if layout.rows.is_empty() {
         return ScrollAnchor::default();
@@ -647,7 +678,9 @@ pub fn anchor_from_scroll(
         layout
             .rows
             .iter()
-            .find(|r| r.doc_y + r.height_px - CONTINUOUS_TOP_PAD_PX * 0.5 > scroll_y)
+            .find(|candidate| {
+                candidate.doc_y + candidate.height_px - CONTINUOUS_TOP_PAD_PX * 0.5 > scroll_y
+            })
             .or_else(|| layout.rows.last())
             .unwrap_or(&layout.rows[0])
     };
@@ -657,12 +690,10 @@ pub fn anchor_from_scroll(
     } else {
         row.doc_y
     };
-    let norm_y = ((scroll_y - row_origin_y) / row.height_px.max(1.0)).clamp(0.0, 1.0);
-    let norm_x = ((scroll_x - row.doc_x) / row.width_px.max(1.0)).clamp(0.0, 1.0);
+    let norm_y = normalized_clamped(scroll_y, row_origin_y, row.height_px);
+    let norm_x = normalized_clamped(scroll_x, row.doc_x, row.width_px);
 
-    // Choose anchor_page inside row (lowest page index for deterministic spread anchoring,
-    // or best visible page).
-    let _ = viewport_h;
+    // Lowest page index in the row, for deterministic spread anchoring.
     let anchor_page = row.pages.iter().map(|p| p.page_idx).min().unwrap_or(0);
 
     ScrollAnchor {
@@ -747,9 +778,13 @@ pub fn zoom_around_cursor_with_metrics(
     let unclamped_sx = new_row.doc_x + rel_rx * new_row.width_px - cursor_x;
     let unclamped_sy = new_row.doc_y + rel_ry * new_row.height_px - cursor_y;
 
-    let max_sx = (new_layout.total_width_px - viewport_w.max(1.0)).max(0.0);
-    let max_sy =
-        (new_layout.total_height_px + new_layout.overscroll_px - viewport_h.max(1.0)).max(0.0);
+    let (max_sx, max_sy) = scroll_limits(
+        new_layout.total_width_px,
+        new_layout.total_height_px,
+        new_layout.overscroll_px,
+        viewport_w.max(1.0),
+        viewport_h.max(1.0),
+    );
 
     let final_sx = unclamped_sx.clamp(0.0, max_sx);
     let final_sy = unclamped_sy.clamp(0.0, max_sy);
@@ -774,10 +809,16 @@ fn distance_to_interval(val: f32, start: f32, end: f32) -> f32 {
     }
 }
 
+/// Effective device-pixel scale: logical zoom times the display scale
+/// factor (clamped to HiDPI range). Shared by zoom buckets and raster sizing.
+pub(crate) fn effective_raster_scale(logical_scale: f32, scale_factor: f32) -> f32 {
+    logical_scale * scale_factor.clamp(1.0, 3.0)
+}
+
 /// Discretize effective physical raster scale into cacheable ZoomBuckets so
 /// progressive zoom reuses buckets cleanly and settles on crisp tiles.
 pub fn quantize_zoom_bucket(logical_scale: f32, scale_factor: f32) -> u16 {
-    let eff = (logical_scale * scale_factor.clamp(1.0, 3.0)).clamp(0.1, 12.0);
+    let eff = effective_raster_scale(logical_scale, scale_factor).clamp(0.1, 12.0);
     (eff * 100.0).round().clamp(10.0, 1200.0) as u16
 }
 
@@ -788,11 +829,16 @@ pub fn quantize_zoom_bucket(logical_scale: f32, scale_factor: f32) -> u16 {
 pub fn effective_display_scroll(
     pane: &Pane,
     layout: &ComputedLayout,
-    vw: f32,
-    vh: f32,
+    viewport_w: f32,
+    viewport_h: f32,
 ) -> (f32, f32) {
-    let max_sx = (layout.total_width_px - vw).max(0.0);
-    let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
+    let (max_sx, max_sy) = scroll_limits(
+        layout.total_width_px,
+        layout.total_height_px,
+        layout.overscroll_px,
+        viewport_w,
+        viewport_h,
+    );
     (
         (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_sx),
         (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy),
