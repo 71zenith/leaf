@@ -18,6 +18,7 @@ pub struct SavedDocState {
     pub format: String,
     pub page: u32,
     pub norm_y: f32,
+    pub norm_x: f32,
     pub zoom_mode: ZoomMode,
     pub overrides: WindowOverrides,
     pub last_opened: i64,
@@ -415,6 +416,56 @@ fn migrate_path_storage(conn: &Connection) {
     }
 }
 
+/// One-time migration to user_version 3 (breaking, by design):
+/// - bookmarks: pre-v3 rows stored ROW-relative fractions (dual-spread
+///   marks on the right-hand page carry norm_x in [0.5, 1]); convert
+///   those to page-relative. Odd page index = right page of an LTR
+///   spread pair. Single-page marks on odd pages with norm_x > 0.5
+///   are indistinguishable and also converted — accepted breakage,
+///   documented here. norm_y stays as stored (row-relative recovery
+///   would need partner page heights).
+/// - reading_sessions dropped (session recording was removed; the
+///   table was created-but-unused legacy).
+/// - document_state gains norm_x (row-relative pair of norm_y) so
+///   horizontal anchor position persists and restores.
+fn migrate_to_v3(conn: &Connection) {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if version >= 3 {
+        return;
+    }
+    let work = || -> rusqlite::Result<()> {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = (|| {
+            let _ = exec_add_column_if_missing(
+                conn,
+                "ALTER TABLE document_state ADD COLUMN norm_x REAL NOT NULL DEFAULT 0.0",
+            );
+            conn.execute(
+                "UPDATE bookmarks SET norm_x = (norm_x - 0.5) * 2.0 \
+                 WHERE (page % 2) = 1 AND norm_x > 0.5",
+                [],
+            )?;
+            conn.execute_batch("DROP TABLE IF EXISTS reading_sessions;")?;
+            Ok::<(), rusqlite::Error>(())
+        })();
+        match &res {
+            Ok(()) => {
+                conn.pragma_update(None, "user_version", 3)?;
+                conn.execute_batch("COMMIT")?;
+            }
+            Err(_) => {
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+        }
+        res
+    };
+    if let Err(e) = work() {
+        tracing::error!(%e, "v3 migration failed; continuing with v2 schema semantics");
+    }
+}
+
 fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::types::Value;
     // document_state: keep newest (last_opened) per path bytes.
@@ -595,6 +646,7 @@ fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
             format TEXT NOT NULL,
             page INTEGER NOT NULL,
             norm_y REAL NOT NULL,
+            norm_x REAL NOT NULL DEFAULT 0.0,
             zoom_json TEXT NOT NULL,
             overrides_json TEXT NOT NULL,
             last_opened INTEGER NOT NULL,
@@ -620,16 +672,6 @@ fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (scope_path, register)
         );
-        CREATE TABLE IF NOT EXISTS reading_sessions (
-            id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-            file_path          TEXT NOT NULL,
-            format             TEXT NOT NULL,
-            start_ts           INTEGER NOT NULL,
-            end_ts             INTEGER NOT NULL,
-            active_secs        INTEGER NOT NULL,
-            unique_pages_added INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS idx_sessions_start ON reading_sessions(start_ts);
         CREATE TABLE IF NOT EXISTS page_dwell (
             file_path  TEXT NOT NULL,
             page       INTEGER NOT NULL,
@@ -641,6 +683,7 @@ fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
     )?;
     ensure_document_state_columns(&conn)?;
     migrate_path_storage(&conn);
+    migrate_to_v3(&conn);
     Ok(conn)
 }
 
@@ -668,6 +711,12 @@ fn ensure_document_state_columns(conn: &Connection) -> rusqlite::Result<()> {
             "ALTER TABLE document_state ADD COLUMN total_pages INTEGER NOT NULL DEFAULT 0",
         )?;
     }
+    if !cols.iter().any(|c| c == "norm_x") {
+        exec_add_column_if_missing(
+            conn,
+            "ALTER TABLE document_state ADD COLUMN norm_x REAL NOT NULL DEFAULT 0.0",
+        )?;
+    }
     if !cols.iter().any(|c| c == "pace_samples_json") {
         exec_add_column_if_missing(
             conn,
@@ -685,7 +734,7 @@ fn load_initial_sync_with_options(
     let mut out = InitialStoreData::default();
 
     let mut stmt = conn.prepare(
-        "SELECT canonical_path, title, format, page, norm_y, zoom_json, overrides_json, last_opened, total_pages, pace_samples_json
+        "SELECT canonical_path, title, format, page, norm_y, zoom_json, overrides_json, last_opened, total_pages, pace_samples_json, norm_x
          FROM document_state
          ORDER BY last_opened DESC",
     )?;
@@ -700,15 +749,26 @@ fn load_initial_sync_with_options(
         let last_opened: i64 = row.get(7)?;
         let total_pages: i64 = row.get(8)?;
         let pace_samples_json: String = row.get(9)?;
-        let zoom_mode: ZoomMode = serde_json::from_str(&zoom_json).unwrap_or(ZoomMode::FitWidth);
-        let overrides: WindowOverrides = serde_json::from_str(&overrides_json).unwrap_or_default();
-        let pace_samples: Vec<f32> = serde_json::from_str(&pace_samples_json).unwrap_or_default();
+        let norm_x: f64 = row.get(10)?;
+        let zoom_mode: ZoomMode = serde_json::from_str(&zoom_json).unwrap_or_else(|e| {
+            tracing::warn!(%e, path = %path_from_bytes(&path_s).display(), "corrupt zoom_json; defaulting to FitWidth");
+            ZoomMode::FitWidth
+        });
+        let overrides: WindowOverrides = serde_json::from_str(&overrides_json).unwrap_or_else(|e| {
+            tracing::warn!(%e, "corrupt overrides_json; defaulting");
+            WindowOverrides::default()
+        });
+        let pace_samples: Vec<f32> = serde_json::from_str(&pace_samples_json).unwrap_or_else(|e| {
+            tracing::warn!(%e, "corrupt pace_samples_json; defaulting");
+            Vec::new()
+        });
         Ok(SavedDocState {
             canonical_path: path_from_bytes(&path_s),
             title,
             format,
             page: page.max(0) as u32,
             norm_y: (norm_y as f32).clamp(0.0, 1.0),
+            norm_x: (norm_x as f32).clamp(0.0, 1.0),
             zoom_mode,
             overrides,
             last_opened,
@@ -816,13 +876,14 @@ fn write_doc_state(conn: &Connection, doc: &SavedDocState) -> rusqlite::Result<(
     let pace_samples_json =
         serde_json::to_string(&doc.pace_samples).unwrap_or_else(|_| "[]".to_owned());
     conn.execute(
-        "INSERT INTO document_state (canonical_path, title, format, page, norm_y, zoom_json, overrides_json, last_opened, total_pages, pace_samples_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+        "INSERT INTO document_state (canonical_path, title, format, page, norm_y, zoom_json, overrides_json, last_opened, total_pages, pace_samples_json, norm_x)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(canonical_path) DO UPDATE SET
             title = excluded.title,
             format = excluded.format,
             page = excluded.page,
             norm_y = excluded.norm_y,
+            norm_x = excluded.norm_x,
             zoom_json = excluded.zoom_json,
             overrides_json = excluded.overrides_json,
             last_opened = excluded.last_opened,
@@ -839,6 +900,7 @@ fn write_doc_state(conn: &Connection, doc: &SavedDocState) -> rusqlite::Result<(
             doc.last_opened,
             doc.total_pages as i64,
             pace_samples_json,
+            doc.norm_x as f64,
         ],
     )?;
     Ok(())
@@ -962,10 +1024,6 @@ fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result
         )?;
         conn.execute(
             "DELETE FROM page_dwell WHERE file_path = ?1",
-            params![path_s],
-        )?;
-        conn.execute(
-            "DELETE FROM reading_sessions WHERE file_path = ?1",
             params![path_s],
         )?;
         Ok(())

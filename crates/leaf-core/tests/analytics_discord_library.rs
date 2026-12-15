@@ -64,6 +64,7 @@ analytics_ignore = true
             format: "PDF".to_owned(),
             page: 0,
             norm_y: 0.0,
+            norm_x: 0.0,
             zoom_mode: leaf_core::pane::ZoomMode::FitWidth,
             overrides: Default::default(),
             last_opened: ts0,
@@ -98,6 +99,40 @@ analytics_ignore = true
     // and is excluded; p1-p4 departures were sequential; p5 at shutdown is not paced.
     assert_eq!(doc_row.pace_samples.len(), 4);
     assert!(!reloaded.page_dwell.is_empty());
+}
+
+#[test]
+fn delete_doc_state_persists_across_reopen() {
+    // Regression: the v3 migration dropped reading_sessions; a stale
+    // DELETE against it rolled back the whole delete transaction, so
+    // deleted docs resurrected on restart.
+    let dir = TempDir::new().expect("tempdir");
+    let db_path = dir.path().join("state.db");
+    let doc_path = dir.path().join("deleted.pdf");
+    {
+        let (store, _) = StoreHandle::open_and_load(&db_path).expect("open store");
+        store.save_doc_debounced(leaf_core::store::SavedDocState {
+            canonical_path: doc_path.clone(),
+            title: "Deleted".to_owned(),
+            format: "PDF".to_owned(),
+            page: 0,
+            norm_y: 0.0,
+            norm_x: 0.0,
+            zoom_mode: leaf_core::pane::ZoomMode::FitWidth,
+            overrides: Default::default(),
+            last_opened: 1_700_005_000,
+            total_pages: 3,
+            pace_samples: vec![],
+        });
+        store.flush_sync();
+        store.delete_doc_state(doc_path.clone());
+        store.flush_sync();
+    }
+    let (_store2, reloaded) = StoreHandle::open_and_load(&db_path).expect("reopen store");
+    assert!(
+        !reloaded.docs.contains_key(&doc_path),
+        "deleted doc must stay deleted after reopen"
+    );
 }
 
 #[test]
@@ -257,6 +292,7 @@ fn phase3_library_calibre_merge_section_order_and_true_coverage() {
             format: "EPUB".to_owned(),
             page: 2,
             norm_y: 0.0,
+            norm_x: 0.0,
             zoom_mode: leaf_core::pane::ZoomMode::FitWidth,
             overrides: Default::default(),
             last_opened: 200,
@@ -272,6 +308,7 @@ fn phase3_library_calibre_merge_section_order_and_true_coverage() {
             format: "PDF".to_owned(),
             page: 4,
             norm_y: 0.0,
+            norm_x: 0.0,
             zoom_mode: leaf_core::pane::ZoomMode::FitWidth,
             overrides: Default::default(),
             last_opened: 300,
@@ -287,6 +324,7 @@ fn phase3_library_calibre_merge_section_order_and_true_coverage() {
             format: "EPUB".to_owned(),
             page: 5,
             norm_y: 0.0,
+            norm_x: 0.0,
             zoom_mode: leaf_core::pane::ZoomMode::FitWidth,
             overrides: Default::default(),
             last_opened: 150,
@@ -559,7 +597,6 @@ fn bugfix_mailbox_cancelled_tile_requeues_if_still_wanted() {
     };
     let job = leaf_core::render::RenderPageJob {
         pane_id,
-        pane_seq: 1,
         tile_id,
         path: PathBuf::from("/tmp/dummy.pdf"),
         format: DocFormat::Pdf,
@@ -569,7 +606,7 @@ fn bugfix_mailbox_cancelled_tile_requeues_if_still_wanted() {
     };
 
     mailbox.set_pane_requests(pane_id, vec![job.clone()], vec![]);
-    let popped = mailbox.pop_blocking_for_worker(0).expect("first pop");
+    let popped = mailbox.pop_blocking_for_worker().expect("first pop");
     let leaf_core::render::WorkerJob::RenderPage { job: in_flight, .. } = popped else {
         panic!("expected RenderPage job");
     };
@@ -578,7 +615,7 @@ fn bugfix_mailbox_cancelled_tile_requeues_if_still_wanted() {
     // Tile is still in wanted_by_pane (e.g., scrolled back after abort):
     // finish_in_flight_cancelled must re-queue it cleanly.
     mailbox.finish_in_flight_cancelled(in_flight);
-    let repopped = mailbox.pop_blocking_for_worker(0).expect("re-queued pop");
+    let repopped = mailbox.pop_blocking_for_worker().expect("re-queued pop");
     let leaf_core::render::WorkerJob::RenderPage { job: second, .. } = repopped else {
         panic!("expected re-queued RenderPage job");
     };
@@ -599,7 +636,6 @@ fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
 
     let epub_job = leaf_core::render::RenderPageJob {
         pane_id: p_epub,
-        pane_seq: 1,
         tile_id: leaf_core::render::TileId {
             buffer_id: b1,
             generation: 1,
@@ -615,7 +651,6 @@ fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
     };
     let pdf_job = leaf_core::render::RenderPageJob {
         pane_id: p_pdf,
-        pane_seq: 1,
         tile_id: leaf_core::render::TileId {
             buffer_id: b2,
             generation: 1,
@@ -636,12 +671,12 @@ fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
     // EPUB jobs are no longer pinned to worker 0 (a long EPUB search
     // there starved visible tiles); any worker may pop any job, most
     // recently requested pane first.
-    let w1_job = mailbox.pop_blocking_for_worker(1).expect("worker 1 job");
+    let w1_job = mailbox.pop_blocking_for_worker().expect("worker 1 job");
     let leaf_core::render::WorkerJob::RenderPage { job: j1, .. } = w1_job else {
         panic!("expected RenderPage");
     };
     assert_eq!(j1.format, DocFormat::Epub);
-    let w0_job = mailbox.pop_blocking_for_worker(0).expect("worker 0 job");
+    let w0_job = mailbox.pop_blocking_for_worker().expect("worker 0 job");
     let leaf_core::render::WorkerJob::RenderPage { job: j0, .. } = w0_job else {
         panic!("expected RenderPage");
     };
@@ -652,7 +687,7 @@ fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
     let tmp = TempDir::new().unwrap();
     let pdf = tmp.path().join("async_open.pdf");
     write_minimal_pdf(&pdf);
-    let xdg = XdgDirs::for_temp_root(tmp.path());
+    let xdg = XdgDirs::from_root(tmp.path());
     std::fs::create_dir_all(&xdg.data_dir).unwrap();
     let (tx, mut rx) = unbounded();
     let mut app = AppState::new(xdg, Config::default(), tx);
