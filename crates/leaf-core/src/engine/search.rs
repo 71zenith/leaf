@@ -8,8 +8,8 @@ impl AppState {
 
     pub fn start_search_with_options(&mut self, query: String, backward: bool, pending_jump: bool) {
         self.search.generation += 1;
-        let gen_id = self.search.generation;
-        self.search.active_gen.store(gen_id, Ordering::Relaxed);
+        let generation = self.search.generation;
+        self.search.active_gen.store(generation, Ordering::Relaxed);
         let trimmed = crate::search::clamp_search_query(&query);
         self.search.query = trimmed.clone();
         self.search.buffer_id = None;
@@ -50,7 +50,7 @@ impl AppState {
             buffer_id: bid,
             generation: buffer_generation(bid),
             reload_epoch: buf.reload_epoch.0,
-            search_gen: gen_id,
+            search_gen: generation,
             active_search_gen: Arc::clone(&self.search.active_gen),
             path: buf.path.clone(),
             format: buf.format,
@@ -151,7 +151,7 @@ impl AppState {
             self.clear_search();
             return;
         }
-        let eff_forward = if self.search.backward {
+        let effective_forward = if self.search.backward {
             !forward
         } else {
             forward
@@ -162,13 +162,13 @@ impl AppState {
         let (cur_x, cur_y) = self.page_norm_for_anchor(self.active_slot);
         let Some((idx, wrapped)) =
             self.search
-                .step_relative_with_wrap(cur_p, cur_y, cur_x, eff_forward, wrap)
+                .step_relative_with_wrap(cur_p, cur_y, cur_x, effective_forward, wrap)
         else {
             if !self.search.hits.is_empty() {
                 self.push_toast(
                     NotifySeverity::Info,
                     "Search",
-                    if eff_forward {
+                    if effective_forward {
                         "No further matches below"
                     } else {
                         "No further matches above"
@@ -184,7 +184,7 @@ impl AppState {
             self.push_toast(
                 NotifySeverity::Info,
                 "Search wrapped",
-                if eff_forward {
+                if effective_forward {
                     "Wrapped around to first match"
                 } else {
                     "Wrapped around to last match"

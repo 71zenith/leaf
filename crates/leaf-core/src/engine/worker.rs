@@ -103,10 +103,8 @@ impl AppState {
                     ),
                     page_idx as u32,
                 );
+                self.measure_requested_set().remove(&page_key);
                 if !size.measured {
-                    if let Ok(mut req) = self.measure_requested.lock() {
-                        req.remove(&page_key);
-                    }
                     if self.failed_measures.len() > 8192 {
                         self.failed_measures.clear();
                     }
@@ -114,9 +112,6 @@ impl AppState {
                     return Vec::new();
                 }
                 self.failed_measures.remove(&page_key);
-                if let Ok(mut req) = self.measure_requested.lock() {
-                    req.remove(&page_key);
-                }
                 self.failed_tiles
                     .retain(|t, _| !(t.buffer_id == buffer_id && t.page_idx == page_idx as u32));
                 let mut size_changed = false;
@@ -251,6 +246,7 @@ impl AppState {
                 }
                 // Q15: only clone the hits snapshot when a Search picker
                 // is actually open, and even then only on `done` or when
+                // the hit count crosses a 256-hit boundary.
                 let refresh_picker = done || hits_before / 256 != self.search.hits.len() / 256;
                 if refresh_picker && self.picker.as_ref().is_some_and(|p| p.source.is_search()) {
                     let header_note = self.search_picker_header_note();
@@ -532,7 +528,7 @@ impl AppState {
                 }
             }
             WorkerEvent::DictImportFinished { results } => {
-                self.dict_reader = DictReader::open_readonly(&self.xdg.dicts_db());
+                self.reopen_dict_reader();
                 for res in results {
                     match res {
                         Ok(summary) => {

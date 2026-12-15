@@ -4,6 +4,7 @@ mod library;
 mod navigation;
 mod picker;
 mod pointer;
+mod reload;
 mod render;
 mod search;
 mod settings;
@@ -22,8 +23,9 @@ use smallvec::SmallVec;
 use crate::analytics::AnalyticsEngine;
 use crate::bookmarks::{BookmarkEntry, BookmarkStore, is_local_register, is_valid_mark_register};
 use crate::buffer::{
-    Buffer, BufferId, BufferManager, DocFormat, DocumentMetadataSnapshot, DocumentWatcher,
-    LinkTarget, PageLink, buffer_generation, extract_page_links_from_doc, open_mupdf_document,
+    Buffer, BufferId, BufferManager, BufferVersion, DocFormat, DocumentMetadataSnapshot,
+    DocumentWatcher, LinkTarget, PageLink, buffer_generation, extract_page_links_from_doc,
+    open_mupdf_document,
 };
 use crate::command::{CommandInvocation, CommandQueue, CommandRegistry};
 use crate::config::{Config, DictScanModifier, WindowOverrides, XdgDirs};
@@ -131,6 +133,22 @@ pub enum EngineEffect {
 /// Per-page image rects (normalized) for `f`-hint image targeting.
 type ImageRectCache =
     crate::render::LruCache<crate::buffer::PageKey, std::sync::Arc<Vec<[f32; 4]>>>;
+
+/// Last valid page index of `buf` (0 for an empty buffer).
+fn last_page_index(buf: &Buffer) -> u32 {
+    buf.page_count().saturating_sub(1) as u32
+}
+
+/// `page` clamped to `buf`'s last page.
+fn clamp_page(page: u32, buf: &Buffer) -> u32 {
+    page.min(last_page_index(buf))
+}
+
+/// Whether a cached `version` entry survives a reload of `buffer_id`
+/// to `new_epoch` (entries of other buffers always survive).
+fn version_survives_reload(version: &BufferVersion, buffer_id: BufferId, new_epoch: u64) -> bool {
+    version.buffer_id != buffer_id || version.epoch.0 == new_epoch
+}
 
 pub struct AppState {
     xdg: XdgDirs,
@@ -417,8 +435,10 @@ impl AppState {
         Vec::new()
     }
 
-    /// Updates `pane.last_viewport` and, when `defer_if_cached` is true during interactive
-    /// resize, avoids flooding workers with intermediate zoom-bucket re-rasters when
+    /// Updates `pane.last_viewport`. When `defer_if_cached` is true
+    /// (interactive resize) and a tile at the current zoom bucket is
+    /// already cached, returns true without scheduling re-rasters for
+    /// intermediate sizes.
     pub fn set_pane_viewport_ex(
         &mut self,
         pane_id: PaneId,
@@ -672,11 +692,8 @@ impl AppState {
                 self.main_docs.insert(version, doc);
             }
             self.main_docs
-                .retain(|v, _| v.buffer_id != id || v.epoch.0 == epoch);
+                .retain(|v, _| version_survives_reload(v, id, epoch));
             self.pool.mailbox().set_buffer_epoch(id, epoch);
-            let generation = buffer_generation(id);
-            let format = buf.format;
-            let path = buf.path.clone();
             let unmeasured_pages: Vec<usize> = buf
                 .page_sizes
                 .iter()
@@ -684,32 +701,14 @@ impl AppState {
                 .filter(|(_, sz)| !sz.measured)
                 .map(|(lp, _)| lp)
                 .collect();
-            let mut measure_jobs = Vec::new();
-            for logical_page in self.capped_measure_pages(id, &unmeasured_pages) {
-                measure_jobs.push(MeasurePageJob {
-                    buffer_id: id,
-                    generation,
-                    reload_epoch: epoch,
-                    path: path.clone(),
-                    format,
-                    logical_page,
-                    mupdf_page_idx: buf.mupdf_page_index(logical_page),
-                });
-            }
-            // Same gate the lazy path uses, so the immediately
-            // following render scheduling doesn't duplicate jobs.
-            if let Ok(mut req) = self.measure_requested.lock() {
-                for job in &measure_jobs {
-                    req.insert(crate::buffer::PageKey::new(
-                        crate::buffer::BufferVersion::new(
-                            job.buffer_id,
-                            crate::buffer::ReloadEpoch(job.reload_epoch),
-                        ),
-                        job.logical_page as u32,
-                    ));
-                }
-            }
-            self.pool.mailbox().enqueue_measure_jobs(measure_jobs);
+            let measure_jobs: Vec<MeasurePageJob> = self
+                .capped_measure_pages(id, &unmeasured_pages)
+                .into_iter()
+                .map(|logical_page| Self::make_measure_job(buf, epoch, logical_page))
+                .collect();
+            // enqueue_measure_jobs marks the requested set, so the
+            // immediately following render scheduling doesn't duplicate jobs.
+            self.enqueue_measure_jobs(measure_jobs);
         }
         self.finish_attach_buffer_in_slot(&canonical, id, None, slot)
     }
@@ -767,7 +766,7 @@ impl AppState {
                 let max_p = self
                     .buffers
                     .get(buffer_id)
-                    .map(|b| b.page_count().saturating_sub(1) as u32)
+                    .map(last_page_index)
                     .unwrap_or(0);
                 let pg = saved.page.min(max_p);
                 (
@@ -885,219 +884,6 @@ impl AppState {
             })
             .map(|(_, p)| *p)
             .collect()
-    }
-
-    pub fn finish_buffer_reload(
-        &mut self,
-        buffer_id: BufferId,
-        new_epoch: u64,
-        old_page_count: usize,
-    ) {
-        let Some(buf) = self.buffers.get(buffer_id) else {
-            return;
-        };
-        let page_count = buf.page_count().max(1);
-        let generation = buffer_generation(buf.id);
-        let path = buf.path.clone();
-        let format = buf.format;
-        let unmeasured: Vec<(usize, usize)> = buf
-            .page_sizes
-            .iter()
-            .enumerate()
-            .filter(|&(_, sz)| !sz.measured)
-            .map(|(lp, _)| (lp, buf.mupdf_page_index(lp)))
-            .collect();
-
-        self.pool.mailbox().set_buffer_epoch(buffer_id, new_epoch);
-        if let Ok(mut req) = self.measure_requested.lock() {
-            req.retain(|key| {
-                key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
-            });
-        }
-        self.failed_measures.retain(|key, _| {
-            key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
-        });
-        // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
-        // they are the zero-flicker fallback until their new-epoch
-        self.text_cache.retain(|key, _| {
-            key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
-        });
-        self.image_cache.retain(|key, _| {
-            key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
-        });
-        self.link_cache.retain(|key, _| {
-            key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
-        });
-        self.main_docs
-            .retain(|v, _| v.buffer_id != buffer_id || v.epoch.0 == new_epoch);
-        self.prune_inactive_main_docs();
-        if self
-            .selection
-            .as_ref()
-            .is_some_and(|s| s.version.buffer_id == buffer_id && s.version.epoch.0 != new_epoch)
-        {
-            self.selection = None;
-        }
-        // Visual/hints carry no epoch of their own: drop them on
-        // reload so stale indices/rects can't act on new content.
-        if self
-            .visual
-            .as_ref()
-            .is_some_and(|v| v.buffer_id == buffer_id)
-        {
-            self.visual = None;
-            if self.mode == InputMode::Visual {
-                self.mode = InputMode::Normal;
-            }
-        }
-        if self.link_hints.as_ref().is_some_and(|h| {
-            h.items
-                .first()
-                .is_some_and(|i| i.version.buffer_id == buffer_id && i.version.epoch.0 != new_epoch)
-        }) {
-            self.link_hints = None;
-            if self.mode == InputMode::LinkHints {
-                self.mode = InputMode::Normal;
-            }
-        }
-        if self.float.as_ref().is_some_and(|f| {
-            matches!(f.payload, FloatPayload::Dictionary { .. })
-                && self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(buffer_id)
-        }) {
-            self.float = None;
-        }
-        if self
-            .last_dict_scan
-            .as_ref()
-            .is_some_and(|(bid, _, _)| *bid == buffer_id)
-        {
-            self.last_dict_scan = None;
-        }
-        self.hovered_link = None;
-        if self.active_pane().buffer_id == Some(buffer_id)
-            || self.search.buffer_id == Some(buffer_id)
-        {
-            // Hits/rects are epoch-specific: clear when the reloaded
-            // buffer is the one being searched, whichever pane is
-            // active (in-flight batches also die on the epoch check).
-            self.clear_search();
-        }
-
-        // Per-pane proportional reflow targets, computed in PAGE
-        // space (anchor fractions are row-relative; dual-spread
-        // anchors would otherwise double-apply slot offsets).
-        let mut reflow_targets: std::collections::HashMap<PaneId, (u32, f32, f32)> =
-            std::collections::HashMap::new();
-        if old_page_count > 0 {
-            let pane_ids: Vec<PaneId> = self
-                .layout
-                .iter()
-                .iter()
-                .filter(|p| p.buffer_id == Some(buffer_id))
-                .map(|p| p.id)
-                .collect();
-            for pid in pane_ids {
-                let Some(slot) = self.slot_for_pane_id(pid) else {
-                    continue;
-                };
-                let pane = self.layout.active_pane(slot);
-                let (page_x, page_y) = self.page_norm_for_anchor(slot);
-                let frac = (pane.anchor.anchor_page as f32 + page_y) / old_page_count as f32;
-                let f = frac.clamp(0.0, 0.9999) * page_count as f32;
-                let target_p = (f.floor() as usize).min(page_count - 1) as u32;
-                let (row_x, row_y) =
-                    self.row_norm_for_page(slot, target_p, page_x, f.fract().clamp(0.0, 1.0));
-                reflow_targets.insert(pid, (target_p, row_x, row_y));
-            }
-        }
-        for pane in self.layout.iter_mut() {
-            if pane.buffer_id == Some(buffer_id) {
-                if let Some(&(target_p, row_x, row_y)) = reflow_targets.get(&pane.id) {
-                    pane.active_page = target_p;
-                    pane.anchor = ScrollAnchor {
-                        anchor_page: target_p,
-                        norm_y: row_y,
-                        norm_x: row_x,
-                    };
-                    pane.just_jumped = true;
-                } else {
-                    let max_p = (page_count - 1) as u32;
-                    pane.active_page = pane.active_page.min(max_p);
-                    pane.anchor.anchor_page = pane.anchor.anchor_page.min(max_p);
-                }
-            }
-        }
-
-        if !unmeasured.is_empty() {
-            let keep: std::collections::HashSet<usize> = self
-                .capped_measure_pages(
-                    buffer_id,
-                    &unmeasured.iter().map(|(lp, _)| *lp).collect::<Vec<_>>(),
-                )
-                .into_iter()
-                .collect();
-            let jobs: Vec<MeasurePageJob> = unmeasured
-                .into_iter()
-                .filter(|(lp, _)| keep.contains(lp))
-                .map(|(lp, mu)| MeasurePageJob {
-                    buffer_id,
-                    generation,
-                    reload_epoch: new_epoch,
-                    path: path.clone(),
-                    format,
-                    logical_page: lp,
-                    mupdf_page_idx: mu,
-                })
-                .collect();
-            if let Ok(mut req) = self.measure_requested.lock() {
-                for job in &jobs {
-                    req.insert(crate::buffer::PageKey::new(
-                        crate::buffer::BufferVersion::new(
-                            job.buffer_id,
-                            crate::buffer::ReloadEpoch(job.reload_epoch),
-                        ),
-                        job.logical_page as u32,
-                    ));
-                }
-            }
-            self.pool.mailbox().enqueue_measure_jobs(jobs);
-        }
-        self.schedule_all_pane_renders();
-        self.refresh_selection_or_search_flag();
-    }
-
-    pub fn reflow_open_epubs(&mut self) {
-        self.pool.update_epub_config(self.config.raw.epub.clone());
-        let epub_cfg = self.config.raw.epub.clone();
-        let all_ids = self.buffers.mru_ids().to_vec();
-        for bid in all_ids {
-            let Some(buf) = self.buffers.get(bid) else {
-                continue;
-            };
-            if buf.format != DocFormat::Epub {
-                continue;
-            }
-            let path = buf.path.clone();
-            let old_count = buf.page_count().max(1);
-
-            match open_mupdf_document(&path, &epub_cfg) {
-                Ok((doc, snapshot)) => {
-                    if let Some(new_epoch) = self.buffers.apply_reload_snapshot(bid, snapshot) {
-                        self.main_docs.insert(
-                            crate::buffer::BufferVersion::new(
-                                bid,
-                                crate::buffer::ReloadEpoch(new_epoch),
-                            ),
-                            doc,
-                        );
-                        self.finish_buffer_reload(bid, new_epoch, old_count);
-                    }
-                }
-                Err(err) => {
-                    self.push_toast(NotifySeverity::Error, "EPUB reflow failed", err.to_string());
-                }
-            }
-        }
     }
 
     pub fn persist_pane_doc_state(&mut self, slot: SplitSlot) {
@@ -1241,12 +1027,9 @@ impl AppState {
         if self.discord.is_none() || !self.config.raw.discord.enabled {
             return;
         }
-        let is_private_or_empty = {
-            let pane = self.active_pane();
-            match pane.buffer_id.and_then(|bid| self.buffers.get(bid)) {
-                Some(buf) => self.config.is_discord_private(&buf.path),
-                None => true,
-            }
+        let is_private_or_empty = match self.active_buffer() {
+            Some(buf) => self.config.is_discord_private(&buf.path),
+            None => true,
         };
         if is_private_or_empty {
             self.sync_discord_immediate();
@@ -1423,6 +1206,21 @@ impl AppState {
         }
     }
 
+    fn buffer_for_pane(&self, pane: &Pane) -> Option<&Buffer> {
+        pane.buffer_id.and_then(|bid| self.buffers.get(bid))
+    }
+
+    fn active_buffer(&self) -> Option<&Buffer> {
+        self.buffer_for_pane(self.active_pane())
+    }
+
+    fn buffer_page_count(&self, buffer_id: BufferId) -> u32 {
+        self.buffers
+            .get(buffer_id)
+            .map(|b| b.page_count() as u32)
+            .unwrap_or(0)
+    }
+
     /// Dismiss any open float card (UI seam; tier rules live in core).
     pub fn close_float(&mut self) {
         self.float = None;
@@ -1495,9 +1293,6 @@ impl AppState {
     pub fn tiles(&self) -> &TileCache {
         &self.tiles
     }
-    pub fn tiles_mut(&mut self) -> &mut TileCache {
-        &mut self.tiles
-    }
     pub fn picker(&self) -> Option<&PickerState> {
         self.picker.as_ref()
     }
@@ -1509,9 +1304,6 @@ impl AppState {
     }
     pub fn float_mut(&mut self) -> Option<&mut FloatSurfaceState> {
         self.float.as_mut()
-    }
-    pub fn set_float(&mut self, float: Option<FloatSurfaceState>) {
-        self.float = float;
     }
     pub fn magnify(&self) -> &Option<MagnifyState> {
         &self.magnify
@@ -1548,9 +1340,6 @@ impl AppState {
     }
     pub fn selection(&self) -> &Option<SelectionState> {
         &self.selection
-    }
-    pub fn set_selection(&mut self, selection: Option<SelectionState>) {
-        self.selection = selection;
     }
     pub fn visual(&self) -> &Option<crate::pane::visual::VisualState> {
         &self.visual

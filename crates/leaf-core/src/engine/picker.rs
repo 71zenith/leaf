@@ -1,20 +1,34 @@
 use super::*;
 
 impl AppState {
-    pub(super) fn build_picker_ctx_lists(&self) -> (Vec<&Buffer>, Vec<BookmarkEntry>) {
-        let mru_bufs: Vec<&Buffer> = self
+    pub(super) fn build_picker_lists(&self) -> (Vec<&Buffer>, Vec<BookmarkEntry>) {
+        let mru_buffers: Vec<&Buffer> = self
             .buffers
             .mru_ids()
             .iter()
             .filter_map(|&id| self.buffers.get(id))
             .collect();
-        let active_path = self
-            .active_pane()
-            .buffer_id
-            .and_then(|bid| self.buffers.get(bid))
-            .map(|b| b.path.as_path());
+        let active_path = self.active_buffer().map(|b| b.path.as_path());
         let bookmarks = self.bookmarks.list_for_picker(active_path);
-        (mru_bufs, bookmarks)
+        (mru_buffers, bookmarks)
+    }
+
+    fn picker_context<'a>(
+        &'a self,
+        mru_buffers: &'a [&'a Buffer],
+        bookmarks: &'a [BookmarkEntry],
+    ) -> PickerContext<'a> {
+        PickerContext {
+            commands: &self.commands,
+            config: &self.config,
+            active_buffer: self.active_buffer(),
+            mru_buffers,
+            recent_files: &self.recent_files,
+            bookmarks,
+            mru_ex_commands: &self.mru_ex_commands,
+            search_hits: &self.search.hits,
+            yank_ring: &self.yank_ring,
+        }
     }
 
     pub fn open_picker(&mut self, source: PickerSource) {
@@ -42,20 +56,8 @@ impl AppState {
         }
         let pane = self.active_pane();
         let origin = (pane.buffer_id, pane.anchor, pane.active_page);
-        let (mru_bufs, bookmarks) = self.build_picker_ctx_lists();
-        let active_buf = pane.buffer_id.and_then(|id| self.buffers.get(id));
-
-        let ctx = PickerContext {
-            commands: &self.commands,
-            config: &self.config,
-            active_buffer: active_buf,
-            mru_buffers: &mru_bufs,
-            recent_files: &self.recent_files,
-            bookmarks: &bookmarks,
-            mru_ex_commands: &self.mru_ex_commands,
-            search_hits: &self.search.hits,
-            yank_ring: &self.yank_ring,
-        };
+        let (mru_buffers, bookmarks) = self.build_picker_lists();
+        let ctx = self.picker_context(&mru_buffers, &bookmarks);
         let mut picker = PickerState::open(source, &ctx, origin);
         if source.is_search() && !self.search.query.is_empty() {
             picker.set_query(self.search.query.clone(), &ctx);
@@ -95,20 +97,8 @@ impl AppState {
     ) {
         let mut picker = self.picker.take();
         if let Some(picker_ref) = &mut picker {
-            let pane = self.active_pane();
-            let (mru_bufs, bookmarks) = self.build_picker_ctx_lists();
-            let active_buf = pane.buffer_id.and_then(|id| self.buffers.get(id));
-            let ctx = PickerContext {
-                commands: &self.commands,
-                config: &self.config,
-                active_buffer: active_buf,
-                mru_buffers: &mru_bufs,
-                recent_files: &self.recent_files,
-                bookmarks: &bookmarks,
-                mru_ex_commands: &self.mru_ex_commands,
-                search_hits: &self.search.hits,
-                yank_ring: &self.yank_ring,
-            };
+            let (mru_buffers, bookmarks) = self.build_picker_lists();
+            let ctx = self.picker_context(&mru_buffers, &bookmarks);
             f(picker_ref, &ctx);
         }
         self.picker = picker;
@@ -137,7 +127,8 @@ impl AppState {
                 self.start_search_with_options(String::new(), backward, false);
             } else {
                 // Debounce: typing must not restart a whole-book scan (and
-                // flicker the results) on every keystroke. The previous
+                // flicker the results) on every keystroke; the seq bump
+                // supersedes any previously armed timer.
                 self.search_debounce_seq += 1;
                 let seq = self.search_debounce_seq;
                 let delay_ms = self.config.raw.search.debounce_ms;
@@ -184,19 +175,17 @@ impl AppState {
         }
         let active_bid = self.active_pane().buffer_id;
         let search_matches_active = active_bid.is_some() && active_bid == self.search.buffer_id;
-        let active_path = active_bid
-            .and_then(|bid| self.buffers.get(bid))
-            .map(|b| b.path.clone());
+        let active_path = self.active_buffer().map(|b| b.path.clone());
         let Some(picker) = &mut self.picker else {
             return;
         };
         if !picker.source.supports_live_preview() {
             return;
         }
-        let Some(cand) = picker.selected_candidate().cloned() else {
+        let Some(candidate) = picker.selected_candidate().cloned() else {
             return;
         };
-        match cand.payload {
+        match candidate.payload {
             PickerPayload::Toc { page_idx, norm_y } => {
                 picker.preview_moved = true;
                 self.jump_to_page_transient(self.active_slot, page_idx, 0.0, norm_y);
@@ -225,6 +214,26 @@ impl AppState {
         }
     }
 
+    /// Restore the active pane's pre-preview anchor/page when live
+    /// preview moved it (and the buffer still matches). Returns
+    /// whether the restore happened.
+    fn restore_picker_preview(&mut self, picker: &PickerState) -> bool {
+        if !picker.preview_moved {
+            return false;
+        }
+        let Some((original_buffer_id, original_anchor, original_page)) = picker.pre_preview_state
+        else {
+            return false;
+        };
+        let pane = self.active_pane_mut();
+        if pane.buffer_id != original_buffer_id {
+            return false;
+        }
+        pane.anchor = original_anchor;
+        pane.active_page = original_page;
+        true
+    }
+
     pub fn close_picker_and_restore(&mut self) {
         let Some(picker) = self.picker.take() else {
             return;
@@ -232,17 +241,11 @@ impl AppState {
         if picker.source.is_search() {
             self.clear_search();
         }
-        if picker.preview_moved
-            && let Some((orig_bid, orig_anchor, orig_page)) = picker.pre_preview_state
-        {
+        if self.restore_picker_preview(&picker) {
             let pane = self.active_pane_mut();
-            if pane.buffer_id == orig_bid {
-                pane.anchor = orig_anchor;
-                pane.active_page = orig_page;
-                pane.just_jumped = true;
-                pane.stop_smooth_scroll();
-                self.schedule_renders_for_slot(self.active_slot);
-            }
+            pane.just_jumped = true;
+            pane.stop_smooth_scroll();
+            self.schedule_renders_for_slot(self.active_slot);
         }
     }
 
@@ -253,15 +256,7 @@ impl AppState {
 
         // Restore pre-preview state before applying committed jump (or early exit
         // on empty candidates) so live-preview scroll is never stranded.
-        if picker.preview_moved
-            && let Some((orig_bid, orig_anchor, orig_page)) = picker.pre_preview_state
-        {
-            let pane = self.active_pane_mut();
-            if pane.buffer_id == orig_bid {
-                pane.anchor = orig_anchor;
-                pane.active_page = orig_page;
-            }
-        }
+        self.restore_picker_preview(&picker);
 
         if picker.source.is_search() {
             let trimmed = picker.query.trim().to_string();
@@ -273,13 +268,13 @@ impl AppState {
             }
         }
 
-        let Some(cand) = picker.selected_candidate().cloned() else {
+        let Some(candidate) = picker.selected_candidate().cloned() else {
             return Vec::new();
         };
 
         let target_slot = if secondary_action
             && matches!(
-                cand.payload,
+                candidate.payload,
                 PickerPayload::Buffer(_)
                     | PickerPayload::RecentFile(_)
                     | PickerPayload::Library
@@ -299,7 +294,7 @@ impl AppState {
         };
 
         let mut effects = Vec::new();
-        match cand.payload {
+        match candidate.payload {
             PickerPayload::Command {
                 invocation,
                 record_ex_mru,

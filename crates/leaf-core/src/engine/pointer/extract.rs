@@ -25,23 +25,36 @@ impl AppState {
         }
     }
 
+    /// (path, format, version, MuPDF page index) for extraction on
+    /// `page_idx`, or `None` when the buffer/page is out of range.
+    fn page_extract_meta(
+        &self,
+        buffer_id: BufferId,
+        page_idx: u32,
+    ) -> Option<(
+        std::path::PathBuf,
+        DocFormat,
+        crate::buffer::BufferVersion,
+        usize,
+    )> {
+        let buf = self.buffers.get(buffer_id)?;
+        if page_idx as usize >= buf.page_count() {
+            return None;
+        }
+        Some((
+            buf.path.clone(),
+            buf.format,
+            buf.version(),
+            buf.mupdf_page_index(page_idx as usize),
+        ))
+    }
+
     pub fn ensure_page_text(
         &mut self,
         buffer_id: BufferId,
         page_idx: u32,
     ) -> Option<&PageTextData> {
-        let (path, format, version, mu_idx) = {
-            let buf = self.buffers.get(buffer_id)?;
-            if page_idx as usize >= buf.page_count() {
-                return None;
-            }
-            (
-                buf.path.clone(),
-                buf.format,
-                buf.version(),
-                buf.mupdf_page_index(page_idx as usize),
-            )
-        };
+        let (path, format, version, mu_idx) = self.page_extract_meta(buffer_id, page_idx)?;
         let key = crate::buffer::PageKey::new(version, page_idx);
         if !self.text_cache.contains_key(&key) {
             // Only Ok results are cached: an extraction failure must
@@ -58,17 +71,8 @@ impl AppState {
     }
 
     pub fn ensure_page_links(&mut self, buffer_id: BufferId, page_idx: u32) -> &[PageLink] {
-        let maybe_meta = self.buffers.get(buffer_id).and_then(|buf| {
-            (page_idx as usize).lt(&buf.page_count()).then(|| {
-                (
-                    buf.path.clone(),
-                    buf.format,
-                    buf.version(),
-                    buf.mupdf_page_index(page_idx as usize),
-                )
-            })
-        });
-        let Some((path, format, version, mu_idx)) = maybe_meta else {
+        let Some((path, format, version, mu_idx)) = self.page_extract_meta(buffer_id, page_idx)
+        else {
             return &[];
         };
         let key = crate::buffer::PageKey::new(version, page_idx);
@@ -87,44 +91,21 @@ impl AppState {
     }
 
     /// Images on a page (normalized rects), extracted on demand
-    /// from the main-thread document handle and LRU-cached. Pages
-    /// without a main doc (async-opened) yield no images.
+    /// from the main-thread document handle and LRU-cached.
     pub fn ensure_page_images(
         &mut self,
         buffer_id: BufferId,
         page_idx: u32,
     ) -> Option<std::sync::Arc<Vec<[f32; 4]>>> {
-        let (version, mu_idx) = {
-            let buf = self.buffers.get(buffer_id)?;
-            if page_idx as usize >= buf.page_count() {
-                return None;
-            }
-            (buf.version(), buf.mupdf_page_index(page_idx as usize))
-        };
+        let (path, format, version, mu_idx) = self.page_extract_meta(buffer_id, page_idx)?;
         let key = crate::buffer::PageKey::new(version, page_idx);
         if let Some(hit) = self.image_cache.get(&key) {
             return Some(std::sync::Arc::clone(hit));
         }
-        let doc = match self.main_docs.get(&version) {
-            Some(doc) => doc.clone(),
-            None => {
-                let buf = self.buffers.get(version.buffer_id)?;
-                let doc = crate::buffer::open_doc_with_epub_cfg(
-                    &buf.path.clone(),
-                    buf.format,
-                    &self.config.raw.epub,
-                )
-                .ok()?;
-                self.main_docs.insert(version, doc.clone());
-                doc
-            }
-        };
-        let rects = crate::text::extract_page_images_from_doc(
-            &doc,
-            mu_idx,
-            self.config.raw.general.min_hint_image_pt,
-        )
-        .ok()?;
+        let min_hint_image_pt = self.config.raw.general.min_hint_image_pt;
+        let rects = self.with_main_doc(&path, format, version, |doc| {
+            crate::text::extract_page_images_from_doc(doc, mu_idx, min_hint_image_pt).ok()
+        })?;
         let arc = std::sync::Arc::new(rects);
         self.image_cache.insert(key, std::sync::Arc::clone(&arc));
         Some(arc)

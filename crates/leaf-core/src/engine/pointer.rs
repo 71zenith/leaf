@@ -118,24 +118,8 @@ impl AppState {
                 if (beyond || is_caret)
                     && let Some(slot) = self.slot_for_pane_id(pane_id)
                     && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
-                    && self
-                        .visual
-                        .as_ref()
-                        .is_some_and(|v| v.buffer_id == page_key.version.buffer_id)
-                    && let Some(text) =
-                        self.ensure_page_text(page_key.version.buffer_id, page_key.page)
-                    && let Some(idx) = hit_test_char(text, nx, ny)
+                    && self.move_visual_cursor_to_point(&page_key, nx, ny)
                 {
-                    if let Some(v) = &mut self.visual {
-                        v.cursor = VisualPos {
-                            page: page_key.page,
-                            idx,
-                        };
-                        if v.kind == VisualKind::Caret {
-                            v.anchor = v.cursor;
-                        }
-                        v.curswant = -1.0;
-                    }
                     self.visual_ensure_visible();
                     self.schedule_renders_for_slot(slot);
                 }
@@ -254,21 +238,10 @@ impl AppState {
             }
         }
 
-        if let Some((sel_bid, sel_epoch)) = self
-            .selection
-            .as_ref()
-            .filter(|s| s.is_dragging)
-            .map(|s| (s.version.buffer_id, s.version.epoch))
-            && let Some(slot) = self.slot_for_pane_id(pane_id)
+        if let Some(slot) = self.slot_for_pane_id(pane_id)
             && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
-            && page_key.version.buffer_id == sel_bid
-            && page_key.version.epoch == sel_epoch
-            && let Some(text) = self.ensure_page_text(sel_bid, page_key.page)
-            && let Some(idx) = hit_test_char(text, nx, ny)
-            && let Some(s) = &mut self.selection
         {
-            s.head_page = page_key.page;
-            s.head_idx = idx;
+            self.move_selection_head_to_point(&page_key, nx, ny);
         }
         effects
     }
@@ -313,18 +286,7 @@ impl AppState {
             self.pointer_drag_origin = Some(pane_pos);
             self.pointer_drag_moved = false;
             let now = Instant::now();
-            let click_count = match self.click_state {
-                Some((prev_t, prev_pane, prev_pos, prev_cnt))
-                    if prev_pane == pane_id
-                        && now.duration_since(prev_t)
-                            <= Duration::from_millis(self.config.raw.mouse.double_click_ms)
-                        && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1)
-                            <= self.config.raw.mouse.double_click_px =>
-                {
-                    (prev_cnt % 3) + 1
-                }
-                _ => 1,
-            };
+            let click_count = self.click_count_for(pane_id, pane_pos, now);
             if let Some(slot) = self.slot_for_pane_id(pane_id)
                 && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
                 && self
@@ -399,18 +361,7 @@ impl AppState {
         }
 
         let now = Instant::now();
-        let click_count = match self.click_state {
-            Some((prev_t, prev_pane, prev_pos, prev_cnt))
-                if prev_pane == pane_id
-                    && now.duration_since(prev_t)
-                        <= Duration::from_millis(self.config.raw.mouse.double_click_ms)
-                    && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1)
-                        <= self.config.raw.mouse.double_click_px =>
-            {
-                (prev_cnt % 3) + 1
-            }
-            _ => 1,
-        };
+        let click_count = self.click_count_for(pane_id, pane_pos, now);
         self.click_state = Some((now, pane_id, pane_pos, click_count));
         self.pointer_drag_moved = false;
         self.pointer_drag_origin = None;
@@ -534,17 +485,10 @@ impl AppState {
     /// external links toast their URL). Returns true when handled.
     fn peek_link_or_image_at(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> bool {
         if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos) {
-            match &link.target {
-                LinkTarget::Internal { .. } => {
-                    let anchor = self
-                        .link_rect_in_pane(pane_id, &link)
-                        .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
-                    self.open_link_peek_float(pane_id, &link, anchor, FloatTier::Tier1Hover);
-                }
-                LinkTarget::External(url) => {
-                    self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
-                }
-            }
+            let anchor = self
+                .link_rect_in_pane(pane_id, &link)
+                .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
+            self.peek_link(pane_id, &link, anchor, FloatTier::Tier1Hover);
             return true;
         }
         // Image under the cursor: peek it like a link target.
@@ -581,25 +525,7 @@ impl AppState {
         if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
             && let Some(slot) = self.slot_for_pane_id(pane_id)
         {
-            match link.target {
-                LinkTarget::External(url) => {
-                    self.launch_external_url(&url);
-                }
-                LinkTarget::Internal {
-                    page_idx,
-                    norm_x,
-                    norm_y,
-                } => {
-                    self.float = None;
-                    self.jump_to_page_xy(
-                        slot,
-                        page_idx,
-                        norm_x.unwrap_or(0.0),
-                        norm_y.unwrap_or(0.0),
-                        true,
-                    );
-                }
-            }
+            self.follow_link_target(slot, link.target);
         }
     }
 
@@ -712,21 +638,7 @@ impl AppState {
         if self.mode != InputMode::Visual || self.pointer_drag_origin.is_none() {
             return None;
         }
-        let pos = self.last_pane_cursor_pos?;
-        let slot = self.slot_for_pane_id(pane_id)?;
-        let pane = self.layout.active_pane(slot);
-        if pane.id != pane_id {
-            return None;
-        }
-        let vh = pane.last_viewport.1;
-        let edge_px = self.config.raw.view.edge_scroll_px;
-        if pos.1 < edge_px {
-            Some(-1)
-        } else if pos.1 > vh - edge_px {
-            Some(1)
-        } else {
-            None
-        }
+        self.pane_edge_dir(pane_id)
     }
 
     /// One visual-drag edge step: scroll toward the held edge and
@@ -738,36 +650,11 @@ impl AppState {
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
             return false;
         };
-        let (vh, view) = {
-            let pane = self.layout.active_pane(slot);
-            (pane.last_viewport.1, pane.effective_view())
-        };
-        match view.scroll_mode {
-            ScrollMode::Paged => self.turn_row(slot, dir as isize),
-            ScrollMode::Continuous => {
-                let step = (vh * 0.12).max(view.scroll_step_px);
-                self.scroll_pane_by(slot, 0.0, dir as f32 * step);
-            }
-        }
-        self.schedule_renders_for_slot(slot);
+        self.scroll_toward_pane_edge(slot, dir);
         if let Some(pos) = self.last_pane_cursor_pos
             && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
-            && self
-                .visual
-                .as_ref()
-                .is_some_and(|v| v.buffer_id == page_key.version.buffer_id)
-            && let Some(text) = self.ensure_page_text(page_key.version.buffer_id, page_key.page)
-            && let Some(idx) = hit_test_char(text, nx, ny)
-            && let Some(v) = &mut self.visual
+            && self.move_visual_cursor_to_point(&page_key, nx, ny)
         {
-            v.cursor = VisualPos {
-                page: page_key.page,
-                idx,
-            };
-            if v.kind == VisualKind::Caret {
-                v.anchor = v.cursor;
-            }
-            v.curswant = -1.0;
             self.visual_ensure_visible();
         }
         self.visual_edge_dir(pane_id).is_some()
@@ -809,28 +696,13 @@ impl AppState {
                     self.pointer_drag_origin.take();
                     self.pointer_drag_moved = false;
                     if let Some(link) = clicked {
-                        match &link.target {
-                            LinkTarget::Internal { .. } => {
-                                let anchor = self
-                                    .link_rect_in_pane(pane_id, &link)
-                                    .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
-                                self.open_link_peek_float(
-                                    pane_id,
-                                    &link,
-                                    anchor,
-                                    FloatTier::Tier3Focused,
-                                );
-                                if let Some(slot) = self.slot_for_pane_id(pane_id) {
-                                    self.schedule_renders_for_slot(slot);
-                                }
-                            }
-                            LinkTarget::External(url) => {
-                                self.push_toast(
-                                    NotifySeverity::Info,
-                                    "External link URL",
-                                    url.clone(),
-                                );
-                            }
+                        let is_internal = matches!(link.target, LinkTarget::Internal { .. });
+                        let anchor = self
+                            .link_rect_in_pane(pane_id, &link)
+                            .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
+                        self.peek_link(pane_id, &link, anchor, FloatTier::Tier3Focused);
+                        if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {
+                            self.schedule_renders_for_slot(slot);
                         }
                     }
                     return effects;
@@ -879,25 +751,7 @@ impl AppState {
             && let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
             && let Some(slot) = self.slot_for_pane_id(pane_id)
         {
-            match link.target {
-                LinkTarget::External(url) => {
-                    self.launch_external_url(&url);
-                }
-                LinkTarget::Internal {
-                    page_idx,
-                    norm_x,
-                    norm_y,
-                } => {
-                    self.float = None;
-                    self.jump_to_page_xy(
-                        slot,
-                        page_idx,
-                        norm_x.unwrap_or(0.0),
-                        norm_y.unwrap_or(0.0),
-                        true,
-                    );
-                }
-            }
+            self.follow_link_target(slot, link.target);
         }
         effects
     }
@@ -966,6 +820,95 @@ impl AppState {
         if !sel.is_dragging {
             return None;
         }
+        self.pane_edge_dir(pane_id)
+    }
+
+    /// One edge auto-scroll step: scroll the pane toward the edge the
+    /// pointer is held at and extend the selection head to the text
+    /// now under the (stationary) pointer. Returns true while the
+    /// pointer remains in the edge zone (caller re-arms a timer).
+    pub fn selection_edge_step(&mut self, pane_id: PaneId) -> bool {
+        let Some(dir) = self.selection_edge_dir(pane_id) else {
+            return false;
+        };
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return false;
+        };
+        self.scroll_toward_pane_edge(slot, dir);
+        // Extend/retract the head to whatever text is now under the
+        // stationary pointer after the scroll.
+        if let Some(pos) = self.last_pane_cursor_pos
+            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
+        {
+            self.move_selection_head_to_point(&page_key, nx, ny);
+        }
+        self.refresh_selection_or_search_flag();
+        self.selection_edge_dir(pane_id).is_some()
+    }
+
+    /// Click multiplicity cycles 1 -> 2 -> 3 -> 1 for presses within
+    /// the double-click window/radius (pure; callers store it).
+    fn click_count_for(&self, pane_id: PaneId, pane_pos: (f32, f32), now: Instant) -> u8 {
+        match self.click_state {
+            Some((prev_t, prev_pane, prev_pos, prev_count))
+                if prev_pane == pane_id
+                    && now.duration_since(prev_t)
+                        <= Duration::from_millis(self.config.raw.mouse.double_click_ms)
+                    && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1)
+                        <= self.config.raw.mouse.double_click_px =>
+            {
+                (prev_count % 3) + 1
+            }
+            _ => 1,
+        }
+    }
+
+    /// Follow a resolved link target: launch external URLs, jump to
+    /// internal destinations (closing any peek float).
+    pub(super) fn follow_link_target(&mut self, slot: SplitSlot, target: LinkTarget) {
+        match target {
+            LinkTarget::External(url) => {
+                self.launch_external_url(&url);
+            }
+            LinkTarget::Internal {
+                page_idx,
+                norm_x,
+                norm_y,
+            } => {
+                self.float = None;
+                self.jump_to_page_xy(
+                    slot,
+                    page_idx,
+                    norm_x.unwrap_or(0.0),
+                    norm_y.unwrap_or(0.0),
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Peek a resolved link: open the peek float for internal
+    /// targets, toast the URL for external ones.
+    pub(super) fn peek_link(
+        &mut self,
+        pane_id: PaneId,
+        link: &PageLink,
+        anchor_pane_rect: [f32; 4],
+        tier: FloatTier,
+    ) {
+        match &link.target {
+            LinkTarget::Internal { .. } => {
+                self.open_link_peek_float(pane_id, link, anchor_pane_rect, tier);
+            }
+            LinkTarget::External(url) => {
+                self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
+            }
+        }
+    }
+
+    /// Some(-1/1) while the last pointer position is within the
+    /// pane's top/bottom edge zone, for `pane_id`.
+    fn pane_edge_dir(&self, pane_id: PaneId) -> Option<i32> {
         let pos = self.last_pane_cursor_pos?;
         let slot = self.slot_for_pane_id(pane_id)?;
         let pane = self.layout.active_pane(slot);
@@ -983,20 +926,9 @@ impl AppState {
         }
     }
 
-    /// One edge auto-scroll step: scroll the pane toward the edge the
-    /// pointer is held at and extend the selection head to the text
-    /// now under the (stationary) pointer. Returns true while the
-    /// pointer remains in the edge zone (caller re-arms a timer).
-    pub fn selection_edge_step(&mut self, pane_id: PaneId) -> bool {
-        let Some(dir) = self.selection_edge_dir(pane_id) else {
-            return false;
-        };
-        let Some(sel) = self.selection.clone() else {
-            return false;
-        };
-        let Some(slot) = self.slot_for_pane_id(pane_id) else {
-            return false;
-        };
+    /// One edge auto-scroll step in `slot` toward `dir`, plus the
+    /// render scheduling every edge step needs.
+    fn scroll_toward_pane_edge(&mut self, slot: SplitSlot, dir: i32) {
         let (vh, view) = {
             let pane = self.layout.active_pane(slot);
             (pane.last_viewport.1, pane.effective_view())
@@ -1009,20 +941,83 @@ impl AppState {
             }
         }
         self.schedule_renders_for_slot(slot);
-        // Extend/retract the head to whatever text is now under the
-        // stationary pointer after the scroll.
-        if let Some(pos) = self.last_pane_cursor_pos
-            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
-            && page_key.version == sel.version
-            && let Some(text) = self.ensure_page_text(sel.version.buffer_id, page_key.page)
-            && let Some(idx) = hit_test_char(text, nx, ny)
-            && let Some(s) = &mut self.selection
-        {
-            s.head_page = page_key.page;
-            s.head_idx = idx;
+    }
+
+    /// Place the visual cursor at the char under page-relative
+    /// (`nx`, `ny`) when the visual buffer matches `page_key`.
+    /// Returns true when the cursor moved.
+    fn move_visual_cursor_to_point(
+        &mut self,
+        page_key: &crate::buffer::PageKey,
+        nx: f32,
+        ny: f32,
+    ) -> bool {
+        let matches_buffer = self
+            .visual
+            .as_ref()
+            .is_some_and(|v| v.buffer_id == page_key.version.buffer_id);
+        if !matches_buffer {
+            return false;
         }
-        self.refresh_selection_or_search_flag();
-        self.selection_edge_dir(pane_id).is_some()
+        let Some(text) = self.ensure_page_text(page_key.version.buffer_id, page_key.page) else {
+            return false;
+        };
+        let Some(idx) = hit_test_char(text, nx, ny) else {
+            return false;
+        };
+        if let Some(v) = &mut self.visual {
+            v.cursor = VisualPos {
+                page: page_key.page,
+                idx,
+            };
+            if v.kind == VisualKind::Caret {
+                v.anchor = v.cursor;
+            }
+            v.curswant = -1.0;
+        }
+        true
+    }
+
+    /// Move the dragging selection's head to the char under
+    /// page-relative (`nx`, `ny`) when `page_key` is the selection's
+    /// version. Returns true when the head moved.
+    fn move_selection_head_to_point(
+        &mut self,
+        page_key: &crate::buffer::PageKey,
+        nx: f32,
+        ny: f32,
+    ) -> bool {
+        let head_ok = self
+            .selection
+            .as_ref()
+            .is_some_and(|sel| sel.is_dragging && sel.version == page_key.version);
+        if !head_ok {
+            return false;
+        }
+        let Some(text) = self.ensure_page_text(page_key.version.buffer_id, page_key.page) else {
+            return false;
+        };
+        let Some(idx) = hit_test_char(text, nx, ny) else {
+            return false;
+        };
+        if let Some(sel) = &mut self.selection {
+            sel.head_page = page_key.page;
+            sel.head_idx = idx;
+        }
+        true
+    }
+
+    /// Record `text` in the yank ring and queue it for the clipboard.
+    /// Returns its char count (for "N chars" toasts).
+    pub(super) fn yank_to_clipboard(
+        &mut self,
+        text: String,
+        effects: &mut Vec<EngineEffect>,
+    ) -> usize {
+        let char_count = text.chars().count();
+        self.record_yank(text.clone());
+        effects.push(EngineEffect::CopyToClipboard(text));
+        char_count
     }
 
     pub fn yank_selection(&mut self, effects: &mut Vec<EngineEffect>) {
@@ -1045,9 +1040,7 @@ impl AppState {
         if yanked.is_empty() {
             return;
         }
-        self.record_yank(yanked.clone());
-        let yank_chars = yanked.chars().count();
-        effects.push(EngineEffect::CopyToClipboard(yanked));
+        let yank_chars = self.yank_to_clipboard(yanked, effects);
         self.selection = None;
         self.refresh_selection_or_search_flag();
         self.push_toast(
@@ -1061,9 +1054,7 @@ impl AppState {
         let (src_path, src_page) = {
             let pane = self.active_pane();
             (
-                pane.buffer_id
-                    .and_then(|id| self.buffers.get(id))
-                    .map(|b| b.path.clone()),
+                self.active_buffer().map(|b| b.path.clone()),
                 pane.active_page,
             )
         };
@@ -1323,8 +1314,8 @@ impl AppState {
                 scroll_line: 0,
             }
         } else {
-            let clamped = target_page.min(buf.page_count().saturating_sub(1) as u32);
-            let sz = buf.page_sizes[clamped as usize];
+            let clamped_page = clamp_page(target_page, buf);
+            let sz = buf.page_sizes[clamped_page as usize];
             let view = pane.effective_view();
             let (vw, vh) = pane.last_viewport;
             let layout = compute_layout_with_metrics(
@@ -1340,7 +1331,7 @@ impl AppState {
             let tile_id = TileId {
                 buffer_id: buf.id,
                 reload_epoch: buf.reload_epoch.0,
-                page_idx: clamped,
+                page_idx: clamped_page,
                 zoom_bucket: bucket,
             };
             if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
@@ -1356,7 +1347,7 @@ impl AppState {
                     tile_id,
                     path: buf.path.clone(),
                     format: buf.format,
-                    mupdf_page_idx: buf.mupdf_page_index(clamped as usize),
+                    mupdf_page_idx: buf.mupdf_page_index(clamped_page as usize),
                     target_w: tw,
                     target_h: th,
                 };
@@ -1364,7 +1355,7 @@ impl AppState {
             }
             FloatPayload::PdfLinkPeek {
                 buffer_id: bid,
-                target_page: clamped,
+                target_page: clamped_page,
                 norm_x,
                 norm_y,
             }
@@ -1448,9 +1439,7 @@ impl AppState {
         if let Some(f) = &self.float
             && let Some(txt) = f.yank_text()
         {
-            self.record_yank(txt.clone());
-            let yank_chars = txt.chars().count();
-            effects.push(EngineEffect::CopyToClipboard(txt));
+            let yank_chars = self.yank_to_clipboard(txt, effects);
             self.push_toast(
                 NotifySeverity::Ok,
                 "Yanked float text",
@@ -1466,9 +1455,6 @@ impl AppState {
         };
         if sel.version != page_key.version || sel.segment_range(page_idx).is_none() {
             return Vec::new();
-        }
-        if !sel.is_dragging && sel.anchor_idx == sel.head_idx {
-            // Single click candidate before any drag movement; double-click/word could still be 1 char if 1-letter word.
         }
         self.text_cache
             .peek(page_key)

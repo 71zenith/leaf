@@ -31,36 +31,36 @@ impl AppState {
     }
 
     pub(super) fn build_scan_window_from_page(
-        pt: &PageTextData,
+        page_text: &PageTextData,
         hit_idx: usize,
         context_lines: usize,
     ) -> Option<(ScanWindow, Vec<Option<usize>>, std::ops::Range<usize>)> {
-        let center = pt.chars.get(hit_idx)?;
+        let center = page_text.chars.get(hit_idx)?;
         let cur_line = (center.block_idx, center.line_idx);
 
         // Include previous line (for hyphen wrap), current line, and next line.
         let mut cur_start = hit_idx;
         while cur_start > 0 {
-            let prev = &pt.chars[cur_start - 1];
+            let prev = &page_text.chars[cur_start - 1];
             if (prev.block_idx, prev.line_idx) == cur_line {
                 cur_start -= 1;
             } else {
                 break;
             }
         }
-        let mut win_start = cur_start;
+        let mut window_start = cur_start;
         for _ in 0..context_lines {
-            if win_start == 0 {
+            if window_start == 0 {
                 break;
             }
             let prev_line = (
-                pt.chars[win_start - 1].block_idx,
-                pt.chars[win_start - 1].line_idx,
+                page_text.chars[window_start - 1].block_idx,
+                page_text.chars[window_start - 1].line_idx,
             );
-            while win_start > 0 {
-                let p = &pt.chars[win_start - 1];
-                if (p.block_idx, p.line_idx) == prev_line {
-                    win_start -= 1;
+            while window_start > 0 {
+                let prev_char = &page_text.chars[window_start - 1];
+                if (prev_char.block_idx, prev_char.line_idx) == prev_line {
+                    window_start -= 1;
                 } else {
                     break;
                 }
@@ -68,65 +68,75 @@ impl AppState {
         }
 
         let mut cur_end = hit_idx + 1;
-        while cur_end < pt.chars.len() {
-            let next = &pt.chars[cur_end];
+        while cur_end < page_text.chars.len() {
+            let next = &page_text.chars[cur_end];
             if (next.block_idx, next.line_idx) == cur_line {
                 cur_end += 1;
             } else {
                 break;
             }
         }
-        let mut win_end = cur_end;
+        let mut window_end = cur_end;
         for _ in 0..context_lines {
-            if win_end >= pt.chars.len() {
+            if window_end >= page_text.chars.len() {
                 break;
             }
-            let next_line = (pt.chars[win_end].block_idx, pt.chars[win_end].line_idx);
-            while win_end < pt.chars.len() {
-                let p = &pt.chars[win_end];
-                if (p.block_idx, p.line_idx) == next_line {
-                    win_end += 1;
+            let next_line = (
+                page_text.chars[window_end].block_idx,
+                page_text.chars[window_end].line_idx,
+            );
+            while window_end < page_text.chars.len() {
+                let next_char = &page_text.chars[window_end];
+                if (next_char.block_idx, next_char.line_idx) == next_line {
+                    window_end += 1;
                 } else {
                     break;
                 }
             }
         }
 
-        let mut text = String::with_capacity(win_end.saturating_sub(win_start) + 4);
-        let mut char_to_pt: Vec<Option<usize>> = Vec::with_capacity(win_end - win_start + 4);
-        let mut prev_lk: Option<(usize, usize)> = None;
+        let mut text = String::with_capacity(window_end.saturating_sub(window_start) + 4);
+        let mut char_to_page_text: Vec<Option<usize>> =
+            Vec::with_capacity(window_end - window_start + 4);
+        let mut prev_line_key: Option<(usize, usize)> = None;
         let mut target_char_idx = 0usize;
 
-        for (pt_i, ch_box) in pt.chars.iter().enumerate().take(win_end).skip(win_start) {
-            let lk = (ch_box.block_idx, ch_box.line_idx);
-            if let Some(prev) = prev_lk
-                && prev != lk
+        for (page_text_idx, page_char) in page_text
+            .chars
+            .iter()
+            .enumerate()
+            .take(window_end)
+            .skip(window_start)
+        {
+            let line_key = (page_char.block_idx, page_char.line_idx);
+            if let Some(prev) = prev_line_key
+                && prev != line_key
             {
                 text.push('\n');
-                char_to_pt.push(None);
+                char_to_page_text.push(None);
             }
-            prev_lk = Some(lk);
-            if pt_i == hit_idx {
-                target_char_idx = char_to_pt.len();
+            prev_line_key = Some(line_key);
+            if page_text_idx == hit_idx {
+                target_char_idx = char_to_page_text.len();
             }
-            text.push(ch_box.ch);
-            char_to_pt.push(Some(pt_i));
+            text.push(page_char.ch);
+            char_to_page_text.push(Some(page_text_idx));
         }
 
         let span = word_span_at_char(&text, target_char_idx)?;
-        let pt_indices: Vec<usize> = span
+        let page_text_indices: Vec<usize> = span
             .clone()
-            .filter_map(|ci| char_to_pt.get(ci).and_then(|o| *o))
+            .filter_map(|ci| char_to_page_text.get(ci).and_then(|o| *o))
             .collect();
-        let pt_start = *pt_indices.first()?;
-        let pt_end = *pt_indices.last()? + 1;
+        let span_start = *page_text_indices.first()?;
+        let span_end = *page_text_indices.last()? + 1;
         Some((
             ScanWindow {
                 text,
                 target_char_idx,
             },
-            char_to_pt,
-            pt_start..pt_end,
+            char_to_page_text,
+            span_start..span_end,
         ))
     }
 
@@ -182,28 +192,32 @@ impl AppState {
         // Ensure text layer is cached, then release `&mut self` borrow cleanly.
         let scan_context = self.config.raw.dict.scan_context_lines;
         let hit_data = {
-            let Some(pt) = self.ensure_page_text(bid, page_idx) else {
+            let Some(page_text) = self.ensure_page_text(bid, page_idx) else {
                 dismiss_dict_hover(self, effects);
                 return;
             };
-            let Some(hit_idx) = hit_test_char(pt, nx, ny) else {
+            let Some(hit_idx) = hit_test_char(page_text, nx, ny) else {
                 dismiss_dict_hover(self, effects);
                 return;
             };
-            let r = pt.chars[hit_idx].rect_norm;
-            if nx < r[0] - 0.02 || nx > r[2] + 0.02 || ny < r[1] - 0.015 || ny > r[3] + 0.015 {
+            let hit_rect = page_text.chars[hit_idx].rect_norm;
+            if nx < hit_rect[0] - 0.02
+                || nx > hit_rect[2] + 0.02
+                || ny < hit_rect[1] - 0.015
+                || ny > hit_rect[3] + 0.015
+            {
                 dismiss_dict_hover(self, effects);
                 return;
             }
-            Self::build_scan_window_from_page(pt, hit_idx, scan_context)
+            Self::build_scan_window_from_page(page_text, hit_idx, scan_context)
         };
 
-        let Some((window, char_to_pt, pt_span)) = hit_data else {
+        let Some((window, char_to_page_text, page_span)) = hit_data else {
             dismiss_dict_hover(self, effects);
             return;
         };
 
-        let same_span = self.last_dict_scan.as_ref() == Some(&(bid, page_idx, pt_span.clone()))
+        let same_span = self.last_dict_scan.as_ref() == Some(&(bid, page_idx, page_span.clone()))
             && self
                 .float
                 .as_ref()
@@ -217,7 +231,7 @@ impl AppState {
             return;
         }
 
-        self.last_dict_scan = Some((bid, page_idx, pt_span));
+        self.last_dict_scan = Some((bid, page_idx, page_span));
         let max_words = self.config.raw.dict.max_phrase_words;
         let lookup = self
             .dict_reader
@@ -229,13 +243,13 @@ impl AppState {
             return;
         };
 
-        let underline_rects = if let Some(pt) = self.text_cache.get(&page_key) {
+        let underline_rects = if let Some(page_text) = self.text_cache.get(&page_key) {
             let chars_iter = result
                 .matched_char_ranges
                 .iter()
                 .flat_map(|r| r.clone())
-                .filter_map(|ci| char_to_pt.get(ci).and_then(|o| *o))
-                .filter_map(|pi| pt.chars.get(pi));
+                .filter_map(|ci| char_to_page_text.get(ci).and_then(|o| *o))
+                .filter_map(|pi| page_text.chars.get(pi));
             merge_line_union_rects(chars_iter)
         } else {
             Vec::new()
@@ -330,7 +344,7 @@ impl AppState {
                 } else {
                     (sel.head_page, sel.head_idx)
                 };
-            let Some(pt) = self
+            let Some(page_text) = self
                 .ensure_page_text(sel.version.buffer_id, start_page)
                 .cloned()
             else {
@@ -339,23 +353,22 @@ impl AppState {
             let mut page_underline_rects: Vec<(u32, [f32; 4])> = Vec::new();
             let ((lo_p, _), (hi_p, _)) = sel.ordered();
             for page in lo_p..=hi_p {
-                let Some(ptext) = self.ensure_page_text(sel.version.buffer_id, page).cloned()
-                else {
+                let Some(text) = self.ensure_page_text(sel.version.buffer_id, page).cloned() else {
                     continue;
                 };
-                for r in sel.line_rects(page, &ptext) {
+                for r in sel.line_rects(page, &text) {
                     page_underline_rects.push((page, r));
                 }
             }
             let scan_res = Self::build_scan_window_from_page(
-                &pt,
+                &page_text,
                 start_idx,
                 self.config.raw.dict.scan_context_lines,
             )
             .map(|(w, _, _)| w);
-            (sel_text, page_underline_rects, scan_res, start_page)
+            (sel_text, page_underline_rects, scan_res)
         };
-        let (sel_text, page_underline_rects, scan_win, start_page) = extracted;
+        let (sel_text, page_underline_rects, scan_win) = extracted;
         let anchor_pane_rect = page_underline_rects
             .first()
             .and_then(|&(pg, r)| self.page_norm_rect_to_pane(pane_id, pg, r))
@@ -363,7 +376,6 @@ impl AppState {
                 let (vw, vh) = self.active_pane().last_viewport;
                 [vw * 0.5 - 120.0, vh * 0.35, 240.0, 20.0]
             });
-        let _ = start_page;
         self.dict_lookup_and_install(
             sel_text,
             scan_win,
@@ -515,7 +527,6 @@ impl AppState {
         *active_entry = idx;
         f.tier = FloatTier::Tier3Focused;
         let (lines, starts) = crate::float::build_dict_render_lines(result, wrap_cols);
-        let _ = lines;
         let max_scroll = lines
             .len()
             .saturating_sub(crate::float::FLOAT_VISIBLE_DICT_LINES);
@@ -551,8 +562,8 @@ impl AppState {
         let pane = self.active_pane();
         let pane_id = pane.id;
         let (vw, vh) = pane.last_viewport;
-        let pw = self.config.raw.dict.float_max_width;
-        let ph = self.config.raw.dict.float_max_height;
+        let float_width = self.config.raw.dict.float_max_width;
+        let float_height = self.config.raw.dict.float_max_height;
         // A manual lookup is not the hover-scanned span: clear the
         // scan marker or a later hover of the old word would wrongly
         // treat this float as that word's hover card.
@@ -560,9 +571,9 @@ impl AppState {
         self.install_dict_float(
             pane_id,
             [
-                (vw - pw).max(16.0) * 0.5,
-                (vh - ph).max(16.0) * 0.35,
-                pw,
+                (vw - float_width).max(16.0) * 0.5,
+                (vh - float_height).max(16.0) * 0.35,
+                float_width,
                 0.0,
             ],
             result,
@@ -642,6 +653,12 @@ impl AppState {
         });
     }
 
+    /// Reopen the dictionary reader after the DB changed (import,
+    /// toggle, remove, priority).
+    pub(super) fn reopen_dict_reader(&mut self) {
+        self.dict_reader = DictReader::open_readonly(&self.xdg.dicts_db());
+    }
+
     pub(super) fn cmd_toggle_dict(&mut self, title: &str) {
         let t = title.trim();
         if t.is_empty() {
@@ -651,7 +668,7 @@ impl AppState {
         let db = self.xdg.dicts_db();
         match toggle_dictionary(&db, t) {
             Ok(enabled) => {
-                self.dict_reader = DictReader::open_readonly(&db);
+                self.reopen_dict_reader();
                 self.push_toast(
                     NotifySeverity::Ok,
                     "Dictionary updated",
@@ -673,7 +690,7 @@ impl AppState {
         let db = self.xdg.dicts_db();
         match remove_dictionary(&db, t) {
             Ok(()) => {
-                self.dict_reader = DictReader::open_readonly(&db);
+                self.reopen_dict_reader();
                 self.push_toast(NotifySeverity::Ok, "Dictionary removed", t.to_owned());
             }
             Err(err) => {
@@ -703,7 +720,7 @@ impl AppState {
         let db = self.xdg.dicts_db();
         match set_dictionary_priority(&db, &title, prio) {
             Ok(()) => {
-                self.dict_reader = DictReader::open_readonly(&db);
+                self.reopen_dict_reader();
                 self.push_toast(
                     NotifySeverity::Ok,
                     "Priority updated",

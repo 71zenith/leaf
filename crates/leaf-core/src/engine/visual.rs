@@ -18,6 +18,25 @@ impl AppState {
         self.active_pane().buffer_id
     }
 
+    /// Effective motion count: the typed count multiplied by a
+    /// pending yank operator's count (both at least 1).
+    fn visual_total_count(vis: &VisualState, count: u32) -> u32 {
+        count.max(1).saturating_mul(vis.yank_count.max(1))
+    }
+
+    /// Shared tail of cursor motions: caret-kind selections keep
+    /// anchor == cursor, then ensure visibility and re-render.
+    fn finish_visual_move(&mut self) {
+        if let Some(v) = &mut self.visual
+            && v.kind == VisualKind::Caret
+        {
+            v.anchor = v.cursor;
+        }
+        self.visual_ensure_visible();
+        self.refresh_selection_or_search_flag();
+        self.schedule_renders_for_slot(self.active_slot);
+    }
+
     pub(super) fn save_visual_last(&mut self) {
         if let Some(vis) = &self.visual
             && vis.has_selection()
@@ -66,7 +85,7 @@ impl AppState {
             return;
         };
         let start_page = self.active_pane().active_page;
-        let total = self.buffers.get(bid).map(|b| b.page_count()).unwrap_or(0) as u32;
+        let total = self.buffer_page_count(bid);
         let mut page = start_page;
         let mut start_idx = 0usize;
         let mut found = false;
@@ -117,7 +136,7 @@ impl AppState {
             .unwrap_or(0)
     }
 
-    pub fn exit_visual(&mut self) {
+    pub(super) fn exit_visual(&mut self) {
         if self.visual.is_some() {
             self.save_visual_last();
         }
@@ -250,10 +269,7 @@ impl AppState {
             return 0;
         }
         // Record with the active pane's buffer (selection's buffer).
-        self.record_yank(out.clone());
-        let yank_chars = out.chars().count();
-        effects.push(EngineEffect::CopyToClipboard(out));
-        yank_chars
+        self.yank_to_clipboard(out, effects)
     }
 
     fn visual_yank_selection(&mut self, lines: bool, effects: &mut Vec<EngineEffect>) {
@@ -401,7 +417,6 @@ impl AppState {
         }
         // Word motion landed at a line start past the origin line: stop at
         // the previous line's end (exclusive_end in the pure range fn).
-        let _ = origin;
         OperatorRange::Exclusive
     }
 
@@ -471,7 +486,7 @@ impl AppState {
         if text.chars.is_empty() {
             return;
         }
-        let total = vis.yank_count.max(1).saturating_mul(count.max(1));
+        let total = Self::visual_total_count(&vis, count);
         let (first_idx, last_idx) = visual_lines(&text, vis.cursor.idx, total);
         let first = VisualPos {
             page: vis.cursor.page,
@@ -531,11 +546,7 @@ impl AppState {
                 | VisualMotion::BigWordForward
                 | VisualMotion::BigWordEnd
         );
-        let total = self
-            .buffers
-            .get(vis.buffer_id)
-            .map(|b| b.page_count())
-            .unwrap_or(0) as u32;
+        let total = self.buffer_page_count(vis.buffer_id);
         let mut page = vis.cursor.page;
         // Bound the walk: crossing hundreds of blank pages (image-only
         // CBZ spreads) must not freeze the UI extracting every page.
@@ -574,11 +585,7 @@ impl AppState {
         let Some(vis) = self.visual.clone() else {
             return false;
         };
-        let total = self
-            .buffers
-            .get(vis.buffer_id)
-            .map(|b| b.page_count())
-            .unwrap_or(0) as u32;
+        let total = self.buffer_page_count(vis.buffer_id);
         for i in 0..total {
             let page = if top { i } else { total - 1 - i };
             let Some(text) = self.ensure_page_text(vis.buffer_id, page).cloned() else {
@@ -589,7 +596,7 @@ impl AppState {
             }
             if let Some(v) = &mut self.visual {
                 v.cursor.page = page;
-                let mut cw = v.curswant;
+                let mut curswant = v.curswant;
                 v.cursor.idx = visual_motion(
                     &text,
                     0,
@@ -598,9 +605,9 @@ impl AppState {
                     } else {
                         VisualMotion::Bottom
                     },
-                    &mut cw,
+                    &mut curswant,
                 );
-                v.curswant = cw;
+                v.curswant = curswant;
             }
             return true;
         }
@@ -628,25 +635,22 @@ impl AppState {
             // Apply all remaining motions on this page against the one
             // cloned text (no per-step reload); reload only on page change.
             let mut pos = vis.cursor.idx;
-            let mut cw = vis.curswant;
-            let mut moved = false;
+            let mut curswant = vis.curswant;
             while remaining > 0 {
-                let next = visual_motion(&text, pos, motion, &mut cw);
+                let next = visual_motion(&text, pos, motion, &mut curswant);
                 if next == pos {
                     break;
                 }
                 pos = next;
-                moved = true;
                 remaining -= 1;
             }
             if let Some(v) = &mut self.visual {
-                v.curswant = cw;
+                v.curswant = curswant;
                 v.cursor.idx = pos;
             }
             if remaining == 0 {
                 break;
             }
-            let _ = moved;
             // The crossing itself is the landing spot of one motion
             // step on the next page; charge it against the count.
             if self.visual_cross_page(motion) {
@@ -668,12 +672,13 @@ impl AppState {
         };
         let yank = vis.yank_pending;
         let origin = vis.cursor;
-        let mut count = count.max(1);
-        if yank {
-            count = count.saturating_mul(vis.yank_count.max(1));
-            if let Some(v) = &mut self.visual {
-                v.yank_pending = false;
-            }
+        let mut count = if yank {
+            Self::visual_total_count(&vis, count)
+        } else {
+            count.max(1)
+        };
+        if yank && let Some(v) = &mut self.visual {
+            v.yank_pending = false;
         }
         if matches!(motion, VisualMotion::Top | VisualMotion::Bottom) {
             self.visual_document_edge(motion == VisualMotion::Top);
@@ -687,14 +692,7 @@ impl AppState {
         if yank {
             self.visual_yank_motion(origin, motion, effects);
         }
-        if let Some(v) = &mut self.visual
-            && v.kind == VisualKind::Caret
-        {
-            v.anchor = v.cursor;
-        }
-        self.visual_ensure_visible();
-        self.refresh_selection_or_search_flag();
-        self.schedule_renders_for_slot(self.active_slot);
+        self.finish_visual_move();
     }
 
     fn visual_find_char(
@@ -710,10 +708,11 @@ impl AppState {
         };
         let yank = vis.yank_pending;
         let origin = vis.cursor;
-        let mut count = count.max(1);
-        if yank {
-            count = count.saturating_mul(vis.yank_count.max(1));
-        }
+        let count = if yank {
+            Self::visual_total_count(&vis, count)
+        } else {
+            count.max(1)
+        };
         if let Some(v) = &mut self.visual {
             v.yank_pending = false;
         }
@@ -748,14 +747,7 @@ impl AppState {
             };
             self.visual_yank_range(origin, range, effects);
         }
-        if let Some(v) = &mut self.visual
-            && v.kind == VisualKind::Caret
-        {
-            v.anchor = v.cursor;
-        }
-        self.visual_ensure_visible();
-        self.refresh_selection_or_search_flag();
-        self.schedule_renders_for_slot(self.active_slot);
+        self.finish_visual_move();
     }
 
     fn visual_select_word(
@@ -770,7 +762,7 @@ impl AppState {
         };
         let yank = vis.yank_pending;
         let count = if yank {
-            count.max(1).saturating_mul(vis.yank_count.max(1))
+            Self::visual_total_count(&vis, count)
         } else {
             count
         };
@@ -850,7 +842,7 @@ impl AppState {
             return;
         }
         let metrics = self.layout_metrics();
-        let (caret_doc_y, margin, active_page, new_anchor, visible_pages) = {
+        let (active_page, new_anchor, visible_pages) = {
             let Some(buf) = self.buffers.get(bid) else {
                 return;
             };
@@ -891,16 +883,8 @@ impl AppState {
                 })
                 .flat_map(|r| r.pages.iter().map(|pg| pg.page_idx))
                 .collect();
-            (
-                caret_doc_y,
-                margin,
-                layout.active_page,
-                anchor,
-                visible_pages,
-            )
+            (layout.active_page, anchor, visible_pages)
         };
-        let _ = caret_doc_y;
-        let _ = margin;
         if let Some(anchor) = new_anchor {
             let pane_mut = self.layout.active_pane_mut(slot);
             pane_mut.anchor = anchor;
@@ -998,11 +982,7 @@ impl AppState {
         let Some(vis) = self.visual.clone() else {
             return;
         };
-        let total = self
-            .buffers
-            .get(vis.buffer_id)
-            .map(|b| b.page_count())
-            .unwrap_or(0) as u32;
+        let total = self.buffer_page_count(vis.buffer_id);
         if total == 0 {
             return;
         }
@@ -1018,8 +998,8 @@ impl AppState {
         // textless document (image-only CBZ) must not extract every
         // page just to discover there is nothing to land on.
         const PROBE_CAP: u32 = 128;
-        let mut eff = target.min(total - 1);
-        let mut probe = eff;
+        let mut effective_page = target.min(total - 1);
+        let mut probe = effective_page;
         let mut scanned = 0u32;
         while probe < total
             && scanned < PROBE_CAP
@@ -1031,9 +1011,9 @@ impl AppState {
             scanned += 1;
         }
         if probe < total && scanned < PROBE_CAP {
-            eff = probe;
+            effective_page = probe;
         } else {
-            let mut probe = eff;
+            let mut probe = effective_page;
             let mut scanned = 0u32;
             while probe > 0
                 && scanned < PROBE_CAP
@@ -1045,39 +1025,38 @@ impl AppState {
                 scanned += 1;
             }
             if scanned < PROBE_CAP {
-                eff = probe;
+                effective_page = probe;
             }
         }
         // Land exactly on the target page's first non-blank char
         // (or the page origin when it has no text at all).
         if let Some(v) = &mut self.visual {
-            v.cursor = VisualPos { page: eff, idx: 0 };
+            v.cursor = VisualPos {
+                page: effective_page,
+                idx: 0,
+            };
         }
-        if let Some(text) = self.ensure_page_text(bid, eff).cloned()
+        if let Some(text) = self.ensure_page_text(bid, effective_page).cloned()
             && !text.chars.is_empty()
             && let Some(v) = &mut self.visual
         {
-            let mut cw = v.curswant;
-            let idx = visual_motion(&text, 0, VisualMotion::Top, &mut cw);
-            v.cursor = VisualPos { page: eff, idx };
-            v.curswant = cw;
+            let mut curswant = v.curswant;
+            let idx = visual_motion(&text, 0, VisualMotion::Top, &mut curswant);
+            v.cursor = VisualPos {
+                page: effective_page,
+                idx,
+            };
+            v.curswant = curswant;
         }
         if yank {
-            let motion = if eff >= origin.page {
+            let motion = if effective_page >= origin.page {
                 VisualMotion::Top
             } else {
                 VisualMotion::Bottom
             };
             self.visual_yank_motion(origin, motion, effects);
         }
-        if let Some(v) = &mut self.visual
-            && v.kind == VisualKind::Caret
-        {
-            v.anchor = v.cursor;
-        }
-        self.visual_ensure_visible();
-        self.refresh_selection_or_search_flag();
-        self.schedule_renders_for_slot(self.active_slot);
+        self.finish_visual_move();
     }
 
     /// Lines for a visual PageUp/PageDown (full) or C-d/C-u (half):

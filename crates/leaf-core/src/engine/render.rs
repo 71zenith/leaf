@@ -1,6 +1,62 @@
 use super::*;
 
 impl AppState {
+    pub(super) fn measure_requested_set(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashSet<crate::buffer::PageKey>> {
+        self.measure_requested
+            .lock()
+            .expect("measure_requested lock poisoned")
+    }
+
+    pub(super) fn make_measure_job(
+        buf: &Buffer,
+        reload_epoch: u64,
+        logical_page: usize,
+    ) -> MeasurePageJob {
+        MeasurePageJob {
+            buffer_id: buf.id,
+            generation: buffer_generation(buf.id),
+            reload_epoch,
+            path: buf.path.clone(),
+            format: buf.format,
+            logical_page,
+            mupdf_page_idx: buf.mupdf_page_index(logical_page),
+        }
+    }
+
+    /// Mark `jobs` as requested and enqueue them (attach/reload path;
+    /// the lazy path adds failed-probe backoff on top of this set).
+    pub(super) fn enqueue_measure_jobs(&self, jobs: Vec<MeasurePageJob>) {
+        {
+            let mut requested = self.measure_requested_set();
+            for job in &jobs {
+                requested.insert(crate::buffer::PageKey::new(
+                    crate::buffer::BufferVersion::new(
+                        job.buffer_id,
+                        crate::buffer::ReloadEpoch(job.reload_epoch),
+                    ),
+                    job.logical_page as u32,
+                ));
+            }
+        }
+        self.pool.mailbox().enqueue_measure_jobs(jobs);
+    }
+
+    fn tile_id_for(buf: &Buffer, page_idx: u32, zoom_bucket: u16) -> TileId {
+        TileId {
+            buffer_id: buf.id,
+            reload_epoch: buf.reload_epoch.0,
+            page_idx,
+            zoom_bucket,
+        }
+    }
+
+    fn clear_pane_render_state(&self, pane_id: PaneId) {
+        self.tiles.clear_pane_protected(pane_id);
+        self.pool.mailbox().clear_pane(pane_id);
+    }
+
     /// Enqueue a measure job for a visible page whose size is still
     /// the unmeasured seed (lazy measurement on approach; the
     /// attach-time cap only covers the first pages + anchor window).
@@ -16,26 +72,19 @@ impl AppState {
             return;
         }
         let newly = {
-            let mut req = self
-                .measure_requested
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            req.insert(key)
+            let mut requested = self.measure_requested_set();
+            requested.insert(key)
         };
         if !newly {
             return;
         }
         self.pool
             .mailbox()
-            .enqueue_measure_jobs(vec![MeasurePageJob {
-                buffer_id: buf.id,
-                generation: buffer_generation(buf.id),
-                reload_epoch: buf.reload_epoch.0,
-                path: buf.path.clone(),
-                format: buf.format,
-                logical_page: page_idx as usize,
-                mupdf_page_idx: buf.mupdf_page_index(page_idx as usize),
-            }]);
+            .enqueue_measure_jobs(vec![Self::make_measure_job(
+                buf,
+                buf.reload_epoch.0,
+                page_idx as usize,
+            )]);
     }
 
     pub(super) fn tile_failed_recently(&self, tile_id: &TileId) -> bool {
@@ -52,16 +101,11 @@ impl AppState {
         bucket: u16,
         scale: f32,
     ) -> (TileId, RenderPageJob) {
-        let tile_id = TileId {
-            buffer_id: buf.id,
-            reload_epoch: buf.reload_epoch.0,
-            page_idx,
-            zoom_bucket: bucket,
-        };
-        let sz = buf.page_sizes[page_idx as usize];
+        let tile_id = Self::tile_id_for(buf, page_idx, bucket);
+        let page_size = buf.page_sizes[page_idx as usize];
         let (tw, th) = clamp_raster_dimensions(
-            sz.width,
-            sz.height,
+            page_size.width,
+            page_size.height,
             scale,
             self.scale_factor,
             self.config.raw.render.max_texture_edge,
@@ -108,13 +152,11 @@ impl AppState {
 
     pub(super) fn schedule_renders_for_pane_impl(&self, pane: &Pane, include_prefetch: bool) {
         let Some(bid) = pane.buffer_id else {
-            self.tiles.clear_pane_protected(pane.id);
-            self.pool.mailbox().clear_pane(pane.id);
+            self.clear_pane_render_state(pane.id);
             return;
         };
         let Some(buf) = self.buffers.get(bid) else {
-            self.tiles.clear_pane_protected(pane.id);
-            self.pool.mailbox().clear_pane(pane.id);
+            self.clear_pane_render_state(pane.id);
             return;
         };
 
@@ -133,13 +175,11 @@ impl AppState {
             // No visible rows: drop stale wanted/protected state so
             // workers don't keep rendering for a layout that no
             // longer exists.
-            self.tiles.clear_pane_protected(pane.id);
-            self.pool.mailbox().clear_pane(pane.id);
+            self.clear_pane_render_state(pane.id);
             return;
         }
 
         let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
-        let epoch = buf.reload_epoch.0;
 
         let mut visible_jobs = Vec::new();
         let mut visible_rows = Vec::new();
@@ -222,21 +262,17 @@ impl AppState {
                 target_page,
                 ..
             } = &f.payload
-            && let Some(tb) = self.buffers.get(*target_bid)
-            && (*target_page as usize) < tb.page_count()
+            && let Some(target_buffer) = self.buffers.get(*target_bid)
+            && (*target_page as usize) < target_buffer.page_count()
         {
-            let peek_tid = TileId {
-                buffer_id: tb.id,
-                reload_epoch: tb.reload_epoch.0,
-                page_idx: *target_page,
-                zoom_bucket: bucket,
-            };
-            protected_tiles.insert(peek_tid);
-            if !self.tiles.contains(&peek_tid)
-                && !self.tile_failed_recently(&peek_tid)
-                && !visible_jobs.iter().any(|j| j.tile_id == peek_tid)
+            let peek_tile_id = Self::tile_id_for(target_buffer, *target_page, bucket);
+            protected_tiles.insert(peek_tile_id);
+            if !self.tiles.contains(&peek_tile_id)
+                && !self.tile_failed_recently(&peek_tile_id)
+                && !visible_jobs.iter().any(|j| j.tile_id == peek_tile_id)
             {
-                let (_, job) = self.make_tile_job(pane.id, tb, *target_page, bucket, layout.scale);
+                let (_, job) =
+                    self.make_tile_job(pane.id, target_buffer, *target_page, bucket, layout.scale);
                 visible_jobs.push(job);
             }
         }
@@ -262,20 +298,20 @@ impl AppState {
                 .max()
                 .unwrap_or(layout.active_row);
             let prefetch_radius = self.config.raw.render.prefetch_pages;
-            let pf_start = min_vis.saturating_sub(prefetch_radius);
-            let pf_end = (max_vis + prefetch_radius).min(all_rows.len().saturating_sub(1));
+            let prefetch_start = min_vis.saturating_sub(prefetch_radius);
+            let prefetch_end = (max_vis + prefetch_radius).min(all_rows.len().saturating_sub(1));
 
-            for (r_idx, row) in all_rows.iter().enumerate().take(pf_end + 1).skip(pf_start) {
+            for (r_idx, row) in all_rows
+                .iter()
+                .enumerate()
+                .take(prefetch_end + 1)
+                .skip(prefetch_start)
+            {
                 if visible_rows.contains(&r_idx) {
                     continue;
                 }
                 for slot in &row.slots {
-                    let tile_id = TileId {
-                        buffer_id: buf.id,
-                        reload_epoch: epoch,
-                        page_idx: slot.page_idx,
-                        zoom_bucket: bucket,
-                    };
+                    let tile_id = Self::tile_id_for(buf, slot.page_idx, bucket);
                     if !buf.page_sizes[slot.page_idx as usize].measured {
                         self.enqueue_lazy_measure(buf, slot.page_idx);
                     }

@@ -75,9 +75,8 @@ impl AppState {
         self.failed_tiles.retain(|t, _| t.buffer_id != victim_bid);
         self.failed_measures
             .retain(|key, _| key.version.buffer_id != victim_bid);
-        if let Ok(mut req) = self.measure_requested.lock() {
-            req.retain(|key| key.version.buffer_id != victim_bid);
-        }
+        self.measure_requested_set()
+            .retain(|key| key.version.buffer_id != victim_bid);
         self.text_cache
             .retain(|key, _| key.version.buffer_id != victim_bid);
         self.image_cache
@@ -317,7 +316,7 @@ impl AppState {
         norm_y: f32,
     ) -> (f32, f32) {
         let pane = self.layout.active_pane(slot);
-        let Some(buf) = pane.buffer_id.and_then(|bid| self.buffers.get(bid)) else {
+        let Some(buf) = self.buffer_for_pane(pane) else {
             return (norm_x, norm_y);
         };
         let view = pane.effective_view();
@@ -353,7 +352,7 @@ impl AppState {
         let pane = self.layout.active_pane(slot);
         let page_idx = pane.anchor.anchor_page;
         let (rx, ry) = (pane.anchor.norm_x, pane.anchor.norm_y);
-        let Some(buf) = pane.buffer_id.and_then(|bid| self.buffers.get(bid)) else {
+        let Some(buf) = self.buffer_for_pane(pane) else {
             return (rx, ry);
         };
         let view = pane.effective_view();
@@ -403,7 +402,7 @@ impl AppState {
         let Some(buf) = self.buffers.get(bid) else {
             return;
         };
-        let clamped_page = page_0based.min(buf.page_count().saturating_sub(1) as u32);
+        let clamped_page = clamp_page(page_0based, buf);
         let origin_entry = JumpTarget::document(
             bid,
             origin_anchor.anchor_page,
@@ -412,19 +411,13 @@ impl AppState {
             origin_anchor.norm_x,
         );
 
-        let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, norm_x, norm_y);
-        let pane_mut = self.layout.active_pane_mut(slot);
         if record_jump {
-            pane_mut.jumplist.push(origin_entry);
+            self.layout
+                .active_pane_mut(slot)
+                .jumplist
+                .push(origin_entry);
         }
-        pane_mut.anchor = ScrollAnchor {
-            anchor_page: clamped_page,
-            norm_y: row_y,
-            norm_x: row_x,
-        };
-        pane_mut.active_page = clamped_page;
-        pane_mut.just_jumped = true;
-        pane_mut.stop_smooth_scroll();
+        self.apply_page_anchor(slot, clamped_page, norm_x, norm_y);
         if slot == self.active_slot {
             self.sync_analytics_for_active_pane(is_sequential);
             self.schedule_discord_debounce();
@@ -433,6 +426,22 @@ impl AppState {
             self.persist_pane_doc_state(slot);
         }
         self.schedule_renders_for_slot(slot);
+    }
+
+    /// Set the pane anchor/active page to `clamped_page` at
+    /// page-relative (`norm_x`, `norm_y`) (row-relative conversion
+    /// included), clearing smooth scroll.
+    fn apply_page_anchor(&mut self, slot: SplitSlot, clamped_page: u32, norm_x: f32, norm_y: f32) {
+        let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, norm_x, norm_y);
+        let pane_mut = self.layout.active_pane_mut(slot);
+        pane_mut.anchor = ScrollAnchor {
+            anchor_page: clamped_page,
+            norm_y: row_y,
+            norm_x: row_x,
+        };
+        pane_mut.active_page = clamped_page;
+        pane_mut.just_jumped = true;
+        pane_mut.stop_smooth_scroll();
     }
 
     /// Transient jump used during Consult live preview (suppresses Jump List,
@@ -451,17 +460,8 @@ impl AppState {
         let Some(buf) = self.buffers.get(bid) else {
             return;
         };
-        let clamped_page = page_0based.min(buf.page_count().saturating_sub(1) as u32);
-        let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, norm_x, norm_y);
-        let pane_mut = self.layout.active_pane_mut(slot);
-        pane_mut.anchor = ScrollAnchor {
-            anchor_page: clamped_page,
-            norm_y: row_y,
-            norm_x: row_x,
-        };
-        pane_mut.active_page = clamped_page;
-        pane_mut.just_jumped = true;
-        pane_mut.stop_smooth_scroll();
+        let clamped_page = clamp_page(page_0based, buf);
+        self.apply_page_anchor(slot, clamped_page, norm_x, norm_y);
         self.schedule_renders_for_pane_impl(self.layout.active_pane(slot), false);
     }
 
@@ -570,8 +570,7 @@ impl AppState {
                 let Some(buf) = self.buffers.get(buffer_id) else {
                     return;
                 };
-                let max_page = buf.page_count().saturating_sub(1) as u32;
-                let clamped_page = page.min(max_page);
+                let clamped_page = clamp_page(page, buf);
                 let new_base = self.config.view_settings_for_path(Some(&buf.path));
                 let switched = self.active_pane().buffer_id != Some(buffer_id);
                 if switched {
@@ -696,23 +695,23 @@ impl AppState {
             crate::buffer::BufferVersion::new(bid, crate::buffer::ReloadEpoch(0)),
         );
         let mut candidates: Vec<(PageLink, [f32; 4], Option<[f32; 4]>)> = Vec::new();
-        for (page_idx, px, py, pw, ph) in visible_pages {
+        for (page_idx, px, py, page_w, page_h) in visible_pages {
             let links = self.ensure_page_links(bid, page_idx).to_vec();
             for link in links {
-                let lx = px + link.rect_norm[0] * pw;
-                let ly = py + link.rect_norm[1] * ph;
-                let lw = ((link.rect_norm[2] - link.rect_norm[0]) * pw).max(4.0);
-                let lh = ((link.rect_norm[3] - link.rect_norm[1]) * ph).max(4.0);
+                let lx = px + link.rect_norm[0] * page_w;
+                let ly = py + link.rect_norm[1] * page_h;
+                let lw = ((link.rect_norm[2] - link.rect_norm[0]) * page_w).max(4.0);
+                let lh = ((link.rect_norm[3] - link.rect_norm[1]) * page_h).max(4.0);
                 if lx + lw >= 0.0 && lx <= vw && ly + lh >= 0.0 && ly <= vh {
                     candidates.push((link, [lx, ly, lw, lh], None));
                 }
             }
             if let Some(images) = self.ensure_page_images(bid, page_idx) {
                 for rect in images.iter() {
-                    let lx = px + rect[0] * pw;
-                    let ly = py + rect[1] * ph;
-                    let lw = ((rect[2] - rect[0]) * pw).max(4.0);
-                    let lh = ((rect[3] - rect[1]) * ph).max(4.0);
+                    let lx = px + rect[0] * page_w;
+                    let ly = py + rect[1] * page_h;
+                    let lw = ((rect[2] - rect[0]) * page_w).max(4.0);
+                    let lh = ((rect[3] - rect[1]) * page_h).max(4.0);
                     if lx + lw >= 0.0 && lx <= vw && ly + lh >= 0.0 && ly <= vh {
                         let synthetic = PageLink {
                             rect_norm: *rect,
@@ -867,41 +866,24 @@ impl AppState {
         }
 
         if peek_only {
-            match &matched.link.target {
-                LinkTarget::Internal { .. } => {
-                    self.open_link_peek_float(
-                        pane_id,
-                        &matched.link,
-                        matched.pane_rect,
-                        FloatTier::Tier3Focused,
-                    );
-                    if let Some(slot) = self.slot_for_pane_id(pane_id) {
-                        self.schedule_renders_for_slot(slot);
-                    }
-                }
-                LinkTarget::External(url) => {
-                    self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
-                }
+            let is_internal = matches!(matched.link.target, LinkTarget::Internal { .. });
+            self.peek_link(
+                pane_id,
+                &matched.link,
+                matched.pane_rect,
+                FloatTier::Tier3Focused,
+            );
+            if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {
+                self.schedule_renders_for_slot(slot);
             }
         } else {
             match matched.link.target {
                 LinkTarget::External(url) => {
                     self.launch_external_url(&url);
                 }
-                LinkTarget::Internal {
-                    page_idx,
-                    norm_x,
-                    norm_y,
-                } => {
+                internal @ LinkTarget::Internal { .. } => {
                     if let Some(slot) = self.slot_for_pane_id(pane_id) {
-                        self.float = None;
-                        self.jump_to_page_xy(
-                            slot,
-                            page_idx,
-                            norm_x.unwrap_or(0.0),
-                            norm_y.unwrap_or(0.0),
-                            true,
-                        );
+                        self.follow_link_target(slot, internal);
                     }
                 }
             }
@@ -991,7 +973,7 @@ impl AppState {
         );
     }
 
-    pub fn jump_bookmark(&mut self, reg: char) {
+    pub(super) fn jump_bookmark(&mut self, reg: char) {
         if !is_valid_mark_register(reg) {
             self.push_toast(
                 NotifySeverity::Warn,
@@ -1000,11 +982,7 @@ impl AppState {
             );
             return;
         }
-        let active_path = self
-            .active_pane()
-            .buffer_id
-            .and_then(|bid| self.buffers.get(bid))
-            .map(|b| b.path.clone());
+        let active_path = self.active_buffer().map(|b| b.path.clone());
         let Some(entry) = self
             .bookmarks
             .get_for_doc(active_path.as_deref(), reg)
@@ -1021,11 +999,7 @@ impl AppState {
     }
 
     pub fn jump_to_bookmark_entry(&mut self, entry: &BookmarkEntry) {
-        let cur_path = self
-            .active_pane()
-            .buffer_id
-            .and_then(|bid| self.buffers.get(bid))
-            .map(|b| b.path.clone());
+        let cur_path = self.active_buffer().map(|b| b.path.clone());
 
         if cur_path.as_deref() == Some(entry.target_path.as_path()) {
             self.jump_to_page_xy(
@@ -1079,11 +1053,7 @@ impl AppState {
         if !is_valid_mark_register(reg) {
             return;
         }
-        let active_path = self
-            .active_pane()
-            .buffer_id
-            .and_then(|bid| self.buffers.get(bid))
-            .map(|b| b.path.clone());
+        let active_path = self.active_buffer().map(|b| b.path.clone());
         let removed = if is_local_register(reg) {
             active_path.as_ref().and_then(|p| {
                 let r = self.bookmarks.remove_local(p, reg);

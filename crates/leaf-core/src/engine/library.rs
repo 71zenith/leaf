@@ -206,70 +206,60 @@ impl AppState {
             .is_some_and(|l| l.filter_editing)
     }
 
-    pub fn handle_library_filter_char(&mut self, ch: char) {
-        let (pid, vw, vh) = {
-            let p = self.active_pane();
-            (p.id, p.last_viewport.0, p.last_viewport.1)
+    /// Run `edit` against the active library's filter query while
+    /// filter editing is active. `edit` returns whether the query
+    /// changed; only then is the filter re-applied and the cursor
+    /// kept visible. Covers refresh either way.
+    fn edit_active_library_filter(&mut self, edit: impl FnOnce(&mut LibraryState) -> bool) {
+        let (pane_id, vw, vh) = {
+            let pane = self.active_pane();
+            (pane.id, pane.last_viewport.0, pane.last_viewport.1)
         };
         if let Some(lib) = self.active_pane_mut().library_mut()
             && lib.filter_editing
+            && edit(lib)
         {
-            lib.filter_query.push(ch);
             lib.apply_filter();
             lib.ensure_cursor_visible(vw, vh);
         }
         self.refresh_selection_or_search_flag();
-        self.request_visible_covers_for_pane_id(pid);
+        self.request_visible_covers_for_pane_id(pane_id);
+    }
+
+    pub fn handle_library_filter_char(&mut self, ch: char) {
+        self.edit_active_library_filter(|lib| {
+            lib.filter_query.push(ch);
+            true
+        });
     }
 
     pub fn handle_library_filter_backspace(&mut self) {
-        let (pid, vw, vh) = {
-            let p = self.active_pane();
-            (p.id, p.last_viewport.0, p.last_viewport.1)
-        };
-        if let Some(lib) = self.active_pane_mut().library_mut()
-            && lib.filter_editing
-        {
+        self.edit_active_library_filter(|lib| {
             lib.filter_query.pop();
-            lib.apply_filter();
-            lib.ensure_cursor_visible(vw, vh);
-        }
-        self.refresh_selection_or_search_flag();
-        self.request_visible_covers_for_pane_id(pid);
+            true
+        });
     }
 
     pub fn handle_library_filter_clear(&mut self) {
-        let (pid, vw, vh) = {
-            let p = self.active_pane();
-            (p.id, p.last_viewport.0, p.last_viewport.1)
-        };
-        if let Some(lib) = self.active_pane_mut().library_mut()
-            && lib.filter_editing
-            && !lib.filter_query.is_empty()
-        {
-            lib.filter_query.clear();
-            lib.apply_filter();
-            lib.ensure_cursor_visible(vw, vh);
-        }
-        self.refresh_selection_or_search_flag();
-        self.request_visible_covers_for_pane_id(pid);
+        self.edit_active_library_filter(|lib| {
+            if lib.filter_query.is_empty() {
+                false
+            } else {
+                lib.filter_query.clear();
+                true
+            }
+        });
     }
 
     pub fn handle_library_filter_delete_word(&mut self) {
-        let (pid, vw, vh) = {
-            let p = self.active_pane();
-            (p.id, p.last_viewport.0, p.last_viewport.1)
-        };
-        if let Some(lib) = self.active_pane_mut().library_mut()
-            && lib.filter_editing
-            && !lib.filter_query.is_empty()
-        {
-            lib.filter_query = crate::picker::delete_last_word(&lib.filter_query);
-            lib.apply_filter();
-            lib.ensure_cursor_visible(vw, vh);
-        }
-        self.refresh_selection_or_search_flag();
-        self.request_visible_covers_for_pane_id(pid);
+        self.edit_active_library_filter(|lib| {
+            if lib.filter_query.is_empty() {
+                false
+            } else {
+                lib.filter_query = crate::picker::delete_last_word(&lib.filter_query);
+                true
+            }
+        });
     }
 
     pub fn handle_library_filter_submit(&mut self) {

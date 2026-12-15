@@ -32,6 +32,7 @@ impl AppState {
         effects: &mut Vec<EngineEffect>,
     ) {
         let count = inv.count;
+        let repeat = count.unwrap_or(1);
         match inv.name.as_str() {
             "app.quit" => {
                 effects.push(EngineEffect::Quit);
@@ -129,18 +130,18 @@ impl AppState {
                     self.open_selected_library_item(false);
                 }
             }
-            "library.down" => self.with_active_library(|lib, vw, vh| {
-                lib.move_down(count.unwrap_or(1) as usize, vw, vh)
-            }),
-            "library.up" => self.with_active_library(|lib, vw, vh| {
-                lib.move_up(count.unwrap_or(1) as usize, vw, vh)
-            }),
-            "library.prev_section" => self.with_active_library(|lib, vw, vh| {
-                lib.prev_section(count.unwrap_or(1) as usize, vw, vh)
-            }),
-            "library.next_section" => self.with_active_library(|lib, vw, vh| {
-                lib.next_section(count.unwrap_or(1) as usize, vw, vh)
-            }),
+            "library.down" => {
+                self.with_active_library(|lib, vw, vh| lib.move_down(repeat as usize, vw, vh))
+            }
+            "library.up" => {
+                self.with_active_library(|lib, vw, vh| lib.move_up(repeat as usize, vw, vh))
+            }
+            "library.prev_section" => {
+                self.with_active_library(|lib, vw, vh| lib.prev_section(repeat as usize, vw, vh))
+            }
+            "library.next_section" => {
+                self.with_active_library(|lib, vw, vh| lib.next_section(repeat as usize, vw, vh))
+            }
             "library.first" => {
                 self.with_active_library(|lib, vw, vh| lib.goto_first(count, vw, vh))
             }
@@ -307,49 +308,45 @@ impl AppState {
                 pane.overrides.zoom_mode = Some(ZoomMode::FitPage);
                 self.schedule_renders_for_slot(self.active_slot);
             }
-            "view.zoom_in" => {
-                let factor = self.config.raw.view.zoom_step;
-                for _ in 0..count.unwrap_or(1).min(50) {
+            "view.zoom_in" | "view.zoom_out" => {
+                let factor = if inv.name == "view.zoom_in" {
+                    self.config.raw.view.zoom_step
+                } else {
+                    1.0 / self.config.raw.view.zoom_step.max(1.01)
+                };
+                for _ in 0..repeat.min(50) {
                     self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
                 }
             }
-            "view.zoom_out" => {
-                let factor = 1.0 / self.config.raw.view.zoom_step.max(1.01);
-                for _ in 0..count.unwrap_or(1).min(50) {
-                    self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
-                }
-            }
-            "nav.scroll_down" => {
+            "nav.scroll_down" | "nav.scroll_up" => {
+                let dir: isize = if inv.name == "nav.scroll_down" { 1 } else { -1 };
                 let view = self.active_pane().effective_view();
-                let step = view.scroll_step_px * count.unwrap_or(1) as f32;
+                let step = view.scroll_step_px * repeat as f32;
                 match view.scroll_mode {
-                    ScrollMode::Paged => {
-                        self.turn_row(self.active_slot, count.unwrap_or(1) as isize)
+                    ScrollMode::Paged => self.turn_row(self.active_slot, dir * repeat as isize),
+                    ScrollMode::Continuous => {
+                        self.scroll_pane_by(self.active_slot, 0.0, dir as f32 * step)
                     }
-                    ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, step),
                 }
             }
-            "nav.scroll_up" => {
-                let view = self.active_pane().effective_view();
-                let step = view.scroll_step_px * count.unwrap_or(1) as f32;
-                match view.scroll_mode {
-                    ScrollMode::Paged => {
-                        self.turn_row(self.active_slot, -(count.unwrap_or(1) as isize))
-                    }
-                    ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, -step),
-                }
+            "nav.scroll_left" | "nav.scroll_right" => {
+                let dir_sign = if inv.name == "nav.scroll_right" {
+                    1
+                } else {
+                    -1
+                };
+                self.pan_or_turn_horizontal(self.active_slot, dir_sign, repeat);
             }
-            "nav.scroll_left" => {
-                self.pan_or_turn_horizontal(self.active_slot, -1, count.unwrap_or(1));
-            }
-            "nav.scroll_right" => {
-                self.pan_or_turn_horizontal(self.active_slot, 1, count.unwrap_or(1));
-            }
-            "nav.half_page_down" => {
+            "nav.half_page_down" | "nav.half_page_up" => {
+                let dir: isize = if inv.name == "nav.half_page_down" {
+                    1
+                } else {
+                    -1
+                };
                 let vh = self.active_pane().last_viewport.1;
                 let view = self.active_pane().effective_view();
                 let ratio = self.config.raw.view.half_page_ratio;
-                let n = count.unwrap_or(1) as isize;
+                let n = dir * repeat as isize;
                 match view.scroll_mode {
                     ScrollMode::Paged => self.turn_row(self.active_slot, n),
                     ScrollMode::Continuous => {
@@ -357,23 +354,9 @@ impl AppState {
                     }
                 }
             }
-            "nav.half_page_up" => {
-                let vh = self.active_pane().last_viewport.1;
-                let view = self.active_pane().effective_view();
-                let ratio = self.config.raw.view.half_page_ratio;
-                let n = count.unwrap_or(1) as isize;
-                match view.scroll_mode {
-                    ScrollMode::Paged => self.turn_row(self.active_slot, -n),
-                    ScrollMode::Continuous => {
-                        self.scroll_pane_by(self.active_slot, 0.0, -(vh * ratio * n as f32))
-                    }
-                }
-            }
-            "nav.next_page" => {
-                self.turn_row(self.active_slot, count.unwrap_or(1) as isize);
-            }
-            "nav.prev_page" => {
-                self.turn_row(self.active_slot, -(count.unwrap_or(1) as isize));
+            "nav.next_page" | "nav.prev_page" => {
+                let dir: isize = if inv.name == "nav.next_page" { 1 } else { -1 };
+                self.turn_row(self.active_slot, dir * repeat as isize);
             }
             "nav.goto_first" => {
                 let target = count.map(|c| c.saturating_sub(1)).unwrap_or(0);
@@ -382,11 +365,8 @@ impl AppState {
             "nav.goto_last" => {
                 if let Some(c) = count {
                     self.jump_to_page(self.active_slot, c.saturating_sub(1), 0.0, true);
-                } else if let Some(bid) = self.active_pane().buffer_id
-                    && let Some(buf) = self.buffers.get(bid)
-                {
-                    let last = buf.page_count().saturating_sub(1) as u32;
-                    self.jump_to_page(self.active_slot, last, 0.0, true);
+                } else if let Some(buf) = self.active_buffer() {
+                    self.jump_to_page(self.active_slot, last_page_index(buf), 0.0, true);
                 }
             }
             "nav.goto" => {
@@ -402,14 +382,10 @@ impl AppState {
             "nav.jump_forward" => {
                 self.jump_forward_in_active_pane();
             }
-            "search.next" => {
-                for _ in 0..count.unwrap_or(1).min(1000) {
-                    self.step_search(true);
-                }
-            }
-            "search.prev" => {
-                for _ in 0..count.unwrap_or(1).min(1000) {
-                    self.step_search(false);
+            "search.next" | "search.prev" => {
+                let forward = inv.name == "search.next";
+                for _ in 0..repeat.min(1000) {
+                    self.step_search(forward);
                 }
             }
             "search.clear" => {
@@ -556,6 +532,28 @@ impl AppState {
         }
     }
 
+    /// Parse a `:set` value, toasting the standard invalid-value
+    /// message and returning `None` on failure (callers return).
+    fn parse_set_arg<T: std::str::FromStr>(
+        &mut self,
+        val: &str,
+        key: &str,
+        title: &str,
+        expected: &str,
+    ) -> Option<T> {
+        match val.parse::<T>() {
+            Ok(v) => Some(v),
+            Err(_) => {
+                self.push_toast(
+                    NotifySeverity::Warn,
+                    title,
+                    format!("Expected {expected} for '{key}', got '{val}'"),
+                );
+                None
+            }
+        }
+    }
+
     pub(super) fn execute_view_set(&mut self, args: &[String]) {
         if args.len() < 2 {
             self.push_toast(
@@ -654,12 +652,8 @@ impl AppState {
                 self.reflow_open_epubs();
             }
             "epub.enabled" => {
-                let Ok(enabled) = val.parse::<bool>() else {
-                    self.push_toast(
-                        NotifySeverity::Warn,
-                        "Invalid value",
-                        format!("Expected true/false for '{key}', got '{val}'"),
-                    );
+                let Some(enabled) = self.parse_set_arg(val, key, "Invalid value", "true/false")
+                else {
                     return;
                 };
                 self.config.raw.epub.enabled = enabled;
@@ -671,12 +665,7 @@ impl AppState {
                 self.reflow_open_epubs();
             }
             "epub.font_size" | "epub.page_width" | "epub.page_height" | "epub.margin" => {
-                let Ok(v) = val.parse::<f32>() else {
-                    self.push_toast(
-                        NotifySeverity::Warn,
-                        "Invalid number",
-                        format!("Expected float for '{key}', got '{val}'"),
-                    );
+                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "float") else {
                     return;
                 };
                 match key {
@@ -691,12 +680,7 @@ impl AppState {
             }
             "scroll_step_px" | "zoom_step" | "wheel_zoom_step" | "half_page_ratio"
             | "wheel_scroll_px" => {
-                let Ok(v) = val.parse::<f32>() else {
-                    self.push_toast(
-                        NotifySeverity::Warn,
-                        "Invalid number",
-                        format!("Expected float for '{key}', got '{val}'"),
-                    );
+                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "float") else {
                     return;
                 };
                 match key {
@@ -709,12 +693,7 @@ impl AppState {
                 self.config.raw.sanitize();
             }
             "prefetch_pages" => {
-                let Ok(v) = val.parse::<usize>() else {
-                    self.push_toast(
-                        NotifySeverity::Warn,
-                        "Invalid number",
-                        format!("Expected integer for '{key}', got '{val}'"),
-                    );
+                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer") else {
                     return;
                 };
                 self.config.raw.render.prefetch_pages = v;
@@ -808,8 +787,8 @@ impl AppState {
         } else {
             selection_str
         };
-        let page_text = if let Some(pt) = self.ensure_page_text(bid, source_page) {
-            crate::text::normalize_selected_text(&pt.chars)
+        let page_text = if let Some(text) = self.ensure_page_text(bid, source_page) {
+            crate::text::normalize_selected_text(&text.chars)
         } else {
             String::new()
         };
