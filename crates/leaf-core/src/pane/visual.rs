@@ -760,11 +760,11 @@ mod tests {
         assert_eq!(visual_find(&t, 0, 'b', true, false, false, 1), 4);
         assert_eq!(visual_find(&t, 0, 'o', true, true, false, 1), 0);
         assert_eq!(visual_find(&t, 8, 'o', false, false, false, 1), 2);
-        let (a, b) = visual_word_object(&t, 5, false, false);
+        let (a, b) = visual_word_object(&t, 5, false, false, 1);
         assert_eq!(txt(&t, (a, b)), "bar");
-        let (a, b) = visual_word_object(&t, 5, false, true);
+        let (a, b) = visual_word_object(&t, 5, false, true, 1);
         assert_eq!(txt(&t, (a, b)), "bar ");
-        let (a, b) = visual_word_object(&t, 3, false, false);
+        let (a, b) = visual_word_object(&t, 3, false, false, 1);
         assert_eq!(txt(&t, (a, b)), " ");
     }
 
