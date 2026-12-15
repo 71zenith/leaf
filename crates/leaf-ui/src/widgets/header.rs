@@ -113,12 +113,12 @@ struct ProgressBarWidget {
     has_buffer: bool,
     progress: f32,
     ticks: Vec<f32>,
-    track_col: Color,
-    fill_col: Color,
-    tick_past_col: Color,
-    tick_future_col: Color,
-    idle_rule_col: Color,
-    idle_bg_col: Color,
+    track_color: Color,
+    fill_color: Color,
+    tick_past_color: Color,
+    tick_future_color: Color,
+    idle_rule_color: Color,
+    idle_bg_color: Color,
 }
 
 impl Meta for ProgressBarWidget {}
@@ -155,7 +155,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
         };
 
         if !self.has_buffer {
-            renderer.fill_quad(mk_quad(bounds), self.idle_bg_col);
+            renderer.fill_quad(mk_quad(bounds), self.idle_bg_color);
             renderer.fill_quad(
                 mk_quad(Rectangle {
                     x: bounds.x,
@@ -163,12 +163,12 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
                     width: bounds.width,
                     height: self.hairline,
                 }),
-                self.idle_rule_col,
+                self.idle_rule_color,
             );
             return;
         }
 
-        renderer.fill_quad(mk_quad(bounds), self.track_col);
+        renderer.fill_quad(mk_quad(bounds), self.track_color);
 
         let pct = self.progress.clamp(0.0, 1.0);
         let fill_w = (bounds.width * pct).round().clamp(0.0, bounds.width);
@@ -180,7 +180,7 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
                     width: fill_w,
                     height: bounds.height,
                 }),
-                self.fill_col,
+                self.fill_color,
             );
         }
 
@@ -189,9 +189,9 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
             let tx = (bounds.x + t * bounds.width)
                 .clamp(bounds.x, (bounds.x + bounds.width - tick_w).max(bounds.x));
             let col = if t <= pct {
-                self.tick_past_col
+                self.tick_past_color
             } else {
-                self.tick_future_col
+                self.tick_future_color
             };
             renderer.fill_quad(
                 mk_quad(Rectangle {
@@ -227,12 +227,12 @@ pub fn pane_top_progress_strip<'a, M: 'a>(
         has_buffer,
         progress,
         ticks: chapter_ticks.to_vec(),
-        track_col: to_iced_color(palette.base02),
-        fill_col: to_iced_color(palette.base0d),
-        tick_past_col: to_iced_color(palette.base06),
-        tick_future_col: to_iced_color(palette.base04),
-        idle_rule_col: to_iced_color(palette.base03),
-        idle_bg_col: to_iced_color(palette.base00),
+        track_color: to_iced_color(palette.base02),
+        fill_color: to_iced_color(palette.base0d),
+        tick_past_color: to_iced_color(palette.base06),
+        tick_future_color: to_iced_color(palette.base04),
+        idle_rule_color: to_iced_color(palette.base03),
+        idle_bg_color: to_iced_color(palette.base00),
     }
     ._boxed()
 }

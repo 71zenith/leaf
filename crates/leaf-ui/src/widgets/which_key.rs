@@ -19,7 +19,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     let background = to_iced_color(palette.base01);
     let border_color = to_iced_color(palette.border_strong);
     let key_color = to_iced_color(palette.base05);
-    let label_col = to_iced_color(palette.base04);
+    let plain_label_color = to_iced_color(palette.base04);
     let group_color = to_iced_color(palette.base0d);
     let prefix_color = to_iced_color(palette.base06);
     let size = theme.sizes.which_key;
@@ -78,7 +78,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
             let label_color = if entry.is_group {
                 group_color
             } else {
-                label_col
+                plain_label_color
             };
             let label_text = super::truncate_ellipsis(&entry.label, max_label_fit_chars);
             let item_row = row![

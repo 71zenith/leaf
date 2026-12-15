@@ -255,7 +255,7 @@ impl LibraryItem {
         }
     }
 
-    pub fn list_volume_col(&self, section: SectionKind) -> String {
+    pub fn list_volume_column(&self, section: SectionKind) -> String {
         match (&self.kind, section) {
             (
                 LibraryItemKind::Calibre {
@@ -312,7 +312,7 @@ pub struct LibraryState {
     pub view_mode: LibraryViewMode,
     pub card_width: f32,
     pub selected_key: Option<String>,
-    pub preferred_col: usize,
+    pub preferred_column: usize,
     pub scroll_y: f32,
     pub filter_query: String,
     pub filter_editing: bool,
@@ -335,7 +335,7 @@ impl LibraryState {
             view_mode: cfg.default_mode,
             card_width: cfg.card_width,
             selected_key: None,
-            preferred_col: 0,
+            preferred_column: 0,
             scroll_y: 0.0,
             filter_query: String::new(),
             filter_editing: false,
@@ -470,7 +470,7 @@ impl LibraryState {
             .first()
             .and_then(|s| s.items.first())
             .map(|&i| self.all_items[i].key.clone());
-        self.preferred_col = 0;
+        self.preferred_column = 0;
         if self.selected_key.is_none() {
             self.scroll_y = 0.0;
         }
@@ -578,7 +578,7 @@ impl LibraryState {
             && let Some((_, pos)) = self.visible_pos_by_idx.get(item_idx).and_then(|o| *o)
         {
             self.selected_key = Some(key.to_owned());
-            self.preferred_col = pos % cols.max(1);
+            self.preferred_column = pos % cols.max(1);
             self.ensure_cursor_visible(pane_w, pane_h);
             return true;
         }
@@ -629,7 +629,7 @@ impl LibraryState {
         if self.view_mode == LibraryViewMode::List {
             if let Some(first_idx) = self.visible_sections[c.section_idx].items.first().copied() {
                 self.select_item_index(first_idx);
-                self.preferred_col = 0;
+                self.preferred_column = 0;
                 self.ensure_cursor_visible(pane_w, pane_h);
             }
             return;
@@ -639,7 +639,7 @@ impl LibraryState {
             let target_pos = c.row_in_section * cols + (c.col_in_section - 1);
             if let Some(&idx) = section.items.get(target_pos) {
                 self.select_item_index(idx);
-                self.preferred_col = c.col_in_section - 1;
+                self.preferred_column = c.col_in_section - 1;
                 self.ensure_cursor_visible(pane_w, pane_h);
             }
         }
@@ -660,14 +660,14 @@ impl LibraryState {
             let target_pos = c.row_in_section * cols + next_column;
             if let Some(&idx) = section.items.get(target_pos) {
                 self.select_item_index(idx);
-                self.preferred_col = next_column;
+                self.preferred_column = next_column;
                 self.ensure_cursor_visible(pane_w, pane_h);
             }
         }
         false
     }
 
-    /// `j`: 2D ragged grid down preserving `preferred_col` across series boundaries; row down in List.
+    /// `j`: 2D ragged grid down preserving `preferred_column` across series boundaries; row down in List.
     pub fn move_down(&mut self, count: usize, pane_w: f32, pane_h: f32) {
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
@@ -686,12 +686,12 @@ impl LibraryState {
         };
         let target_flat_row = (cur_flat_row + count.max(1)).min(rows.len() - 1);
         let target_row = &rows[target_flat_row];
-        let target_column = self.preferred_col.min(target_row.items.len() - 1);
+        let target_column = self.preferred_column.min(target_row.items.len() - 1);
         self.select_item_index(target_row.items[target_column]);
         self.ensure_cursor_visible(pane_w, pane_h);
     }
 
-    /// `k`: 2D ragged grid up preserving `preferred_col` across series boundaries; row up in List.
+    /// `k`: 2D ragged grid up preserving `preferred_column` across series boundaries; row up in List.
     pub fn move_up(&mut self, count: usize, pane_w: f32, pane_h: f32) {
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
@@ -710,7 +710,7 @@ impl LibraryState {
         };
         let target_flat_row = cur_flat_row.saturating_sub(count.max(1));
         let target_row = &rows[target_flat_row];
-        let target_column = self.preferred_col.min(target_row.items.len() - 1);
+        let target_column = self.preferred_column.min(target_row.items.len() - 1);
         self.select_item_index(target_row.items[target_column]);
         self.ensure_cursor_visible(pane_w, pane_h);
     }
@@ -736,7 +736,7 @@ impl LibraryState {
         };
         if let Some(&idx) = self.visible_sections[target_sec].items.first() {
             self.select_item_index(idx);
-            self.preferred_col = 0;
+            self.preferred_column = 0;
             self.ensure_cursor_visible(pane_w, pane_h);
         }
     }
@@ -753,7 +753,7 @@ impl LibraryState {
         let target_sec = (cur_sec + count.max(1)).min(self.visible_sections.len() - 1);
         if let Some(&idx) = self.visible_sections[target_sec].items.first() {
             self.select_item_index(idx);
-            self.preferred_col = 0;
+            self.preferred_column = 0;
             self.ensure_cursor_visible(pane_w, pane_h);
         }
     }
@@ -770,7 +770,7 @@ impl LibraryState {
             if let Some(&idx) = flat.get(target_flat).or_else(|| flat.last()) {
                 self.select_item_index(idx);
                 if let Some(c) = self.selected_coords(cols) {
-                    self.preferred_col = c.col_in_section;
+                    self.preferred_column = c.col_in_section;
                 }
                 self.ensure_cursor_visible(pane_w, pane_h);
             }
@@ -778,7 +778,7 @@ impl LibraryState {
         }
         if let Some(&first) = self.visible_sections.first().and_then(|s| s.items.first()) {
             self.select_item_index(first);
-            self.preferred_col = 0;
+            self.preferred_column = 0;
             self.ensure_cursor_visible(pane_w, pane_h);
         }
     }
@@ -792,7 +792,7 @@ impl LibraryState {
         if let Some(&last) = self.visible_sections.last().and_then(|s| s.items.last()) {
             self.select_item_index(last);
             if let Some(c) = self.selected_coords(cols) {
-                self.preferred_col = c.col_in_section;
+                self.preferred_column = c.col_in_section;
             }
             self.ensure_cursor_visible(pane_w, pane_h);
         }
@@ -845,7 +845,7 @@ impl LibraryState {
             .find(|r| r.y_start + r.height >= target_y)
             .or_else(|| rows.last())
         {
-            let col = self.preferred_col.min(row.items.len() - 1);
+            let col = self.preferred_column.min(row.items.len() - 1);
             self.select_item_index(row.items[col]);
         }
     }
@@ -857,7 +857,7 @@ impl LibraryState {
         };
         let cols = self.cols_for_width(pane_w);
         if let Some(c) = self.selected_coords(cols) {
-            self.preferred_col = c.col_in_section;
+            self.preferred_column = c.col_in_section;
         }
         self.ensure_cursor_visible(pane_w, pane_h);
     }
@@ -906,7 +906,7 @@ impl LibraryState {
         };
         self.select_item_index(flat[next_pos]);
         if let Some(c) = self.selected_coords(cols) {
-            self.preferred_col = c.col_in_section;
+            self.preferred_column = c.col_in_section;
         }
         self.ensure_cursor_visible(pane_w, pane_h);
     }

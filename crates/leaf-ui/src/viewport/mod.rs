@@ -456,7 +456,7 @@ pub struct ViewportPipeline {
     globals_buffer: wgpu::Buffer,
     sampler: wgpu::Sampler,
     solid_bind_group: wgpu::BindGroup,
-    solid_instance_buf: wgpu::Buffer,
+    solid_instance_buffer: wgpu::Buffer,
     solid_instance_cap: usize,
     solid_staging: Vec<SolidInstance>,
     group0_layout: wgpu::BindGroupLayout,
@@ -635,7 +635,7 @@ impl Pipeline for ViewportPipeline {
         });
 
         let initial_cap = 128usize;
-        let solid_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        let solid_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("leaf.viewport.solid_instances"),
             size: (initial_cap * std::mem::size_of::<SolidInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -648,7 +648,7 @@ impl Pipeline for ViewportPipeline {
             globals_buffer,
             sampler,
             solid_bind_group,
-            solid_instance_buf,
+            solid_instance_buffer,
             solid_instance_cap: initial_cap,
             solid_staging: Vec::with_capacity(initial_cap),
             group0_layout,
@@ -936,7 +936,7 @@ impl Primitive for ViewportPrimitive {
 
         if pipeline.solid_staging.len() > pipeline.solid_instance_cap {
             pipeline.solid_instance_cap = pipeline.solid_staging.len().next_power_of_two();
-            pipeline.solid_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            pipeline.solid_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("leaf.viewport.solid_instances"),
                 size: (pipeline.solid_instance_cap * std::mem::size_of::<SolidInstance>()) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -945,7 +945,7 @@ impl Primitive for ViewportPrimitive {
         }
         if !pipeline.solid_staging.is_empty() {
             queue.write_buffer(
-                &pipeline.solid_instance_buf,
+                &pipeline.solid_instance_buffer,
                 0,
                 bytemuck::cast_slice(&pipeline.solid_staging),
             );
@@ -993,7 +993,7 @@ impl Primitive for ViewportPrimitive {
         if !prep.before_range.is_empty() {
             render_pass.set_pipeline(&pipeline.solid_pipeline);
             render_pass.set_bind_group(0, &pipeline.solid_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, pipeline.solid_instance_buf.slice(..));
+            render_pass.set_vertex_buffer(0, pipeline.solid_instance_buffer.slice(..));
             render_pass.draw(0..6, prep.before_range);
         }
 
@@ -1011,7 +1011,7 @@ impl Primitive for ViewportPrimitive {
         if !prep.after_range.is_empty() {
             render_pass.set_pipeline(&pipeline.solid_pipeline);
             render_pass.set_bind_group(0, &pipeline.solid_bind_group, &[]);
-            render_pass.set_vertex_buffer(0, pipeline.solid_instance_buf.slice(..));
+            render_pass.set_vertex_buffer(0, pipeline.solid_instance_buffer.slice(..));
             render_pass.draw(0..6, prep.after_range);
         }
 

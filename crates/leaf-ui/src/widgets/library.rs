@@ -705,7 +705,7 @@ fn list_row<'a, M: Clone + 'a>(
     let sub_adv = ui.char_advance(ui.sizes.statusline).max(1.0);
     let vol_chars = (76.0 / sub_adv).floor().max(5.0) as usize;
     let fmt_chars = (86.0 / sub_adv).floor().max(6.0) as usize;
-    let volume_text = super::truncate_ellipsis(&item.list_volume_col(section_kind), vol_chars);
+    let volume_text = super::truncate_ellipsis(&item.list_volume_column(section_kind), vol_chars);
     let format_progress =
         super::truncate_ellipsis(&item.list_format_progress(format_priority), fmt_chars);
 

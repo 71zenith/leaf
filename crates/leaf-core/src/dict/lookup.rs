@@ -287,7 +287,7 @@ fn build_candidates(tokens: &[ScanToken], max_words: usize) -> Vec<CandidateQuer
 }
 
 pub struct DictReader {
-    conn: Connection,
+    connection: Connection,
 }
 
 impl DictReader {
@@ -295,12 +295,12 @@ impl DictReader {
         if !db_path.exists() {
             return None;
         }
-        let conn = Connection::open_with_flags(
+        let connection = Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
-        Some(Self { conn })
+        Some(Self { connection })
     }
 
     pub fn lookup_scan(
@@ -364,7 +364,7 @@ impl DictReader {
              JOIN dictionaries d ON t.dict_id = d.id
              WHERE d.enabled = 1 AND t.expression_norm IN ({placeholders})"
         );
-        let mut statement = self.conn.prepare(&sql).ok()?;
+        let mut statement = self.connection.prepare(&sql).ok()?;
         let params = rusqlite::params_from_iter(unique_norms.iter());
         #[derive(Clone)]
         struct RawRow {
@@ -443,7 +443,7 @@ impl DictReader {
                  JOIN dictionaries d ON m.dict_id = d.id
                  WHERE d.enabled = 1 AND m.mode = 'freq' AND m.expression_norm IN ({freq_placeholders})"
             );
-            if let Ok(mut fstmt) = self.conn.prepare(&freq_sql) {
+            if let Ok(mut fstmt) = self.connection.prepare(&freq_sql) {
                 let fparams = rusqlite::params_from_iter(matched_norms.iter());
                 if let Ok(frows) = fstmt.query_map(fparams, |row| {
                     Ok((
