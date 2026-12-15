@@ -404,8 +404,55 @@ struct CachingFontLoader {
 type FallbackCache = Mutex<HashMap<(u32, bool, bool, bool), Option<FontEntry>>>;
 type CjkCache = Mutex<HashMap<(String, u32, bool), Option<FontEntry>>>;
 
+/// EPUB reading-font override (`[epub] font_family`), pushed by the
+/// engine on config load/reload. `None` = publisher stacks decide.
+static EPUB_FONT_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
+static EPUB_FONT_OVERRIDE_CACHE: Mutex<Option<HashMap<(bool, bool), Option<FontEntry>>>> =
+    Mutex::new(None);
+
+pub fn set_epub_font_family(family: Option<String>) {
+    let fam = family.filter(|f| !f.trim().is_empty());
+    *EPUB_FONT_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = fam;
+    if let Some(map) = EPUB_FONT_OVERRIDE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        map.clear();
+    }
+}
+
 impl MupdfFontLoader for CachingFontLoader {
     fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
+        // Reading-font override wins over the requested family; on
+        // miss (family not installed) fall through to normal lookup.
+        let override_family = EPUB_FONT_OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(family) = override_family {
+            let okey = (hints.bold, hints.italic);
+            let hit = EPUB_FONT_OVERRIDE_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .and_then(|m| m.get(&okey).cloned());
+            let entry = match hit {
+                Some(entry) => entry,
+                None => {
+                    let entry = load_named_entry(&family, hints);
+                    EPUB_FONT_OVERRIDE_CACHE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert_with(HashMap::new)
+                        .insert(okey, entry.clone());
+                    entry
+                }
+            };
+            if let Some(font) = entry.and_then(|e| e.font()) {
+                return Some(font);
+            }
+        }
         let key: LoadKey = (
             name.to_owned(),
             hints.bold,

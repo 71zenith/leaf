@@ -280,6 +280,11 @@ impl AppState {
             None
         };
         let dict_reader = DictReader::open_readonly(&xdg.dicts_db());
+        crate::buffer::set_epub_font_family(if config.raw.epub.enabled {
+            config.raw.epub.font_family.clone().into()
+        } else {
+            None
+        });
         let text_cache_pages = config.raw.render.text_cache_pages;
         let link_cache_pages = config.raw.render.link_cache_pages;
 
@@ -456,6 +461,11 @@ impl AppState {
         self.trie = KeyTrie::from_config(&new_cfg.raw);
         self.pool.update_epub_config(new_cfg.raw.epub.clone());
         self.config = new_cfg;
+        crate::buffer::set_epub_font_family(if self.config.raw.epub.enabled {
+            self.config.raw.epub.font_family.clone().into()
+        } else {
+            None
+        });
 
         // Re-evaluate `base_view` from [[rules]] for each pane while preserving live `WindowOverrides`!
         let mut pane_paths: Vec<(PaneId, Option<PathBuf>)> = Vec::new();

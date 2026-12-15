@@ -62,6 +62,8 @@ page_width = 480.0                 # virtual EPUB page width (pt)
 page_height = 680.0                # virtual EPUB page height (pt)
 margin = 36.0                      # virtual EPUB margin (pt)
 font_size = 11.5                   # base font size (pt)
+enabled = true                     # false = publisher CSS wins entirely (no overrides)
+font_family = ""                   # EPUB reading-font override (empty = publisher fonts)
 
 [render]
 worker_threads = 2                 # MuPDF worker threads (1..4)
@@ -113,7 +115,7 @@ ignore_paths = []
 enabled = true
 scan_modifier = "shift"
 max_phrase_words = 4
-float_max_width = 460.0
+float_max_width = 560.0
 float_max_height = 360.0
 
 # Shared leader bindings, merged under normal/welcome/library

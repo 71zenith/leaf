@@ -498,13 +498,20 @@ fn epub_css_is_minimal_baseline_only() {
         "publisher typography must not be overridden: {css}"
     );
 
-    // Legacy keys in existing user configs are ignored.
+    // Legacy keys in existing user configs are ignored, but
+    // `enabled = false` now has real semantics: publisher CSS wins
+    // entirely (no injected user CSS, no font override downstream).
     let toml_cfg = Config::from_toml_str(
         Some("[epub]\nenabled = false\nline_height = 2.0\nparagraph_spacing = 1.0\n"),
         None,
     )
     .unwrap();
-    assert!(toml_cfg.raw.epub.build_user_css().contains("@page"));
+    assert!(
+        toml_cfg.raw.epub.build_user_css().is_empty(),
+        "disabled epub overrides must emit no user CSS"
+    );
+    let enabled_cfg = Config::from_toml_str(Some("[epub]\nenabled = true\n"), None).unwrap();
+    assert!(enabled_cfg.raw.epub.build_user_css().contains("@page"));
 }
 
 #[test]

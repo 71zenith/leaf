@@ -18,6 +18,7 @@ pub use backend::{
     DocFormat, DocumentMetadataSnapshot, LinkTarget, PageLink, PageSizePt, TocEntry,
     chapter_for_page, extract_page_links, extract_page_links_from_doc, measure_page_size,
     open_doc_with_epub_cfg, open_mupdf_document, rasterize_mupdf_page, save_rgba_png,
+    set_epub_font_family,
 };
 pub use cbz::build_cbz_page_remap;
 pub use watcher::DocumentWatcher;

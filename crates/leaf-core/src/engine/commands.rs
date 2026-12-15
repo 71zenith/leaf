@@ -560,7 +560,7 @@ impl AppState {
             self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :set <key> <value>",
-                "Keys: shader, spread, spread_offset, direction, scroll_mode, zen, smooth_scroll, font_family, scroll_step_px, zoom_step, wheel_zoom_step, half_page_ratio, wheel_scroll_px, prefetch_pages, search.wrap, epub.font_size|page_width|page_height|margin",
+                "Keys: shader, spread, spread_offset, direction, scroll_mode, zen, smooth_scroll, font_family, scroll_step_px, zoom_step, wheel_zoom_step, half_page_ratio, wheel_scroll_px, prefetch_pages, search.wrap, epub.enabled|font_family|font_size|page_width|page_height|margin",
             );
             return;
         }
@@ -641,6 +641,33 @@ impl AppState {
                 if !family.trim().is_empty() {
                     self.config.raw.theme.font_family = family;
                 }
+            }
+            "epub.font_family" => {
+                let family = args[1..].join(" ");
+                self.config.raw.epub.font_family = family.trim().to_owned();
+                crate::buffer::set_epub_font_family(if self.config.raw.epub.enabled {
+                    self.config.raw.epub.font_family.clone().into()
+                } else {
+                    None
+                });
+                self.reflow_open_epubs();
+            }
+            "epub.enabled" => {
+                let Ok(enabled) = val.parse::<bool>() else {
+                    self.push_toast(
+                        NotifySeverity::Warn,
+                        "Invalid value",
+                        format!("Expected true/false for '{key}', got '{val}'"),
+                    );
+                    return;
+                };
+                self.config.raw.epub.enabled = enabled;
+                crate::buffer::set_epub_font_family(if enabled {
+                    self.config.raw.epub.font_family.clone().into()
+                } else {
+                    None
+                });
+                self.reflow_open_epubs();
             }
             "epub.font_size" | "epub.page_width" | "epub.page_height" | "epub.margin" => {
                 let Ok(v) = val.parse::<f32>() else {

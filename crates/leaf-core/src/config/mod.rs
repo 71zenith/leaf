@@ -206,6 +206,13 @@ impl Default for WindowConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EpubConfig {
+    /// Master gate for leaf's EPUB overrides: when false, publisher
+    /// CSS wins entirely (no font override, no injected user CSS).
+    pub enabled: bool,
+    /// Reading-font override for EPUB layout: when non-empty, named
+    /// font requests resolve to this family first (publisher stacks
+    /// are still tried when it fails to load). Empty = publisher CSS.
+    pub font_family: String,
     pub page_width: f32,
     pub page_height: f32,
     pub margin: f32,
@@ -223,6 +230,9 @@ impl EpubConfig {
     // Only the fixed-page margin and the white-paper baseline the dark
     // shader inverts from.
     pub fn build_user_css(&self) -> String {
+        if !self.enabled {
+            return String::new();
+        }
         format!(
             "@page {{ margin: {margin}pt; }}\n\
              html, body {{\
@@ -524,6 +534,7 @@ impl ConfigFile {
         self.picker.visible_rows = self.picker.visible_rows.clamp(4, 48);
         self.picker.max_width = clamp_finite(self.picker.max_width, 680.0, 320.0, 1600.0);
 
+        self.epub.font_family = self.epub.font_family.trim().to_owned();
         self.epub.page_width = clamp_finite(self.epub.page_width, 480.0, 100.0, 4000.0);
         self.epub.page_height = clamp_finite(self.epub.page_height, 680.0, 100.0, 4000.0);
         self.epub.margin = clamp_finite(self.epub.margin, 36.0, 0.0, 200.0);
