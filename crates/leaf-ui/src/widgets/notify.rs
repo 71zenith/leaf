@@ -4,6 +4,7 @@ use iced::widget::{column, container, mouse_area, space, stack, text};
 use iced::{Background, Element, Length, Padding};
 
 use leaf_core::NotifySeverity;
+use leaf_core::config::ToastPosition;
 use leaf_core::notify::ToastItem;
 
 use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, sharp_border, to_iced};
@@ -11,6 +12,7 @@ use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, sharp_border, to_iced};
 pub fn notification_stack<'a, M: Clone + 'a>(
     theme: &UiTheme,
     toasts: &[ToastItem],
+    position: ToastPosition,
     on_dismiss: fn(u64) -> M,
 ) -> Element<'a, M> {
     if toasts.is_empty() {
@@ -29,7 +31,14 @@ pub fn notification_stack<'a, M: Clone + 'a>(
     let title_col = to_iced(p.base05);
     let body_col = to_iced(p.base04);
 
-    let mut stack_col = column![].spacing(SPACING_SM).align_x(Horizontal::Right);
+    let (horizontal, vertical, at_bottom) = match position {
+        ToastPosition::TopRight => (Horizontal::Right, Vertical::Top, false),
+        ToastPosition::TopLeft => (Horizontal::Left, Vertical::Top, false),
+        ToastPosition::BottomRight => (Horizontal::Right, Vertical::Bottom, true),
+        ToastPosition::BottomLeft => (Horizontal::Left, Vertical::Bottom, true),
+    };
+
+    let mut stack_col = column![].spacing(SPACING_SM).align_x(horizontal);
 
     for item in toasts {
         let strip_col = match item.severity {
@@ -92,16 +101,33 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         stack_col = stack_col.push(mouse_area(card).on_press(on_dismiss(id)));
     }
 
+    // Bottom corners need a Fill-height container for `align_y` to anchor
+    // the (oldest-first) column to the bottom edge, growing upward with
+    // the newest toast nearest the corner; top corners keep the original
+    // Shrink height. The anchored edge clears the header/statusline;
+    // the other edges keep the original 12px inset.
     container(stack_col)
         .width(Length::Fill)
-        .height(Length::Shrink)
+        .height(if at_bottom {
+            Length::Fill
+        } else {
+            Length::Shrink
+        })
         .padding(Padding {
-            top: theme.header_height() + 12.0,
+            top: if at_bottom {
+                12.0
+            } else {
+                theme.header_height() + 12.0
+            },
             right: 12.0,
-            bottom: 12.0,
+            bottom: if at_bottom {
+                theme.statusline_height() + 12.0
+            } else {
+                12.0
+            },
             left: 12.0,
         })
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Top)
+        .align_x(horizontal)
+        .align_y(vertical)
         ._boxed()
 }

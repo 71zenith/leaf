@@ -89,6 +89,17 @@ where
         .unwrap_or_else(|e| panic!("embedded defaults section {path:?} must deserialize: {e}"))
 }
 
+/// Screen corner toast notifications anchor to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToastPosition {
+    #[default]
+    TopRight,
+    TopLeft,
+    BottomRight,
+    BottomLeft,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     pub which_key_delay_ms: u64,
@@ -98,6 +109,7 @@ pub struct GeneralConfig {
     pub hover_grace_ms: u64,
     pub toast_duration_ms: u64,
     pub toast_error_duration_ms: u64,
+    pub toast_position: ToastPosition,
     pub hint_chars: String,
     pub min_hint_image_pt: f32,
 }
@@ -1054,5 +1066,26 @@ mod defaults_tests {
         assert_matches(&["floats"], &FloatsConfig::default());
         assert_matches(&["theme", "font_sizes"], &FontSizes::default());
         assert_matches(&["welcome"], &WelcomeConfig::default());
+    }
+
+    #[test]
+    fn toast_position_parses_corners_and_rejects_unknown() {
+        assert_eq!(
+            Config::default().raw.general.toast_position,
+            ToastPosition::TopRight
+        );
+        for (toml_value, want) in [
+            ("top-right", ToastPosition::TopRight),
+            ("top-left", ToastPosition::TopLeft),
+            ("bottom-right", ToastPosition::BottomRight),
+            ("bottom-left", ToastPosition::BottomLeft),
+        ] {
+            let user = format!("[general]\ntoast_position = \"{toml_value}\"\n");
+            let cfg = Config::from_toml_str(Some(&user), None).expect("corner parses");
+            assert_eq!(cfg.raw.general.toast_position, want);
+        }
+        assert!(
+            Config::from_toml_str(Some("[general]\ntoast_position = \"middle\"\n"), None).is_err()
+        );
     }
 }

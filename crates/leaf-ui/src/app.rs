@@ -1016,11 +1016,12 @@ impl LeafApp {
             ));
         }
 
-        // Tier 1: Top-Right Left-Strip Notifications.
+        // Tier 1: Left-Strip Notifications ([general] toast_position).
         if !self.engine.toasts().items().is_empty() {
             layers.push(notification_stack(
                 ui,
                 self.engine.toasts().items(),
+                self.engine.config().raw.general.toast_position,
                 Message::DismissToast,
             ));
         }

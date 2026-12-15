@@ -6,6 +6,7 @@ reload_debounce_ms = 200           # file watcher reload debounce (ms)
 hover_grace_ms = 250               # Tier-1 hover card linger grace (ms)
 toast_duration_ms = 3500           # Info/Ok notification lifetime (ms)
 toast_error_duration_ms = 5000     # Warn/Error notification lifetime (ms)
+toast_position = "top-right"       # "top-right" | "top-left" | "bottom-right" | "bottom-left"
 hint_chars = "asdfghjklweruiop"    # on-canvas link hint alphabet
 min_hint_image_pt = 16.0           # minimum image size (pt, both axes) for hint labels
 
