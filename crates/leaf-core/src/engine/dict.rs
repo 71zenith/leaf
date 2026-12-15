@@ -33,6 +33,7 @@ impl AppState {
     pub(super) fn build_scan_window_from_page(
         pt: &PageTextData,
         hit_idx: usize,
+        context_lines: usize,
     ) -> Option<(ScanWindow, Vec<Option<usize>>, std::ops::Range<usize>)> {
         let center = pt.chars.get(hit_idx)?;
         let cur_line = (center.block_idx, center.line_idx);
@@ -48,7 +49,10 @@ impl AppState {
             }
         }
         let mut win_start = cur_start;
-        if win_start > 0 {
+        for _ in 0..context_lines {
+            if win_start == 0 {
+                break;
+            }
             let prev_line = (
                 pt.chars[win_start - 1].block_idx,
                 pt.chars[win_start - 1].line_idx,
@@ -73,7 +77,10 @@ impl AppState {
             }
         }
         let mut win_end = cur_end;
-        if win_end < pt.chars.len() {
+        for _ in 0..context_lines {
+            if win_end >= pt.chars.len() {
+                break;
+            }
             let next_line = (pt.chars[win_end].block_idx, pt.chars[win_end].line_idx);
             while win_end < pt.chars.len() {
                 let p = &pt.chars[win_end];
@@ -173,6 +180,7 @@ impl AppState {
         let page_idx = page_key.page;
 
         // Ensure text layer is cached, then release `&mut self` borrow cleanly.
+        let scan_context = self.config.raw.dict.scan_context_lines;
         let hit_data = {
             let Some(pt) = self.ensure_page_text(bid, page_idx) else {
                 dismiss_dict_hover(self, effects);
@@ -187,7 +195,7 @@ impl AppState {
                 dismiss_dict_hover(self, effects);
                 return;
             }
-            Self::build_scan_window_from_page(pt, hit_idx)
+            Self::build_scan_window_from_page(pt, hit_idx, scan_context)
         };
 
         let Some((window, char_to_pt, pt_span)) = hit_data else {
@@ -339,7 +347,12 @@ impl AppState {
                     page_underline_rects.push((page, r));
                 }
             }
-            let scan_res = Self::build_scan_window_from_page(&pt, start_idx).map(|(w, _, _)| w);
+            let scan_res = Self::build_scan_window_from_page(
+                &pt,
+                start_idx,
+                self.config.raw.dict.scan_context_lines,
+            )
+            .map(|(w, _, _)| w);
             (sel_text, page_underline_rects, scan_res, start_page)
         };
         let (sel_text, page_underline_rects, scan_win, start_page) = extracted;
@@ -452,7 +465,12 @@ impl AppState {
                 }
             }
             if page == first.page {
-                scan_win = Self::build_scan_window_from_page(&text, lo).map(|(w, _, _)| w);
+                scan_win = Self::build_scan_window_from_page(
+                    &text,
+                    lo,
+                    self.config.raw.dict.scan_context_lines,
+                )
+                .map(|(w, _, _)| w);
             }
             for r in self.visual_page_rects(bid, page).0 {
                 rects.push((page, r));

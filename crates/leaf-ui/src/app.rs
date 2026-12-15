@@ -200,7 +200,7 @@ impl LeafApp {
         config_error: Option<String>,
         initial_files: Vec<PathBuf>,
     ) -> (Self, Task<Message>) {
-        let (tx, rx) = channel(leaf_core::render::pool::WORKER_EVENT_CHANNEL_CAPACITY);
+        let (tx, rx) = channel(config.raw.render.completion_capacity);
         install_signal_watcher(tx.clone());
         let mut engine = AppState::new(xdg, config, tx);
         let gpu_sync = Arc::new(Mutex::new(GpuSyncQueue::default()));

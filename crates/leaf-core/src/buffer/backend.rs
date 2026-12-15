@@ -407,8 +407,8 @@ type CjkCache = Mutex<HashMap<(String, u32, bool), Option<FontEntry>>>;
 /// EPUB reading-font override (`[epub] font_family`), pushed by the
 /// engine on config load/reload. `None` = publisher stacks decide.
 static EPUB_FONT_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
-static EPUB_FONT_OVERRIDE_CACHE: Mutex<Option<HashMap<(bool, bool), Option<FontEntry>>>> =
-    Mutex::new(None);
+type EpubFontOverrideCache = Mutex<Option<HashMap<(bool, bool), Option<FontEntry>>>>;
+static EPUB_FONT_OVERRIDE_CACHE: EpubFontOverrideCache = Mutex::new(None);
 
 pub fn set_epub_font_family(family: Option<String>) {
     let fam = family.filter(|f| !f.trim().is_empty());

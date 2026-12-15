@@ -209,7 +209,8 @@ impl AppState {
             && slot == self.active_slot
         {
             if let Some((ox, oy)) = self.pointer_drag_origin
-                && (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2) > 16.0
+                && (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2)
+                    > self.config.raw.mouse.click_drag_px.powi(2)
             {
                 self.pointer_drag_moved = true;
             }
@@ -236,7 +237,8 @@ impl AppState {
         // extend; Caret follows freely). Edge auto-scroll applies.
         if self.mode == InputMode::Visual {
             if let Some((ox, oy)) = self.pointer_drag_origin {
-                let beyond = (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2) > 16.0;
+                let beyond = (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2)
+                    > self.config.raw.mouse.click_drag_px.powi(2);
                 if beyond {
                     self.pointer_drag_moved = true;
                 }
@@ -343,7 +345,7 @@ impl AppState {
         {
             let dx = pane_pos.0 - ox;
             let dy = pane_pos.1 - oy;
-            if dx * dx + dy * dy >= 16.0 {
+            if dx * dx + dy * dy >= self.config.raw.mouse.click_drag_px.powi(2) {
                 self.pointer_drag_moved = true;
                 // Trigger selection guard if user starts dragging on an image/scanned page!
                 if self.selection.as_ref().is_none_or(|s| !s.is_dragging)
@@ -445,8 +447,10 @@ impl AppState {
             let click_count = match self.click_state {
                 Some((prev_t, prev_pane, prev_pos, prev_cnt))
                     if prev_pane == pane_id
-                        && now.duration_since(prev_t) <= Duration::from_millis(380)
-                        && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1) <= 6.0 =>
+                        && now.duration_since(prev_t)
+                            <= Duration::from_millis(self.config.raw.mouse.double_click_ms)
+                        && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1)
+                            <= self.config.raw.mouse.double_click_px =>
                 {
                     (prev_cnt % 3) + 1
                 }
@@ -529,8 +533,10 @@ impl AppState {
         let click_count = match self.click_state {
             Some((prev_t, prev_pane, prev_pos, prev_cnt))
                 if prev_pane == pane_id
-                    && now.duration_since(prev_t) <= Duration::from_millis(380)
-                    && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1) <= 6.0 =>
+                    && now.duration_since(prev_t)
+                        <= Duration::from_millis(self.config.raw.mouse.double_click_ms)
+                    && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1)
+                        <= self.config.raw.mouse.double_click_px =>
             {
                 (prev_cnt % 3) + 1
             }

@@ -1,5 +1,7 @@
 [general]
 which_key_delay_ms = 250           # ms before passive which-key opens
+which_key_enabled = true           # passive chord hints popup
+toast_max_items = 5                # notifications kept on screen
 reload_debounce_ms = 200           # file watcher reload debounce (ms)
 hover_grace_ms = 250               # Tier-1 hover card linger grace (ms)
 toast_duration_ms = 3500           # Info/Ok notification lifetime (ms)
@@ -54,6 +56,7 @@ max_zoom = 6.0                     # magnifier zoom ceiling
 jitter_px = 8.0                    # mouse jitter ignored after keyboard reticle moves (px)
 
 [picker]
+live_preview = true                # transient viewport jump while browsing TOC/search/bookmarks
 visible_rows = 18                  # visible candidate rows in Unified Picker
 max_width = 680.0                  # maximum picker card width (px)
 
@@ -70,6 +73,11 @@ worker_threads = 2                 # MuPDF worker threads (1..4)
 text_cache_pages = 64              # main-thread page-text cache (pages)
 link_cache_pages = 128             # main-thread page-link cache (pages)
 display_list_cache = 8             # display lists kept per worker
+worker_doc_cache = 24              # open MuPDF handles kept per worker
+preopened_grace_secs = 30          # adopted pre-opened handle freshness window (s)
+worker_text_cache = 512            # worker page-text cache (pages)
+search_throttle_pages = 32         # pages between streaming search progress events
+completion_capacity = 32           # worker->UI event channel capacity
 vram_budget_mb = 384               # texture budget (MB)
 ram_budget_mb = 512                # decoded page cache budget (MB)
 max_texture_edge = 2816            # max raster dimension (2560..3072 px)
@@ -115,6 +123,7 @@ ignore_paths = []
 enabled = true
 scan_modifier = "shift"
 max_phrase_words = 4
+scan_context_lines = 1             # context lines around a dictionary hit (each side)
 float_max_width = 560.0
 float_max_height = 360.0
 
@@ -239,6 +248,26 @@ float_max_height = 360.0
 [pipes.echo]
 program = "echo"
 args = ["{selection}"]
+
+[mouse]
+click_drag_px = 4.0                # pointer travel before a press becomes a drag (px)
+double_click_ms = 380              # double-click acceptance window (ms)
+double_click_px = 6.0              # double-click max pointer travel (px)
+
+[keymap.picker]
+"ESC" = "cancel"
+"RET" = "confirm"
+"C-RET" = "confirm-split"
+"S-RET" = "confirm-split"
+"C-SPC" = "confirm-split"
+"TAB" = "tab"
+"S-TAB" = "prev"
+"Down" = "next"
+"Up" = "prev"
+"C-n" = "next"
+"C-p" = "prev"
+"C-u" = "clear-line"
+"C-w" = "delete-word"
 
 [[rules]]
 pattern = "*.cbz"

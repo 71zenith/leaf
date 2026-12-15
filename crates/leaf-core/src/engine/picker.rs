@@ -179,6 +179,9 @@ impl AppState {
     /// Consult `Transient` live preview: moves viewport without pushing Jump List,
     /// triggering SQLite writes, or issuing `AdjacentPrefetch`.
     pub(super) fn apply_picker_live_preview(&mut self) {
+        if !self.config.raw.picker.live_preview {
+            return;
+        }
         let active_bid = self.active_pane().buffer_id;
         let search_matches_active = active_bid.is_some() && active_bid == self.search.buffer_id;
         let active_path = active_bid

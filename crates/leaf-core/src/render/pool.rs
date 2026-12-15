@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use futures::channel::mpsc::Sender;
 use mupdf::{DisplayList, Document};
@@ -43,11 +43,17 @@ struct WorkerTextCache {
     inner: crate::render::LruCache<(crate::buffer::BufferVersion, usize), Arc<PageTextData>>,
 }
 
+impl WorkerTextCache {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            inner: crate::render::LruCache::new(cap),
+        }
+    }
+}
+
 impl Default for WorkerTextCache {
     fn default() -> Self {
-        Self {
-            inner: crate::render::LruCache::new(WORKER_TEXT_CACHE_CAP),
-        }
+        Self::with_capacity(WORKER_TEXT_CACHE_CAP)
     }
 }
 
@@ -162,10 +168,8 @@ pub enum WorkerEvent {
     },
 }
 
-/// Capacity of the bounded worker→UI completion channel. Tile events
-/// carry multi-megabyte rasters; bounding the channel (instead of
-/// buffering unbounded) keeps a stalled UI from accumulating them.
-pub const WORKER_EVENT_CHANNEL_CAPACITY: usize = 32;
+// The bounded worker→UI completion channel's capacity comes from
+// `[render] completion_capacity` at boot (see `send_event`).
 
 /// Send one worker event, waiting briefly for capacity (~5s of
 /// retries) but never parking forever: shutdown joins depend on
@@ -197,6 +201,16 @@ pub fn try_send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) {
     }
 }
 
+/// Per-worker resource limits from `[render]` config.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkerLimits {
+    pub doc_cache: usize,
+    pub preopened_grace: std::time::Duration,
+    pub text_cache: usize,
+    pub search_throttle_pages: u32,
+    pub display_list_cache: usize,
+}
+
 pub struct WorkerPool {
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
@@ -208,7 +222,7 @@ impl WorkerPool {
         worker_count: usize,
         epub_config: EpubConfig,
         events_tx: Sender<WorkerEvent>,
-        display_list_cache_cap: usize,
+        limits: WorkerLimits,
     ) -> Self {
         let count = worker_count.clamp(1, 4);
         let mailbox = Arc::new(RenderMailbox::new());
@@ -225,7 +239,7 @@ impl WorkerPool {
                 // nesting depth; default 2MiB stacks overflow far
                 // earlier than leaf's own depth cap can engage.
                 .stack_size(32 * 1024 * 1024)
-                .spawn(move || worker_loop(idx, mb, cfg, tx, display_list_cache_cap))
+                .spawn(move || worker_loop(idx, mb, cfg, tx, limits))
                 .expect("failed to spawn mupdf worker thread");
             handles.push(handle);
         }
@@ -268,14 +282,14 @@ fn worker_loop(
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
     tx: Sender<WorkerEvent>,
-    display_list_cache_cap: usize,
+    limits: WorkerLimits,
 ) {
     // Thread-local cache of `!Send` `mupdf::Document` handles and extracted text pages.
     let mut doc_cache: HashMap<crate::buffer::BufferVersion, WorkerDoc> = HashMap::new();
     let mut dl_order: VecDeque<DlKey> = VecDeque::new();
     let mut preopened_docs: HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)> =
         HashMap::new();
-    let mut text_cache = WorkerTextCache::default();
+    let mut text_cache = WorkerTextCache::with_capacity(limits.text_cache);
     let mut seen_removed_seq = 0u64;
 
     while let Some(job) = mailbox.pop_blocking_for_worker() {
@@ -355,7 +369,7 @@ fn worker_loop(
                         &epub_config,
                         &mut doc_cache,
                         &mut dl_order,
-                        display_list_cache_cap,
+                        limits,
                         &mut preopened_docs,
                         &job,
                     );
@@ -398,6 +412,7 @@ fn worker_loop(
                     );
                     let measured = (|| {
                         let entry = get_or_open_worker_doc(
+                            limits,
                             &mut doc_cache,
                             &mut preopened_docs,
                             key,
@@ -431,6 +446,7 @@ fn worker_loop(
                 WorkerJob::SearchDocument(sjob) => {
                     handle_search_job(
                         &mailbox,
+                        limits,
                         &epub_config,
                         &mut doc_cache,
                         &mut preopened_docs,
@@ -573,8 +589,10 @@ fn worker_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_search_job(
     mailbox: &RenderMailbox,
+    limits: WorkerLimits,
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut HashMap<crate::buffer::BufferVersion, WorkerDoc>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
@@ -608,6 +626,7 @@ fn handle_search_job(
     );
     let key = version;
     let Ok(entry) = get_or_open_worker_doc(
+        limits,
         doc_cache,
         preopened_docs,
         key,
@@ -729,7 +748,9 @@ fn handle_search_job(
         // Throttle progress events: every 32 pages (the final `done` event
         // flushes the remainder). Previously every 4 pages — or any page
         // with a hit — flooded the main thread with per-batch handling.
-        if (page_idx + 1) % 32 == 0 {
+        if page_idx + 1 >= limits.search_throttle_pages as usize
+            && (page_idx + 1) % limits.search_throttle_pages as usize == 0
+        {
             total_hits_sent += batch_hits.len();
             send_event(
                 tx,
@@ -875,7 +896,7 @@ fn handle_render_job(
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut HashMap<crate::buffer::BufferVersion, WorkerDoc>,
     dl_order: &mut VecDeque<DlKey>,
-    display_list_cache_cap: usize,
+    limits: WorkerLimits,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
@@ -897,7 +918,7 @@ fn handle_render_job(
         dl_order.push_back(k);
     } else {
         dl_order.push_back(dl_key);
-        while dl_order.len() > display_list_cache_cap.max(1) {
+        while dl_order.len() > limits.display_list_cache.max(1) {
             if let Some(old) = dl_order.pop_front() {
                 if let Some(doc_entry) = doc_cache.get_mut(&old.0) {
                     doc_entry.lists.remove(&old.1);
@@ -908,6 +929,7 @@ fn handle_render_job(
         }
     }
     let entry = get_or_open_worker_doc(
+        limits,
         doc_cache,
         preopened_docs,
         key,
@@ -948,6 +970,7 @@ fn handle_render_job(
 }
 
 fn get_or_open_worker_doc<'a>(
+    limits: WorkerLimits,
     doc_cache: &'a mut HashMap<crate::buffer::BufferVersion, WorkerDoc>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     key: crate::buffer::BufferVersion,
@@ -959,7 +982,7 @@ fn get_or_open_worker_doc<'a>(
     doc_cache.retain(|v, _| !(v.buffer_id == key.buffer_id && v.epoch < key.epoch));
     // Bound worker handle count (every opened file otherwise keeps a
     // Document alive in every worker for the process lifetime).
-    while doc_cache.len() >= 24 && !doc_cache.contains_key(&key) {
+    while doc_cache.len() >= limits.doc_cache && !doc_cache.contains_key(&key) {
         let Some(old) = doc_cache.keys().copied().find(|k| *k != key) else {
             break;
         };
@@ -975,7 +998,7 @@ fn get_or_open_worker_doc<'a>(
         // work it was opened for (first render / post-reload render),
         // never resurrected after a close + external edit + reopen.
         if let Some((saved_cfg, doc, opened_at, len0, mtime0)) = preopened_docs.remove(path)
-            && opened_at.elapsed() <= Duration::from_secs(30)
+            && opened_at.elapsed() <= limits.preopened_grace
             && file_stamp(path) == (len0, mtime0)
             && (format != DocFormat::Epub || saved_cfg == cfg)
         {

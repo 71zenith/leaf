@@ -1,0 +1,475 @@
+//! Fresh contract suite (rewritten from scratch after the audit
+//! refactors): pins *intended* behavior only — config layering,
+//! global keymap, EPUB overrides, navigation/search/visual/picker/
+//! library/store basics. Pure-logic unit tests live in `src/`.
+
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::{Receiver, channel};
+use tempfile::TempDir;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+use leaf_core::command::CommandInvocation;
+use leaf_core::config::{Config, XdgDirs};
+use leaf_core::keymap::{KeyResolution, KeyResolver, KeyTrie};
+use leaf_core::pane::SplitSlot;
+use leaf_core::picker::PickerPayload;
+use leaf_core::render::WorkerEvent;
+use leaf_core::store::{SavedDocState, StoreHandle};
+use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity};
+
+fn write_text_pdf(path: &Path, page_texts: &[&str]) {
+    let mut objects: Vec<String> = Vec::new();
+    let page_count = page_texts.len();
+    let kids: Vec<String> = (0..page_count)
+        .map(|i| format!("{} 0 R", 4 + i * 2))
+        .collect();
+    objects.push("<< /Type /Catalog /Pages 2 0 R >>".to_owned());
+    objects.push(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        page_count
+    ));
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned());
+    for (i, txt) in page_texts.iter().enumerate() {
+        let page_obj_num = 4 + i * 2;
+        let stream_obj_num = page_obj_num + 1;
+        let escaped = txt
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        let stream_body = format!("BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET\n");
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {stream_obj_num} 0 R >>"
+        ));
+        objects.push(format!(
+            "<< /Length {} >>\nstream\n{}endstream",
+            stream_body.len(),
+            stream_body
+        ));
+    }
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![0usize];
+    for (idx, body) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", idx + 1).as_bytes());
+    }
+    let xref_offset = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+    bytes.extend_from_slice(b"0000000000 65535 f \n");
+    for &off in offsets.iter().skip(1) {
+        bytes.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn write_reflow_epub(path: &Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut zw = ZipWriter::new(file);
+    let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let deflated = SimpleFileOptions::default();
+    zw.start_file("mimetype", stored).unwrap();
+    zw.write_all(b"application/epub+zip").unwrap();
+    zw.start_file("META-INF/container.xml", deflated).unwrap();
+    zw.write_all(
+        br#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#,
+    )
+    .unwrap();
+    zw.start_file("OEBPS/content.opf", deflated).unwrap();
+    zw.write_all(
+        br#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="uid" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Reflow Book</dc:title>
+    <dc:language>en</dc:language>
+    <dc:identifier id="uid">urn:uuid:m3-epub</dc:identifier>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx"><itemref idref="ch1"/></spine>
+</package>"#,
+    )
+    .unwrap();
+    zw.start_file("OEBPS/toc.ncx", deflated).unwrap();
+    zw.write_all(
+        br#"<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="urn:uuid:m3-epub"/></head>
+  <docTitle><text>Reflow Book</text></docTitle>
+  <navMap><navPoint id="n1" playOrder="1"><navLabel><text>Intro</text></navLabel><content src="ch1.xhtml"/></navPoint></navMap>
+</ncx>"#,
+    )
+    .unwrap();
+    let para = "<p>Leaf separates pure core state from GPU presentation while preserving sharp geometry and responsive search across many paragraphs of structured prose.</p>\n";
+    let body = para.repeat(32);
+    zw.start_file("OEBPS/ch1.xhtml", deflated).unwrap();
+    zw.write_all(
+        format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch1</title></head><body><h1>Intro</h1>{body}</body></html>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    zw.finish().unwrap();
+}
+
+fn make_app(tmp: &TempDir) -> (AppState, Receiver<WorkerEvent>) {
+    make_app_with_config(tmp, Config::default())
+}
+
+fn make_app_with_config(tmp: &TempDir, config: Config) -> (AppState, Receiver<WorkerEvent>) {
+    let xdg = XdgDirs::from_root(tmp.path());
+    for d in [
+        &xdg.config_dir,
+        &xdg.data_dir,
+        &xdg.state_dir,
+        &xdg.cache_dir,
+    ] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let (tx, rx) = channel(64);
+    (AppState::new(xdg, config, tx), rx)
+}
+
+fn cmd(app: &mut AppState, name: &str) -> Vec<EngineEffect> {
+    app.enqueue_command(CommandInvocation::new(name));
+    app.process_commands()
+}
+
+fn pump_until(
+    app: &mut AppState,
+    rx: &mut Receiver<WorkerEvent>,
+    done: impl Fn(&AppState) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !done(app) && Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(ev) => {
+                let _ = app.handle_worker_event(ev);
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    assert!(done(app), "timed out waiting for worker events");
+}
+
+fn feed_trie(trie: &KeyTrie, mode: InputMode, seq: &str) -> Option<String> {
+    let mut resolver = KeyResolver::default();
+    let mut last = None;
+    for tok in seq.split_whitespace() {
+        match resolver.feed(tok, trie, mode) {
+            KeyResolution::Matched { commands, count: _ } => {
+                last = Some(commands[0].name.clone());
+            }
+            KeyResolution::Pending { .. } => {}
+            other => return Some(format!("unbound:{other:?}")),
+        }
+    }
+    last
+}
+
+#[test]
+fn defaults_parse_and_epub_css_gate() {
+    let cfg = Config::default();
+    // Enabled (default): minimal user CSS (margin + white paper only).
+    let css = cfg.raw.epub.build_user_css();
+    assert!(css.contains("@page") && css.contains("#ffffff"), "{css}");
+    assert!(!css.contains("line-height"), "{css}");
+
+    // Disabled: publisher CSS wins entirely.
+    let off = Config::from_toml_str(Some("[epub]\nenabled = false\n"), None).unwrap();
+    assert!(off.raw.epub.build_user_css().is_empty());
+    assert!(!off.raw.epub.enabled);
+
+    // Font override field round-trips.
+    let named =
+        Config::from_toml_str(Some("[epub]\nfont_family = \"Charis SIL\"\n"), None).unwrap();
+    assert_eq!(named.raw.epub.font_family, "Charis SIL");
+}
+
+#[test]
+fn global_keymap_layers_under_modes() {
+    let cfg = Config::default();
+    let trie = KeyTrie::from_config(&cfg.raw);
+    // Shared SPC leader resolves in normal/welcome/library...
+    for mode in [InputMode::Normal, InputMode::Welcome, InputMode::Library] {
+        assert_eq!(
+            feed_trie(&trie, mode, "SPC t q").as_deref(),
+            Some("view.settings_menu"),
+            "{mode:?}"
+        );
+        assert_eq!(
+            feed_trie(&trie, mode, "SPC q q").as_deref(),
+            Some("app.quit"),
+            "{mode:?}"
+        );
+    }
+    // ...but not in magnify (own minimal map).
+    let mag = feed_trie(&trie, InputMode::Magnify, "SPC t q");
+    assert_ne!(mag.as_deref(), Some("view.settings_menu"));
+
+    // Mode-specific binding overrides the global one on collision.
+    let custom = Config::from_toml_str(
+        Some(
+            "[keymap.global]\n\"SPC x\" = \"view.toggle_zen\"\n\
+             [keymap.normal]\n\"SPC x\" = \"view.toggle_dark\"\n",
+        ),
+        None,
+    )
+    .unwrap();
+    let trie2 = KeyTrie::from_config(&custom.raw);
+    assert_eq!(
+        feed_trie(&trie2, InputMode::Normal, "SPC x").as_deref(),
+        Some("view.toggle_dark")
+    );
+    assert_eq!(
+        feed_trie(&trie2, InputMode::Welcome, "SPC x").as_deref(),
+        Some("view.toggle_zen")
+    );
+}
+
+#[test]
+fn configurable_sections_parse() {
+    let cfg = Config::from_toml_str(
+        Some(
+            "[mouse]\nclick_drag_px = 9.0\ndouble_click_ms = 250\ndouble_click_px = 3.0\n\
+             [render]\nworker_doc_cache = 12\nsearch_throttle_pages = 8\n\
+             [dict]\nscan_context_lines = 3\n\
+             [general]\nwhich_key_enabled = false\ntoast_max_items = 3\n\
+             [picker]\nlive_preview = false\n\
+             [keymap.visual_remap]\n\"j\" = \"k\"\n",
+        ),
+        None,
+    )
+    .unwrap();
+    assert_eq!(cfg.raw.mouse.click_drag_px, 9.0);
+    assert_eq!(cfg.raw.mouse.double_click_ms, 250);
+    assert_eq!(cfg.raw.render.worker_doc_cache, 12);
+    assert_eq!(cfg.raw.render.search_throttle_pages, 8);
+    assert_eq!(cfg.raw.dict.scan_context_lines, 3);
+    assert!(!cfg.raw.general.which_key_enabled);
+    assert_eq!(cfg.raw.general.toast_max_items, 3);
+    assert!(!cfg.raw.picker.live_preview);
+    assert_eq!(
+        cfg.raw.keymap.visual_remap.get("j").map(|s| s.as_str()),
+        Some("k")
+    );
+}
+
+#[test]
+fn open_navigate_and_jumplist() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("nav.pdf");
+    write_text_pdf(
+        &pdf,
+        &[
+            "Page one alpha",
+            "Page two bravo",
+            "Page three charlie",
+            "Page four delta",
+        ],
+    );
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    assert_eq!(app.active_pane().active_page, 0);
+
+    // Sequential turns don't record jumplist entries.
+    app.turn_row(SplitSlot::Primary, 1);
+    assert_eq!(app.active_pane().active_page, 1);
+
+    // A recorded jump (goto last) is reversible with jump_back to
+    // the page the jump originated from (1, after the turn above).
+    let _ = cmd(&mut app, "nav.goto_last");
+    assert_eq!(app.active_pane().active_page, 3);
+    let _ = cmd(&mut app, "nav.jump_back");
+    assert_eq!(app.active_pane().active_page, 1);
+}
+
+#[test]
+fn search_streaming_and_wrap() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, mut rx) = make_app(&tmp);
+    let pdf = tmp.path().join("search.pdf");
+    write_text_pdf(
+        &pdf,
+        &[
+            "Page one introduces modal workflows",
+            "Page two mentions other topics",
+            "Page three revisits Modal workflows again",
+        ],
+    );
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+
+    app.start_search("modal workflows".to_owned());
+    pump_until(&mut app, &mut rx, |a| a.search().done);
+    assert_eq!(app.search().hits.len(), 2);
+    assert_eq!(app.search().hits[0].page_idx, 0);
+    assert_eq!(app.search().hits[1].page_idx, 2);
+
+    // Step past the last hit: wraps to the first with a toast
+    // (toasts now arrive via the pending queue; drain to observe).
+    app.jump_to_page(SplitSlot::Primary, 2, 0.999, false);
+    app.step_search(true);
+    let effects = app.drain_pending_effects();
+    assert_eq!(app.active_pane().active_page, 0);
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        EngineEffect::Toast(t) if t.severity == NotifySeverity::Info && t.title == "Search wrapped"
+    )));
+}
+
+#[test]
+fn visual_motion_yank_and_remap() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("visual.pdf");
+    write_text_pdf(&pdf, &["alpha bravo charlie"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+
+    let _ = cmd(&mut app, "visual.enter");
+    assert_eq!(app.mode(), InputMode::Visual);
+    let mut effs = Vec::new();
+    app.on_visual_key("l", &mut effs);
+    let idx_after_l = app.visual().as_ref().unwrap().cursor.idx;
+    assert!(idx_after_l > 0, "l should move the caret right");
+
+    // Char-select to the word end, then yank: clipboard effect +
+    // counted toast.
+    app.on_visual_key("v", &mut effs);
+    app.on_visual_key("e", &mut effs);
+    app.on_visual_key("y", &mut effs);
+    effs.extend(app.drain_pending_effects());
+    assert!(effs.iter().any(|e| matches!(
+        e,
+        EngineEffect::CopyToClipboard(s) if !s.is_empty()
+    )));
+    assert!(
+        app.toasts()
+            .items()
+            .iter()
+            .any(|t| t.title == "Yanked selection" && t.body.contains("chars"))
+    );
+
+    // Remapped key: with l->h, `l` at line start goes nowhere.
+    let tmp2 = TempDir::new().unwrap();
+    let cfg = Config::from_toml_str(Some("[keymap.visual_remap]\n\"l\" = \"h\"\n"), None).unwrap();
+    let (mut app2, _rx2) = make_app_with_config(&tmp2, cfg);
+    let pdf2 = tmp2.path().join("visual2.pdf");
+    write_text_pdf(&pdf2, &["alpha bravo"]);
+    app2.open_path_in_slot(&pdf2, SplitSlot::Primary).unwrap();
+    let _ = cmd(&mut app2, "visual.enter");
+    let mut effs2 = Vec::new();
+    app2.on_visual_key("l", &mut effs2);
+    assert_eq!(app2.visual().as_ref().unwrap().cursor.idx, 0);
+}
+
+#[test]
+fn library_pseudo_buffer_parking() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("pseudo.pdf");
+    write_text_pdf(&pdf, &["pseudo buffer page"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    // Enough saved docs that scroll 123 is within the fitted range
+    // (restore clamps to fit).
+    for i in 0..40 {
+        let extra = tmp.path().join(format!("pseudo-extra-{i}.pdf"));
+        write_text_pdf(&extra, &["extra"]);
+        app.open_path_in_slot(&extra, SplitSlot::Primary).unwrap();
+    }
+
+    let _ = cmd(&mut app, "library.open");
+    assert!(app.active_pane().library().is_some());
+    {
+        let lib = app.active_pane_mut().library_mut().unwrap();
+        lib.filter_query = "pseudo".to_owned();
+        lib.scroll_y = 123.0;
+    }
+    let _ = cmd(&mut app, "buffer.close");
+    assert!(app.active_pane().buffer_id.is_some());
+    assert!(app.active_pane().library().is_none());
+
+    // Buffers picker lists the pseudo-buffers.
+    let _ = cmd(&mut app, "picker.buffers");
+    let picker = app.picker().expect("buffers picker open");
+    assert!(
+        picker
+            .candidates
+            .iter()
+            .any(|c| matches!(c.payload, PickerPayload::Library))
+    );
+    assert!(
+        picker
+            .candidates
+            .iter()
+            .any(|c| matches!(c.payload, PickerPayload::Welcome))
+    );
+    let lib_idx = picker
+        .candidates
+        .iter()
+        .position(|c| matches!(c.payload, PickerPayload::Library))
+        .unwrap();
+    app.picker_mut().unwrap().selected = lib_idx;
+    let _ = app.commit_picker(false);
+    let lib = app.active_pane().library().expect("library restored");
+    assert_eq!(lib.filter_query, "pseudo", "parked filter preserved");
+    assert_eq!(lib.scroll_y, 123.0, "parked scroll preserved");
+}
+
+#[test]
+fn async_epub_open_completes() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, mut rx) = make_app(&tmp);
+    let epub = tmp.path().join("book.epub");
+    write_reflow_epub(&epub);
+    app.open_path_async_in_slot(&epub, SplitSlot::Primary)
+        .unwrap();
+    pump_until(&mut app, &mut rx, |a| a.active_pane().buffer_id.is_some());
+    assert!(app.active_pane().buffer_id.is_some());
+}
+
+#[test]
+fn store_delete_persists() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("state.db");
+    let doc_path = tmp.path().join("deleted.pdf");
+    {
+        let (store, _) = StoreHandle::open_and_load(&db_path).expect("open store");
+        store.save_doc_debounced(SavedDocState {
+            canonical_path: doc_path.clone(),
+            title: "Deleted".to_owned(),
+            format: "PDF".to_owned(),
+            page: 0,
+            norm_y: 0.0,
+            norm_x: 0.0,
+            zoom_mode: leaf_core::pane::ZoomMode::FitWidth,
+            overrides: Default::default(),
+            last_opened: 1_700_005_000,
+            total_pages: 3,
+            pace_samples: vec![],
+        });
+        store.flush_sync();
+        store.delete_doc_state(doc_path.clone());
+        store.flush_sync();
+    }
+    let (_store2, reloaded) = StoreHandle::open_and_load(&db_path).expect("reopen store");
+    assert!(
+        !reloaded.docs.contains_key(&doc_path),
+        "deleted doc must stay deleted after reopen"
+    );
+}

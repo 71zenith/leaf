@@ -91,6 +91,8 @@ where
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     pub which_key_delay_ms: u64,
+    pub which_key_enabled: bool,
+    pub toast_max_items: usize,
     pub reload_debounce_ms: u64,
     pub hover_grace_ms: u64,
     pub toast_duration_ms: u64,
@@ -182,6 +184,7 @@ impl Default for MagnifyConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PickerConfig {
+    pub live_preview: bool,
     pub visible_rows: usize,
     pub max_width: f32,
 }
@@ -250,6 +253,11 @@ pub struct RenderConfig {
     pub text_cache_pages: usize,
     pub link_cache_pages: usize,
     pub display_list_cache: usize,
+    pub worker_doc_cache: usize,
+    pub preopened_grace_secs: u64,
+    pub worker_text_cache: usize,
+    pub search_throttle_pages: u32,
+    pub completion_capacity: usize,
     pub vram_budget_mb: usize,
     pub ram_budget_mb: usize,
     pub max_texture_edge: u32,
@@ -259,6 +267,22 @@ pub struct RenderConfig {
 impl Default for RenderConfig {
     fn default() -> Self {
         section_default(&["render"])
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MouseConfig {
+    /// Pointer travel (px) before a press becomes a drag.
+    pub click_drag_px: f32,
+    /// Double-click acceptance window (ms).
+    pub double_click_ms: u64,
+    /// Double-click maximum pointer travel (px).
+    pub double_click_px: f32,
+}
+
+impl Default for MouseConfig {
+    fn default() -> Self {
+        section_default(&["mouse"])
     }
 }
 
@@ -333,6 +357,10 @@ pub struct KeymapConfig {
     /// through the built-in visual key handler (find-target chars are
     /// taken literally, before remapping).
     pub visual_remap: BTreeMap<String, String>,
+    /// Picker control bindings: canonical key token -> action name
+    /// (next/prev/confirm/confirm-split/cancel/tab/clear-line/
+    /// delete-word). Unmapped tokens keep built-in behavior.
+    pub picker: BTreeMap<String, BindingValue>,
     pub normal: BTreeMap<String, BindingValue>,
     pub welcome: BTreeMap<String, BindingValue>,
     pub magnify: BTreeMap<String, BindingValue>,
@@ -403,6 +431,7 @@ pub enum DictScanModifier {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DictConfig {
     pub enabled: bool,
+    pub scan_context_lines: usize,
     pub scan_modifier: DictScanModifier,
     pub max_phrase_words: usize,
     pub float_max_width: f32,
@@ -454,6 +483,7 @@ pub struct ConfigFile {
     pub picker: PickerConfig,
     pub epub: EpubConfig,
     pub render: RenderConfig,
+    pub mouse: MouseConfig,
     pub theme: ThemeConfig,
     pub calibre: CalibreConfig,
     pub discord: DiscordConfig,
@@ -478,6 +508,7 @@ impl ConfigFile {
     /// so untrusted/typo values cannot poison scroll anchors, MuPDF layout, or sleep timers.
     pub fn sanitize(&mut self) {
         self.general.which_key_delay_ms = self.general.which_key_delay_ms.min(10_000);
+        self.general.toast_max_items = self.general.toast_max_items.clamp(1, 20);
         self.general.reload_debounce_ms = self.general.reload_debounce_ms.clamp(50, 2000);
         self.general.hover_grace_ms = self.general.hover_grace_ms.min(10_000);
         self.general.toast_duration_ms = self.general.toast_duration_ms.clamp(250, 30_000);
@@ -540,10 +571,17 @@ impl ConfigFile {
         self.epub.margin = clamp_finite(self.epub.margin, 36.0, 0.0, 200.0);
         self.epub.font_size = clamp_finite(self.epub.font_size, 11.5, 4.0, 128.0);
 
+        self.mouse.click_drag_px = clamp_finite(self.mouse.click_drag_px, 4.0, 0.5, 50.0);
+        self.mouse.double_click_ms = self.mouse.double_click_ms.clamp(50, 2000);
+        self.mouse.double_click_px = clamp_finite(self.mouse.double_click_px, 6.0, 0.5, 50.0);
         self.render.worker_threads = self.render.worker_threads.clamp(1, 4);
         self.render.text_cache_pages = self.render.text_cache_pages.clamp(16, 4096);
         self.render.link_cache_pages = self.render.link_cache_pages.clamp(16, 4096);
         self.render.display_list_cache = self.render.display_list_cache.clamp(1, 64);
+        self.render.worker_doc_cache = self.render.worker_doc_cache.clamp(4, 256);
+        self.render.worker_text_cache = self.render.worker_text_cache.clamp(64, 8192);
+        self.render.search_throttle_pages = self.render.search_throttle_pages.clamp(1, 1024);
+        self.render.completion_capacity = self.render.completion_capacity.clamp(4, 1024);
         self.render.max_texture_edge = self.render.max_texture_edge.clamp(2560, 3072);
         self.render.prefetch_pages = self.render.prefetch_pages.min(64);
         self.render.vram_budget_mb = self.render.vram_budget_mb.clamp(32, 8192);
@@ -552,6 +590,7 @@ impl ConfigFile {
         self.calibre.card_width = clamp_finite(self.calibre.card_width, 160.0, 110.0, 280.0);
         self.discord.debounce_secs = self.discord.debounce_secs.clamp(1, 300);
         self.dict.max_phrase_words = self.dict.max_phrase_words.clamp(1, 8);
+        self.dict.scan_context_lines = self.dict.scan_context_lines.min(8);
         self.dict.float_max_width = clamp_finite(self.dict.float_max_width, 460.0, 220.0, 1000.0);
         self.dict.float_max_height = clamp_finite(self.dict.float_max_height, 360.0, 160.0, 900.0);
 

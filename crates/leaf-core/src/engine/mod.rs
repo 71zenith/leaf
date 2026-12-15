@@ -272,7 +272,15 @@ impl AppState {
             config.raw.render.worker_threads,
             config.raw.epub.clone(),
             worker_events_tx.clone(),
-            config.raw.render.display_list_cache,
+            crate::render::pool::WorkerLimits {
+                doc_cache: config.raw.render.worker_doc_cache,
+                preopened_grace: std::time::Duration::from_secs(
+                    config.raw.render.preopened_grace_secs,
+                ),
+                text_cache: config.raw.render.worker_text_cache,
+                search_throttle_pages: config.raw.render.search_throttle_pages,
+                display_list_cache: config.raw.render.display_list_cache,
+            },
         );
         let discord = if config.raw.discord.enabled {
             DiscordWorker::spawn(&config.raw.discord.client_id)
@@ -286,6 +294,7 @@ impl AppState {
             None
         });
         let text_cache_pages = config.raw.render.text_cache_pages;
+        let toast_max_items = config.raw.general.toast_max_items;
         let link_cache_pages = config.raw.render.link_cache_pages;
 
         Self {
@@ -311,7 +320,11 @@ impl AppState {
             region_select: None,
             link_hints: None,
             active_pipe: None,
-            toasts: ToastQueue::default(),
+            toasts: {
+                let mut q = ToastQueue::default();
+                q.set_max_items(toast_max_items);
+                q
+            },
             recent_files: initial_data.recent_files,
             bookmarks,
             mru_ex_commands: Vec::new(),
@@ -461,6 +474,8 @@ impl AppState {
         self.trie = KeyTrie::from_config(&new_cfg.raw);
         self.pool.update_epub_config(new_cfg.raw.epub.clone());
         self.config = new_cfg;
+        self.toasts
+            .set_max_items(self.config.raw.general.toast_max_items);
         crate::buffer::set_epub_font_family(if self.config.raw.epub.enabled {
             self.config.raw.epub.font_family.clone().into()
         } else {
@@ -2217,8 +2232,23 @@ impl AppState {
         input: &crate::keymap::RawKeyInput,
         tier: crate::keymap::OverlayTier,
     ) -> crate::keymap::RouteOutcome {
-        self.input_router
-            .route_key_press(input, tier, self.mode, &self.trie)
+        let outcome = self
+            .input_router
+            .route_key_press(input, tier, self.mode, &self.trie);
+        // [general] which_key_enabled = false strips the popup timer
+        // arming; chords themselves are unaffected.
+        if self.config.raw.general.which_key_enabled {
+            outcome
+        } else {
+            match outcome {
+                crate::keymap::RouteOutcome::ConsumedPending { .. } => {
+                    crate::keymap::RouteOutcome::ConsumedPending {
+                        start_which_key_seq: None,
+                    }
+                }
+                other => other,
+            }
+        }
     }
 
     pub fn sync_mode_for_active_pane(&mut self) {
