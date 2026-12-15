@@ -119,19 +119,12 @@ float_max_height = 360.0
 "Right" = "nav.scroll_right"
 "PageDown" = "nav.next_page"
 "PageUp" = "nav.prev_page"
-"d" = "nav.half_page_down"
-"u" = "nav.half_page_up"
 "C-d" = "nav.half_page_down"
 "C-u" = "nav.half_page_up"
-"]" = "nav.next_page"
-"[" = "nav.prev_page"
 "g g" = "nav.goto_first"
 "G" = "nav.goto_last"
-"g t" = "picker.toc"
 "a" = "view.zoom_fit_page"
 "s" = "view.zoom_fit_width"
-"0" = "view.zoom_fit_width"
-"=" = "view.zoom_fit_page"
 "+" = "view.zoom_in"
 "-" = "view.zoom_out"
 "C-o" = "nav.jump_back"
@@ -149,9 +142,7 @@ float_max_height = 360.0
 "F" = "link.peek"
 "m" = "mark.set_prompt"
 "'" = "mark.jump_prompt"
-"`" = "mark.jump_prompt"
 ":" = "picker.ex"
-"M-x" = "picker.commands"
 "SPC SPC" = "picker.commands"
 "SPC ," = "picker.buffers"
 "SPC b" = "picker.bookmarks"
@@ -160,9 +151,8 @@ float_max_height = 360.0
 "SPC f l" = { cmd = "library.open", desc = "library" }
 "SPC t z" = "view.toggle_zen"
 "SPC t q" = "view.settings_menu"
-"SPC t d" = "view.toggle_dark"
+"SPC t d" = "view.toggle_shader"
 "SPC t m" = "view.toggle_smooth_scroll"
-"c i" = "view.toggle_shader"
 "SPC t s" = "view.toggle_spread"
 "SPC t o" = "view.toggle_spread_offset"
 "SPC t p" = "view.toggle_scroll_mode"
@@ -175,11 +165,7 @@ float_max_height = 360.0
 "SPC o" = { cmd = "pipe.ocr", desc = "ocr region" }
 "SPC w v" = "pane.split_vertical"
 "SPC w w" = "pane.focus_next"
-"SPC w h" = "pane.focus_left"
-"SPC w l" = "pane.focus_right"
 "SPC w x" = "pane.swap"
-"SPC w <" = "pane.shrink"
-"SPC w >" = "pane.grow"
 "SPC w q" = "pane.close"
 "SPC q q" = "app.quit"
 
@@ -188,11 +174,9 @@ float_max_height = 360.0
 "l" = { cmd = "library.open", desc = "library" }
 "r" = { cmd = "picker.recent", desc = "recent files" }
 "b" = { cmd = "picker.bookmarks", desc = "bookmarks" }
-"m" = { cmd = "mark.jump_prompt", desc = "jump mark" }
 "'" = { cmd = "mark.jump_prompt", desc = "jump mark" }
 "q" = "pane.close"
 ":" = "picker.ex"
-"M-x" = "picker.commands"
 "SPC SPC" = "picker.commands"
 "SPC ," = "picker.buffers"
 "SPC b" = "picker.bookmarks"
@@ -204,8 +188,6 @@ float_max_height = 360.0
 "SPC t q" = "view.settings_menu"
 "SPC w v" = "pane.split_vertical"
 "SPC w w" = "pane.focus_next"
-"SPC w h" = "pane.focus_left"
-"SPC w l" = "pane.focus_right"
 "SPC w x" = "pane.swap"
 "SPC w q" = "pane.close"
 "SPC q q" = "app.quit"
@@ -228,10 +210,6 @@ float_max_height = 360.0
 "j" = "library.down"
 "k" = "library.up"
 "l" = "library.right"
-"Left" = "library.left"
-"Down" = "library.down"
-"Up" = "library.up"
-"Right" = "library.right"
 "{" = "library.prev_section"
 "}" = "library.next_section"
 "g g" = "library.first"
@@ -239,7 +217,6 @@ float_max_height = 360.0
 "C-d" = "library.half_page_down"
 "C-u" = "library.half_page_up"
 "v" = "library.toggle_view"
-"TAB" = "library.toggle_view"
 "/" = "library.filter"
 "n" = "library.filter_next"
 "N" = "library.filter_prev"
@@ -251,23 +228,17 @@ float_max_height = 360.0
 "C-i" = "nav.jump_forward"
 "q" = "pane.close"
 ":" = "picker.ex"
-"M-x" = "picker.commands"
-"SPC t q" = "view.settings_menu"
 "SPC SPC" = "picker.commands"
+"SPC t q" = "view.settings_menu"
 "SPC ," = "picker.buffers"
 "SPC b" = "picker.bookmarks"
 "SPC f f" = "file.open_dialog"
 "SPC f r" = "picker.recent"
 "SPC w v" = "pane.split_vertical"
 "SPC w w" = "pane.focus_next"
-"SPC w h" = "pane.focus_left"
-"SPC w l" = "pane.focus_right"
+"SPC w x" = "pane.swap"
 "SPC w q" = "pane.close"
 "SPC q q" = "app.quit"
-
-[chains]
-
-[pipes]
 
 [[rules]]
 pattern = "*.cbz"

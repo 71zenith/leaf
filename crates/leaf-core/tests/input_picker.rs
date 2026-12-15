@@ -290,8 +290,8 @@ fn test_trie_counts_chords_which_key_and_escape_unwind() {
     let trie = KeyTrie::from_config(&cfg.raw);
     let mut resolver = KeyResolver::default();
 
-    // `0` at start dispatches immediate `view.zoom_fit_width` (not a count).
-    match resolver.feed("0", &trie, InputMode::Normal) {
+    // `s` at start dispatches immediate `view.zoom_fit_width` (not a count).
+    match resolver.feed("s", &trie, InputMode::Normal) {
         KeyResolution::Matched { commands, count } => {
             assert_eq!(commands[0].name, "view.zoom_fit_width");
             assert_eq!(count, None);
