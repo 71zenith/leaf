@@ -93,35 +93,6 @@ fn load_named_entry(name: &str, hints: FontHints) -> Option<FontEntry> {
     FONT_SOURCE.with(|src| load_named_entry_with(src, name, hints))
 }
 
-/// Best-effort serif classification by family name. MuPDF's
-/// `is_serif` flag alone is not trustworthy (it reads PANOSE, which
-/// misclassifies some geometric sans faces as serif — Urbanist,
-/// notably, which some fontconfig setups alias as generic serif).
-fn family_looks_serif(family: &str) -> bool {
-    let low = family.to_ascii_lowercase();
-    [
-        "serif",
-        "mincho",
-        "ming",
-        "song",
-        "times",
-        "georgia",
-        "garamond",
-        "baskerville",
-        "merriweather",
-        "lora",
-        "playfair",
-        "charter",
-        "bookman",
-        "century",
-        "caslon",
-        "didot",
-        "bodoni",
-    ]
-    .iter()
-    .any(|t| low.contains(t))
-}
-
 fn load_named_entry_with(
     src: &font_kit::source::SystemSource,
     name: &str,
@@ -129,44 +100,8 @@ fn load_named_entry_with(
 ) -> Option<FontEntry> {
     use font_kit::family_name::FamilyName;
     use font_kit::properties::{Properties, Style, Weight};
-    // CSS generic families arrive as literal names ("serif",
-    // "sans-serif"); resolve them by glyph/style here instead of
-    // letting fontconfig's generic alias pick (on some systems the
-    // serif alias resolves to a sans face).
-    match name.to_ascii_lowercase().as_str() {
-        "serif" => {
-            return entry_with_glyph('a', true, hints.bold, hints.italic, &[], false);
-        }
-        "sans-serif" | "sans" => {
-            return entry_with_glyph('a', false, hints.bold, hints.italic, &[], false);
-        }
-        "monospace" => {
-            let mut props = Properties::new();
-            props = *props
-                .weight(if hints.bold {
-                    Weight::BOLD
-                } else {
-                    Weight::NORMAL
-                })
-                .style(if hints.italic {
-                    Style::Italic
-                } else {
-                    Style::Normal
-                });
-            let handle = src
-                .select_best_match(&[FamilyName::Monospace], &props)
-                .ok()?;
-            let loaded = handle.load().ok()?;
-            if loaded.glyph_for_char('a').is_some_and(|g| g != 0) {
-                return entry_from_handle(&handle);
-            }
-            return None;
-        }
-        _ => {}
-    }
-    // (handle, was_best_match_substitute, requested_title_for_match)
-    let (handle, via_best_match, requested_title) = match src.select_by_postscript_name(name) {
-        Ok(h) => (h, false, name),
+    let handle = match src.select_by_postscript_name(name) {
+        Ok(h) => h,
         Err(_) => {
             let mut stripped = name;
             for suffix in ["MT", "PS", "IdentityH"] {
@@ -190,43 +125,10 @@ fn load_named_entry_with(
             if hints.serif {
                 families.push(FamilyName::Serif);
             }
-            let h = match src.select_best_match(&families, &props) {
-                Ok(h) => h,
-                Err(_) => return None,
-            };
-            (h, true, stripped)
+            src.select_best_match(&families, &props).ok()?
         }
     };
     let entry = entry_from_handle(&handle)?;
-    if via_best_match {
-        // A best-match substitute whose family is not the requested
-        // one is a silent wrong-font rendering (fontconfig answering
-        // "Libre Baskerville" with a geometric sans). Reject it so
-        // MuPDF moves on to the next family / generic fallback.
-        // Postscript-name hits above are exact and stay trusted.
-        // Metric aliases (Arial -> Liberation Sans) also land here:
-        // rejecting them converges to the same face via the generic
-        // sans/serif fallback, so nothing is lost.
-        let norm = |s: &str| -> String {
-            // Fold the "cjk" infix: requested "Noto Sans JP" vs the
-            // installed family "Noto Sans CJK JP" are the same face.
-            s.chars()
-                .filter(|c| c.is_ascii_alphanumeric())
-                .map(|c| c.to_ascii_lowercase())
-                .collect::<String>()
-                .replace("cjk", "")
-        };
-        let want = norm(requested_title);
-        let got = norm(&entry.family);
-        if want != got && !got.starts_with(&want) && !want.starts_with(&got) {
-            return None;
-        }
-        // And a serif request must never be answered by a sans face
-        // (by name: the is_serif flag misclassifies some sans faces).
-        if hints.serif && !family_looks_serif(&entry.family) {
-            return None;
-        }
-    }
     if hints.needs_exact_metrics
         && let Some(font) = entry.font()
         && ((hints.bold && !font.is_bold()) || (hints.italic && !font.is_italic()))
@@ -387,23 +289,9 @@ fn entry_with_glyph_using(
         } else {
             is_serif as u8
         };
-        // Style match outranks script-token rank: a serif request
-        // must land on a serif face (Noto Serif CJK JP) even though
-        // the sans face carries the earlier token. Token order still
-        // decides *within* the preferred style class (JP before SC).
-        (serif_rank, token_pos)
+        (token_pos, serif_rank)
     });
 
-    // Last-resort scan order: preferred style-named families first
-    // (serif requests get serif faces even when no script token
-    // ranked anything, e.g. Latin).
-    fn styled_first(families: &[String], serif: bool) -> Vec<&String> {
-        let mut v: Vec<&String> = families.iter().collect();
-        if serif {
-            v.sort_by_key(|f| !f.to_ascii_lowercase().contains("serif"));
-        }
-        v
-    }
     if allow_large {
         // CJK scripts: every covering system face is a giant collection
         // (tens of MB), so size-guarded passes only burn ~1s of
@@ -414,20 +302,22 @@ fn entry_with_glyph_using(
                 return Some(entry);
             }
         }
-        return styled_first(families, serif)
-            .into_iter()
-            .filter_map(|f| covers(f, u64::MAX))
-            .next();
+        return families.iter().filter_map(|f| covers(f, u64::MAX)).next();
     }
 
-    // Fontconfig generics first: one match, usually the right small
-    // font. Only the preferred generic is tried: falling through to
-    // the opposite style would silently render serif text in sans
-    // (the ranked pass below still finds a covering face by glyph).
+    // Fontconfig generics first: one match, usually the right small font.
     let generics: &[FamilyName] = if serif {
-        &[FamilyName::Serif]
+        &[
+            FamilyName::Serif,
+            FamilyName::SansSerif,
+            FamilyName::Monospace,
+        ]
     } else {
-        &[FamilyName::SansSerif]
+        &[
+            FamilyName::SansSerif,
+            FamilyName::Serif,
+            FamilyName::Monospace,
+        ]
     };
     for generic in generics {
         let Ok(handle) = src.select_best_match(std::slice::from_ref(generic), &style_props) else {
@@ -444,11 +334,6 @@ fn entry_with_glyph_using(
         if loaded.glyph_for_char(sample).is_some_and(|g| g != 0)
             && let Some(entry) = entry_from_handle(&handle)
         {
-            // Some fontconfig setups alias generic serif to a sans
-            // face; never accept a non-serif for a serif request.
-            if serif && !family_looks_serif(&entry.family) {
-                continue;
-            }
             return Some(entry);
         }
     }
@@ -459,10 +344,7 @@ fn entry_with_glyph_using(
             return Some(entry);
         }
     }
-    styled_first(families, serif)
-        .into_iter()
-        .filter_map(|f| covers(f, SMALL))
-        .next()
+    families.iter().filter_map(|f| covers(f, SMALL)).next()
 }
 
 /// Family-name tokens used only to rank fallback candidates per script.
@@ -511,7 +393,10 @@ type LoadKey = (String, bool, bool, bool, bool);
 struct CachingFontLoader {
     cache: Mutex<HashMap<LoadKey, Option<FontEntry>>>,
     // Fallback resolution rescans fontconfig families per call when
-    // uncached; cache per (script, serif, bold, italic) incl. misses.
+    // uncached (seconds on script-heavy EPUBs). Cache the resolved
+    // entry per (script, serif, bold, italic): FontEntry clones share
+    // one Arc of bytes, and MuPDF's own font cache keyed on that same
+    // buffer avoids re-copying collection bytes per call.
     fallback_cache: FallbackCache,
     cjk_cache: CjkCache,
 }
@@ -597,7 +482,6 @@ impl MupdfFontLoader for CachingFontLoader {
         }
         // Region-correct ranking per ordering (GB1 -> SC faces first,
         // CNS1 -> TC first, Japan/Korea their own), not a generic CJK.
-        // Serif preference is applied inside entry_with_glyph.
         let (sample, tokens): (char, &[&str]) = match ordering {
             CjkFontOrdering::AdobeJapan => (
                 '\u{3042}',
