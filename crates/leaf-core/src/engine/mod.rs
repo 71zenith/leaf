@@ -127,7 +127,6 @@ pub enum EngineEffect {
     },
 }
 
-type ImageCacheMap = HashMap<(BufferId, u64, u32), std::sync::Arc<Vec<[f32; 4]>>>;
 pub struct AppState {
     pub xdg: XdgDirs,
     pub config: Config,
@@ -164,8 +163,6 @@ pub struct AppState {
     pub yank_ring: Vec<String>,
     pub text_cache: HashMap<(BufferId, u64, u32), PageTextData>,
     text_cache_order: VecDeque<(BufferId, u64, u32)>,
-    image_cache: ImageCacheMap,
-    image_cache_order: VecDeque<(BufferId, u64, u32)>,
     pub link_cache: HashMap<(BufferId, u64, u32), Vec<PageLink>>,
     link_cache_order: VecDeque<(BufferId, u64, u32)>,
     main_docs: HashMap<(BufferId, u64), mupdf::Document>,
@@ -311,8 +308,6 @@ impl AppState {
             yank_ring: initial_data.yank_ring,
             text_cache: HashMap::new(),
             text_cache_order: VecDeque::new(),
-            image_cache: HashMap::new(),
-            image_cache_order: VecDeque::new(),
             link_cache: HashMap::new(),
             link_cache_order: VecDeque::new(),
             main_docs: HashMap::new(),
@@ -1683,7 +1678,6 @@ impl AppState {
                 || vis.pending_find.is_some()
                 || vis.pending_g
                 || vis.pending_obj_around.is_some()
-                || vis.label_typed.is_some()
                 || vis.count.is_some())
         {
             vis.yank_pending = false;
@@ -1691,8 +1685,6 @@ impl AppState {
             vis.pending_find = None;
             vis.pending_obj_around = None;
             vis.pending_g = false;
-            vis.label_typed = None;
-            vis.label_targets.clear();
             return;
         }
         self.input_router.resolver.clear();

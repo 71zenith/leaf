@@ -29,8 +29,6 @@ impl AppState {
             snap.pending_obj_around = None;
             snap.count = None;
             snap.flash = None;
-            snap.label_typed = None;
-            snap.label_targets.clear();
             self.visual_last = Some(snap);
         }
     }
@@ -907,11 +905,6 @@ impl AppState {
         if vis.buffer_id != buffer_id {
             return (Vec::new(), None);
         }
-        if let Some((image_page, image_rect)) = vis.image
-            && image_page == page_idx
-        {
-            return (vec![image_rect], None);
-        }
         let epoch = self
             .buffers
             .get(buffer_id)
@@ -969,43 +962,7 @@ impl AppState {
             v.pending_obj_around = None;
             v.count = None;
             v.flash = None;
-            v.label_typed = None;
-            v.label_targets.clear();
         }
-    }
-
-    /// Images on a page (normalized rects), extracted on demand from
-    /// the main-thread document handle and LRU-cached. Pages without
-    /// a main doc (async-opened) yield no images.
-    pub fn ensure_page_images(
-        &mut self,
-        buffer_id: BufferId,
-        page_idx: u32,
-    ) -> Option<std::sync::Arc<Vec<[f32; 4]>>> {
-        let epoch = self.buffers.get(buffer_id)?.reload_epoch.0;
-        let key = (buffer_id, epoch, page_idx);
-        if let Some(hit) = self.image_cache.get(&key) {
-            let arc = std::sync::Arc::clone(hit);
-            self.image_cache_order.retain(|k| *k != key);
-            self.image_cache_order.push_back(key);
-            return Some(arc);
-        }
-        let (doc, mu_idx) = {
-            let buf = self.buffers.get(buffer_id)?;
-            (
-                self.main_docs.get(&(buffer_id, epoch))?.clone(),
-                buf.mupdf_page_index(page_idx as usize),
-            )
-        };
-        let rects = crate::text::extract_page_images_from_doc(&doc, mu_idx).ok()?;
-        let arc = std::sync::Arc::new(rects);
-        self.image_cache.insert(key, std::sync::Arc::clone(&arc));
-        self.image_cache_order.push_back(key);
-        while self.image_cache_order.len() > 64 {
-            let old = self.image_cache_order.pop_front()?;
-            self.image_cache.remove(&old);
-        }
-        Some(arc)
     }
 
     /// `Ngg` / `NG` in visual mode: move the cursor to the top of
@@ -1157,299 +1114,12 @@ impl AppState {
         c
     }
 
-    /// Build `s` label targets for the visible pages: words (caret
-    /// jumps) and images (selection), sorted in reading order and
-    /// titled in a float listing (spatial labels are not drawn;
-    /// the float is the label legend).
-    fn visual_build_labels(&mut self) {
-        let Some(vis) = self.visual.clone() else {
-            return;
-        };
-        let bid = vis.buffer_id;
-        let pane = self.layout.active_pane(self.active_slot).clone();
-        let (vw, vh) = pane.last_viewport;
-        let view = pane.effective_view();
-        let layout = compute_layout_with_metrics(
-            self.buffers.get(bid).expect("buffer"),
-            &view,
-            pane.anchor,
-            pane.just_jumped,
-            vw,
-            vh,
-            self.layout_metrics(),
-        );
-        let vis_top = layout.scroll_y;
-        let vis_bot = layout.scroll_y + vh;
-        let mut entries: Vec<(u32, f32, f32, crate::pane::visual::LabelTarget, String)> =
-            Vec::new();
-        for row in &layout.rows {
-            if row.doc_y + row.height_px < vis_top || row.doc_y > vis_bot {
-                continue;
-            }
-            for pg in &row.pages {
-                let page = pg.page_idx;
-                if let Some(text) = self.ensure_page_text(bid, page).cloned() {
-                    // Word runs: maximal non-whitespace runs per line.
-                    let mut i = 0usize;
-                    while i < text.chars.len() {
-                        if text.chars[i].ch.is_whitespace() {
-                            i += 1;
-                            continue;
-                        }
-                        let start = i;
-                        let key = (text.chars[i].block_idx, text.chars[i].line_idx);
-                        let mut word = String::new();
-                        while i < text.chars.len()
-                            && !text.chars[i].ch.is_whitespace()
-                            && (text.chars[i].block_idx, text.chars[i].line_idx) == key
-                        {
-                            word.push(text.chars[i].ch);
-                            i += 1;
-                        }
-                        let r = text.chars[start].rect_norm;
-                        entries.push((
-                            page,
-                            r[1],
-                            r[0],
-                            crate::pane::visual::LabelTarget::Word { page, idx: start },
-                            word,
-                        ));
-                    }
-                }
-                if let Some(images) = self.ensure_page_images(bid, page) {
-                    for rect in images.iter() {
-                        entries.push((
-                            page,
-                            rect[1],
-                            rect[0],
-                            crate::pane::visual::LabelTarget::Image { page, rect: *rect },
-                            "image".to_owned(),
-                        ));
-                    }
-                }
-            }
-        }
-        entries.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| a.1.total_cmp(&b.1))
-                .then_with(|| a.2.total_cmp(&b.2))
-        });
-        if entries.is_empty() {
-            let t = self.push_toast(
-                NotifySeverity::Info,
-                "No labels",
-                "No words or images on the visible pages",
-            );
-            self.pending_effects.push(EngineEffect::Toast(t));
-            return;
-        }
-        let alphabet = self.config.raw.general.hint_chars.clone();
-        let labels =
-            crate::keymap::hints::generate_hint_labels_with_alphabet(entries.len(), &alphabet);
-        let mut targets: Vec<(String, crate::pane::visual::LabelTarget)> = Vec::new();
-        let mut lines: Vec<String> = Vec::new();
-        for (label, (_, _, _, target, desc)) in labels.into_iter().zip(entries) {
-            let shown: String = desc.chars().take(28).collect();
-            let kind = match &target {
-                crate::pane::visual::LabelTarget::Word { .. } => "",
-                crate::pane::visual::LabelTarget::Image { .. } => "[image] ",
-            };
-            lines.push(format!("{label}  {kind}{shown}"));
-            targets.push((label, target));
-        }
-        let full_text = lines.join("\n");
-        if let Some(v) = &mut self.visual {
-            v.image = None;
-            v.yank_pending = false;
-            if v.kind == VisualKind::Image {
-                v.kind = VisualKind::Caret;
-                v.anchor = v.cursor;
-            }
-            v.label_typed = Some(String::new());
-            v.label_targets = targets;
-        }
-        let pane_id = pane.id;
-        self.float = Some(FloatSurfaceState {
-            pane_id,
-            tier: FloatTier::Tier1Hover,
-            anchor_pane_rect: [16.0, 16.0, 320.0, 0.0],
-            preferred_w: 340.0,
-            preferred_h: 260.0,
-            hover_seq: self.hover_grace_seq,
-            pointer_over_link: false,
-            pointer_over_card: false,
-            payload: FloatPayload::PipeOutput {
-                title: "Labels \u{2014} type a label".to_owned(),
-                source_page: vis.cursor.page,
-                lines,
-                scroll_line: 0,
-                full_text,
-            },
-        });
-    }
-
-    fn visual_apply_label(&mut self, typed: &str, effects: &mut Vec<EngineEffect>) {
-        let target = self.visual.as_ref().and_then(|v| {
-            v.label_targets
-                .iter()
-                .find(|(l, _)| l == typed)
-                .map(|(_, t)| t.clone())
-        });
-        if let Some(v) = &mut self.visual {
-            v.label_typed = None;
-            v.label_targets.clear();
-        }
-        self.float = None;
-        match target {
-            Some(crate::pane::visual::LabelTarget::Word { page, idx }) => {
-                if let Some(v) = &mut self.visual {
-                    v.image = None;
-                    if v.kind == VisualKind::Image {
-                        v.kind = VisualKind::Caret;
-                    }
-                    v.cursor = VisualPos { page, idx };
-                    if v.kind == VisualKind::Caret {
-                        v.anchor = v.cursor;
-                    }
-                    v.curswant = -1.0;
-                }
-            }
-            Some(crate::pane::visual::LabelTarget::Image { page, rect }) => {
-                let bid = self.visual.as_ref().map(|v| v.buffer_id);
-                if let Some(v) = &mut self.visual {
-                    v.kind = VisualKind::Image;
-                    v.image = Some((page, rect));
-                    v.cursor.page = page;
-                    v.curswant = -1.0;
-                }
-                if let Some(bid) = bid
-                    && let Some(text) = self.ensure_page_text(bid, page).cloned()
-                    && !text.chars.is_empty()
-                    && let Some(idx) = hit_test_char(&text, rect[0], rect[1])
-                    && let Some(v) = &mut self.visual
-                {
-                    v.cursor.idx = idx;
-                }
-            }
-            None => return,
-        }
-        self.visual_ensure_visible();
-        self.refresh_selection_or_search_flag();
-        self.schedule_renders_for_slot(self.active_slot);
-        let _ = effects;
-    }
-
-    fn visual_yank_image(&mut self, effects: &mut Vec<EngineEffect>) {
-        let Some(vis) = self.visual.clone() else {
-            return;
-        };
-        let Some((page, rect)) = vis.image else {
-            return;
-        };
-        let bid = vis.buffer_id;
-        let result = self.buffers.get(bid).and_then(|buf| {
-            crate::pipe::rasterize_page_region_png(
-                &buf.path,
-                buf.format,
-                &self.config.raw.epub.clone(),
-                buf.mupdf_page_index(page as usize),
-                rect,
-            )
-            .ok()
-        });
-        if let Some(v) = &mut self.visual {
-            v.image = None;
-            v.yank_pending = false;
-            v.kind = VisualKind::Caret;
-            v.anchor = v.cursor;
-        }
-        match result {
-            Some(png) => {
-                let text = png.display().to_string();
-                self.record_yank(text.clone());
-                effects.push(EngineEffect::CopyToClipboard(text));
-                let t = self.push_toast(
-                    NotifySeverity::Ok,
-                    "Image copied",
-                    "PNG path on clipboard (image bytes not copied)",
-                );
-                effects.push(EngineEffect::Toast(t));
-            }
-            None => {
-                let t = self.push_toast(
-                    NotifySeverity::Warn,
-                    "Image copy failed",
-                    "Could not rasterize the selected image region",
-                );
-                effects.push(EngineEffect::Toast(t));
-            }
-        }
-        self.schedule_renders_for_slot(self.active_slot);
-    }
-
     /// Handle one canonical key token in visual mode.
     pub fn on_visual_key(&mut self, token: &str, effects: &mut Vec<EngineEffect>) {
         if self.visual.is_none() {
             return;
         }
         self.visual_flash_range();
-        // Pending `s` label typing.
-        if self
-            .visual
-            .as_ref()
-            .is_some_and(|v| v.label_typed.is_some())
-        {
-            if token == "BS" {
-                if let Some(v) = &mut self.visual
-                    && let Some(t) = &mut v.label_typed
-                {
-                    t.pop();
-                }
-                return;
-            }
-            if token.chars().count() == 1 {
-                let typed_now = {
-                    let v = self.visual.as_mut().expect("visual");
-                    let t = v.label_typed.as_mut().expect("label mode");
-                    t.push_str(token);
-                    t.clone()
-                };
-                let exists = self.visual.as_ref().is_some_and(|v| {
-                    v.label_targets
-                        .iter()
-                        .any(|(l, _)| l.starts_with(&typed_now))
-                });
-                let exact = self
-                    .visual
-                    .as_ref()
-                    .is_some_and(|v| v.label_targets.iter().any(|(l, _)| l == &typed_now));
-                if exact {
-                    self.visual_apply_label(&typed_now, effects);
-                } else if !exists {
-                    if let Some(v) = &mut self.visual {
-                        v.label_typed = None;
-                        v.label_targets.clear();
-                    }
-                    self.float = None;
-                }
-            }
-            return;
-        }
-        // Image selected: `y` copies it; any other key drops back to
-        // the text caret next to the image and is reprocessed.
-        if self.visual.as_ref().is_some_and(|v| v.image.is_some()) {
-            if token == "y" {
-                self.visual_yank_image(effects);
-                return;
-            }
-            if let Some(v) = &mut self.visual {
-                v.image = None;
-                if v.kind == VisualKind::Image {
-                    v.kind = VisualKind::Caret;
-                    v.anchor = v.cursor;
-                }
-            }
-        }
         // Pending find target character.
         if let Some((fwd, till)) = self.visual.as_ref().and_then(|v| v.pending_find) {
             self.visual.as_mut().expect("visual").pending_find = None;
@@ -1524,10 +1194,6 @@ impl AppState {
                 // Invalid chord continuation cancels a pending yank too.
                 v.yank_pending = false;
             }
-            return;
-        }
-        if token == "s" {
-            self.visual_build_labels();
             return;
         }
         let (count, has_count) = {

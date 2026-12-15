@@ -12,15 +12,6 @@ pub enum VisualKind {
     Caret,
     Char,
     Line,
-    /// An image is selected (zathura visual image selection).
-    Image,
-}
-
-/// One `s`-label target in visual mode.
-#[derive(Debug, Clone, PartialEq)]
-pub enum LabelTarget {
-    Word { page: u32, idx: usize },
-    Image { page: u32, rect: [f32; 4] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,12 +72,6 @@ pub struct VisualState {
     /// Just-yanked range drawn briefly (zathura's yank flash), cleared on
     /// the next key.
     pub flash: Option<(VisualPos, VisualPos)>,
-    /// Selected image (page, normalized rect) when kind == Image.
-    pub image: Option<(u32, [f32; 4])>,
-    /// `s` label mode: typed label prefix while active.
-    pub label_typed: Option<String>,
-    /// Active `s` label assignments (label -> target).
-    pub label_targets: Vec<(String, LabelTarget)>,
 }
 
 impl VisualState {
@@ -105,14 +90,11 @@ impl VisualState {
             pending_find: None,
             pending_obj_around: None,
             flash: None,
-            image: None,
-            label_typed: None,
-            label_targets: Vec::new(),
         }
     }
 
     pub fn has_selection(&self) -> bool {
-        self.kind != VisualKind::Caret || self.image.is_some()
+        self.kind != VisualKind::Caret
     }
 }
 
