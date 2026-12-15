@@ -20,8 +20,12 @@ impl AppState {
     pub fn open_picker(&mut self, source: PickerSource) {
         // Mouse openers (header chapter, statusline mode) can reach
         // here from Visual/LinkHints/etc, states the keyboard router
-        // cannot open pickers from: unwind the submode first so its
-        // stale cursor/state doesn't outlive the picker's nav jumps.
+        // cannot open pickers from: clear pendings, then unwind the
+        // submode fully (exit_submode_to_base alone stops after
+        // clearing visual pendings, which would leave Visual mode
+        // alive under the picker with a stale cursor).
+        self.clear_visual_pendings();
+        self.input_router.resolver.clear();
         if matches!(
             self.mode,
             InputMode::Visual

@@ -18,7 +18,7 @@ use iced::window;
 use iced::{Background, Element, Length, Padding, Point, Rectangle, Size, Subscription, Task};
 use rustc_hash::FxHashSet;
 
-use leaf_core::buffer::{Buffer, BufferId, PageLink};
+use leaf_core::buffer::{Buffer, BufferId};
 #[cfg(feature = "qa-harness")]
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
@@ -186,6 +186,9 @@ fn install_signal_watcher(tx: futures::channel::mpsc::Sender<WorkerEvent>) {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
             })
+            .map_err(|e| {
+                tracing::error!(%e, "failed to spawn signal watcher; SIGINT/SIGTERM flush-and-exit disabled");
+            })
             .ok();
     });
 }
@@ -245,7 +248,8 @@ impl LeafApp {
 
         let mut boot_tasks = Vec::new();
 
-        Self::run_qa_boot_harness(&mut engine, &mut boot_tasks);
+        let mut boot_effects = Vec::new();
+        Self::run_qa_boot_harness(&mut engine, &mut boot_tasks, &mut boot_effects);
 
         if engine.picker().is_some() {
             boot_tasks.push(operation::focus(PICKER_INPUT_ID));
@@ -282,7 +286,7 @@ impl LeafApp {
         };
         // Flush boot-time queued effects (initial toasts) through the
         // single delivery point.
-        let boot_flush = app.apply_effects(Vec::new());
+        let boot_flush = app.apply_effects(boot_effects);
         (app, Task::batch([Task::batch(boot_tasks), boot_flush]))
     }
 
@@ -290,7 +294,11 @@ impl LeafApp {
     /// LEAF_SCREENSHOT_AFTER_MS env backdoors for screenshot-driven
     /// visual QA. Not compiled into normal builds.
     #[cfg(feature = "qa-harness")]
-    fn run_qa_boot_harness(engine: &mut leaf_core::AppState, boot_tasks: &mut Vec<Task<Message>>) {
+    fn run_qa_boot_harness(
+        engine: &mut leaf_core::AppState,
+        boot_tasks: &mut Vec<Task<Message>>,
+        boot_effects: &mut Vec<leaf_core::EngineEffect>,
+    ) {
         if let Ok(cmds_str) = std::env::var("LEAF_BOOT_COMMANDS") {
             for raw_cmd in cmds_str.split(';').map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
@@ -302,6 +310,7 @@ impl LeafApp {
                     for tok in keys.split_whitespace() {
                         engine.on_visual_key(tok, &mut effs);
                     }
+                    boot_effects.extend(effs);
                 } else {
                     let mut parts = raw_cmd.split_whitespace();
                     if let Some(name) = parts.next() {
@@ -314,7 +323,7 @@ impl LeafApp {
                         } else {
                             let args: Vec<String> = parts.map(str::to_owned).collect();
                             engine.enqueue_command(CommandInvocation::new(name).with_args(args));
-                            let _ = engine.process_commands();
+                            boot_effects.extend(engine.process_commands());
                         }
                     }
                 }
@@ -340,6 +349,7 @@ impl LeafApp {
     fn run_qa_boot_harness(
         _engine: &mut leaf_core::AppState,
         _boot_tasks: &mut Vec<Task<Message>>,
+        _boot_effects: &mut Vec<leaf_core::EngineEffect>,
     ) {
     }
 
@@ -673,17 +683,22 @@ impl LeafApp {
             }
             Message::StatuslineZoomClick => self.handle_settings_action("zoom_cycle"),
             Message::SelectionEdgeTick(pane_id) => {
-                if self.engine.selection_edge_step(pane_id) || self.engine.visual_edge_step(pane_id)
-                {
-                    Task::perform(
-                        async move {
-                            async_sleep(Duration::from_millis(50)).await;
-                            pane_id
-                        },
-                        Message::SelectionEdgeTick,
-                    )
+                let stepped = self.engine.selection_edge_step(pane_id)
+                    || self.engine.visual_edge_step(pane_id);
+                let drain = self.apply_effects(Vec::new());
+                if stepped {
+                    Task::batch([
+                        drain,
+                        Task::perform(
+                            async move {
+                                async_sleep(Duration::from_millis(50)).await;
+                                pane_id
+                            },
+                            Message::SelectionEdgeTick,
+                        ),
+                    ])
                 } else {
-                    Task::none()
+                    drain
                 }
             }
             Message::WhichKeyHideTimer(seq) => {
@@ -732,7 +747,7 @@ impl LeafApp {
                 } else {
                     self.engine.promote_float_to_focused();
                 }
-                Task::none()
+                self.apply_effects(Vec::new())
             }
             Message::PickerQueryChanged(q) => {
                 self.engine.update_picker_query(q);
@@ -743,9 +758,18 @@ impl LeafApp {
             }
             Message::PickerControl(ctrl) => self.handle_picker_control(ctrl),
             Message::PickerSelectRow(idx) => {
-                let cur = self.engine.picker().map(|p| p.selected).unwrap_or(0);
-                self.engine
-                    .move_picker_selection(idx as isize - cur as isize);
+                // Guard like hover: a click queued before a refresh
+                // shrank the list must not wrap onto an arbitrary row.
+                let len = self
+                    .engine
+                    .picker()
+                    .map(|p| p.candidates.len())
+                    .unwrap_or(0);
+                if idx < len {
+                    let cur = self.engine.picker().map(|p| p.selected).unwrap_or(0);
+                    self.engine
+                        .move_picker_selection(idx as isize - cur as isize);
+                }
                 let effects = self.engine.commit_picker(false);
                 let mut task = self.apply_effects(effects);
                 if self.engine.picker().is_some() {
@@ -816,17 +840,13 @@ impl LeafApp {
 
     fn handle_settings_action(&mut self, action: &'static str) -> Task<Message> {
         match action {
-            "zoom_cycle" => {
-                self.engine.cycle_zoom_mode();
-                self.engine.refresh_settings_menu();
-                return Task::none();
-            }
             "toc" | "commands" | "recent" => {
                 self.engine.close_float();
             }
             _ => {}
         }
         let cmd = match action {
+            "zoom_cycle" => "view.cycle_zoom",
             "shader" => "view.toggle_shader",
             "spread" => "view.toggle_spread",
             "direction" => "view.toggle_direction",
@@ -1018,7 +1038,9 @@ impl LeafApp {
                 }
                 window::Event::FileDropped(path) => {
                     let slot = self.slot_at_cursor();
+                    let prev_slot = self.engine.active_slot();
                     self.engine.set_active_slot(slot);
+                    self.engine.after_pane_switch();
                     match self.engine.open_path_async_in_slot(&path, slot) {
                         Ok(Some(_)) => {
                             self.sync_pane_viewports();
@@ -1026,6 +1048,8 @@ impl LeafApp {
                         }
                         Ok(None) => {}
                         Err(err) => {
+                            self.engine.set_active_slot(prev_slot);
+                            self.engine.after_pane_switch();
                             self.engine.push_toast(
                                 NotifySeverity::Error,
                                 "Drop failed",
@@ -1353,7 +1377,11 @@ impl LeafApp {
                         Task::none()
                     }
                     EscAction::ClearSearchOrSelection => {
-                        if self.engine.float().is_some() {
+                        if self
+                            .engine
+                            .float()
+                            .is_some_and(|f| f.tier == FloatTier::Tier3Focused)
+                        {
                             self.engine.close_float();
                         } else {
                             self.engine.clear_search_and_selection();
@@ -1361,7 +1389,11 @@ impl LeafApp {
                         Task::none()
                     }
                     EscAction::NoOp => {
-                        if self.engine.float().is_some() {
+                        if self
+                            .engine
+                            .float()
+                            .is_some_and(|f| f.tier == FloatTier::Tier3Focused)
+                        {
                             self.engine.close_float();
                         }
                         Task::none()
@@ -1374,15 +1406,46 @@ impl LeafApp {
                 Task::none()
             }
             RouteOutcome::VisualKey(token) => {
+                // Arm autorepeat suppression when this press can be
+                // satisfied/cancelled by its own repeats (toggles and
+                // pending operators/find/g/object) or re-fires K.
+                let visual_pending = self.engine.visual().as_ref().is_some_and(|v| {
+                    v.yank_pending
+                        || v.pending_g
+                        || v.pending_find.is_some()
+                        || v.pending_obj_around.is_some()
+                });
+                if (visual_pending || matches!(token.as_str(), "v" | "V" | "K"))
+                    && let Some(code) = physical_code
+                {
+                    self.engine
+                        .input_router_mut()
+                        .release_guard
+                        .suppress_on_transition([code]);
+                }
                 let mut effs = Vec::new();
                 self.engine.on_visual_key(&token, &mut effs);
                 self.apply_effects(effs)
             }
             RouteOutcome::LinkHintChar(ch) => {
+                // First press exits hint mode; arm suppression so its
+                // repeats don't execute as Normal-mode keys.
+                if let Some(code) = physical_code {
+                    self.engine
+                        .input_router_mut()
+                        .release_guard
+                        .suppress_on_transition([code]);
+                }
                 let effs = self.engine.on_link_hint_char(ch);
                 self.apply_effects(effs)
             }
             RouteOutcome::MarkRegisterKey(ch) => {
+                if let Some(code) = physical_code {
+                    self.engine
+                        .input_router_mut()
+                        .release_guard
+                        .suppress_on_transition([code]);
+                }
                 let effs = self.engine.on_mark_register_key(ch);
                 self.apply_effects(effs)
             }
@@ -1402,7 +1465,7 @@ impl LeafApp {
                     self.engine
                         .scroll_pane_by(self.engine.active_slot(), 0.0, step);
                     self.stage_missing_gpu_tiles();
-                    return Task::none();
+                    return self.apply_effects(Vec::new());
                 }
                 let cols = self
                     .engine
@@ -1439,11 +1502,23 @@ impl LeafApp {
                 self.apply_effects(effs)
             }
             RouteOutcome::FloatJump => {
-                if let Some(leaf_core::float::FloatPayload::SettingsMenu { selected, .. }) =
-                    self.engine.float().map(|f| &f.payload)
-                {
+                let settings_selected = match self.engine.float().map(|f| &f.payload) {
+                    Some(leaf_core::float::FloatPayload::SettingsMenu { selected, .. }) => {
+                        Some(*selected)
+                    }
+                    _ => None,
+                };
+                if let Some(selected) = settings_selected {
+                    // Entity actions (toggles, cycles) must not repeat
+                    // while Enter is held.
+                    if let Some(code) = physical_code {
+                        self.engine
+                            .input_router_mut()
+                            .release_guard
+                            .suppress_on_transition([code]);
+                    }
                     let action = leaf_core::float::SETTINGS_MENU_ACTIONS
-                        .get(*selected)
+                        .get(selected)
                         .copied()
                         .unwrap_or("shader");
                     return self.handle_settings_action(action);
@@ -1455,7 +1530,7 @@ impl LeafApp {
                         .suppress_on_transition([code]);
                 }
                 self.engine.handle_float_jump();
-                Task::none()
+                self.apply_effects(Vec::new())
             }
             RouteOutcome::Ignored => {
                 if self.engine.mode() == leaf_core::InputMode::Visual {
@@ -1550,14 +1625,6 @@ impl LeafApp {
                             .map(|_| Message::PickerCardNoop),
                     );
                 }
-                EngineEffect::OpenExternalUrl(url) => {
-                    let effs = self.engine.launch_external_url(&url);
-                    for sub in effs {
-                        if let EngineEffect::Toast(t) = sub {
-                            tasks.push(spawn_toast_timer(&t));
-                        }
-                    }
-                }
                 EngineEffect::StartHoverGraceTimer(seq) => {
                     tasks.push(self.spawn_hover_grace_timer(seq));
                 }
@@ -1578,25 +1645,6 @@ impl LeafApp {
                         },
                         Message::DiscordDebounce,
                     ));
-                }
-                EngineEffect::PeekLinkTarget {
-                    source_page,
-                    target,
-                } => {
-                    let pid = self.engine.active_pane().id;
-                    let (vw, vh) = self.engine.active_pane().last_viewport;
-                    let link = PageLink {
-                        rect_norm: [0.1, 0.1, 0.3, 0.14],
-                        source_page,
-                        target,
-                        uri: String::new(),
-                    };
-                    self.engine.open_link_peek_float(
-                        pid,
-                        &link,
-                        [vw * 0.25, vh * 0.20, 140.0, 20.0],
-                        FloatTier::Tier3Focused,
-                    );
                 }
             }
         }
@@ -1855,9 +1903,7 @@ impl LeafApp {
             }
             if changed {
                 self.engine.input_router_mut().resolver.clear();
-                self.engine.sync_mode_for_active_pane();
-                self.engine.sync_analytics_for_active_pane(false);
-                self.engine.sync_discord_immediate();
+                self.engine.after_pane_switch();
             }
         }
     }
@@ -2932,12 +2978,7 @@ fn effective_display_scroll(
     vw: f32,
     vh: f32,
 ) -> (f32, f32) {
-    let max_sx = (layout.total_width_px - vw).max(0.0);
-    let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
-    (
-        (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_sx),
-        (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy),
-    )
+    leaf_core::pane::effective_display_scroll(pane, layout, vw, vh)
 }
 
 struct SharedTimerEntry {
@@ -2983,7 +3024,7 @@ fn shared_timer_state() -> &'static Arc<SharedTimerState> {
             next_seq: AtomicU64::new(0),
         });
         let worker_state = Arc::clone(&state);
-        let _ = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("leaf-timer".to_owned())
             .spawn(move || {
                 let mut guard = worker_state.heap.lock().expect("timer heap poisoned");
@@ -3013,7 +3054,8 @@ fn shared_timer_state() -> &'static Arc<SharedTimerState> {
                         }
                     };
                 }
-            });
+            })
+            .expect("failed to spawn leaf-timer thread (all async sleeps depend on it)");
         state
     })
 }

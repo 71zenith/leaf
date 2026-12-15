@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::buffer::{Buffer, BufferId, PageSizePt};
 use crate::config::{PaneViewSettings, ViewConfig};
-use crate::pane::{ReadingDirection, ScrollAnchor, ScrollMode, SpreadMode, ZoomMode};
+use crate::pane::{Pane, ReadingDirection, ScrollAnchor, ScrollMode, SpreadMode, ZoomMode};
 
 const LAYOUT_CACHE_CAP: usize = 8;
 
@@ -1051,4 +1051,22 @@ mod tests {
             assert_eq!(layout.active_page, 1, "{scroll_mode:?}");
         }
     }
+}
+
+/// Display scroll including the transient smooth-scroll offset
+/// (clamped to the scrollable range). Hit-testing must use this,
+/// not the raw layout scroll, or clicks land on the wrong
+/// char/link mid-animation.
+pub fn effective_display_scroll(
+    pane: &Pane,
+    layout: &ComputedLayout,
+    vw: f32,
+    vh: f32,
+) -> (f32, f32) {
+    let max_sx = (layout.total_width_px - vw).max(0.0);
+    let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
+    (
+        (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_sx),
+        (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy),
+    )
 }

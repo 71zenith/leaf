@@ -315,6 +315,10 @@ impl AppState {
             "view.settings_menu" => {
                 self.toggle_settings_menu();
             }
+            "view.cycle_zoom" => {
+                self.cycle_zoom_mode();
+                self.refresh_settings_menu();
+            }
             "view.toggle_smooth_scroll" => {
                 let pane = self.active_pane_mut();
                 let next = !pane.effective_view().smooth_scroll;

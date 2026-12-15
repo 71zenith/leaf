@@ -118,7 +118,6 @@ pub enum EngineEffect {
         width: u32,
         height: u32,
     },
-    OpenExternalUrl(String),
     StartHoverGraceTimer(u64),
     ScheduleDiscordDebounce {
         seq: u64,
@@ -127,10 +126,6 @@ pub enum EngineEffect {
     ScheduleSearchDebounce {
         seq: u64,
         delay_ms: u64,
-    },
-    PeekLinkTarget {
-        source_page: u32,
-        target: LinkTarget,
     },
 }
 
@@ -487,9 +482,7 @@ impl AppState {
         }
 
         if self.config.raw.epub != old_epub {
-            let reflow_effects = Vec::new();
             self.reflow_open_epubs();
-            self.pending_effects.extend(reflow_effects);
         }
 
         let mut restart_fields: Vec<&'static str> = Vec::new();
@@ -1472,6 +1465,41 @@ impl AppState {
         {
             self.selection = None;
         }
+        // Visual/hints carry no epoch of their own: drop them on
+        // reload so stale indices/rects can't act on new content.
+        if self
+            .visual
+            .as_ref()
+            .is_some_and(|v| v.buffer_id == buffer_id)
+        {
+            self.visual = None;
+            if self.mode == InputMode::Visual {
+                self.mode = InputMode::Normal;
+            }
+        }
+        if self.link_hints.as_ref().is_some_and(|h| {
+            h.items
+                .first()
+                .is_some_and(|i| i.version.buffer_id == buffer_id && i.version.epoch.0 != new_epoch)
+        }) {
+            self.link_hints = None;
+            if self.mode == InputMode::LinkHints {
+                self.mode = InputMode::Normal;
+            }
+        }
+        if self.float.as_ref().is_some_and(|f| {
+            matches!(f.payload, FloatPayload::Dictionary { .. })
+                && self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(buffer_id)
+        }) {
+            self.float = None;
+        }
+        if self
+            .last_dict_scan
+            .as_ref()
+            .is_some_and(|(bid, _, _)| *bid == buffer_id)
+        {
+            self.last_dict_scan = None;
+        }
         self.hovered_link = None;
         if self.active_pane().buffer_id == Some(buffer_id)
             || self.search.buffer_id == Some(buffer_id)
@@ -2062,9 +2090,6 @@ impl AppState {
     pub fn config(&self) -> &Config {
         &self.config
     }
-    pub fn trie(&self) -> &KeyTrie {
-        &self.trie
-    }
     pub fn input_router(&self) -> &InputRouter {
         &self.input_router
     }
@@ -2131,17 +2156,11 @@ impl AppState {
     pub fn toasts_mut(&mut self) -> &mut ToastQueue {
         &mut self.toasts
     }
-    pub fn store(&self) -> Option<&StoreHandle> {
-        self.store.as_ref()
-    }
     pub fn cover_cache(&self) -> &CoverCache {
         &self.cover_cache
     }
     pub fn analytics(&self) -> &AnalyticsEngine {
         &self.analytics
-    }
-    pub fn analytics_mut(&mut self) -> &mut AnalyticsEngine {
-        &mut self.analytics
     }
     /// Record user input activity for pace sampling (engine-internal
     /// use of the store handle; keeps the disjoint-field borrow local).
@@ -2154,9 +2173,6 @@ impl AppState {
     }
     pub fn search(&self) -> &SearchState {
         &self.search
-    }
-    pub fn search_mut(&mut self) -> &mut SearchState {
-        &mut self.search
     }
     pub fn selection(&self) -> &Option<SelectionState> {
         &self.selection
@@ -2228,9 +2244,29 @@ impl AppState {
                 }
             }
         }
-        // A float anchored to another pane is invisible here but
-        // would still swallow keys: drop it on focus switch.
+        // Pane-bound submodes anchored to another pane are invisible
+        // here but still swallow keys: drop them on focus switch.
         let active_id = self.active_pane().id;
+        if self
+            .link_hints
+            .as_ref()
+            .is_some_and(|h| h.pane_id != active_id)
+        {
+            self.link_hints = None;
+            if self.mode == InputMode::LinkHints {
+                self.mode = InputMode::Normal;
+            }
+        }
+        if self
+            .region_select
+            .as_ref()
+            .is_some_and(|r| r.pane_id != active_id)
+        {
+            self.region_select = None;
+            if self.mode == InputMode::RegionSelect {
+                self.mode = InputMode::Normal;
+            }
+        }
         if self.float.as_ref().is_some_and(|f| f.pane_id != active_id) {
             self.float = None;
         }

@@ -503,6 +503,23 @@ impl AppState {
     }
 
     fn visual_cross_page(&mut self, motion: VisualMotion) -> bool {
+        // Only motions with a page-entry position may walk pages.
+        // Others (Left/Right/Home/$ at a boundary) have no entry on
+        // ANY page — walking would extract the whole document on
+        // the main thread and still fail.
+        if !matches!(
+            motion,
+            VisualMotion::Down
+                | VisualMotion::Up
+                | VisualMotion::WordForward
+                | VisualMotion::WordEnd
+                | VisualMotion::BigWordForward
+                | VisualMotion::BigWordEnd
+                | VisualMotion::WordBackward
+                | VisualMotion::BigWordBackward
+        ) {
+            return false;
+        }
         let Some(vis) = self.visual.clone() else {
             return false;
         };
@@ -520,7 +537,9 @@ impl AppState {
             .map(|b| b.page_count())
             .unwrap_or(0) as u32;
         let mut page = vis.cursor.page;
-        loop {
+        // Bound the walk: crossing hundreds of blank pages (image-only
+        // CBZ spreads) must not freeze the UI extracting every page.
+        for _ in 0..64 {
             if forward {
                 page += 1;
                 if page >= total {
@@ -548,6 +567,7 @@ impl AppState {
                 return false;
             }
         }
+        false
     }
 
     fn visual_document_edge(&mut self, top: bool) -> bool {
@@ -994,46 +1014,45 @@ impl AppState {
         // Resolve to the nearest text-bearing page at/after the
         // target (blank pages have no entry position to land on).
         let bid = vis.buffer_id;
+        // Probe for the nearest text-bearing page, bounded: a
+        // textless document (image-only CBZ) must not extract every
+        // page just to discover there is nothing to land on.
+        const PROBE_CAP: u32 = 128;
         let mut eff = target.min(total - 1);
         let mut probe = eff;
+        let mut scanned = 0u32;
         while probe < total
+            && scanned < PROBE_CAP
             && self
                 .ensure_page_text(bid, probe)
                 .is_none_or(|t| t.chars.is_empty())
         {
             probe += 1;
+            scanned += 1;
         }
-        if probe < total {
+        if probe < total && scanned < PROBE_CAP {
             eff = probe;
         } else {
             let mut probe = eff;
+            let mut scanned = 0u32;
             while probe > 0
+                && scanned < PROBE_CAP
                 && self
                     .ensure_page_text(bid, probe)
                     .is_none_or(|t| t.chars.is_empty())
             {
                 probe -= 1;
+                scanned += 1;
             }
-            eff = probe;
+            if scanned < PROBE_CAP {
+                eff = probe;
+            }
         }
-        let mut guard = 0u32;
-        loop {
-            let Some(v) = &self.visual else { return };
-            let cur = v.cursor.page;
-            if cur == eff || guard > total * 2 {
-                break;
-            }
-            let moved = if eff > cur {
-                self.visual_cross_page(VisualMotion::Down)
-            } else {
-                self.visual_cross_page(VisualMotion::Up)
-            };
-            if !moved {
-                break;
-            }
-            guard += 1;
+        // Land exactly on the target page's first non-blank char
+        // (or the page origin when it has no text at all).
+        if let Some(v) = &mut self.visual {
+            v.cursor = VisualPos { page: eff, idx: 0 };
         }
-        // Land exactly on the target page's first non-blank char.
         if let Some(text) = self.ensure_page_text(bid, eff).cloned()
             && !text.chars.is_empty()
             && let Some(v) = &mut self.visual

@@ -66,7 +66,8 @@ UI direction and structural rules below; there is no other spec.
   separates. Dual panes share identical pagination settings.
 - **IDs/textures:** `slotmap` generational `BufferId`/`PaneId`
   (buffers deduplicated by canonical path). GPU textures keyed by
-  `TileId(buffer, generation, reload_epoch, page, zoom_bucket)`;
+  `TileId(buffer, reload_epoch, page, zoom_bucket)` (the slotmap
+  generation rides inside `BufferId` itself);
   CPU LRU eviction and reload swaps emit `TileEvicted` in lockstep.
 - **Command-first:** keys, chains, picker actions, and Ex commands
   enqueue registered dot-namespaced commands on a FIFO

@@ -126,7 +126,28 @@ impl AppState {
         self.schedule_all_pane_renders();
     }
 
+    /// Hover peek state describes the pre-scroll position: drop it
+    /// (and any Tier-1 hover float anchored at it) for `pane_id`.
+    fn clear_hover_for_pane(&mut self, pane_id: PaneId) {
+        if self
+            .hovered_link
+            .as_ref()
+            .is_some_and(|(pid, _)| *pid == pane_id)
+        {
+            self.hovered_link = None;
+        }
+        if self
+            .float
+            .as_ref()
+            .is_some_and(|f| f.pane_id == pane_id && f.tier == crate::float::FloatTier::Tier1Hover)
+        {
+            self.float = None;
+        }
+    }
+
     pub fn scroll_pane_by(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
+        let pane_id = self.layout.active_pane(slot).id;
+        self.clear_hover_for_pane(pane_id);
         let pane = self.layout.active_pane(slot);
         let Some(bid) = pane.buffer_id else {
             return;
@@ -371,8 +392,12 @@ impl AppState {
         record_jump: bool,
         is_sequential: bool,
     ) {
-        let pane = self.layout.active_pane(slot);
-        let Some(bid) = pane.buffer_id else {
+        let (pane_id, bid, origin_anchor) = {
+            let pane = self.layout.active_pane(slot);
+            (pane.id, pane.buffer_id, pane.anchor)
+        };
+        self.clear_hover_for_pane(pane_id);
+        let Some(bid) = bid else {
             return;
         };
         let Some(buf) = self.buffers.get(bid) else {
@@ -381,10 +406,10 @@ impl AppState {
         let clamped_page = page_0based.min(buf.page_count().saturating_sub(1) as u32);
         let origin_entry = JumpTarget::document(
             bid,
-            pane.anchor.anchor_page,
+            origin_anchor.anchor_page,
             None,
-            pane.anchor.norm_y,
-            pane.anchor.norm_x,
+            origin_anchor.norm_y,
+            origin_anchor.norm_x,
         );
 
         let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, norm_x, norm_y);
@@ -746,7 +771,7 @@ impl AppState {
     }
 
     pub fn on_link_hint_char(&mut self, ch: char) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+        let effects = Vec::new();
         let Some(hints) = &mut self.link_hints else {
             self.exit_submode_to_base();
             return effects;
@@ -853,7 +878,7 @@ impl AppState {
         } else {
             match matched.link.target {
                 LinkTarget::External(url) => {
-                    effects.extend(self.launch_external_url(&url));
+                    self.launch_external_url(&url);
                 }
                 LinkTarget::Internal {
                     page_idx,

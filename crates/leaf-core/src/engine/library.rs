@@ -13,6 +13,9 @@ impl AppState {
             self.layout.active_pane(slot).content,
             PaneContent::Library(_)
         ) {
+            if slot == self.active_slot {
+                self.after_pane_switch();
+            }
             self.reload_library_in_pane(pane_id);
             return;
         }

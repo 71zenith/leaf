@@ -142,10 +142,13 @@ impl AppState {
             self.layout_metrics(),
         );
         let (px, py) = pane_pos;
+        // Hit-test against the DISPLAY scroll (smooth offset included),
+        // matching what is drawn this frame.
+        let (disp_sx, disp_sy) = crate::pane::effective_display_scroll(pane, &layout, vw, vh);
         for row in &layout.rows {
             for p in &row.pages {
-                let left = p.doc_x - layout.scroll_x;
-                let top = p.doc_y - layout.scroll_y;
+                let left = p.doc_x - disp_sx;
+                let top = p.doc_y - disp_sy;
                 if px >= left && px <= left + p.width_px && py >= top && py <= top + p.height_px {
                     let nx = ((px - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
                     let ny = ((py - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
@@ -597,6 +600,7 @@ impl AppState {
                     head_idx: idx,
                     is_dragging: true,
                 });
+                self.refresh_selection_or_search_flag();
             }
         }
         effects
@@ -648,7 +652,7 @@ impl AppState {
         {
             match link.target {
                 LinkTarget::External(url) => {
-                    effects.extend(self.launch_external_url(&url));
+                    self.launch_external_url(&url);
                 }
                 LinkTarget::Internal {
                     page_idx,
@@ -827,7 +831,7 @@ impl AppState {
         pane_id: PaneId,
         pane_pos: (f32, f32),
     ) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+        let effects = Vec::new();
         self.selection_press_anchor = None;
         if self.mode == InputMode::RegionSelect {
             return self.finish_region_select(pane_id, pane_pos);
@@ -929,7 +933,7 @@ impl AppState {
         {
             match link.target {
                 LinkTarget::External(url) => {
-                    effects.extend(self.launch_external_url(&url));
+                    self.launch_external_url(&url);
                 }
                 LinkTarget::Internal {
                     page_idx,
@@ -950,8 +954,7 @@ impl AppState {
         effects
     }
 
-    pub fn launch_external_url(&mut self, url: &str) -> Vec<EngineEffect> {
-        let effects = Vec::new();
+    pub fn launch_external_url(&mut self, url: &str) {
         let trimmed = url.trim();
         let lower = trimmed.to_ascii_lowercase();
         let allowed = lower.starts_with("http://")
@@ -959,7 +962,7 @@ impl AppState {
             || lower.starts_with("mailto:");
         if !allowed {
             self.push_toast(NotifySeverity::Warn, "Blocked external URL scheme", trimmed);
-            return effects;
+            return;
         }
         match open::that_detached(trimmed) {
             Ok(()) => {
@@ -973,7 +976,6 @@ impl AppState {
                 );
             }
         }
-        effects
     }
 
     /// Gather yank text across every page the selection spans
@@ -1298,11 +1300,12 @@ impl AppState {
             vh,
             self.layout_metrics(),
         );
+        let (disp_sx, disp_sy) = crate::pane::effective_display_scroll(pane, &layout, vw, vh);
         for row in &layout.rows {
             for p in &row.pages {
                 if p.page_idx == page_idx {
-                    let px = p.doc_x - layout.scroll_x;
-                    let py = p.doc_y - layout.scroll_y;
+                    let px = p.doc_x - disp_sx;
+                    let py = p.doc_y - disp_sy;
                     return Some([
                         px + rect_norm[0] * p.width_px,
                         py + rect_norm[1] * p.height_px,

@@ -229,6 +229,11 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         aliases: &["rtl"],
     },
     CommandSpec {
+        name: "view.cycle_zoom",
+        description: "Cycle zoom mode: fit-width, fit-page, 100%",
+        aliases: &[],
+    },
+    CommandSpec {
         name: "view.toggle_zen",
         description: "Toggle Zen Mode chrome",
         aliases: &["zen"],
