@@ -625,92 +625,45 @@ impl AppState {
         effects
     }
 
-    /// Right-click: dismiss this pane's float; otherwise yank an
-    /// active selection when clicked inside it; otherwise follow
-    /// the link under the cursor (Normal mode only — in Visual,
-    /// only the yank-inside-selection case applies).
-    pub fn on_pane_right_click(
+    /// Yank the active selection iff the click lands inside it
+    /// (char-level check). Returns true when yanked.
+    fn yank_selection_if_clicked_inside(
         &mut self,
         pane_id: PaneId,
         pane_pos: (f32, f32),
-    ) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
-        if self.float.as_ref().is_some_and(|f| f.pane_id == pane_id) {
-            self.float = None;
-            return effects;
+        effects: &mut Vec<EngineEffect>,
+    ) -> bool {
+        let Some(sel) = self.selection.clone() else {
+            return false;
+        };
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return false;
+        };
+        let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos) else {
+            return false;
+        };
+        if page_key.version != sel.version {
+            return false;
         }
-        if matches!(
-            self.mode,
-            InputMode::Magnify
-                | InputMode::RegionSelect
-                | InputMode::LinkHints
-                | InputMode::MarkSet
-                | InputMode::MarkJump
-        ) {
-            return effects;
+        let Some((lo, hi)) = sel.segment_range(page_key.page) else {
+            return false;
+        };
+        let Some(text) = self.text_cache.peek(&page_key) else {
+            return false;
+        };
+        let Some(idx) = hit_test_char(text, nx, ny) else {
+            return false;
+        };
+        if !(lo..=hi.min(text.chars.len().saturating_sub(1))).contains(&idx) {
+            return false;
         }
-        // Yank only when the click lands inside the selection itself.
-        if let Some(sel) = self.selection.clone()
-            && let Some(slot) = self.slot_for_pane_id(pane_id)
-            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
-            && page_key.version.buffer_id == sel.version.buffer_id
-            && page_key.version.epoch == sel.version.epoch
-            && let Some((lo, hi)) = sel.segment_range(page_key.page)
-            && let Some(text) = self.text_cache.peek(&page_key)
-            && let Some(idx) = hit_test_char(text, nx, ny)
-            && (lo..=hi.min(text.chars.len().saturating_sub(1))).contains(&idx)
-        {
-            self.yank_selection(&mut effects);
-            return effects;
-        }
-        if self.mode == InputMode::Visual {
-            return effects;
-        }
-        if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
-            && let Some(slot) = self.slot_for_pane_id(pane_id)
-        {
-            match link.target {
-                LinkTarget::External(url) => {
-                    self.launch_external_url(&url);
-                }
-                LinkTarget::Internal {
-                    page_idx,
-                    norm_x,
-                    norm_y,
-                } => {
-                    self.float = None;
-                    self.jump_to_page_xy(
-                        slot,
-                        page_idx,
-                        norm_x.unwrap_or(0.0),
-                        norm_y.unwrap_or(0.0),
-                        true,
-                    );
-                }
-            }
-        }
-        effects
+        self.yank_selection(effects);
+        true
     }
 
-    /// Middle-click: peek the link/image under the cursor (like
-    /// `F`); with an active selection clicked inside it, yank it.
-    /// No-op in submodes and over sticky Tier3 floats.
-    pub fn on_pane_middle_click(
-        &mut self,
-        pane_id: PaneId,
-        pane_pos: (f32, f32),
-    ) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
-        if self.mode != InputMode::Normal && self.mode != InputMode::Library {
-            return effects;
-        }
-        if self
-            .float
-            .as_ref()
-            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled())
-        {
-            return effects;
-        }
+    /// Peek the link/image under the cursor (Tier-1 hover float;
+    /// external links toast their URL). Returns true when handled.
+    fn peek_link_or_image_at(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> bool {
         if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos) {
             match &link.target {
                 LinkTarget::Internal { .. } => {
@@ -723,7 +676,7 @@ impl AppState {
                     self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
                 }
             }
-            return effects;
+            return true;
         }
         // Image under the cursor: peek it like a link target.
         if let Some(slot) = self.slot_for_pane_id(pane_id)
@@ -748,19 +701,124 @@ impl AppState {
                 .link_rect_in_pane(pane_id, &synthetic)
                 .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
             self.open_link_peek_float(pane_id, &synthetic, anchor, FloatTier::Tier1Hover);
+            return true;
+        }
+        false
+    }
+
+    /// Follow the link under the cursor (external launch / internal
+    /// jump). No-op when there is no link.
+    fn follow_link_at(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
+        if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
+            && let Some(slot) = self.slot_for_pane_id(pane_id)
+        {
+            match link.target {
+                LinkTarget::External(url) => {
+                    self.launch_external_url(&url);
+                }
+                LinkTarget::Internal {
+                    page_idx,
+                    norm_x,
+                    norm_y,
+                } => {
+                    self.float = None;
+                    self.jump_to_page_xy(
+                        slot,
+                        page_idx,
+                        norm_x.unwrap_or(0.0),
+                        norm_y.unwrap_or(0.0),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Right-click: dismiss this pane's float, then the configured
+    /// `[mouse] right_click` action (`follow` default: yank inside
+    /// selection, else follow link; Visual allows only the yank).
+    pub fn on_pane_right_click(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        if self.float.as_ref().is_some_and(|f| f.pane_id == pane_id) {
+            self.float = None;
             return effects;
         }
-        if let Some(sel) = self.selection.clone()
-            && let Some(slot) = self.slot_for_pane_id(pane_id)
-            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
-            && page_key.version.buffer_id == sel.version.buffer_id
-            && page_key.version.epoch == sel.version.epoch
-            && let Some((lo, hi)) = sel.segment_range(page_key.page)
-            && let Some(text) = self.text_cache.peek(&page_key)
-            && let Some(idx) = hit_test_char(text, nx, ny)
-            && (lo..=hi.min(text.chars.len().saturating_sub(1))).contains(&idx)
+        if matches!(
+            self.mode,
+            InputMode::Magnify
+                | InputMode::RegionSelect
+                | InputMode::LinkHints
+                | InputMode::MarkSet
+                | InputMode::MarkJump
+        ) {
+            return effects;
+        }
+        match self.config.raw.mouse.right_click {
+            crate::config::MouseClickAction::Follow => {
+                if self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects) {
+                    return effects;
+                }
+                if self.mode == InputMode::Visual {
+                    return effects;
+                }
+                self.follow_link_at(pane_id, pane_pos);
+            }
+            crate::config::MouseClickAction::Peek => {
+                if !self.peek_link_or_image_at(pane_id, pane_pos) {
+                    self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects);
+                }
+            }
+            crate::config::MouseClickAction::Yank => {
+                if self.selection.is_some() {
+                    self.yank_selection(&mut effects);
+                } else {
+                    self.peek_link_or_image_at(pane_id, pane_pos);
+                }
+            }
+        }
+        effects
+    }
+
+    /// Middle-click: the configured `[mouse] middle_click` action
+    /// (`peek` default). No-op in submodes and over sticky Tier3 floats.
+    pub fn on_pane_middle_click(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        if self.mode != InputMode::Normal && self.mode != InputMode::Library {
+            return effects;
+        }
+        if self
+            .float
+            .as_ref()
+            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled())
         {
-            self.yank_selection(&mut effects);
+            return effects;
+        }
+        match self.config.raw.mouse.middle_click {
+            crate::config::MouseClickAction::Peek => {
+                if !self.peek_link_or_image_at(pane_id, pane_pos) {
+                    self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects);
+                }
+            }
+            crate::config::MouseClickAction::Follow => {
+                if !self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects) {
+                    self.follow_link_at(pane_id, pane_pos);
+                }
+            }
+            crate::config::MouseClickAction::Yank => {
+                if self.selection.is_some() {
+                    self.yank_selection(&mut effects);
+                } else {
+                    self.peek_link_or_image_at(pane_id, pane_pos);
+                }
+            }
         }
         effects
     }
@@ -857,7 +915,8 @@ impl AppState {
             return self.finish_region_select(pane_id, pane_pos);
         }
         if self.mode == InputMode::Magnify {
-            if self.pointer_drag_origin.take().is_some() && !self.pointer_drag_moved {
+            let plain_click = self.pointer_drag_origin.take().is_some() && !self.pointer_drag_moved;
+            if plain_click && self.config.raw.mouse.magnify_click_exit {
                 self.exit_submode_to_base();
             }
             self.pointer_drag_moved = false;
