@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use futures::channel::mpsc::UnboundedSender;
+use futures::channel::mpsc::Sender;
 
 use crate::buffer::{DocFormat, open_doc_with_epub_cfg, rasterize_mupdf_page, save_rgba_png};
 use crate::config::{EpubConfig, PipeConfig};
@@ -218,7 +218,7 @@ pub fn spawn_pipe_command(
     tokens: PipeTokens,
     source_page: u32,
     temp_crop: Option<PathBuf>,
-    events_tx: UnboundedSender<WorkerEvent>,
+    events_tx: Sender<WorkerEvent>,
 ) {
     let title = cfg.title.clone().unwrap_or_else(|| format!("pipe:{name}"));
     // Empty `{selection}`: toast via the existing PipeFinished error path
@@ -232,16 +232,19 @@ pub fn spawn_pipe_command(
         if let Some(crop) = &temp_crop {
             let _ = std::fs::remove_file(crop);
         }
-        let _ = events_tx.unbounded_send(WorkerEvent::PipeFinished {
-            seq,
-            name,
-            title,
-            output_mode: cfg.output.clone().unwrap_or_else(|| "float".to_owned()),
-            source_page,
-            stdout_text: None,
-            error_msg: Some("Empty {selection}: make a selection first".to_owned()),
-            temp_crop,
-        });
+        crate::render::pool::send_event(
+            &events_tx,
+            WorkerEvent::PipeFinished {
+                seq,
+                name,
+                title,
+                output_mode: cfg.output.clone().unwrap_or_else(|| "float".to_owned()),
+                source_page,
+                stdout_text: None,
+                error_msg: Some("Empty {selection}: make a selection first".to_owned()),
+                temp_crop,
+            },
+        );
         return;
     }
 
@@ -406,7 +409,7 @@ pub fn spawn_pipe_command(
                 let _ = std::fs::remove_file(crop);
             }
 
-            let _ = events_tx.unbounded_send(WorkerEvent::PipeFinished {
+            crate::render::pool::send_event(&events_tx, WorkerEvent::PipeFinished {
                 seq,
                 name,
                 title,
@@ -425,15 +428,18 @@ pub fn spawn_pipe_command(
         if let Some(crop) = &err_crop {
             let _ = std::fs::remove_file(crop);
         }
-        let _ = err_tx.unbounded_send(WorkerEvent::PipeFinished {
-            seq,
-            name: err_name,
-            title: err_title,
-            output_mode: err_output_mode,
-            source_page,
-            stdout_text: None,
-            error_msg: Some(error_msg),
-            temp_crop: err_crop,
-        });
+        crate::render::pool::send_event(
+            &err_tx,
+            WorkerEvent::PipeFinished {
+                seq,
+                name: err_name,
+                title: err_title,
+                output_mode: err_output_mode,
+                source_page,
+                stdout_text: None,
+                error_msg: Some(error_msg),
+                temp_crop: err_crop,
+            },
+        );
     }
 }

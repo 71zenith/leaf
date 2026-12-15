@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use futures::channel::mpsc::UnboundedSender;
+use futures::channel::mpsc::Sender;
 use smallvec::SmallVec;
 
 use crate::analytics::AnalyticsEngine;
@@ -187,7 +187,7 @@ pub struct AppState {
     discord_session_doc: Option<(PathBuf, i64)>,
     discord_debounce_seq: u64,
     pending_effects: Vec<EngineEffect>,
-    worker_events_tx: UnboundedSender<WorkerEvent>,
+    worker_events_tx: Sender<WorkerEvent>,
     hover_grace_seq: u64,
     last_pane_cursor_pos: Option<(f32, f32)>,
     click_state: Option<(Instant, PaneId, (f32, f32), u8)>,
@@ -218,11 +218,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(
-        xdg: XdgDirs,
-        config: Config,
-        worker_events_tx: UnboundedSender<WorkerEvent>,
-    ) -> Self {
+    pub fn new(xdg: XdgDirs, config: Config, worker_events_tx: Sender<WorkerEvent>) -> Self {
         let mut pane_ids = PaneIdAllocator::default();
         let primary_id = pane_ids.alloc();
         let base_view = config.view_settings_for_path(None);

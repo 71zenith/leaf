@@ -5,7 +5,8 @@ use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use futures::channel::mpsc::UnboundedSender;
+use futures::channel::mpsc::Sender;
+use futures::sink::SinkExt as _;
 use mupdf::{DisplayList, Document};
 
 use crate::buffer::{
@@ -143,6 +144,20 @@ pub enum WorkerEvent {
     },
 }
 
+/// Capacity of the bounded worker→UI completion channel. Tile events
+/// carry multi-megabyte rasters; bounding the channel (instead of
+/// buffering unbounded) keeps a stalled UI from accumulating them.
+/// Workers block on send when full — safe here because in-flight
+/// bookkeeping is finished before every send.
+pub const WORKER_EVENT_CHANNEL_CAPACITY: usize = 32;
+
+/// Send one worker event, waiting for capacity. Fails silently only
+/// when the receiver is gone (shutdown).
+pub fn send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) {
+    let mut tx = tx.clone();
+    let _ = futures::executor::block_on(tx.send(event));
+}
+
 pub struct WorkerPool {
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
@@ -153,7 +168,7 @@ impl WorkerPool {
     pub fn spawn(
         worker_count: usize,
         epub_config: EpubConfig,
-        events_tx: UnboundedSender<WorkerEvent>,
+        events_tx: Sender<WorkerEvent>,
     ) -> Self {
         let count = worker_count.clamp(1, 4);
         let mailbox = Arc::new(RenderMailbox::new());
@@ -212,7 +227,7 @@ fn worker_loop(
     worker_idx: usize,
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
-    tx: UnboundedSender<WorkerEvent>,
+    tx: Sender<WorkerEvent>,
 ) {
     // Thread-local cache of `!Send` `mupdf::Document` handles and extracted text pages.
     let mut doc_cache: HashMap<crate::buffer::BufferVersion, Document> = HashMap::new();
@@ -308,13 +323,16 @@ fn worker_loop(
                     match res {
                         Ok(Some((w, h, rgba))) => {
                             mailbox.finish_in_flight(&tile_id);
-                            let _ = tx.unbounded_send(WorkerEvent::TileRendered {
-                                pane_id: job.pane_id,
-                                tile_id,
-                                width: w,
-                                height: h,
-                                rgba,
-                            });
+                            send_event(
+                                &tx,
+                                WorkerEvent::TileRendered {
+                                    pane_id: job.pane_id,
+                                    tile_id,
+                                    width: w,
+                                    height: h,
+                                    rgba,
+                                },
+                            );
                         }
                         Ok(None) => {
                             // Cancelled cleanly via Cookie: re-queue if still wanted.
@@ -322,11 +340,14 @@ fn worker_loop(
                         }
                         Err(err) => {
                             mailbox.finish_in_flight(&tile_id);
-                            let _ = tx.unbounded_send(WorkerEvent::RenderFailed {
-                                pane_id: job.pane_id,
-                                tile_id,
-                                error: err,
-                            });
+                            send_event(
+                                &tx,
+                                WorkerEvent::RenderFailed {
+                                    pane_id: job.pane_id,
+                                    tile_id,
+                                    error: err,
+                                },
+                            );
                         }
                     }
                 }
@@ -356,13 +377,16 @@ fn worker_loop(
                     // Always report back: on failure the unmeasured
                     // default clears the engine's requested key so
                     // the page can be measured again on a later pass.
-                    let _ = tx.unbounded_send(WorkerEvent::PageMeasured {
-                        buffer_id: mjob.buffer_id,
-                        generation: mjob.generation,
-                        reload_epoch: mjob.reload_epoch,
-                        page_idx: mjob.logical_page,
-                        size: measured.unwrap_or_default(),
-                    });
+                    send_event(
+                        &tx,
+                        WorkerEvent::PageMeasured {
+                            buffer_id: mjob.buffer_id,
+                            generation: mjob.generation,
+                            reload_epoch: mjob.reload_epoch,
+                            page_idx: mjob.logical_page,
+                            size: measured.unwrap_or_default(),
+                        },
+                    );
                 }
                 WorkerJob::SearchDocument(sjob) => {
                     handle_search_job(
@@ -394,19 +418,25 @@ fn worker_loop(
                         &cfg,
                     ) {
                         Ok(Some(cov)) => {
-                            let _ = tx.unbounded_send(WorkerEvent::CoverReady {
-                                generation: cjob.generation,
-                                item_key: cjob.item_key,
-                                width: cov.width,
-                                height: cov.height,
-                                rgba: cov.rgba,
-                            });
+                            send_event(
+                                &tx,
+                                WorkerEvent::CoverReady {
+                                    generation: cjob.generation,
+                                    item_key: cjob.item_key,
+                                    width: cov.width,
+                                    height: cov.height,
+                                    rgba: cov.rgba,
+                                },
+                            );
                         }
                         _ => {
-                            let _ = tx.unbounded_send(WorkerEvent::CoverFailed {
-                                generation: cjob.generation,
-                                item_key: cjob.item_key,
-                            });
+                            send_event(
+                                &tx,
+                                WorkerEvent::CoverFailed {
+                                    generation: cjob.generation,
+                                    item_key: cjob.item_key,
+                                },
+                            );
                         }
                     }
                 }
@@ -421,11 +451,14 @@ fn worker_loop(
                 PanicCtx::Render(tile_id, pane_id) => {
                     mailbox.unregister_cookie(tile_id);
                     mailbox.finish_in_flight(&tile_id);
-                    let _ = tx.unbounded_send(WorkerEvent::RenderFailed {
-                        pane_id,
-                        tile_id,
-                        error: "worker panicked during render".to_owned(),
-                    });
+                    send_event(
+                        &tx,
+                        WorkerEvent::RenderFailed {
+                            pane_id,
+                            tile_id,
+                            error: "worker panicked during render".to_owned(),
+                        },
+                    );
                 }
                 PanicCtx::Verify { buffer_id, seq, .. } => {
                     mailbox.finish_reload(buffer_id, seq);
@@ -436,15 +469,18 @@ fn worker_loop(
                     reload_epoch,
                     total_pages,
                 } => {
-                    let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
-                        buffer_id,
-                        search_gen,
-                        reload_epoch,
-                        scanned_pages: 0,
-                        total_pages,
-                        new_hits: Vec::new(),
-                        done: true,
-                    });
+                    send_event(
+                        &tx,
+                        WorkerEvent::SearchProgress {
+                            buffer_id,
+                            search_gen,
+                            reload_epoch,
+                            scanned_pages: 0,
+                            total_pages,
+                            new_hits: Vec::new(),
+                            done: true,
+                        },
+                    );
                 }
                 PanicCtx::Open {
                     slot,
@@ -452,19 +488,25 @@ fn worker_loop(
                     path,
                     request_seq,
                 } => {
-                    let _ = tx.unbounded_send(WorkerEvent::DocumentOpened {
-                        slot,
-                        pane_id,
-                        path,
-                        request_seq,
-                        result: Err("worker panicked during open".to_owned()),
-                    });
+                    send_event(
+                        &tx,
+                        WorkerEvent::DocumentOpened {
+                            slot,
+                            pane_id,
+                            path,
+                            request_seq,
+                            result: Err("worker panicked during open".to_owned()),
+                        },
+                    );
                 }
                 PanicCtx::Cover(item_key, generation) => {
-                    let _ = tx.unbounded_send(WorkerEvent::CoverFailed {
-                        generation,
-                        item_key,
-                    });
+                    send_event(
+                        &tx,
+                        WorkerEvent::CoverFailed {
+                            generation,
+                            item_key,
+                        },
+                    );
                 }
                 PanicCtx::Measure {
                     buffer_id,
@@ -474,13 +516,16 @@ fn worker_loop(
                 } => {
                     // Unmeasured default: engine clears the requested
                     // key so a later render pass can retry.
-                    let _ = tx.unbounded_send(WorkerEvent::PageMeasured {
-                        buffer_id,
-                        generation,
-                        reload_epoch,
-                        page_idx,
-                        size: crate::buffer::PageSizePt::default(),
-                    });
+                    send_event(
+                        &tx,
+                        WorkerEvent::PageMeasured {
+                            buffer_id,
+                            generation,
+                            reload_epoch,
+                            page_idx,
+                            size: crate::buffer::PageSizePt::default(),
+                        },
+                    );
                 }
             }
         }
@@ -493,22 +538,25 @@ fn handle_search_job(
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     text_cache: &mut WorkerTextCache,
     job: &SearchDocumentJob,
-    tx: &UnboundedSender<WorkerEvent>,
+    tx: &Sender<WorkerEvent>,
 ) {
     text_cache.prune_old_epochs(job.buffer_id, job.reload_epoch);
     let clamped = crate::search::clamp_search_query(&job.query);
     let norm_query = normalize_search_query_with_case(&clamped, job.case_sensitive);
     let max_hits = job.max_hits.clamp(50, 20_000);
     if norm_query.is_empty() || job.total_pages == 0 {
-        let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
-            buffer_id: job.buffer_id,
-            search_gen: job.search_gen,
-            reload_epoch: job.reload_epoch,
-            scanned_pages: 0,
-            total_pages: job.total_pages as u32,
-            new_hits: Vec::new(),
-            done: true,
-        });
+        send_event(
+            tx,
+            WorkerEvent::SearchProgress {
+                buffer_id: job.buffer_id,
+                search_gen: job.search_gen,
+                reload_epoch: job.reload_epoch,
+                scanned_pages: 0,
+                total_pages: job.total_pages as u32,
+                new_hits: Vec::new(),
+                done: true,
+            },
+        );
         return;
     }
 
@@ -525,15 +573,18 @@ fn handle_search_job(
         job.format,
         epub_config,
     ) else {
-        let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
-            buffer_id: job.buffer_id,
-            search_gen: job.search_gen,
-            reload_epoch: job.reload_epoch,
-            scanned_pages: 0,
-            total_pages: job.total_pages as u32,
-            new_hits: Vec::new(),
-            done: true,
-        });
+        send_event(
+            tx,
+            WorkerEvent::SearchProgress {
+                buffer_id: job.buffer_id,
+                search_gen: job.search_gen,
+                reload_epoch: job.reload_epoch,
+                scanned_pages: 0,
+                total_pages: job.total_pages as u32,
+                new_hits: Vec::new(),
+                done: true,
+            },
+        );
         return;
     };
 
@@ -599,15 +650,18 @@ fn handle_search_job(
 
         let scanned = (page_idx + 1) as u32;
         if capped {
-            let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
-                buffer_id: job.buffer_id,
-                search_gen: job.search_gen,
-                reload_epoch: job.reload_epoch,
-                scanned_pages: scanned,
-                total_pages: job.total_pages as u32,
-                new_hits: batch_hits,
-                done: true,
-            });
+            send_event(
+                tx,
+                WorkerEvent::SearchProgress {
+                    buffer_id: job.buffer_id,
+                    search_gen: job.search_gen,
+                    reload_epoch: job.reload_epoch,
+                    scanned_pages: scanned,
+                    total_pages: job.total_pages as u32,
+                    new_hits: batch_hits,
+                    done: true,
+                },
+            );
             return;
         }
         // Throttle progress events: every 32 pages (the final `done` event
@@ -615,28 +669,34 @@ fn handle_search_job(
         // with a hit — flooded the main thread with per-batch handling.
         if (page_idx + 1) % 32 == 0 {
             total_hits_sent += batch_hits.len();
-            let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
-                buffer_id: job.buffer_id,
-                search_gen: job.search_gen,
-                reload_epoch: job.reload_epoch,
-                scanned_pages: scanned,
-                total_pages: job.total_pages as u32,
-                new_hits: std::mem::take(&mut batch_hits),
-                done: false,
-            });
+            send_event(
+                tx,
+                WorkerEvent::SearchProgress {
+                    buffer_id: job.buffer_id,
+                    search_gen: job.search_gen,
+                    reload_epoch: job.reload_epoch,
+                    scanned_pages: scanned,
+                    total_pages: job.total_pages as u32,
+                    new_hits: std::mem::take(&mut batch_hits),
+                    done: false,
+                },
+            );
         }
     }
 
     if job.active_search_gen.load(Ordering::Relaxed) == job.search_gen {
-        let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
-            buffer_id: job.buffer_id,
-            search_gen: job.search_gen,
-            reload_epoch: job.reload_epoch,
-            scanned_pages: job.total_pages as u32,
-            total_pages: job.total_pages as u32,
-            new_hits: batch_hits,
-            done: true,
-        });
+        send_event(
+            tx,
+            WorkerEvent::SearchProgress {
+                buffer_id: job.buffer_id,
+                search_gen: job.search_gen,
+                reload_epoch: job.reload_epoch,
+                scanned_pages: job.total_pages as u32,
+                total_pages: job.total_pages as u32,
+                new_hits: batch_hits,
+                done: true,
+            },
+        );
     }
 }
 
@@ -662,7 +722,7 @@ fn handle_open_document(
     epub_config: &Arc<RwLock<EpubConfig>>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     job: &OpenDocumentJob,
-    tx: &UnboundedSender<WorkerEvent>,
+    tx: &Sender<WorkerEvent>,
 ) {
     let cfg = epub_config
         .read()
@@ -684,13 +744,16 @@ fn handle_open_document(
         }
         Err(err) => Err(err.to_string()),
     };
-    let _ = tx.unbounded_send(WorkerEvent::DocumentOpened {
-        slot: job.slot,
-        pane_id: job.pane_id,
-        path: job.path.clone(),
-        request_seq: job.request_seq,
-        result,
-    });
+    send_event(
+        tx,
+        WorkerEvent::DocumentOpened {
+            slot: job.slot,
+            pane_id: job.pane_id,
+            path: job.path.clone(),
+            request_seq: job.request_seq,
+            result,
+        },
+    );
 }
 
 fn handle_verify_reload(
@@ -698,7 +761,7 @@ fn handle_verify_reload(
     epub_config: &Arc<RwLock<EpubConfig>>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     job: &VerifyReloadJob,
-    tx: &UnboundedSender<WorkerEvent>,
+    tx: &Sender<WorkerEvent>,
 ) {
     let cfg = epub_config
         .read()
@@ -717,13 +780,16 @@ fn handle_verify_reload(
             job.path.clone(),
             (cfg, doc, Instant::now(), stamp.0, stamp.1),
         );
-        let _ = tx.unbounded_send(WorkerEvent::ReloadVerified {
-            buffer_id: job.buffer_id,
-            generation: job.generation,
-            expected_epoch: job.expected_epoch,
-            seq: job.seq,
-            snapshot,
-        });
+        send_event(
+            tx,
+            WorkerEvent::ReloadVerified {
+                buffer_id: job.buffer_id,
+                generation: job.generation,
+                expected_epoch: job.expected_epoch,
+                seq: job.seq,
+                snapshot,
+            },
+        );
     } else {
         // No event will ever arrive for this job: unregister it from
         // the mailbox's in-flight reload list so later verifies are

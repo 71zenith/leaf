@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::{Receiver, channel};
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::{self, Modifiers};
@@ -50,7 +50,7 @@ use crate::widgets::statusline::{StatuslineData, statusline};
 use crate::widgets::which_key::which_key_popup;
 
 #[derive(Clone)]
-struct WorkerStreamHandle(u64, Arc<Mutex<Option<UnboundedReceiver<WorkerEvent>>>>);
+struct WorkerStreamHandle(u64, Arc<Mutex<Option<Receiver<WorkerEvent>>>>);
 
 impl Hash for WorkerStreamHandle {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -164,7 +164,7 @@ extern "C" fn leaf_signal_handler(_sig: i32) {
     }
 }
 
-fn install_signal_watcher(tx: futures::channel::mpsc::UnboundedSender<WorkerEvent>) {
+fn install_signal_watcher(tx: futures::channel::mpsc::Sender<WorkerEvent>) {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
         // SAFETY: signal(2) with a plain fn pointer handler that only
@@ -181,7 +181,7 @@ fn install_signal_watcher(tx: futures::channel::mpsc::UnboundedSender<WorkerEven
             .spawn(move || {
                 loop {
                     if SIGNAL_QUIT.load(std::sync::atomic::Ordering::SeqCst) {
-                        let _ = tx.unbounded_send(WorkerEvent::SignalQuit);
+                        leaf_core::render::pool::send_event(&tx, WorkerEvent::SignalQuit);
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -198,7 +198,7 @@ impl LeafApp {
         config_error: Option<String>,
         initial_files: Vec<PathBuf>,
     ) -> (Self, Task<Message>) {
-        let (tx, rx) = unbounded();
+        let (tx, rx) = channel(leaf_core::render::pool::WORKER_EVENT_CHANNEL_CAPACITY);
         install_signal_watcher(tx.clone());
         let mut engine = AppState::new(xdg, config, tx);
         let gpu_sync = Arc::new(Mutex::new(GpuSyncQueue::default()));

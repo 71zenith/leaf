@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::channel;
 use mupdf::{Colorspace, ImageFormat, Pixmap};
 use tempfile::TempDir;
 use zip::ZipWriter;
@@ -305,7 +305,7 @@ fn cursor_anchored_zoom_and_overscroll() {
     write_test_pdf(&pdf_path);
 
     let xdg = XdgDirs::from_root(tmp.path());
-    let (tx, _rx) = unbounded();
+    let (tx, _rx) = channel(64);
     let mut state = AppState::new(xdg, Config::default(), tx);
     let bid = state.open_path_in_active_pane(&pdf_path).unwrap();
     let buf = state.buffers.get(bid).unwrap();
@@ -441,7 +441,7 @@ fn dual_split_clones_live_pane_state_and_command_cap() {
     let pdf_path = tmp.path().join("split.pdf");
     write_test_pdf(&pdf_path);
     let xdg = XdgDirs::from_root(tmp.path());
-    let (tx, _rx) = unbounded();
+    let (tx, _rx) = channel(64);
     let mut state = AppState::new(xdg, Config::default(), tx);
     state.open_path_in_active_pane(&pdf_path).unwrap();
     state.jump_to_page(SplitSlot::Primary, 2, 0.25, true);

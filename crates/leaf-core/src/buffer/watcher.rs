@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use futures::channel::mpsc::UnboundedSender;
+use futures::channel::mpsc::Sender as EventSender;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::render::WorkerEvent;
@@ -27,7 +27,7 @@ pub struct DocumentWatcher {
 }
 
 impl DocumentWatcher {
-    pub fn spawn(debounce_ms: u64, events_tx: UnboundedSender<WorkerEvent>) -> Option<Self> {
+    pub fn spawn(debounce_ms: u64, events_tx: EventSender<WorkerEvent>) -> Option<Self> {
         let (tx, rx) = mpsc::channel::<WatcherMsg>();
         let fs_tx = tx.clone();
 
@@ -220,7 +220,10 @@ impl DocumentWatcher {
                     for p in ready {
                         pending_deadlines.remove(&p);
                         if watched_files.contains(&p) {
-                            let _ = events_tx.unbounded_send(WorkerEvent::FileChangedOnDisk(p));
+                            crate::render::pool::send_event(
+                                &events_tx,
+                                WorkerEvent::FileChangedOnDisk(p),
+                            );
                         }
                     }
                 }

@@ -582,7 +582,7 @@ impl AppState {
         effects.push(EngineEffect::Toast(t));
         std::thread::spawn(move || {
             let results = import_yomitan_path(&db_path, &path);
-            let _ = tx.unbounded_send(WorkerEvent::DictImportFinished { results });
+            crate::render::pool::send_event(&tx, WorkerEvent::DictImportFinished { results });
         });
     }
 

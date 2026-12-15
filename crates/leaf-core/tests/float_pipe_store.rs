@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::channel;
 use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -166,7 +166,7 @@ fn test_safe_argv_pipe_notfound_crop_and_sweep() {
     let argv = build_pipe_argv(&cfg, &tokens);
     assert_eq!(argv, vec!["printf", "%s", &payload]);
 
-    let (tx, mut rx) = unbounded();
+    let (tx, mut rx) = channel(64);
     spawn_pipe_command(
         1,
         "safe".to_owned(),
@@ -245,7 +245,7 @@ fn test_sqlite_wal_persistence_and_flush_on_exit() {
     write_multipage_pdf(&pdf, 6);
 
     {
-        let (tx, _rx) = unbounded();
+        let (tx, _rx) = channel(64);
         let mut app = AppState::new(xdg.clone(), Config::default(), tx);
         app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
         app.jump_to_page(SplitSlot::Primary, 3, 0.42, true);
@@ -259,7 +259,7 @@ fn test_sqlite_wal_persistence_and_flush_on_exit() {
     }
 
     // Reopen fresh AppState on the same XDG data dir -> hydrates recent_files, yank_ring, bookmarks, and doc state.
-    let (tx2, _rx2) = unbounded();
+    let (tx2, _rx2) = channel(64);
     let mut app2 = AppState::new(xdg, Config::default(), tx2);
     assert_eq!(app2.recent_files.len(), 1);
     assert_eq!(

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::{Receiver, channel};
 use mupdf::{Colorspace, ImageFormat, Pixmap};
 use tempfile::TempDir;
 use zip::ZipWriter;
@@ -153,13 +153,13 @@ fn write_cbz(path: &Path, dir: &Path) {
     zw.finish().unwrap();
 }
 
-fn make_test_app(tmp: &TempDir) -> (AppState, UnboundedReceiver<WorkerEvent>) {
+fn make_test_app(tmp: &TempDir) -> (AppState, Receiver<WorkerEvent>) {
     let xdg = XdgDirs::from_root(tmp.path());
     std::fs::create_dir_all(&xdg.config_dir).unwrap();
     std::fs::create_dir_all(&xdg.data_dir).unwrap();
     std::fs::create_dir_all(&xdg.state_dir).unwrap();
     std::fs::create_dir_all(&xdg.cache_dir).unwrap();
-    let (tx, rx) = unbounded();
+    let (tx, rx) = channel(64);
     (AppState::new(xdg, Config::default(), tx), rx)
 }
 

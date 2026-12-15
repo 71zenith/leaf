@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::channel;
 use tempfile::TempDir;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -125,7 +125,7 @@ fn make_test_app(tmp: &TempDir) -> (AppState, XdgDirs) {
     std::fs::create_dir_all(&xdg.state_dir).unwrap();
     std::fs::create_dir_all(&xdg.cache_dir).unwrap();
     let cfg = Config::default();
-    let (tx, _rx) = unbounded();
+    let (tx, _rx) = channel(64);
     (AppState::new(xdg.clone(), cfg, tx), xdg)
 }
 

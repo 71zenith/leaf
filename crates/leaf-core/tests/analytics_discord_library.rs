@@ -10,7 +10,7 @@ fn write_minimal_pdf(path: &Path) {
     doc.save(path.to_str().unwrap()).unwrap();
 }
 
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::channel;
 use leaf_core::AppState;
 use leaf_core::analytics::AnalyticsEngine;
 use leaf_core::buffer::DocFormat;
@@ -686,7 +686,7 @@ fn bugfix_epub_pinned_to_worker_0_and_async_open_completes() {
     write_minimal_pdf(&pdf);
     let xdg = XdgDirs::from_root(tmp.path());
     std::fs::create_dir_all(&xdg.data_dir).unwrap();
-    let (tx, mut rx) = unbounded();
+    let (tx, mut rx) = channel(64);
     let mut app = AppState::new(xdg, Config::default(), tx);
 
     let sync_bid = app

@@ -87,20 +87,26 @@ impl AppState {
             let res = query_calibre_library(&lib_path);
             match res {
                 Ok(calibre_books) => {
-                    let _ = tx.unbounded_send(WorkerEvent::LibraryLoaded {
-                        pane_id,
-                        seq,
-                        calibre_books,
-                        error: None,
-                    });
+                    crate::render::pool::send_event(
+                        &tx,
+                        WorkerEvent::LibraryLoaded {
+                            pane_id,
+                            seq,
+                            calibre_books,
+                            error: None,
+                        },
+                    );
                 }
                 Err(err) => {
-                    let _ = tx.unbounded_send(WorkerEvent::LibraryLoaded {
-                        pane_id,
-                        seq,
-                        calibre_books: Vec::new(),
-                        error: Some(err),
-                    });
+                    crate::render::pool::send_event(
+                        &tx,
+                        WorkerEvent::LibraryLoaded {
+                            pane_id,
+                            seq,
+                            calibre_books: Vec::new(),
+                            error: Some(err),
+                        },
+                    );
                 }
             }
         });
