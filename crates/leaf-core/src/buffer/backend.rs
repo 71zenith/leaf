@@ -248,6 +248,38 @@ fn entry_with_glyph_using(
             Some(_) => entry_from_handle(&handle),
         }
     };
+    // Rank families mentioning this script first (coverage still decides),
+    // serif-named families earlier when serif was requested.
+    let mut ranked: Vec<&String> = families
+        .iter()
+        .filter(|f| {
+            let low = f.to_ascii_lowercase();
+            tokens.iter().any(|t| low.contains(t))
+        })
+        .collect();
+    ranked.sort_by_key(|f| {
+        let low = f.to_ascii_lowercase();
+        let is_serif = low.contains("serif");
+        if serif {
+            (!is_serif) as u8
+        } else {
+            is_serif as u8
+        }
+    });
+
+    if allow_large {
+        // CJK scripts: every covering system face is a giant collection
+        // (tens of MB), so size-guarded passes only burn ~1s of
+        // fontconfig matching before being rejected. Go straight to
+        // the ranked collections; coverage still decides.
+        for family in &ranked {
+            if let Some(entry) = covers(family, u64::MAX) {
+                return Some(entry);
+            }
+        }
+        return families.iter().filter_map(|f| covers(f, u64::MAX)).next();
+    }
+
     // Fontconfig generics first: one match, usually the right small font.
     let generics: &[FamilyName] = if serif {
         &[
@@ -281,43 +313,13 @@ fn entry_with_glyph_using(
         }
     }
 
-    // Rank families mentioning this script first (coverage still decides),
-    // serif-named families earlier when serif was requested.
-    let mut ranked: Vec<&String> = families
-        .iter()
-        .filter(|f| {
-            let low = f.to_ascii_lowercase();
-            tokens.iter().any(|t| low.contains(t))
-        })
-        .collect();
-    ranked.sort_by_key(|f| {
-        let low = f.to_ascii_lowercase();
-        let is_serif = low.contains("serif");
-        if serif {
-            (!is_serif) as u8
-        } else {
-            is_serif as u8
-        }
-    });
-    // Small faces first; giant collections only when nothing else covers
-    // and the script genuinely needs them (CJK).
+    // Small faces first for non-CJK scripts.
     for family in &ranked {
         if let Some(entry) = covers(family, SMALL) {
             return Some(entry);
         }
     }
-    if let Some(entry) = families.iter().filter_map(|f| covers(f, SMALL)).next() {
-        return Some(entry);
-    }
-    if allow_large {
-        for family in &ranked {
-            if let Some(entry) = covers(family, u64::MAX) {
-                return Some(entry);
-            }
-        }
-        return families.iter().filter_map(|f| covers(f, u64::MAX)).next();
-    }
-    None
+    families.iter().filter_map(|f| covers(f, SMALL)).next()
 }
 
 /// Family-name tokens used only to rank fallback candidates per script.
