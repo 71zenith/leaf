@@ -187,16 +187,28 @@ const PIPE_TIMEOUT_SECS: u64 = 120;
 fn read_capped(r: impl std::io::Read) -> (Vec<u8>, bool) {
     use std::io::Read as _;
     let mut buf = Vec::new();
-    let truncated = r
+    // A read error mid-stream means the buffer is incomplete: report
+    // it as truncated rather than presenting partial output as whole.
+    let read_failed = r
         .take(PIPE_MAX_OUTPUT_BYTES + 1)
         .read_to_end(&mut buf)
-        .map(|_| false)
-        .unwrap_or(false);
+        .is_err();
     let over = buf.len() as u64 > PIPE_MAX_OUTPUT_BYTES;
     if over {
         buf.truncate(PIPE_MAX_OUTPUT_BYTES as usize);
     }
-    (buf, truncated || over)
+    (buf, read_failed || over)
+}
+
+/// Join a capped-reader thread with a bounded grace period. A
+/// grandchild inheriting the pipe can block EOF forever after the
+/// direct child exits; the reader then detaches (its eventual send
+/// lands on a dropped receiver) instead of wedging the pipe thread.
+fn join_reader_bounded(rx: std::sync::mpsc::Receiver<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
+    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(v) => v,
+        Err(_) => (Vec::new(), true),
+    }
 }
 
 pub fn spawn_pipe_command(
@@ -284,16 +296,32 @@ pub fn spawn_pipe_command(
                         // Capped reader threads + deadline poll: a runaway
                         // pipe (`yes`, a huge dump) can neither OOM us
                         // nor wedge `active_pipe` forever.
-                        let out_thread = child.stdout.take().map(|r| {
-                            std::thread::Builder::new()
-                                .name("leaf-pipe-stdout".to_owned())
-                                .spawn(move || read_capped(r))
-                        });
-                        let err_thread = child.stderr.take().map(|r| {
-                            std::thread::Builder::new()
-                                .name("leaf-pipe-stderr".to_owned())
-                                .spawn(move || read_capped(r))
-                        });
+                        let spawn_reader = |stream: Option<std::process::ChildStdout>, nm: &str| {
+                            stream.and_then(|r| {
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                std::thread::Builder::new()
+                                    .name(nm.to_owned())
+                                    .spawn(move || {
+                                        let _ = tx.send(read_capped(r));
+                                    })
+                                    .ok()?;
+                                Some(rx)
+                            })
+                        };
+                        let spawn_reader_err = |stream: Option<std::process::ChildStderr>| {
+                            stream.and_then(|r| {
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                std::thread::Builder::new()
+                                    .name("leaf-pipe-stderr".to_owned())
+                                    .spawn(move || {
+                                        let _ = tx.send(read_capped(r));
+                                    })
+                                    .ok()?;
+                                Some(rx)
+                            })
+                        };
+                        let out_thread = spawn_reader(child.stdout.take(), "leaf-pipe-stdout");
+                        let err_thread = spawn_reader_err(child.stderr.take());
                         let deadline = std::time::Instant::now()
                             + std::time::Duration::from_secs(PIPE_TIMEOUT_SECS);
                         let mut timed_out = false;
@@ -311,14 +339,10 @@ pub fn spawn_pipe_command(
                                 Err(e) => break Err(e),
                             }
                         };
-                        let (stdout_buf, stdout_trunc) = out_thread
-                            .and_then(|r| r.ok())
-                            .and_then(|t| t.join().ok())
-                            .unwrap_or_default();
-                        let (stderr_buf, stderr_trunc) = err_thread
-                            .and_then(|r| r.ok())
-                            .and_then(|t| t.join().ok())
-                            .unwrap_or_default();
+                        let (stdout_buf, stdout_trunc) =
+                            out_thread.map(join_reader_bounded).unwrap_or_default();
+                        let (stderr_buf, stderr_trunc) =
+                            err_thread.map(join_reader_bounded).unwrap_or_default();
                         if timed_out {
                             (
                                 None,

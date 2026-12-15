@@ -263,7 +263,8 @@ pub fn import_yomitan_zip(
     // Decompression caps: a small archive must not expand into an
     // unbounded in-memory JSON tree (zip-bomb OOM in the import thread).
     const MAX_INDEX_BYTES: u64 = 2_000_000;
-    const MAX_BANK_BYTES: u64 = 1_000_000_000;
+    const MAX_BANK_BYTES: u64 = 512_000_000;
+    const MAX_TOTAL_BANK_BYTES: u64 = 1_000_000_000;
     const MAX_IMPORTED_ROWS: usize = 2_000_000;
     let index: YomitanIndex = {
         let idx_entry = archive
@@ -343,6 +344,7 @@ pub fn import_yomitan_zip(
     let dict_id = tx.last_insert_rowid();
 
     let mut entry_count = 0usize;
+    let mut total_bank_bytes: u64 = 0;
     {
         let mut term_stmt = tx
             .prepare_cached(
@@ -365,10 +367,14 @@ pub fn import_yomitan_zip(
             if buf.len() as u64 > MAX_BANK_BYTES {
                 return Err(format!("{bank_name} exceeds size cap"));
             }
+            total_bank_bytes += buf.len() as u64;
+            if total_bank_bytes > MAX_TOTAL_BANK_BYTES {
+                return Err("dictionary banks exceed total size cap".to_owned());
+            }
             let rows: Vec<Value> = serde_json::from_slice(&buf)
                 .map_err(|e| format!("invalid JSON in {bank_name}: {e}"))?;
-            if rows.len() > MAX_IMPORTED_ROWS {
-                return Err(format!("{bank_name} exceeds row cap"));
+            if entry_count + rows.len() > MAX_IMPORTED_ROWS {
+                return Err("dictionary exceeds cumulative row cap".to_owned());
             }
             for row in rows {
                 let Some(arr) = row.as_array() else {
@@ -434,8 +440,15 @@ pub fn import_yomitan_zip(
             if buf.len() as u64 > MAX_BANK_BYTES {
                 return Err(format!("{bank_name} exceeds size cap"));
             }
+            total_bank_bytes += buf.len() as u64;
+            if total_bank_bytes > MAX_TOTAL_BANK_BYTES {
+                return Err("dictionary banks exceed total size cap".to_owned());
+            }
             let rows: Vec<Value> = serde_json::from_slice(&buf)
                 .map_err(|e| format!("invalid JSON in {bank_name}: {e}"))?;
+            if meta_count + rows.len() > MAX_IMPORTED_ROWS {
+                return Err("dictionary meta banks exceed cumulative row cap".to_owned());
+            }
             for row in rows {
                 let Some(arr) = row.as_array() else {
                     continue;

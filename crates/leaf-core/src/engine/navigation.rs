@@ -55,6 +55,10 @@ impl AppState {
         {
             w.unwatch(&removed.path);
         }
+        self.failed_tiles.retain(|t, _| t.buffer_id != victim_bid);
+        if let Ok(mut req) = self.measure_requested.lock() {
+            req.retain(|(bid, _, _)| *bid != victim_bid);
+        }
         self.text_cache.retain(|&(bid, _, _), _| bid != victim_bid);
         self.text_cache_order
             .retain(|&(bid, _, _)| bid != victim_bid);

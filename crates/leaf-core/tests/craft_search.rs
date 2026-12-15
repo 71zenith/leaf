@@ -510,7 +510,7 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
         zoom_bucket: 100,
     };
     app.tiles
-        .insert(tile_e1, 100, 100, Arc::from(vec![255u8; 40_000]));
+        .insert(tile_e1, 71, 100, Arc::from(vec![255u8; 71 * 100 * 4]));
 
     // Write corrupt truncated bytes -> worker reload check must ignore silently & preserve epoch1.
     std::fs::write(&pdf, b"%PDF-1.4\ntruncated-garbage").unwrap();
@@ -554,9 +554,9 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
     let evicted = app.handle_worker_event(WorkerEvent::TileRendered {
         pane_id: app.active_pane().id,
         tile_id: tile_e2,
-        width: 100,
+        width: 71,
         height: 100,
-        rgba: Arc::from(vec![240u8; 40_000]),
+        rgba: Arc::from(vec![240u8; 71 * 100 * 4]),
     });
     assert!(evicted.contains(&tile_e1));
 }

@@ -241,6 +241,10 @@ fn run_worker(
             let mut c = DiscordIpcClient::new(&client_id);
             match c.connect() {
                 Ok(()) => {
+                    if !alive.load(Ordering::SeqCst) {
+                        let _ = c.close();
+                        break;
+                    }
                     client = Some(c);
                     last_connect_fail = None;
                     if let Some(payload) = pending.take()

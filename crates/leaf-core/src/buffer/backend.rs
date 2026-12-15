@@ -35,8 +35,11 @@ impl FontEntry {
     }
 }
 
-static ENTRY_DEDUPE: Mutex<Option<HashMap<(std::path::PathBuf, u32), FontEntry>>> =
+static ENTRY_DEDUPE: Mutex<Option<(HashMap<(std::path::PathBuf, u32), FontEntry>, usize)>> =
     Mutex::new(None);
+/// Total retained font bytes across the dedupe cache (collections
+/// are tens of MB each; count-only caps would pin unbounded RAM).
+const ENTRY_DEDUPE_MAX_BYTES: usize = 256 * 1024 * 1024;
 
 fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
     use font_kit::handle::Handle;
@@ -52,7 +55,7 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
     {
         let key = (path.clone(), *idx);
         let mut guard = ENTRY_DEDUPE.lock().unwrap_or_else(|e| e.into_inner());
-        let map = guard.get_or_insert_with(HashMap::new);
+        let (map, total_bytes) = guard.get_or_insert_with(|| (HashMap::new(), 0usize));
         if let Some(hit) = map.get(&key) {
             return Some(hit.clone());
         }
@@ -62,7 +65,8 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
             font_index,
             data: loaded.copy_font_data()?,
         };
-        if map.len() < 64 {
+        if *total_bytes + entry.data.len() <= ENTRY_DEDUPE_MAX_BYTES {
+            *total_bytes += entry.data.len();
             map.insert(key, entry.clone());
         }
         return Some(entry);
@@ -257,14 +261,22 @@ fn entry_with_glyph_using(
             tokens.iter().any(|t| low.contains(t))
         })
         .collect();
+    // Token-list order is priority: region-specific tokens come
+    // before the generic "cjk" in script_tokens, so GB1-ranked SC
+    // faces beat TC ones that merely contain "cjk".
     ranked.sort_by_key(|f| {
         let low = f.to_ascii_lowercase();
+        let token_pos = tokens
+            .iter()
+            .position(|t| low.contains(t))
+            .unwrap_or(usize::MAX);
         let is_serif = low.contains("serif");
-        if serif {
+        let serif_rank = if serif {
             (!is_serif) as u8
         } else {
             is_serif as u8
-        }
+        };
+        (token_pos, serif_rank)
     });
 
     if allow_large {
@@ -327,13 +339,14 @@ fn script_tokens(script: u32) -> &'static [&'static str] {
     match script {
         24 => &["noto sans kr", "noto serif kr", "cjk", "korea"],
         32 | 33 => &["noto sans jp", "noto serif jp", "cjk", "japan"],
-        34 => &["noto sans tc", "cjk"],
+        34 => &["noto sans tc", "noto serif tc", "cjk"],
         35 => &[
-            "cjk",
             "noto sans sc",
             "noto serif sc",
             "noto sans tc",
+            "noto serif tc",
             "han",
+            "cjk",
         ],
         36 => &["cjk", "yi"],
         5 => &["hebrew"],
@@ -1027,7 +1040,7 @@ pub fn rasterize_mupdf_page(
     }
     let cookie = Cookie::new()?;
     cookie_hook(&cookie as *const Cookie as usize);
-    let run_result = rasterize_with_cookie(&cookie, &page, w, h, &bounds, list_slot);
+    let run_result = rasterize_with_cookie(&cookie, &page, w, h, &bounds, list_slot, should_abort);
     // Unregister before the cookie drops: the registry must never hold
     // a dangling pointer.
     cookie_hook(0);
@@ -1083,6 +1096,7 @@ fn rasterize_with_cookie(
     h: u32,
     bounds: &mupdf::Rect,
     list_slot: &mut Option<mupdf::DisplayList>,
+    should_abort: &dyn Fn() -> bool,
 ) -> Result<mupdf::Pixmap> {
     let cs = Colorspace::device_rgb();
     let mut pixmap = Pixmap::new_with_w_h(&cs, w as i32, h as i32, true)?;
@@ -1094,8 +1108,16 @@ fn rasterize_with_cookie(
     let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
     ctm.concat(Matrix::new_scale(sx, sy));
     let device = Device::from_pixmap(&pixmap)?;
+    // MuPDF abort breaks the recording loop WITHOUT setting the
+    // cookie's incomplete flag, so a build aborted mid-way yields a
+    // partial list that looks successful. Only cache the list when
+    // the job was never aborted (should_abort includes the mailbox's
+    // aborted-mark); a partial list would replay as a truncated page.
     if list_slot.is_none()
+        && !should_abort()
         && let Some(list) = build_display_list(page, cookie)
+        && !should_abort()
+        && !cookie.incomplete()
     {
         *list_slot = Some(list);
     }

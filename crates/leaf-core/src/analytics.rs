@@ -594,8 +594,17 @@ impl AnalyticsEngine {
             // fraction of its span inside each window (was: all-or-
             // nothing on end_ts, inflating later windows).
             let secs = s.active_secs.max(0) as f64;
-            let span = (s.end_ts - s.start_ts).max(1) as f64;
             let share_since = |cutoff: i64| -> u64 {
+                if s.end_ts <= s.start_ts {
+                    // Zero-length/degenerate span: credit in full when
+                    // the session ends inside the window.
+                    return if s.end_ts >= cutoff {
+                        secs.round() as u64
+                    } else {
+                        0
+                    };
+                }
+                let span = (s.end_ts - s.start_ts) as f64;
                 let overlap = (s.end_ts - cutoff.max(s.start_ts)).max(0) as f64;
                 (secs * (overlap / span)).round() as u64
             };
@@ -612,9 +621,20 @@ impl AnalyticsEngine {
         }
         if let Some(active) = &self.active {
             let cur_secs = active.session_active_secs.round().max(0.0) as u64;
-            global.today_secs += cur_secs;
-            global.week_secs += cur_secs;
-            global.month_secs += cur_secs;
+            // Prorate the live session like finished ones (by span
+            // overlap) instead of crediting it to every window.
+            let share = |cutoff: i64| -> u64 {
+                if now_unix <= active.session_start_ts {
+                    if now_unix >= cutoff { cur_secs } else { 0 }
+                } else {
+                    let span = (now_unix - active.session_start_ts) as f64;
+                    let overlap = (now_unix - cutoff.max(active.session_start_ts)).max(0) as f64;
+                    (cur_secs as f64 * (overlap / span)).round() as u64
+                }
+            };
+            global.today_secs += share(day_cutoff);
+            global.week_secs += share(week_cutoff);
+            global.month_secs += share(month_cutoff);
             match active.format {
                 DocFormat::Pdf => global.pdf_secs += cur_secs,
                 DocFormat::Epub => global.epub_secs += cur_secs,

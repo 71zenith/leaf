@@ -742,20 +742,20 @@ impl Config {
     pub fn is_discord_private(&self, path: &Path) -> bool {
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let full_str = path.to_string_lossy();
-        if self.discord_ignore_set.is_match(file_name)
-            || self.discord_ignore_set.is_match(full_str.as_ref())
-        {
-            return true;
-        }
         // First matching rule that specifies the field wins (explicit
-        // false is a whitelist and must override later true rules).
-        self.compiled_rules.iter().find_map(|c| {
+        // false whitelists against later rules AND the glob set); the
+        // glob ignore set applies only when no rule specifies.
+        if let Some(v) = self.compiled_rules.iter().find_map(|c| {
             if c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()) {
                 c.rule.discord_private
             } else {
                 None
             }
-        }) == Some(true)
+        }) {
+            return v;
+        }
+        self.discord_ignore_set.is_match(file_name)
+            || self.discord_ignore_set.is_match(full_str.as_ref())
     }
 
     pub fn is_analytics_ignored(&self, path: &Path) -> bool {
@@ -764,18 +764,17 @@ impl Config {
         }
         let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let full_str = path.to_string_lossy();
-        if self.analytics_ignore_set.is_match(file_name)
-            || self.analytics_ignore_set.is_match(full_str.as_ref())
-        {
-            return true;
-        }
-        self.compiled_rules.iter().find_map(|c| {
+        if let Some(v) = self.compiled_rules.iter().find_map(|c| {
             if c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()) {
                 c.rule.analytics_ignore
             } else {
                 None
             }
-        }) == Some(true)
+        }) {
+            return v;
+        }
+        self.analytics_ignore_set.is_match(file_name)
+            || self.analytics_ignore_set.is_match(full_str.as_ref())
     }
 
     pub fn view_settings_for_path(&self, path: Option<&Path>) -> PaneViewSettings {

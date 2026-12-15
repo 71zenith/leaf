@@ -249,7 +249,7 @@ impl AppState {
             }
             "library.reload" => {
                 let pid = self.active_pane().id;
-                self.cover_cache.clear_all();
+                self.invalidate_covers();
                 self.reload_library_in_pane(pid);
             }
             "library.delete_local" => {

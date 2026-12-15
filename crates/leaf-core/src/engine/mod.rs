@@ -170,6 +170,7 @@ pub struct AppState {
     pub store: Option<StoreHandle>,
     pub saved_docs: HashMap<PathBuf, SavedDocState>,
     pub cover_cache: CoverCache,
+    cover_gen: u64,
     pub last_calibre_books: Vec<CalibreBookRecord>,
     pub analytics: AnalyticsEngine,
     pub window_focused: bool,
@@ -185,6 +186,9 @@ pub struct AppState {
     /// failure instant. Scheduling skips them briefly instead of
     /// re-decoding a corrupt page on every scroll/mouse-move.
     failed_tiles: HashMap<TileId, Instant>,
+    /// Pages with a measure job already enqueued (lazy measurement on
+    /// approach): (buffer, epoch, logical page).
+    measure_requested: std::sync::Mutex<std::collections::HashSet<(BufferId, u64, usize)>>,
     library_reload_seq: u64,
     library_applied_seq: u64,
     pipe_seq: u64,
@@ -311,6 +315,7 @@ impl AppState {
             store,
             saved_docs: initial_data.docs,
             cover_cache: CoverCache::default(),
+            cover_gen: 0,
             last_calibre_books: Vec::new(),
             analytics,
             window_focused: true,
@@ -323,6 +328,7 @@ impl AppState {
             last_pane_cursor_pos: None,
             click_state: None,
             failed_tiles: HashMap::new(),
+            measure_requested: std::sync::Mutex::new(std::collections::HashSet::new()),
             library_reload_seq: 0,
             library_applied_seq: 0,
             pipe_seq: 0,
@@ -714,6 +720,14 @@ impl AppState {
         }
     }
 
+    /// Invalidate cached covers/failures and bump the cover
+    /// generation so in-flight pre-reload cover jobs cannot insert
+    /// stale rasters or re-mark failures after a reload.
+    pub fn invalidate_covers(&mut self) {
+        self.cover_gen += 1;
+        self.cover_cache.clear_all();
+    }
+
     pub fn handle_worker_event(&mut self, event: WorkerEvent) -> Vec<TileId> {
         match event {
             WorkerEvent::TileRendered {
@@ -730,6 +744,32 @@ impl AppState {
                 if !valid {
                     return Vec::new();
                 }
+                // Drop rasters rendered against a stale page aspect
+                // (in-flight when PageMeasured corrected the size):
+                // the same TileId would otherwise keep the distortion.
+                // 5% + min-size gate: legitimate rasters quantize the
+                // aspect by a few % at small sizes; only gross (seed-
+                // aspect) mismatches on real tiles are dropped.
+                let aspect_stale = width.min(height) >= 32
+                    && self
+                        .buffers
+                        .get(tile_id.buffer_id)
+                        .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize))
+                        .is_some_and(|sz| {
+                            let page_aspect = sz.width / sz.height.max(1.0);
+                            let tile_aspect = width as f32 / (height as f32).max(1.0);
+                            page_aspect > 0.0
+                                && (tile_aspect - page_aspect).abs() / page_aspect > 0.05
+                        });
+                if aspect_stale {
+                    for pane in self.layout.iter() {
+                        if pane.buffer_id == Some(tile_id.buffer_id) {
+                            self.schedule_renders_for_pane(pane);
+                        }
+                    }
+                    return self.tiles.take_evictions();
+                }
+                self.failed_tiles.remove(&tile_id);
                 self.tiles.insert(tile_id, width, height, rgba);
                 self.tiles.evict_older_epochs_for_page(
                     tile_id.buffer_id,
@@ -750,6 +790,11 @@ impl AppState {
                 if !size.measured {
                     return Vec::new();
                 }
+                if let Ok(mut req) = self.measure_requested.lock() {
+                    req.remove(&(buffer_id, reload_epoch, page_idx));
+                }
+                self.failed_tiles
+                    .retain(|t, _| !(t.buffer_id == buffer_id && t.page_idx == page_idx as u32));
                 let mut size_changed = false;
                 let mut aspect_changed = false;
                 if let Some(buf) = self.buffers.get_mut(buffer_id)
@@ -789,6 +834,9 @@ impl AppState {
                 error,
             } => {
                 tracing::warn!(?tile_id, %error, "worker failed to rasterize page");
+                if self.failed_tiles.len() > 8192 {
+                    self.failed_tiles.clear();
+                }
                 self.failed_tiles.insert(tile_id, Instant::now());
                 Vec::new()
             }
@@ -894,6 +942,7 @@ impl AppState {
                         buffer_id: bid,
                         generation: buffer_generation(bid),
                         expected_epoch: buf.reload_epoch.0,
+                        seq: 0, // assigned by the mailbox at enqueue
                         path: buf.path.clone(),
                         format: buf.format,
                     });
@@ -904,17 +953,15 @@ impl AppState {
                 buffer_id,
                 generation,
                 expected_epoch,
+                seq,
                 snapshot,
             } => {
                 // A newer verify (queued or in flight on another worker)
                 // supersedes this snapshot: applying ours first would
                 // bump the epoch and get the newer one rejected as
                 // stale, sticking the buffer on old content.
-                let newer_pending = self
-                    .pool
-                    .mailbox()
-                    .has_newer_reload(buffer_id, expected_epoch);
-                self.pool.mailbox().finish_reload(buffer_id, expected_epoch);
+                let newer_pending = self.pool.mailbox().has_newer_reload(buffer_id, seq);
+                self.pool.mailbox().finish_reload(buffer_id, seq);
                 if newer_pending {
                     return Vec::new();
                 }
@@ -977,7 +1024,7 @@ impl AppState {
                 // Out-of-order completions: an older pipe finishing
                 // after a newer one must not clear the newer pipe's
                 // status or overwrite its result card.
-                if seq != 0 && seq < self.pipe_finished_seq {
+                if seq != 0 && seq <= self.pipe_finished_seq {
                     return Vec::new();
                 }
                 if seq != 0 {
@@ -1057,12 +1104,17 @@ impl AppState {
                     // keep the previously loaded books instead of
                     // wiping every Calibre section for the session.
                     let _ = self.push_toast(NotifySeverity::Warn, "Calibre query warning", err);
+                    for pane in self.layout.iter_mut() {
+                        if let Some(lib) = pane.library_mut() {
+                            lib.loading = false;
+                        }
+                    }
                     return Vec::new();
                 }
                 self.last_calibre_books = calibre_books;
                 // Reload invalidates in-memory covers + failures: a
                 // replaced cover.jpg must not serve the stale raster.
-                self.cover_cache.clear_all();
+                self.invalidate_covers();
                 let (items, sections) = build_library_items_and_sections(
                     self.last_calibre_books.clone(),
                     &self.saved_docs,
@@ -1077,11 +1129,15 @@ impl AppState {
                 Vec::new()
             }
             WorkerEvent::CoverReady {
+                generation,
                 item_key,
                 width,
                 height,
                 rgba,
             } => {
+                if generation != self.cover_gen {
+                    return Vec::new();
+                }
                 let _evicted = self.cover_cache.insert(
                     item_key,
                     CachedCover {
@@ -1092,8 +1148,13 @@ impl AppState {
                 );
                 Vec::new()
             }
-            WorkerEvent::CoverFailed { item_key } => {
-                self.cover_cache.mark_failed(&item_key);
+            WorkerEvent::CoverFailed {
+                generation,
+                item_key,
+            } => {
+                if generation == self.cover_gen {
+                    self.cover_cache.mark_failed(&item_key);
+                }
                 Vec::new()
             }
             WorkerEvent::DictImportFinished { results } => {
@@ -1166,6 +1227,9 @@ impl AppState {
             .collect();
 
         self.pool.mailbox().set_buffer_epoch(buffer_id, new_epoch);
+        if let Ok(mut req) = self.measure_requested.lock() {
+            req.retain(|(bid, ep, _)| *bid != buffer_id || *ep == new_epoch);
+        }
         // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
         // they are the zero-flicker fallback until their new-epoch
         self.text_cache

@@ -1303,7 +1303,9 @@ impl LibraryState {
 /// `local:<path>` key; invalid-byte paths hex-encode their raw bytes so
 /// distinct files can never collide through lossy conversion.
 pub fn local_book_key(path: &Path) -> String {
-    match path.to_str() {
+    // Paths starting with U+0001 also take the hex form (reserved
+    // marker), so hex keys can never collide with a literal valid key.
+    match path.to_str().filter(|s| !s.starts_with('\u{1}')) {
         Some(s) => format!("local:{s}"),
         None => {
             let bytes = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());

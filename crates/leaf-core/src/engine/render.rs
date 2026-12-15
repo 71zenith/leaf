@@ -1,6 +1,34 @@
 use super::*;
 
 impl AppState {
+    /// Enqueue a measure job for a visible page whose size is still
+    /// the unmeasured seed (lazy measurement on approach; the
+    /// attach-time cap only covers the first pages + anchor window).
+    fn enqueue_lazy_measure(&self, buf: &Buffer, page_idx: u32) {
+        let key = (buf.id, buf.reload_epoch.0, page_idx as usize);
+        let newly = {
+            let mut req = self
+                .measure_requested
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            req.insert(key)
+        };
+        if !newly {
+            return;
+        }
+        self.pool
+            .mailbox()
+            .enqueue_measure_jobs(vec![MeasurePageJob {
+                buffer_id: buf.id,
+                generation: buffer_generation(buf.id),
+                reload_epoch: buf.reload_epoch.0,
+                path: buf.path.clone(),
+                format: buf.format,
+                logical_page: page_idx as usize,
+                mupdf_page_idx: buf.mupdf_page_index(page_idx as usize),
+            }]);
+    }
+
     pub(super) fn tile_failed_recently(&self, tile_id: &TileId) -> bool {
         self.failed_tiles
             .get(tile_id)
@@ -91,6 +119,9 @@ impl AppState {
                         zoom_bucket: bucket,
                     };
                     protected_tiles.insert(tile_id);
+                    if !buf.page_sizes[page.page_idx as usize].measured {
+                        self.enqueue_lazy_measure(buf, page.page_idx);
+                    }
                     if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
                         let sz = buf.page_sizes[page.page_idx as usize];
                         let (tw, th) = clamp_raster_dimensions(
@@ -254,6 +285,9 @@ impl AppState {
                         page_idx: slot.page_idx,
                         zoom_bucket: bucket,
                     };
+                    if !buf.page_sizes[slot.page_idx as usize].measured {
+                        self.enqueue_lazy_measure(buf, slot.page_idx);
+                    }
                     if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
                         let sz = buf.page_sizes[slot.page_idx as usize];
                         let (tw, th) = clamp_raster_dimensions(

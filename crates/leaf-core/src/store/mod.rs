@@ -245,11 +245,11 @@ impl StoreHandle {
     }
 
     pub fn save_doc_debounced(&self, doc: SavedDocState) {
-        let _ = self.tx.send(StoreMsg::SaveDoc(doc));
+        self.send_logged(StoreMsg::SaveDoc(doc));
     }
 
     pub fn push_yank(&self, content: String, source_path: Option<PathBuf>, page: u32) {
-        let _ = self.tx.send(StoreMsg::PushYank {
+        self.send_logged(StoreMsg::PushYank {
             content,
             source_path,
             page,
@@ -257,11 +257,11 @@ impl StoreHandle {
     }
 
     pub fn upsert_bookmark(&self, entry: BookmarkEntry) {
-        let _ = self.tx.send(StoreMsg::UpsertBookmark(entry));
+        self.send_logged(StoreMsg::UpsertBookmark(entry));
     }
 
     pub fn delete_bookmark(&self, scope_path: Option<PathBuf>, register: char) {
-        let _ = self.tx.send(StoreMsg::DeleteBookmark {
+        self.send_logged(StoreMsg::DeleteBookmark {
             scope_path,
             register,
         });
@@ -275,7 +275,7 @@ impl StoreHandle {
         delta_visits: u32,
         last_ts: i64,
     ) {
-        let _ = self.tx.send(StoreMsg::RecordPageDwell {
+        self.send_logged(StoreMsg::RecordPageDwell {
             file_path,
             page,
             delta_secs,
@@ -285,18 +285,24 @@ impl StoreHandle {
     }
 
     pub fn record_session(&self, rec: ReadingSessionRecord) {
-        let _ = self.tx.send(StoreMsg::RecordSession(rec));
+        self.send_logged(StoreMsg::RecordSession(rec));
     }
 
     pub fn update_pace_samples(&self, file_path: PathBuf, pace_samples_json: String) {
-        let _ = self.tx.send(StoreMsg::UpdatePaceSamples {
+        self.send_logged(StoreMsg::UpdatePaceSamples {
             file_path,
             pace_samples_json,
         });
     }
 
     pub fn delete_doc_state(&self, file_path: PathBuf) {
-        let _ = self.tx.send(StoreMsg::DeleteDocState(file_path));
+        self.send_logged(StoreMsg::DeleteDocState(file_path));
+    }
+
+    fn send_logged(&self, msg: StoreMsg) {
+        if self.tx.send(msg).is_err() {
+            tracing::error!("sqlite writer unavailable; write dropped");
+        }
     }
 
     pub fn flush_sync(&self) {
@@ -329,7 +335,16 @@ impl Drop for StoreHandle {
             let _ = ack_rx.recv_timeout(Duration::from_secs(2));
         }
         if let Some(h) = self.handle.take() {
-            let _ = h.join();
+            let deadline = std::time::Instant::now() + Duration::from_secs(6);
+            while !h.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            } else {
+                tracing::error!("sqlite writer did not stop within 6s; detaching");
+                drop(h);
+            }
         }
     }
 }
@@ -339,6 +354,28 @@ impl Drop for StoreHandle {
 /// instead of being mangled by to_string_lossy into U+FFFD.
 fn path_bytes(p: &Path) -> Vec<u8> {
     std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).to_vec()
+}
+
+/// Canonical storage value for a path: TEXT when the bytes are valid
+/// UTF-8 (matches all legacy rows, so PK equality/upserts unify),
+/// BLOB only for genuinely non-UTF-8 names.
+fn path_param(p: &Path) -> rusqlite::types::Value {
+    desired_path_value(&path_bytes(p))
+}
+
+fn desired_path_value(bytes: &[u8]) -> rusqlite::types::Value {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => rusqlite::types::Value::Text(s.to_owned()),
+        Err(_) => rusqlite::types::Value::Blob(bytes.to_vec()),
+    }
+}
+
+fn storage_is_desired(v: &rusqlite::types::Value, bytes: &[u8]) -> bool {
+    match (v, std::str::from_utf8(bytes)) {
+        (rusqlite::types::Value::Text(t), Ok(s)) => t == s,
+        (rusqlite::types::Value::Blob(b), Err(_)) => b.as_slice() == bytes,
+        _ => false,
+    }
 }
 
 /// Read a path cell stored either as BLOB (new writes) or TEXT
@@ -366,6 +403,204 @@ pub fn now_unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// One-time migration (user_version 1 -> 2): unify path storage to
+/// the canonical conditional format (TEXT if valid UTF-8, else BLOB)
+/// and merge duplicate rows a TEXT row and its BLOB twin may have
+/// created while both storage classes were written. Best-effort:
+/// failures log and leave mixed storage (readers handle both).
+fn migrate_path_storage(conn: &Connection) {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if version >= 2 {
+        return;
+    }
+    let work = || -> rusqlite::Result<()> {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let res = migrate_path_storage_inner(conn);
+        match &res {
+            Ok(()) => {
+                conn.pragma_update(None, "user_version", 2)?;
+                conn.execute_batch("COMMIT")?;
+            }
+            Err(_) => {
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+        }
+        res
+    };
+    if let Err(e) = work() {
+        tracing::error!(%e, "path storage migration failed; continuing with mixed storage");
+    }
+}
+
+fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::types::Value;
+    // document_state: keep newest (last_opened) per path bytes.
+    {
+        let mut stmt =
+            conn.prepare("SELECT rowid, canonical_path, last_opened FROM document_state")?;
+        let rows: Vec<(i64, Value, i64)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Value>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(stmt);
+        let mut groups: std::collections::HashMap<Vec<u8>, Vec<(i64, Value, i64)>> =
+            std::collections::HashMap::new();
+        for (rowid, key, last) in rows {
+            groups
+                .entry(cell_bytes(&key))
+                .or_default()
+                .push((rowid, key, last));
+        }
+        for (bytes, mut members) in groups {
+            members.sort_by_key(|m| m.2);
+            let (keep_rowid, keep_val, _) = members.pop().expect("non-empty group");
+            for (rowid, _, _) in &members {
+                conn.execute(
+                    "DELETE FROM document_state WHERE rowid = ?1",
+                    params![rowid],
+                )?;
+            }
+            if !storage_is_desired(&keep_val, &bytes) {
+                conn.execute(
+                    "UPDATE document_state SET canonical_path = ?1 WHERE rowid = ?2",
+                    params![desired_path_value(&bytes), keep_rowid],
+                )?;
+            }
+        }
+    }
+    // bookmarks: keep newest (updated_at) per (scope bytes, register);
+    // empty-text scope is the global marker and stays TEXT.
+    {
+        let mut stmt = conn.prepare(
+            "SELECT rowid, scope_path, register, target_path, updated_at FROM bookmarks",
+        )?;
+        let rows: Vec<(i64, Value, String, Value, i64)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Value>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Value>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(stmt);
+        type BKey = (Vec<u8>, String);
+        let mut groups: std::collections::HashMap<BKey, Vec<(i64, Value, Value, i64)>> =
+            std::collections::HashMap::new();
+        for (rowid, scope, reg, target, upd) in rows {
+            groups
+                .entry((cell_bytes(&scope), reg))
+                .or_default()
+                .push((rowid, scope, target, upd));
+        }
+        for ((scope_bytes, _), mut members) in groups {
+            members.sort_by_key(|m| m.3);
+            let (keep_rowid, keep_scope, keep_target, _) = members.pop().expect("non-empty group");
+            for (rowid, _, _, _) in &members {
+                conn.execute("DELETE FROM bookmarks WHERE rowid = ?1", params![rowid])?;
+            }
+            let new_scope = if scope_bytes.is_empty() {
+                Value::Text(String::new())
+            } else {
+                desired_path_value(&scope_bytes)
+            };
+            let target_bytes = cell_bytes(&keep_target);
+            if !storage_is_desired(&keep_scope, &scope_bytes)
+                || !storage_is_desired(&keep_target, &target_bytes)
+            {
+                conn.execute(
+                    "UPDATE bookmarks SET scope_path = ?1, target_path = ?2 WHERE rowid = ?3",
+                    params![new_scope, desired_path_value(&target_bytes), keep_rowid],
+                )?;
+            }
+        }
+    }
+    // page_dwell: merge duplicates (sum secs/visits, max last_ts).
+    {
+        let mut stmt = conn.prepare(
+            "SELECT rowid, file_path, page, total_secs, visits, last_ts FROM page_dwell",
+        )?;
+        let rows: Vec<(i64, Value, i64, f64, i64, i64)> = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Value>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(stmt);
+        type DKey = (Vec<u8>, i64);
+        let mut groups: std::collections::HashMap<DKey, Vec<(i64, Value, f64, i64, i64)>> =
+            std::collections::HashMap::new();
+        for (rowid, key, page, secs, visits, last) in rows {
+            groups
+                .entry((cell_bytes(&key), page))
+                .or_default()
+                .push((rowid, key, secs, visits, last));
+        }
+        for ((bytes, page), members) in groups {
+            let merged_secs: f64 = members.iter().map(|m| m.2).sum();
+            let merged_visits: i64 = members.iter().map(|m| m.3).sum();
+            let merged_last: i64 = members.iter().map(|m| m.4).max().unwrap_or(0);
+            let needs_merge = members.len() > 1
+                || !(members.len() == 1 && storage_is_desired(&members[0].1, &bytes));
+            if !needs_merge {
+                continue;
+            }
+            for (rowid, _, _, _, _) in &members {
+                conn.execute("DELETE FROM page_dwell WHERE rowid = ?1", params![rowid])?;
+            }
+            conn.execute(
+                "INSERT INTO page_dwell (file_path, page, total_secs, visits, last_ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    desired_path_value(&bytes),
+                    page,
+                    merged_secs,
+                    merged_visits,
+                    merged_last
+                ],
+            )?;
+        }
+    }
+    // Append-only tables: unify storage class in place (no PK merges).
+    for (table, col) in [
+        ("reading_sessions", "file_path"),
+        ("yank_ring", "source_path"),
+    ] {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT rowid, {col} FROM {table} WHERE {col} IS NOT NULL"
+        ))?;
+        let rows: Vec<(i64, Value)> = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Value>(1)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        drop(stmt);
+        for (rowid, val) in rows {
+            let bytes = cell_bytes(&val);
+            if !storage_is_desired(&val, &bytes) {
+                conn.execute(
+                    &format!("UPDATE {table} SET {col} = ?1 WHERE rowid = ?2"),
+                    params![desired_path_value(&bytes), rowid],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
@@ -428,7 +663,7 @@ fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
         );",
     )?;
     ensure_document_state_columns(&conn)?;
-    let _ = conn.pragma_update(None, "user_version", 1);
+    migrate_path_storage(&conn);
     Ok(conn)
 }
 
@@ -642,7 +877,7 @@ fn write_doc_state(conn: &Connection, doc: &SavedDocState) -> rusqlite::Result<(
             pace_samples_json = excluded.pace_samples_json,
             total_pages = CASE WHEN excluded.total_pages > 0 THEN excluded.total_pages ELSE document_state.total_pages END",
         params![
-            path_bytes(&doc.canonical_path),
+            path_param(&doc.canonical_path),
             doc.title,
             doc.format,
             doc.page as i64,
@@ -664,7 +899,7 @@ fn write_yank(
     page: u32,
 ) -> rusqlite::Result<()> {
     let ts = now_unix_secs();
-    let src = source_path.map(path_bytes);
+    let src = source_path.map(path_param);
     conn.execute(
         "INSERT INTO yank_ring (content, source_path, page, created_at) VALUES (?1, ?2, ?3, ?4)",
         params![content, src, page as i64, ts],
@@ -678,7 +913,7 @@ fn write_yank(
 
 fn write_bookmark(conn: &Connection, entry: &BookmarkEntry) -> rusqlite::Result<()> {
     let scope_s: rusqlite::types::Value = match &entry.scope_path {
-        Some(p) => rusqlite::types::Value::Blob(path_bytes(p)),
+        Some(p) => path_param(p),
         None => rusqlite::types::Value::Text(String::new()),
     };
     let reg_s = entry.register.to_string();
@@ -696,7 +931,7 @@ fn write_bookmark(conn: &Connection, entry: &BookmarkEntry) -> rusqlite::Result<
         params![
             scope_s,
             reg_s,
-            path_bytes(&entry.target_path),
+            path_param(&entry.target_path),
             entry.title,
             entry.label,
             entry.page as i64,
@@ -714,7 +949,7 @@ fn delete_bookmark_row(
     register: char,
 ) -> rusqlite::Result<()> {
     let scope_s: rusqlite::types::Value = match scope_path {
-        Some(p) => rusqlite::types::Value::Blob(path_bytes(p)),
+        Some(p) => path_param(p),
         None => rusqlite::types::Value::Text(String::new()),
     };
     let reg_s = register.to_string();
@@ -741,7 +976,7 @@ fn write_page_dwell(
             visits = page_dwell.visits + excluded.visits,
             last_ts = MAX(page_dwell.last_ts, excluded.last_ts)",
         params![
-            path_bytes(file_path),
+            path_param(file_path),
             page as i64,
             delta_secs as f64,
             delta_visits as i64,
@@ -756,7 +991,7 @@ fn write_reading_session(conn: &Connection, rec: &ReadingSessionRecord) -> rusql
         "INSERT INTO reading_sessions (file_path, format, start_ts, end_ts, active_secs, unique_pages_added)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
-            path_bytes(&rec.file_path),
+            path_param(&rec.file_path),
             rec.format,
             rec.start_ts,
             rec.end_ts,
@@ -776,13 +1011,13 @@ fn write_pace_samples(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE document_state SET pace_samples_json = ?2 WHERE canonical_path = ?1",
-        params![path_bytes(file_path), pace_samples_json],
+        params![path_param(file_path), pace_samples_json],
     )?;
     Ok(())
 }
 
 fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result<()> {
-    let path_s = path_bytes(file_path);
+    let path_s = path_param(file_path);
     conn.execute_batch("BEGIN IMMEDIATE;")?;
     let res = (|| {
         conn.execute(

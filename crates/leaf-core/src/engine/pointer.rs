@@ -835,7 +835,7 @@ impl AppState {
                 page_idx: clamped,
                 zoom_bucket: bucket,
             };
-            if !self.tiles.contains(&tile_id) {
+            if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
                 let (tw, th) = clamp_raster_dimensions(
                     sz.width,
                     sz.height,

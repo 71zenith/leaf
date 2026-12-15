@@ -507,6 +507,7 @@ impl LeafApp {
                         }));
                     }
                 } else if let WorkerEvent::CoverReady {
+                    generation: _,
                     item_key,
                     width,
                     height,

@@ -37,6 +37,13 @@ impl AppState {
     pub fn reload_library_in_pane(&mut self, pane_id: PaneId) {
         let lib_path = PathBuf::from(self.config.raw.calibre.library_path.trim());
         if lib_path.as_os_str().is_empty() {
+            // Invalidate any in-flight Calibre query (sequence bump +
+            // applied mark) so its completion cannot resurrect books
+            // after the path was cleared.
+            self.library_reload_seq += 1;
+            self.library_applied_seq = self.library_reload_seq;
+            self.last_calibre_books = Vec::new();
+            self.invalidate_covers();
             let (items, sections) =
                 build_library_items_and_sections(Vec::new(), &self.saved_docs, &self.analytics);
             for pane in self.layout.iter_mut() {
@@ -110,7 +117,9 @@ impl AppState {
                 continue;
             }
             self.cover_cache.mark_in_flight(key.clone());
+            let generation = self.cover_gen;
             jobs.push(RenderCoverJob {
+                generation,
                 item_key: key,
                 calibre_cover,
                 doc_fallback,
