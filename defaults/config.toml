@@ -72,16 +72,16 @@ font_family = ""
 font_path = ""                     # optional custom TTF/OTF file path
 
 [theme.font_sizes]
-header_title = 15.0
-header_chapter = 14.5
-statusline = 14.0
-float_footer = 13.5
-which_key = 15.0
-notify_title = 15.0
-notify_body = 14.5
-picker_prompt = 17.5
-picker_label = 16.0
-picker_marginalia = 14.5
+header_title = 18.0
+header_chapter = 18.0
+statusline = 18.0
+float_footer = 15.0
+which_key = 16.0
+notify_title = 17.0
+notify_body = 15.0
+picker_prompt = 18.0
+picker_label = 18.0
+picker_marginalia = 16.0
 
 [calibre]
 library_path = ""
@@ -129,6 +129,8 @@ float_max_height = 360.0
 "g g" = "nav.goto_first"
 "G" = "nav.goto_last"
 "g t" = "picker.toc"
+"a" = "view.zoom_fit_page"
+"s" = "view.zoom_fit_width"
 "0" = "view.zoom_fit_width"
 "=" = "view.zoom_fit_page"
 "+" = "view.zoom_in"
@@ -167,7 +169,6 @@ float_max_height = 360.0
 "SPC t r" = "view.toggle_direction"
 "SPC t t" = "picker.toc"
 "SPC s y" = "picker.yanks"
-"SPC s s" = { cmd = "analytics.open", desc = "reading stats" }
 "K" = { cmd = "dict.lookup_selection", desc = "dictionary lookup" }
 "SPC m" = "mode.magnify"
 "SPC r" = "mode.region_select"
@@ -187,7 +188,6 @@ float_max_height = 360.0
 "l" = { cmd = "library.open", desc = "library" }
 "r" = { cmd = "picker.recent", desc = "recent files" }
 "b" = { cmd = "picker.bookmarks", desc = "bookmarks" }
-"s" = { cmd = "analytics.open", desc = "reading stats" }
 "m" = { cmd = "mark.jump_prompt", desc = "jump mark" }
 "'" = { cmd = "mark.jump_prompt", desc = "jump mark" }
 "q" = "pane.close"
@@ -199,7 +199,6 @@ float_max_height = 360.0
 "SPC f f" = "file.open_dialog"
 "SPC f r" = "picker.recent"
 "SPC f l" = { cmd = "library.open", desc = "library" }
-"SPC s s" = { cmd = "analytics.open", desc = "reading stats" }
 "SPC s y" = "picker.yanks"
 "SPC t z" = "view.toggle_zen"
 "SPC w v" = "pane.split_vertical"
@@ -257,7 +256,6 @@ float_max_height = 360.0
 "SPC b" = "picker.bookmarks"
 "SPC f f" = "file.open_dialog"
 "SPC f r" = "picker.recent"
-"SPC s s" = { cmd = "analytics.open", desc = "reading stats" }
 "SPC w v" = "pane.split_vertical"
 "SPC w w" = "pane.focus_next"
 "SPC w h" = "pane.focus_left"
