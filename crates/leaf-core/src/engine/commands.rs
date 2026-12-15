@@ -36,6 +36,37 @@ impl AppState {
             "app.quit" => {
                 effects.push(EngineEffect::Quit);
             }
+            "app.version" => {
+                let text = format!(
+                    "leaf {}\nmupdf 1.27.2 (mupdf crate 0.8.0)\niced 0.15-dev (git 1778a67) · wgpu 30\nlinux · rust reader for PDF / EPUB / CBZ",
+                    env!("CARGO_PKG_VERSION")
+                );
+                let pane = self.active_pane();
+                let (vw, vh) = pane.last_viewport;
+                let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+                self.float = Some(FloatSurfaceState {
+                    pane_id: pane.id,
+                    tier: FloatTier::Tier3Focused,
+                    anchor_pane_rect: [
+                        ((vw - 420.0).max(16.0)) * 0.5,
+                        (vh * 0.35).max(16.0),
+                        420.0,
+                        0.0,
+                    ],
+                    preferred_w: 420.0,
+                    preferred_h: 140.0,
+                    hover_seq: self.hover_grace_seq,
+                    pointer_over_link: false,
+                    pointer_over_card: false,
+                    payload: FloatPayload::PipeOutput {
+                        title: "leaf version".to_owned(),
+                        source_page: pane.active_page,
+                        lines: lines.clone(),
+                        scroll_line: 0,
+                        full_text: text,
+                    },
+                });
+            }
             "file.open_dialog" => {
                 effects.push(EngineEffect::OpenFileDialog);
             }
@@ -638,7 +669,7 @@ impl AppState {
             let t = self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :set <key> <value>",
-                "Keys: shader, spread, spread_offset, direction, scroll_mode, zen",
+                "Keys: shader, spread, spread_offset, direction, scroll_mode, zen, smooth_scroll, font_family, scroll_step_px, zoom_step, wheel_zoom_step, half_page_ratio, wheel_scroll_px, prefetch_pages, search.wrap, epub.font_size|page_width|page_height|margin",
             );
             effects.push(EngineEffect::Toast(t));
             return;
@@ -738,6 +769,44 @@ impl AppState {
                 self.config.raw.sanitize();
                 self.reflow_open_epubs(effects);
             }
+            "scroll_step_px" | "zoom_step" | "wheel_zoom_step" | "half_page_ratio"
+            | "wheel_scroll_px" => {
+                let Ok(v) = val.parse::<f32>() else {
+                    let t = self.push_toast(
+                        NotifySeverity::Warn,
+                        "Invalid number",
+                        format!("Expected float for '{key}', got '{val}'"),
+                    );
+                    effects.push(EngineEffect::Toast(t));
+                    return;
+                };
+                match key {
+                    "scroll_step_px" => self.config.raw.view.scroll_step_px = v,
+                    "zoom_step" => self.config.raw.view.zoom_step = v,
+                    "wheel_zoom_step" => self.config.raw.view.wheel_zoom_step = v,
+                    "half_page_ratio" => self.config.raw.view.half_page_ratio = v,
+                    _ => self.config.raw.view.wheel_scroll_px = v,
+                }
+                self.config.raw.sanitize();
+            }
+            "prefetch_pages" => {
+                let Ok(v) = val.parse::<usize>() else {
+                    let t = self.push_toast(
+                        NotifySeverity::Warn,
+                        "Invalid number",
+                        format!("Expected integer for '{key}', got '{val}'"),
+                    );
+                    effects.push(EngineEffect::Toast(t));
+                    return;
+                };
+                self.config.raw.render.prefetch_pages = v;
+                self.config.raw.sanitize();
+            }
+            "search.wrap" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    self.config.raw.search.wrap = b;
+                }
+            }
             _ => {
                 let t = self.push_toast(
                     NotifySeverity::Warn,
@@ -825,10 +894,8 @@ impl AppState {
                 .unwrap_or_default();
             (pane.active_page, file_s, String::new(), bid)
         };
-        let sel_text = if let Some(sel) = self.selection.clone()
-            && let Some(pt) = self.ensure_page_text(sel.buffer_id, sel.page_idx)
-        {
-            sel.yank_text(pt)
+        let sel_text = if let Some(sel) = self.selection.clone() {
+            self.selection_yank_text(&sel).unwrap_or_default()
         } else {
             selection_str
         };
