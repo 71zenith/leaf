@@ -181,10 +181,8 @@ impl AppState {
         let mut visible_jobs = Vec::new();
         let mut visible_rows = Vec::new();
         let mut protected_tiles: HashSet<TileId> = HashSet::new();
-        let max_display_scroll_y =
-            (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
-        let display_scroll_y =
-            (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_display_scroll_y);
+        let (display_scroll_x, display_scroll_y) =
+            crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
         let vis_top = layout.scroll_y.min(display_scroll_y) - ROW_GAP_PX;
         let vis_bot = layout.scroll_y.max(display_scroll_y) + viewport_h + ROW_GAP_PX;
 
@@ -221,15 +219,6 @@ impl AppState {
             // Mirror the view (app.rs view_magnify_lens): clamped lens
             // centre against effective (smooth-scroll) display scroll,
             // not the raw reticle against the settled scroll.
-            let (display_scroll_x, display_scroll_y) = {
-                let max_display_scroll_x = (layout.total_width_px - viewport_w).max(0.0);
-                let max_display_scroll_y =
-                    (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
-                (
-                    (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_display_scroll_x),
-                    (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_display_scroll_y),
-                )
-            };
             let [lx, ly, lw, lh] = mag.lens_rect_in_pane(viewport_w, viewport_h);
             let (center_x, center_y) = (lx + lw * 0.5, ly + lh * 0.5);
             for row in &layout.rows {

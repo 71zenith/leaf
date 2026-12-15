@@ -38,6 +38,10 @@ impl AppState {
                 effects.push(EngineEffect::Quit);
             }
             "app.version" => {
+                // Leaf's version derives from Cargo.toml so it cannot
+                // drift; component versions stay literal — leaf-core
+                // must not depend on iced/wgpu, and the mupdf safe
+                // crate exposes no version const.
                 let text = format!(
                     "leaf {}\nmupdf 1.27.2 (mupdf crate 0.8.0)\niced 0.15-dev (git 1778a67) · wgpu 30\nlinux · rust reader for PDF / EPUB / CBZ",
                     env!("CARGO_PKG_VERSION")
