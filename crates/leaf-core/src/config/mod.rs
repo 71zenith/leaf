@@ -113,6 +113,7 @@ pub enum ToastPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     pub which_key_delay_ms: u64,
+    pub which_key_hide_delay_ms: u64,
     pub which_key_enabled: bool,
     pub toast_max_items: usize,
     pub reload_debounce_ms: u64,
@@ -618,6 +619,7 @@ impl ConfigFile {
         // single source in defaults/config.toml), never literals here.
         let defaults = ConfigFile::default();
         self.general.which_key_delay_ms = self.general.which_key_delay_ms.min(10_000);
+        self.general.which_key_hide_delay_ms = self.general.which_key_hide_delay_ms.min(30_000);
         self.general.toast_max_items = self.general.toast_max_items.clamp(1, 20);
         self.general.reload_debounce_ms = self.general.reload_debounce_ms.clamp(50, 2000);
         self.general.hover_grace_ms = self.general.hover_grace_ms.min(10_000);

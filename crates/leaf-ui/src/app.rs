@@ -548,7 +548,13 @@ impl LeafApp {
                     .resolver
                     .on_which_key_timer(seq)
                 {
-                    delayed_task(Duration::from_millis(3000), seq, Message::WhichKeyHideTimer)
+                    delayed_task(
+                        Duration::from_millis(
+                            self.engine.config().raw.general.which_key_hide_delay_ms,
+                        ),
+                        seq,
+                        Message::WhichKeyHideTimer,
+                    )
                 } else {
                     Task::none()
                 }

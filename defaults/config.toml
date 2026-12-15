@@ -1,5 +1,6 @@
 [general]
 which_key_delay_ms = 250           # ms before passive which-key opens
+which_key_hide_delay_ms = 3000     # ms which-key stays visible once shown
 which_key_enabled = true           # passive chord hints popup
 toast_max_items = 5                # notifications kept on screen
 reload_debounce_ms = 200           # file watcher reload debounce (ms)
