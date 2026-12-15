@@ -4,7 +4,6 @@ use iced::keyboard::Modifiers;
 use iced::widget::{column, container, mouse_area, row, shader, space, text};
 use iced::{Background, Element, Length, Padding, Rectangle};
 
-use leaf_core::analytics::format_duration_compact;
 use leaf_core::float::{
     DictRenderLine, FLOAT_VISIBLE_DICT_LINES, FLOAT_VISIBLE_PIPE_LINES, FloatPayload,
     FloatSurfaceState, build_dict_render_lines,
@@ -31,6 +30,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     on_enter: M,
     on_exit: M,
     on_promote: M,
+    on_settings: fn(&'static str) -> M,
+    on_dict_entry: fn(usize) -> M,
 ) -> Element<'a, M> {
     let p = &ui.palette;
     let hairline = ui.hairline();
@@ -171,265 +172,79 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             .padding([8.0, SPACING_MD])
             ._boxed()
         }
-        FloatPayload::Analytics {
-            snapshot,
-            selected_idx,
+        FloatPayload::SettingsMenu {
+            selected,
+            shader,
+            zoom,
+            spread,
+            rtl,
+            paged,
+            smooth,
+            zen,
         } => {
-            let muted_col = to_iced(p.base04);
-            let accent_col = to_iced(p.base0d);
-            let track_col = to_iced(p.base02);
-            let sel_col = to_iced(p.base06);
-            let body_pad_h = 20.0_f32;
-            let body_pad_v = 16.0_f32;
-            let inner_bar_w = (inner_w - body_pad_h * 2.0).max(40.0);
-            let label_w = if inner_bar_w < 320.0 {
-                76.0_f32
-            } else {
-                96.0_f32
-            };
-            let val_max_chars = ((inner_bar_w - label_w - 8.0).max(40.0)
-                / ui.char_advance(ui.sizes.notify_body))
-            .floor()
-            .max(8.0) as usize;
-            let mut content = column![].spacing(14.0).width(Length::Fill);
-
-            let make_metric_row = |label: &'static str, value: String, val_col| {
-                let truncated_val = super::truncate_ellipsis(&value, val_max_chars);
-                row![
+            let label_col = to_iced(p.base04);
+            let value_col = to_iced(p.base0d);
+            let on_off = |b: bool| if b { "ON" } else { "OFF" };
+            let rows: [(&str, String, &'static str); 10] = [
+                ("Shader", shader.clone(), "shader"),
+                ("Zoom", zoom.clone(), "zoom_cycle"),
+                ("Spread", on_off(*spread).to_owned(), "spread"),
+                (
+                    "Direction",
+                    if *rtl { "RTL" } else { "LTR" }.to_owned(),
+                    "direction",
+                ),
+                (
+                    "Scroll mode",
+                    if *paged { "PAGED" } else { "CONTINUOUS" }.to_owned(),
+                    "scroll_mode",
+                ),
+                ("Smooth scroll", on_off(*smooth).to_owned(), "smooth"),
+                ("Zen", on_off(*zen).to_owned(), "zen"),
+                ("Table of contents", String::new(), "toc"),
+                ("Recent files", String::new(), "recent"),
+                ("Command palette", String::new(), "commands"),
+            ];
+            let mut col = column![].spacing(2.0).width(Length::Fill);
+            for (row_idx, (label, value, action)) in rows.into_iter().enumerate() {
+                let row_label_col = if row_idx == *selected {
+                    value_col
+                } else {
+                    label_col
+                };
+                let r = row![
                     container(
-                        text(label)
-                            .font(font_bold)
-                            .size(ui.sizes.float_footer)
-                            .color(muted_col)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .width(Length::Fixed(label_w))
-                    .clip(true),
-                    container(
-                        text(truncated_val)
+                        text(label.to_owned())
                             .font(font)
-                            .size(ui.sizes.notify_body)
-                            .color(val_col)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .width(Length::Fill)
-                    .clip(true),
-                ]
-                .spacing(8.0)
-                .align_y(Vertical::Center)
-                .width(Length::Fill)
-            };
-
-            if let Some(book) = &snapshot.active_book {
-                let mut book_col = column![].spacing(8.0).width(Length::Fill);
-                let title_max_chars = (inner_bar_w / ui.char_advance(ui.sizes.which_key + 1.0))
-                    .floor()
-                    .max(10.0) as usize;
-                let book_title = super::truncate_ellipsis(&book.title, title_max_chars);
-
-                book_col = book_col.push(
-                    container(
-                        text(book_title)
-                            .font(font_bold)
-                            .size(ui.sizes.which_key + 1.0)
-                            .color(sel_col)
+                            .size(ui.sizes.which_key)
+                            .color(row_label_col)
                             .wrapping(text::Wrapping::None),
                     )
                     .width(Length::Fill)
                     .clip(true)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 4.0,
-                        left: 0.0,
-                    })
+                    ._boxed(),
+                    text(value)
+                        .font(font_bold)
+                        .size(ui.sizes.which_key)
+                        .color(value_col)
+                        .wrapping(text::Wrapping::None)
+                        ._boxed(),
+                ]
+                .spacing(SPACING_MD)
+                .align_y(Vertical::Center)
+                .width(Length::Fill);
+                col = col.push(
+                    mouse_area(
+                        container(r)
+                            .padding([6.0, SPACING_MD])
+                            .width(Length::Fill)
+                            .clip(true),
+                    )
+                    .on_press(on_settings(action))
                     ._boxed(),
                 );
-
-                let cov_val = format!(
-                    "{} / {} pages ({:.1}%)",
-                    book.covered_pages, book.total_pages, book.coverage_pct
-                );
-                book_col = book_col.push(make_metric_row("COVERAGE", cov_val, body_col)._boxed());
-
-                let bar = super::progress_bar_strip(
-                    (book.coverage_pct / 100.0).clamp(0.0, 1.0),
-                    inner_bar_w,
-                    2.0,
-                    accent_col,
-                    track_col,
-                );
-                book_col = book_col.push(
-                    container(bar)
-                        .padding(Padding {
-                            top: 2.0,
-                            right: 0.0,
-                            bottom: 4.0,
-                            left: 0.0,
-                        })
-                        .width(Length::Fill)
-                        ._boxed(),
-                );
-
-                let pace_val = match book.pace_secs {
-                    Some(secs) => format!("{} / pg", format_duration_compact(secs.round() as u64)),
-                    None => format!("calibrating ({}/5)", book.sample_count.min(5)),
-                };
-                book_col = book_col.push(make_metric_row("PACE", pace_val, body_col)._boxed());
-
-                if let Some(book_eta) = &book.book_eta {
-                    let eta_val = match &book.chapter_eta {
-                        Some(ch_eta) => format!("{ch_eta}   ·   {book_eta}"),
-                        None => book_eta.clone(),
-                    };
-                    book_col = book_col.push(make_metric_row("ETA", eta_val, body_col)._boxed());
-                }
-
-                let focused_val = format!(
-                    "{}   ·   {} {}",
-                    format_duration_compact(book.focused_secs),
-                    book.session_count,
-                    if book.session_count == 1 {
-                        "session"
-                    } else {
-                        "sessions"
-                    }
-                );
-                book_col =
-                    book_col.push(make_metric_row("FOCUSED", focused_val, muted_col)._boxed());
-                content = content.push(book_col._boxed());
-
-                if !book.high_dwell_pages.is_empty() {
-                    let mut dwell_col = column![].spacing(6.0).width(Length::Fill);
-                    dwell_col = dwell_col.push(
-                        container(
-                            text("HIGH-DWELL PAGES")
-                                .font(font_bold)
-                                .size(ui.sizes.float_footer)
-                                .color(muted_col)
-                                .wrapping(text::Wrapping::None),
-                        )
-                        .padding(Padding {
-                            top: 2.0,
-                            right: 0.0,
-                            bottom: 2.0,
-                            left: 0.0,
-                        })
-                        ._boxed(),
-                    );
-
-                    for (idx, hd) in book.high_dwell_pages.iter().enumerate() {
-                        let page_lbl = match &hd.logical_label {
-                            Some(log) if log != &hd.physical_1based.to_string() => {
-                                format!("p. {} ({log})", hd.physical_1based)
-                            }
-                            _ => format!("p. {}", hd.physical_1based),
-                        };
-                        let ch_lbl = hd
-                            .chapter
-                            .as_deref()
-                            .map(|c| format!(" · {c}"))
-                            .unwrap_or_default();
-                        let left_str = format!("{page_lbl}{ch_lbl}");
-                        let right_str = format!(
-                            "{}  ({:.1}x)",
-                            format_duration_compact(hd.total_secs.round() as u64),
-                            hd.multiplier
-                        );
-                        let is_sel = idx == *selected_idx;
-                        let item_col = if is_sel { sel_col } else { body_col };
-                        let time_col = if is_sel { accent_col } else { muted_col };
-                        let row_el = container(
-                            row![
-                                container(
-                                    text(left_str)
-                                        .font(font)
-                                        .size(ui.sizes.notify_body)
-                                        .color(item_col)
-                                        .wrapping(text::Wrapping::None),
-                                )
-                                .width(Length::Fill)
-                                .clip(true),
-                                text(right_str)
-                                    .font(font)
-                                    .size(ui.sizes.notify_body)
-                                    .color(time_col)
-                                    .wrapping(text::Wrapping::None),
-                            ]
-                            .spacing(12.0)
-                            .align_y(Vertical::Center),
-                        )
-                        .width(Length::Fill)
-                        .padding([6.0, 8.0])
-                        .style(move |_| container::Style {
-                            background: is_sel.then_some(Background::Color(track_col)),
-                            ..Default::default()
-                        });
-                        dwell_col = dwell_col.push(row_el._boxed());
-                    }
-                    content = content
-                        .push(super::hairline_h(sep_col, hairline))
-                        .push(dwell_col._boxed());
-                }
             }
-
-            let g = &snapshot.global;
-            let make_stat_pair = |lbl: &'static str, secs: u64, val_col| {
-                row![
-                    text(lbl)
-                        .font(font_bold)
-                        .size(ui.sizes.float_footer)
-                        .color(muted_col)
-                        .wrapping(text::Wrapping::None),
-                    text(format_duration_compact(secs))
-                        .font(font)
-                        .size(ui.sizes.notify_body)
-                        .color(val_col)
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6.0)
-                .align_y(Vertical::Center)
-            };
-
-            let summary_gap = if inner_bar_w < 340.0 { 10.0 } else { 22.0 };
-            let summary_top = container(
-                row![
-                    make_stat_pair("TODAY", g.today_secs, body_col),
-                    make_stat_pair("7D", g.week_secs, body_col),
-                    make_stat_pair("30D", g.month_secs, body_col),
-                ]
-                .spacing(summary_gap)
-                .align_y(Vertical::Center),
-            )
-            .width(Length::Fill)
-            .clip(true);
-
-            let summary_fmt = container(
-                row![
-                    make_stat_pair("PDF", g.pdf_secs, muted_col),
-                    make_stat_pair("EPUB", g.epub_secs, muted_col),
-                    make_stat_pair("CBZ", g.cbz_secs, muted_col),
-                ]
-                .spacing(summary_gap)
-                .align_y(Vertical::Center),
-            )
-            .width(Length::Fill)
-            .clip(true);
-
-            let summary_col = column![summary_top, summary_fmt]
-                .spacing(8.0)
-                .width(Length::Fill);
-
-            content = content
-                .push(super::hairline_h(sep_col, hairline))
-                .push(summary_col._boxed());
-
-            container(content)
-                .width(Length::Fill)
-                .height(Length::Shrink)
-                .clip(true)
-                .padding([body_pad_v, body_pad_h])
-                ._boxed()
+            container(col).padding([6.0, 0.0])._boxed()
         }
         FloatPayload::Dictionary {
             result,
@@ -538,8 +353,11 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                                     ._boxed(),
                             );
                         }
-                        list_col =
-                            list_col.push(container(hrow).width(Length::Fill).clip(true)._boxed());
+                        list_col = list_col.push(
+                            mouse_area(container(hrow).width(Length::Fill).clip(true))
+                                .on_press(on_dict_entry(*entry_idx))
+                                ._boxed(),
+                        );
                     }
                     DictRenderLine::Inflection(reason) => {
                         let inf = super::truncate_ellipsis(reason, wrap_cols);
@@ -620,8 +438,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         FloatPayload::PdfLinkPeek { .. } => Length::Fixed(fh),
         FloatPayload::EpubFootnote { .. }
         | FloatPayload::PipeOutput { .. }
-        | FloatPayload::Analytics { .. }
-        | FloatPayload::Dictionary { .. } => Length::Shrink,
+        | FloatPayload::Dictionary { .. }
+        | FloatPayload::SettingsMenu { .. } => Length::Shrink,
     };
 
     let card_col = column![header, header_div, body];

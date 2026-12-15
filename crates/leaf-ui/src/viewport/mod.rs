@@ -98,6 +98,14 @@ pub enum ViewportInteraction {
         pane_id: PaneId,
         pos: (f32, f32),
     },
+    RightClick {
+        pane_id: PaneId,
+        pos: (f32, f32),
+    },
+    MiddleClick {
+        pane_id: PaneId,
+        pos: (f32, f32),
+    },
     WheelScroll {
         pane_id: PaneId,
         dx: f32,
@@ -201,6 +209,34 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                             },
                         ))
                         .and_capture(),
+                    );
+                }
+            }
+            iced::Event::Mouse(mouse::Event::ButtonPressed(
+                btn @ (mouse::Button::Right | mouse::Button::Middle),
+            )) => {
+                if let Some(pos) = cursor.position_in(bounds) {
+                    if !self.is_focused {
+                        return Some(
+                            shader::Action::publish((self.on_interaction)(
+                                ViewportInteraction::FocusPane(self.pane_id),
+                            ))
+                            .and_capture(),
+                        );
+                    }
+                    let interaction = if *btn == mouse::Button::Right {
+                        ViewportInteraction::RightClick {
+                            pane_id: self.pane_id,
+                            pos: (pos.x, pos.y),
+                        }
+                    } else {
+                        ViewportInteraction::MiddleClick {
+                            pane_id: self.pane_id,
+                            pos: (pos.x, pos.y),
+                        }
+                    };
+                    return Some(
+                        shader::Action::publish((self.on_interaction)(interaction)).and_capture(),
                     );
                 }
             }

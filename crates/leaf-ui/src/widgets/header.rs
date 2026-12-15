@@ -2,18 +2,20 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::Quad;
 use iced::advanced::widget::{Meta, Tree, Widget};
 use iced::advanced::{Renderer as _, renderer};
-use iced::alignment::Vertical;
+use iced::alignment::{Alignment, Horizontal, Vertical};
 use iced::mouse;
-use iced::widget::{container, row, space, text};
+use iced::widget::{column, container, mouse_area, row, space, text};
 use iced::{Background, Border, Color, Element, Length, Rectangle, Shadow, Size};
 
 use crate::theme::{SPACING_MD, UiTheme, sharp_border, to_iced};
 
-pub fn header_bar<'a, M: 'a>(
+pub fn header_bar<'a, M: Clone + 'a>(
     theme: &UiTheme,
     title: &str,
     chapter: Option<&str>,
     window_width: f32,
+    on_menu: M,
+    on_chapter: M,
 ) -> Element<'a, M> {
     let p = &theme.palette;
     let show_chapter = window_width >= 480.0;
@@ -21,9 +23,9 @@ pub fn header_bar<'a, M: 'a>(
     let header_h = theme.header_height();
 
     // Budgets are fractions of the width *inside* the container padding,
-    // so title + chapter + padding never exceed the window width.
+    // leaving headroom for the spacer + three-dot button at the right.
     let avail_width = (window_width - 2.0 * SPACING_MD).max(0.0);
-    let max_title_chars = ((avail_width * 0.55) / theme.char_advance(theme.sizes.header_title))
+    let max_title_chars = ((avail_width * 0.50) / theme.char_advance(theme.sizes.header_title))
         .floor()
         .max(12.0) as usize;
     let title_str = super::truncate_ellipsis(title, max_title_chars);
@@ -37,20 +39,54 @@ pub fn header_bar<'a, M: 'a>(
     let mut bar = row![title_widget._boxed()].align_y(Vertical::Center);
     bar = bar.push(space::horizontal().width(Length::Fill)._boxed());
 
+    // Small vertical three-dot quick-settings button (top-right).
+    // Squared 3px dots: guaranteed to render in any font and to fit
+    // the header height (text glyphs clip at the container edge).
+    let dot_col = to_iced(p.base05);
+    let dot = move |c| {
+        container(
+            space::horizontal()
+                .width(Length::Fixed(3.0))
+                .height(Length::Fixed(3.0)),
+        )
+        .style(move |_| container::Style {
+            background: Some(Background::Color(c)),
+            ..Default::default()
+        })
+        ._boxed()
+    };
+    let menu_button = mouse_area(
+        container(
+            column![dot(dot_col), dot(dot_col), dot(dot_col)]
+                .spacing(3.0)
+                .align_x(Alignment::Center),
+        )
+        .padding([4.0, 8.0])
+        .align_y(Vertical::Center)
+        .align_x(Horizontal::Center),
+    )
+    .on_press(on_menu)
+    ._boxed();
+
     if show_chapter && let Some(ch) = chapter {
-        let max_ch_chars = ((avail_width * 0.45) / theme.char_advance(theme.sizes.header_chapter))
+        let max_ch_chars = ((avail_width * 0.38) / theme.char_advance(theme.sizes.header_chapter))
             .floor()
             .max(10.0) as usize;
         let ch_str = super::truncate_ellipsis(ch, max_ch_chars);
         bar = bar.push(
-            text(ch_str)
-                .font(font)
-                .size(theme.sizes.header_chapter)
-                .color(to_iced(p.base04))
-                .wrapping(text::Wrapping::None)
-                ._boxed(),
+            mouse_area(
+                text(ch_str)
+                    .font(font)
+                    .size(theme.sizes.header_chapter)
+                    .color(to_iced(p.base04))
+                    .wrapping(text::Wrapping::None),
+            )
+            .on_press(on_chapter.clone())
+            ._boxed(),
         );
     }
+    bar = bar.push(space::horizontal().width(Length::Fixed(14.0))._boxed());
+    bar = bar.push(menu_button);
 
     let bg = to_iced(p.base01);
     let border_col = to_iced(p.base03);

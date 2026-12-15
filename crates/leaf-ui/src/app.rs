@@ -12,16 +12,16 @@ use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
 use iced::widget::{
-    column, container, image as iced_image, mouse_area, operation, row, shader, stack, text,
+    column, container, image as iced_image, mouse_area, operation, row, shader, space, stack, text,
 };
 use iced::window;
 use iced::{Background, Element, Length, Padding, Point, Rectangle, Size, Subscription, Task};
 use rustc_hash::FxHashSet;
 
-use leaf_core::buffer::{Buffer, BufferId, LinkTarget, PageLink, buffer_generation, save_rgba_png};
+use leaf_core::buffer::{Buffer, BufferId, PageLink, buffer_generation, save_rgba_png};
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
-use leaf_core::float::{FloatPayload, FloatSurfaceState, FloatTier};
+use leaf_core::float::{FloatPayload, FloatTier};
 use leaf_core::keymap::{EscAction, OverlayTier, RouteOutcome};
 use leaf_core::notify::ToastItem;
 use leaf_core::pane::{
@@ -69,6 +69,13 @@ pub enum Message {
     FontLoaded(std::result::Result<(), iced::font::Error>),
     WhichKeyTimer(u64),
     SelectionEdgeTick(leaf_core::pane::PaneId),
+    HeaderMenuToggle,
+    SettingsAction(&'static str),
+    DictEntryClick(usize),
+    PickerHoverRow(usize),
+    OpenTocPicker,
+    StatuslineModeClick,
+    StatuslineZoomClick,
     WhichKeyHideTimer(u64),
     HoverGraceTimer(u64),
     DiscordDebounce(u64),
@@ -107,6 +114,7 @@ pub struct LeafApp {
     home_user_color_cached: RgbColor,
     resize_seq: u64,
     last_anim_instant: Option<Instant>,
+    wheel_accum: f32,
 }
 
 fn resolve_username() -> String {
@@ -253,144 +261,30 @@ impl LeafApp {
 
         if let Ok(cmds_str) = std::env::var("LEAF_BOOT_COMMANDS") {
             for raw_cmd in cmds_str.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(prefix) = raw_cmd.strip_prefix("whichkey ") {
-                    for tok in prefix.split_whitespace() {
-                        let _ = engine
-                            .input_router
-                            .resolver
-                            .feed(tok, &engine.trie, engine.mode);
-                    }
-                    let _ = engine.input_router.resolver.on_which_key_timer(1);
-                    // Force `which_key_visible` via a sequence probe if seq_id advanced.
-                    for seq in 1..=16 {
-                        if engine.input_router.resolver.on_which_key_timer(seq) {
-                            break;
-                        }
-                    }
-                } else if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
+                if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
                     engine.update_picker_query(q.to_owned());
                 } else if let Some(q) = raw_cmd.strip_prefix("search ") {
                     engine.start_search(q.to_owned());
-                } else if let Some(rest) = raw_cmd.strip_prefix("select.word ") {
-                    let mut parts = rest.split_whitespace();
-                    if let (Some(p_s), Some(c_s)) = (parts.next(), parts.next())
-                        && let (Ok(p_idx), Ok(c_idx)) = (p_s.parse::<u32>(), c_s.parse::<usize>())
-                        && let Some(bid) = engine.active_pane().buffer_id
-                        && let Some(epoch) = engine.buffers.get(bid).map(|b| b.reload_epoch.0)
-                        && let Some(text) = engine.ensure_page_text(bid, p_idx)
-                        && !text.chars.is_empty()
-                    {
-                        let (a, b) = leaf_core::selection::word_bounds_around(
-                            text,
-                            c_idx.min(text.chars.len() - 1),
-                        );
-                        engine.selection = Some(leaf_core::selection::SelectionState {
-                            buffer_id: bid,
-                            reload_epoch: epoch,
-                            anchor_page: p_idx,
-                            anchor_idx: a,
-                            head_page: p_idx,
-                            head_idx: b,
-                            is_dragging: false,
-                        });
-                        engine.input_router.has_search_or_selection = true;
-                    }
-                } else if let Some(rest) = raw_cmd.strip_prefix("peek.page ") {
-                    let mut parts = rest.split_whitespace();
-                    if let (Some(p_s), Some(ny_s)) = (parts.next(), parts.next())
-                        && let (Ok(tp), Ok(ny)) = (p_s.parse::<u32>(), ny_s.parse::<f32>())
-                    {
-                        let pid = engine.active_pane().id;
-                        let link = PageLink {
-                            rect_norm: [0.1, 0.2, 0.3, 0.25],
-                            source_page: 0,
-                            target: LinkTarget::Internal {
-                                page_idx: tp,
-                                norm_x: Some(0.0),
-                                norm_y: Some(ny),
-                            },
-                            uri: String::new(),
-                        };
-                        engine.open_link_peek_float(
-                            pid,
-                            &link,
-                            [140.0, 260.0, 180.0, 20.0],
-                            FloatTier::Tier3Focused,
-                        );
-                    }
-                } else if let Some(rest) = raw_cmd.strip_prefix("float.pipe ") {
-                    if let Some((title, body_raw)) = rest.split_once('|') {
-                        let full_text = body_raw.replace("\\n", "\n");
-                        let lines: Vec<String> = full_text.lines().map(str::to_owned).collect();
-                        let pid = engine.active_pane().id;
-                        let page = engine.active_pane().active_page;
-                        let (vw, vh) = engine.active_pane().last_viewport;
-                        engine.float = Some(FloatSurfaceState {
-                            pane_id: pid,
-                            tier: FloatTier::Tier3Focused,
-                            anchor_pane_rect: [vw * 0.5 - 260.0, vh * 0.22, 520.0, 20.0],
-                            preferred_w: 520.0,
-                            preferred_h: 360.0,
-                            hover_seq: 0,
-                            pointer_over_link: false,
-                            pointer_over_card: false,
-                            payload: FloatPayload::PipeOutput {
-                                title: title.to_owned(),
-                                source_page: page,
-                                lines,
-                                scroll_line: 0,
-                                full_text,
-                            },
-                        });
-                    }
-                } else if let Some(msg) = raw_cmd.strip_prefix("toast.info ") {
-                    let t = engine.push_toast(NotifySeverity::Info, "Info", msg);
-                    boot_tasks.push(spawn_toast_timer(&t));
-                } else if let Some(msg) = raw_cmd.strip_prefix("toast.ok ") {
-                    let t = engine.push_toast(NotifySeverity::Ok, "Reloaded", msg);
-                    boot_tasks.push(spawn_toast_timer(&t));
-                } else if let Some(msg) = raw_cmd.strip_prefix("toast.warn ") {
-                    let t = engine.push_toast(NotifySeverity::Warn, "Warning", msg);
-                    boot_tasks.push(spawn_toast_timer(&t));
-                } else if let Some(msg) = raw_cmd.strip_prefix("toast.error ") {
-                    let t = engine.push_toast(NotifySeverity::Error, "Error", msg);
-                    boot_tasks.push(spawn_toast_timer(&t));
-                } else if let Some(rest) = raw_cmd.strip_prefix("hover.link ") {
-                    let mut parts = rest.split_whitespace();
-                    if let (Some(p_s), Some(i_s)) = (parts.next(), parts.next())
-                        && let (Ok(pg), Ok(idx)) = (p_s.parse::<u32>(), i_s.parse::<usize>())
-                    {
-                        let want_peek = parts.next() == Some("peek");
-                        if let Some(link) = engine.set_hovered_link_by_index(pg, idx)
-                            && want_peek
-                        {
-                            let pid = engine.active_pane().id;
-                            let anchor = engine
-                                .link_rect_in_pane(pid, &link)
-                                .unwrap_or([120.0, 120.0, 140.0, 18.0]);
-                            engine.open_link_peek_float(
-                                pid,
-                                &link,
-                                anchor,
-                                FloatTier::Tier3Focused,
-                            );
-                        }
-                    }
                 } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
                     let mut effs = Vec::new();
                     for tok in keys.split_whitespace() {
                         engine.on_visual_key(tok, &mut effs);
                     }
-                } else if let Some(ch_s) = raw_cmd.strip_prefix("hint.char ") {
-                    if let Some(ch) = ch_s.chars().next() {
-                        let _ = engine.on_link_hint_char(ch);
-                    }
                 } else {
                     let mut parts = raw_cmd.split_whitespace();
                     if let Some(name) = parts.next() {
-                        let args: Vec<String> = parts.map(str::to_owned).collect();
-                        engine.enqueue_command(CommandInvocation::new(name).with_args(args));
-                        let _ = engine.process_commands();
+                        if leaf_core::command::CommandRegistry::canonical_name(name).is_none() {
+                            let t = engine.push_toast(
+                                NotifySeverity::Warn,
+                                "Unknown boot command",
+                                name.to_owned(),
+                            );
+                            boot_tasks.push(spawn_toast_timer(&t));
+                        } else {
+                            let args: Vec<String> = parts.map(str::to_owned).collect();
+                            engine.enqueue_command(CommandInvocation::new(name).with_args(args));
+                            let _ = engine.process_commands();
+                        }
                     }
                 }
             }
@@ -441,6 +335,7 @@ impl LeafApp {
             home_user_color_cached,
             resize_seq: 0,
             last_anim_instant: None,
+            wheel_accum: 0.0,
         };
         (app, Task::batch(boot_tasks))
     }
@@ -576,7 +471,9 @@ impl LeafApp {
                         // Dragging near the pane edge: start the
                         // auto-scroll ticker (it self-sustains while
                         // the pointer stays in the edge zone).
-                        if self.engine.selection_edge_dir(pane_id).is_some() {
+                        if self.engine.selection_edge_dir(pane_id).is_some()
+                            || self.engine.visual_edge_dir(pane_id).is_some()
+                        {
                             task = Task::batch([
                                 task,
                                 Task::perform(
@@ -592,6 +489,20 @@ impl LeafApp {
                     }
                     ViewportInteraction::PointerLeft => {
                         return self.clear_hover_on_pointer_left();
+                    }
+                    ViewportInteraction::RightClick { pane_id, pos } => {
+                        if self.engine.picker.is_some() {
+                            return Task::none();
+                        }
+                        let effs = self.engine.on_pane_right_click(pane_id, pos);
+                        return self.apply_effects(effs);
+                    }
+                    ViewportInteraction::MiddleClick { pane_id, pos } => {
+                        if self.engine.picker.is_some() {
+                            return Task::none();
+                        }
+                        let effs = self.engine.on_pane_middle_click(pane_id, pos);
+                        return self.apply_effects(effs);
                     }
                     ViewportInteraction::PointerDown { pane_id, pos } => {
                         if self.engine.picker.is_some() {
@@ -614,6 +525,15 @@ impl LeafApp {
                     }
                     ViewportInteraction::WheelScroll { pane_id, dx, dy } => {
                         if self.engine.picker.is_some() {
+                            // Mouse wheel drives the picker selection,
+                            // accumulated so trackpad pixel streams
+                            // don't spin one row per micro-event.
+                            self.wheel_accum += dy;
+                            let steps = self.wheel_accum.trunc();
+                            if steps != 0.0 {
+                                self.engine.move_picker_selection(steps as isize);
+                                self.wheel_accum -= steps;
+                            }
                             return Task::none();
                         }
                         if let Some(f) = &self.engine.float
@@ -718,8 +638,50 @@ impl LeafApp {
                     Task::none()
                 }
             }
+            Message::HeaderMenuToggle => {
+                self.engine.toggle_settings_menu();
+                Task::none()
+            }
+            Message::SettingsAction(action) => self.handle_settings_action(action),
+            Message::DictEntryClick(idx) => {
+                self.engine.activate_dict_entry(idx);
+                Task::none()
+            }
+            Message::PickerHoverRow(idx) => {
+                // Hover drives the same path as keyboard (live preview).
+                let len = self
+                    .engine
+                    .picker
+                    .as_ref()
+                    .map(|p| p.candidates.len())
+                    .unwrap_or(0);
+                if idx < len {
+                    let cur = self.engine.picker.as_ref().map(|p| p.selected).unwrap_or(0);
+                    self.engine
+                        .move_picker_selection(idx as isize - cur as isize);
+                }
+                Task::none()
+            }
+            Message::OpenTocPicker => {
+                self.engine
+                    .enqueue_command(leaf_core::command::CommandInvocation::new("picker.toc"));
+                self.process_engine_commands()
+            }
+            Message::StatuslineModeClick => {
+                self.engine
+                    .enqueue_command(leaf_core::command::CommandInvocation::new(
+                        "picker.commands",
+                    ));
+                self.process_engine_commands()
+            }
+            Message::StatuslineZoomClick => {
+                self.engine.cycle_zoom_mode();
+                self.engine.refresh_settings_menu();
+                Task::none()
+            }
             Message::SelectionEdgeTick(pane_id) => {
-                if self.engine.selection_edge_step(pane_id) {
+                if self.engine.selection_edge_step(pane_id) || self.engine.visual_edge_step(pane_id)
+                {
                     Task::perform(
                         async move {
                             async_sleep(Duration::from_millis(50)).await;
@@ -762,7 +724,21 @@ impl LeafApp {
                 Task::none()
             }
             Message::FloatPromoteFocus => {
-                self.engine.promote_float_to_focused();
+                // Clicking an already-focused link peek jumps to its
+                // target (mouse equivalent of RET); otherwise promote.
+                let peek_focused = matches!(
+                    self.engine.float.as_ref().map(|f| f.tier),
+                    Some(leaf_core::float::FloatTier::Tier3Focused)
+                ) && self
+                    .engine
+                    .float
+                    .as_ref()
+                    .is_some_and(|f| f.jump_target().is_some());
+                if peek_focused {
+                    self.engine.handle_float_jump();
+                } else {
+                    self.engine.promote_float_to_focused();
+                }
                 Task::none()
             }
             Message::PickerQueryChanged(q) => {
@@ -839,6 +815,40 @@ impl LeafApp {
                 iced::exit()
             }
         }
+    }
+
+    fn handle_settings_action(&mut self, action: &'static str) -> Task<Message> {
+        match action {
+            "zoom_cycle" => {
+                self.engine.cycle_zoom_mode();
+                self.engine.refresh_settings_menu();
+                return Task::none();
+            }
+            "toc" | "commands" | "recent" => {
+                self.engine.float = None;
+            }
+            _ => {}
+        }
+        let cmd = match action {
+            "shader" => "view.toggle_shader",
+            "spread" => "view.toggle_spread",
+            "direction" => "view.toggle_direction",
+            "scroll_mode" => "view.toggle_scroll_mode",
+            "smooth" => "view.toggle_smooth_scroll",
+            "zen" => "view.toggle_zen",
+            "toc" => "picker.toc",
+            "commands" => "picker.commands",
+            "recent" => "picker.recent",
+            _ => "",
+        };
+        if cmd.is_empty() {
+            return Task::none();
+        }
+        self.engine
+            .enqueue_command(leaf_core::command::CommandInvocation::new(cmd));
+        let task = self.process_engine_commands();
+        self.engine.refresh_settings_menu();
+        task
     }
 
     fn handle_picker_control(&mut self, ctrl: PickerControlKey) -> Task<Message> {
@@ -1209,11 +1219,15 @@ impl LeafApp {
                     .as_ref()
                     .filter(|s| s.is_dragging)
                     .map(|s| s.buffer_id);
-                if !in_region && sel_buffer.is_none() {
+                let visual_drag =
+                    self.engine.mode == InputMode::Visual && self.engine.has_pointer_drag_origin();
+                if !in_region && sel_buffer.is_none() && !visual_drag {
                     return Task::none();
                 }
                 let pane_id = if in_region {
                     self.engine.region_select.as_ref().map(|r| r.pane_id)
+                } else if visual_drag && sel_buffer.is_none() {
+                    Some(self.engine.active_pane().id)
                 } else if let Some(bid) = sel_buffer {
                     self.engine
                         .layout
@@ -1438,6 +1452,15 @@ impl LeafApp {
                 self.apply_effects(effs)
             }
             RouteOutcome::FloatJump => {
+                if let Some(leaf_core::float::FloatPayload::SettingsMenu { selected, .. }) =
+                    self.engine.float.as_ref().map(|f| &f.payload)
+                {
+                    let action = leaf_core::float::SETTINGS_MENU_ACTIONS
+                        .get(*selected)
+                        .copied()
+                        .unwrap_or("shader");
+                    return self.handle_settings_action(action);
+                }
                 if let Some(code) = physical_code {
                     self.engine
                         .input_router
@@ -1845,7 +1868,14 @@ impl LeafApp {
             } else {
                 ("leaf", None)
             };
-            base_col = base_col.push(header_bar(ui, title, chapter, self.window_size.width));
+            base_col = base_col.push(header_bar(
+                ui,
+                title,
+                chapter,
+                self.window_size.width,
+                Message::HeaderMenuToggle,
+                Message::OpenTocPicker,
+            ));
         }
 
         let viewport_area = self.view_split_area(ui);
@@ -1883,6 +1913,7 @@ impl LeafApp {
                 Message::PickerBackdropDismiss,
                 Message::PickerCardNoop,
                 Message::PickerSelectRow,
+                Message::PickerHoverRow,
             ));
         }
 
@@ -2001,6 +2032,21 @@ impl LeafApp {
                     Message::LibraryClickItem,
                     Message::LibraryFocusPane(pane.id),
                 )],
+                // While an async open is in flight for this pane,
+                // show void instead of flashing the welcome screen.
+                _ if self.engine.pane_has_pending_open(pane.id) => {
+                    let void_col = to_iced(ui.palette.base00);
+                    vec![
+                        container(space::vertical().height(Length::Fill))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(Background::Color(void_col)),
+                                ..Default::default()
+                            })
+                            ._boxed(),
+                    ]
+                }
                 _ => vec![self.view_home_screen(ui, pane.id)],
             };
 
@@ -2064,6 +2110,8 @@ impl LeafApp {
                 Message::FloatMouseEnter,
                 Message::FloatMouseExit,
                 Message::FloatPromoteFocus,
+                Message::SettingsAction,
+                Message::DictEntryClick,
             ));
         }
 
@@ -2800,7 +2848,13 @@ impl LeafApp {
                 physical_page_label,
                 logical_page_label,
             };
-            statusline(ui, &data, self.window_size.width)
+            statusline(
+                ui,
+                &data,
+                self.window_size.width,
+                Message::StatuslineModeClick,
+                Message::StatuslineZoomClick,
+            )
         } else if let Some(lib) = pane.library() {
             let filter_label = if lib.filter_locked {
                 lib.status_filter_badge()
@@ -2827,7 +2881,13 @@ impl LeafApp {
                 physical_page_label: format!("{} books", lib.total_visible_items()),
                 logical_page_label: None,
             };
-            statusline(ui, &data, self.window_size.width)
+            statusline(
+                ui,
+                &data,
+                self.window_size.width,
+                Message::StatuslineModeClick,
+                Message::StatuslineZoomClick,
+            )
         } else {
             let data = StatuslineData {
                 mode_label: self.engine.status_mode_label(),
@@ -2845,7 +2905,13 @@ impl LeafApp {
                 physical_page_label: "0/0".to_owned(),
                 logical_page_label: None,
             };
-            statusline(ui, &data, self.window_size.width)
+            statusline(
+                ui,
+                &data,
+                self.window_size.width,
+                Message::StatuslineModeClick,
+                Message::StatuslineZoomClick,
+            )
         }
     }
 }

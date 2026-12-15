@@ -7,7 +7,7 @@ use leaf_core::keymap::WhichKeyEntry;
 
 use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, UiTheme, sharp_border, to_iced};
 
-pub fn which_key_popup<'a, M: 'a>(
+pub fn which_key_popup<'a, M: Clone + 'a>(
     theme: &UiTheme,
     prefix: &[String],
     entries: &[WhichKeyEntry],

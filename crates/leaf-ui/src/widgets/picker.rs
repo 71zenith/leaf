@@ -188,6 +188,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     on_backdrop_click: M,
     on_card_click: M,
     on_select_row: fn(usize) -> M,
+    on_hover_row: fn(usize) -> M,
 ) -> Element<'a, M> {
     let p = &theme.palette;
     let hairline = theme.hairline();
@@ -353,6 +354,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 
             list_col = list_col.push(
                 mouse_area(row_container)
+                    .on_enter(on_hover_row(abs_idx))
                     .on_press(on_select_row(abs_idx))
                     ._boxed(),
             );

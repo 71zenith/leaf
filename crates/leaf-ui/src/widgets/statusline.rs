@@ -1,6 +1,6 @@
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, mouse_area, row, text};
 use iced::{Background, Element, Length};
 
 use crate::theme::{SPACING_MD, UiTheme, to_iced};
@@ -23,10 +23,12 @@ pub struct StatuslineData<'a> {
     pub logical_page_label: Option<String>,
 }
 
-pub fn statusline<'a, M: 'a>(
+pub fn statusline<'a, M: Clone + 'a>(
     theme: &UiTheme,
     data: &StatuslineData<'a>,
     window_width: f32,
+    on_mode_click: M,
+    on_zoom_click: M,
 ) -> Element<'a, M> {
     let p = &theme.palette;
     let size = theme.sizes.statusline;
@@ -149,12 +151,15 @@ pub fn statusline<'a, M: 'a>(
 
     if !data.zoom_label.is_empty() {
         right_row = right_row.push(
-            text(data.zoom_label.clone())
-                .font(font)
-                .size(size)
-                .color(to_iced(p.base04))
-                .wrapping(text::Wrapping::None)
-                ._boxed(),
+            mouse_area(
+                text(data.zoom_label.clone())
+                    .font(font)
+                    .size(size)
+                    .color(to_iced(p.base04))
+                    .wrapping(text::Wrapping::None),
+            )
+            .on_press(on_zoom_click.clone())
+            ._boxed(),
         );
     }
 
@@ -183,11 +188,15 @@ pub fn statusline<'a, M: 'a>(
     let mode_chars = data.mode_label.chars().count();
     rem_chars = rem_chars.saturating_sub(mode_chars + 2);
     left_row = left_row.push(
-        text(data.mode_label.clone())
-            .font(font_bold)
-            .size(size)
-            .color(to_iced(p.base06))
-            .wrapping(text::Wrapping::None),
+        mouse_area(
+            text(data.mode_label.clone())
+                .font(font_bold)
+                .size(size)
+                .color(to_iced(p.base06))
+                .wrapping(text::Wrapping::None),
+        )
+        .on_press(on_mode_click.clone())
+        ._boxed(),
     );
 
     if let Some(filter) = &data.filter_label
@@ -200,7 +209,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base0d))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -213,7 +223,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base0a))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -224,7 +235,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base0d))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -237,7 +249,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base04))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -251,7 +264,8 @@ pub fn statusline<'a, M: 'a>(
                     .font(font)
                     .size(size)
                     .color(to_iced(p.base04))
-                    .wrapping(text::Wrapping::None),
+                    .wrapping(text::Wrapping::None)
+                    ._boxed(),
             );
         }
     }
@@ -265,7 +279,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base04))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
@@ -279,7 +294,8 @@ pub fn statusline<'a, M: 'a>(
                 .font(font)
                 .size(size)
                 .color(to_iced(p.base0d))
-                .wrapping(text::Wrapping::None),
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
         );
     }
 
