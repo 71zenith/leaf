@@ -869,3 +869,60 @@ fn test_search_cross_page_hits() {
     let hits3 = search_cross_page_hits(3, &prev, &cur, &q3, false);
     assert!(hits3.is_empty(), "within-page matches are not cross hits");
 }
+
+#[test]
+fn test_visual_count_goto_page() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_test_app(&tmp);
+    let pdf = tmp.path().join("visual-goto.pdf");
+    write_text_pdf(
+        &pdf,
+        &[
+            "page one alpha",
+            "page two bravo",
+            "page three charlie",
+            "page four delta",
+            "page five echo",
+        ],
+    );
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    app.enqueue_command(CommandInvocation::new("visual.enter"));
+    let _ = app.process_commands();
+    let mut effects = Vec::new();
+    // 5G: explicit count -> top of page 5 (1-based), NOT document bottom
+    // resolved via Top special-case, and NOT page 1.
+    for k in ["5", "G"] {
+        app.on_visual_key(k, &mut effects);
+    }
+    let vis = app.visual.as_ref().expect("visual active");
+    assert_eq!(vis.cursor.page, 4, "5G lands on page 5");
+    // 1G: explicit count 1 -> page 1 top.
+    for k in ["1", "G"] {
+        app.on_visual_key(k, &mut effects);
+    }
+    assert_eq!(
+        app.visual.as_ref().unwrap().cursor.page,
+        0,
+        "1G lands on page 1"
+    );
+    // y5G yanks toward page 5 top rather than doing nothing/document end.
+    for k in ["y", "5", "G"] {
+        app.on_visual_key(k, &mut effects);
+    }
+    assert!(
+        !app.yank_ring.is_empty(),
+        "y5G must yank a range toward page 5"
+    );
+    // Invalid continuation of pending-g cancels the yank operator:
+    // y g x then j must NOT yank.
+    let yank_len_before = app.yank_ring.len();
+    app.on_visual_key("y", &mut effects);
+    app.on_visual_key("g", &mut effects);
+    app.on_visual_key("x", &mut effects);
+    app.on_visual_key("j", &mut effects);
+    assert_eq!(
+        app.yank_ring.len(),
+        yank_len_before,
+        "cancelled g-chord must not leave yank_pending armed"
+    );
+}

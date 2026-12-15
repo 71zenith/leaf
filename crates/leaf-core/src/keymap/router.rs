@@ -127,6 +127,22 @@ impl InputRouter {
         if input.is_repeat && token == "ESC" {
             return RouteOutcome::Ignored;
         }
+        // Single-char entry submodes consume exactly one press: OS
+        // autorepeat must not append hint chars or re-fire registers.
+        if input.is_repeat
+            && matches!(
+                mode,
+                InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
+            )
+        {
+            return RouteOutcome::Ignored;
+        }
+        // Holding the current chord key (e.g. SPC waiting for which-key)
+        // must not re-feed it into the trie (which would cancel the
+        // chord as unbound or fire a deeper binding).
+        if input.is_repeat && self.resolver.last_pending_token() == Some(token.as_str()) {
+            return RouteOutcome::Ignored;
+        }
 
         if token == "ESC" {
             let esc = self.resolve_escape(tier, mode);

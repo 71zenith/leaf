@@ -82,10 +82,18 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
             && let Event::Keyboard(keyboard::Event::KeyPressed {
                 modified_key,
                 modifiers,
+                repeat,
                 ..
             }) = event
             && let Some(ctrl) = match_picker_control_key(modified_key, *modifiers)
         {
+            // Held Enter/Esc must not re-commit a freshly opened picker
+            // (or unwind two tiers) on autorepeat. Navigation repeats
+            // (C-n/C-p/arrows) and text typing still flow through.
+            if *repeat && matches!(ctrl, PickerControlKey::Enter { .. } | PickerControlKey::Esc) {
+                shell.capture_event();
+                return;
+            }
             shell.publish((self.on_control)(ctrl));
             shell.capture_event();
             return;

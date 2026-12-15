@@ -190,6 +190,20 @@ impl AppState {
             return effects;
         }
 
+        // Keyboard submodes own the pointer too: no hover peeks/dict
+        // scans/drag extensions underneath hint labels or a visual
+        // selection. A leftover dragging selection from a pre-submode
+        // press also stops extending here.
+        if matches!(
+            self.mode,
+            InputMode::Visual | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
+        ) {
+            if let Some(sel) = &mut self.selection {
+                sel.is_dragging = false;
+            }
+            return effects;
+        }
+
         let prev_link = self.hovered_link.as_ref().map(|(_, l)| l.clone());
         let link = self.link_at_pane_pos(pane_id, pane_pos);
         self.hovered_link = link.clone().map(|l| (pane_id, l));
@@ -449,6 +463,9 @@ impl AppState {
         ) {
             self.pointer_drag_origin.take();
             self.pointer_drag_moved = false;
+            if let Some(sel) = &mut self.selection {
+                sel.is_dragging = false;
+            }
             return effects;
         }
 
@@ -456,9 +473,9 @@ impl AppState {
         let had_press = self.pointer_drag_origin.take().is_some();
         self.pointer_drag_moved = false;
 
-        let valid_single_click = self
-            .click_state
-            .is_some_and(|(t, _, _, c)| c == 1 && t.elapsed() <= Duration::from_millis(800));
+        let valid_single_click = self.click_state.is_some_and(|(t, press_pane, _, c)| {
+            press_pane == pane_id && c == 1 && t.elapsed() <= Duration::from_millis(800)
+        });
         let click_count = self.click_state.map(|(_, _, _, c)| c).unwrap_or(1);
 
         if let Some(sel) = &mut self.selection

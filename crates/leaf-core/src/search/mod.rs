@@ -79,8 +79,6 @@ pub fn search_page_normalized(
     search_page_with_case(page_idx, text, norm_query, false)
 }
 
-/// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
-
 /// Build the normalized search haystack for one page plus its
 /// byte->source-char index map (shared by per-page and cross-page
 /// search). Caller guarantees `chars` is non-empty.
@@ -172,6 +170,7 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
     (hay, byte_to_char_idx)
 }
 
+/// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
 pub fn search_page_with_case(
     page_idx: u32,
     text: &PageTextData,

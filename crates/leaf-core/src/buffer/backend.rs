@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use mupdf::pdf::PdfDocument;
 use mupdf::{
-    Colorspace, Context, Cookie, DestinationKind, Device, DisplayList, DisplayListDevice, Document,
-    Font, Image, ImageFormat, Matrix, NativeDevice, Outline, Pixmap,
+    Colorspace, Context, Cookie, DestinationKind, Device, DisplayList, Document, Font, Image,
+    ImageFormat, Matrix, NativeDevice, Outline, Pixmap,
 };
 
 // Font loading: upstream font-kit matching plus a cache (upstream's own
@@ -35,8 +35,8 @@ impl FontEntry {
     }
 }
 
-static ENTRY_DEDUPE: Mutex<Option<(HashMap<(std::path::PathBuf, u32), FontEntry>, usize)>> =
-    Mutex::new(None);
+type DedupeMap = HashMap<(std::path::PathBuf, u32), FontEntry>;
+static ENTRY_DEDUPE: Mutex<Option<(DedupeMap, usize)>> = Mutex::new(None);
 /// Total retained font bytes across the dedupe cache (collections
 /// are tens of MB each; count-only caps would pin unbounded RAM).
 const ENTRY_DEDUPE_MAX_BYTES: usize = 256 * 1024 * 1024;

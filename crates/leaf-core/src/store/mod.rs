@@ -545,7 +545,8 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
             .collect::<std::result::Result<_, _>>()?;
         drop(stmt);
         type DKey = (Vec<u8>, i64);
-        let mut groups: std::collections::HashMap<DKey, Vec<(i64, Value, f64, i64, i64)>> =
+        type DRow = (i64, Value, f64, i64, i64);
+        let mut groups: std::collections::HashMap<DKey, Vec<DRow>> =
             std::collections::HashMap::new();
         for (rowid, key, page, secs, visits, last) in rows {
             groups

@@ -159,7 +159,7 @@ impl KeyTrie {
         ] {
             walk(root, &mut Vec::new(), mode);
             for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
-                if root.children.get(digit).is_some_and(|n| n.action.is_some()) {
+                if root.children.contains_key(digit) {
                     tracing::warn!(
                         mode,
                         binding = digit,
@@ -223,7 +223,11 @@ fn resolve_binding(
                 return Some((invs, lbl));
             }
             let c = cmd.as_deref()?;
-            let c = crate::command::CommandRegistry::canonical_name(c).unwrap_or(c);
+            let canonical = crate::command::CommandRegistry::canonical_name(c);
+            if canonical.is_none() {
+                tracing::warn!(cmd = c, "keymap binding names unknown command");
+            }
+            let c = canonical.unwrap_or(c);
             let inv = CommandInvocation::new(c).with_args(args.clone());
             let lbl = desc.clone().unwrap_or_else(|| c.to_owned());
             Some((vec![inv], lbl))
@@ -287,6 +291,10 @@ impl KeyResolver {
         } else {
             None
         }
+    }
+
+    pub fn last_pending_token(&self) -> Option<&str> {
+        self.pending_tokens.last().map(|s| s.as_str())
     }
 
     pub fn pending_display(&self) -> Option<String> {
@@ -394,12 +402,11 @@ impl KeyResolver {
             if self.which_key_visible {
                 self.redraw_dirty = true;
             }
+            // Always return the new seq: when already visible the app
+            // re-arms the hide timer for the deepened chord (a stale-seq
+            // hide would be ignored and the popup would never hide).
             return KeyResolution::Pending {
-                start_which_key_seq: if self.which_key_visible {
-                    None
-                } else {
-                    Some(seq)
-                },
+                start_which_key_seq: Some(seq),
             };
         }
 

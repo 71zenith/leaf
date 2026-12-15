@@ -247,12 +247,10 @@ fn worker_loop(
             dl_order.retain(|&(bid, _, _, _)| !removed.contains(&bid));
             text_cache.prune_removed(&removed);
         }
-        #[derive(Clone)]
         enum PanicCtx {
             Render(TileId, PaneId),
             Verify {
                 buffer_id: BufferId,
-                expected_epoch: u64,
                 seq: u64,
             },
             Search {
@@ -274,7 +272,6 @@ fn worker_loop(
             WorkerJob::RenderPage { job, .. } => PanicCtx::Render(job.tile_id, job.pane_id),
             WorkerJob::VerifyReload(job) => PanicCtx::Verify {
                 buffer_id: job.buffer_id,
-                expected_epoch: job.expected_epoch,
                 seq: job.seq,
             },
             WorkerJob::SearchDocument(job) => PanicCtx::Search {

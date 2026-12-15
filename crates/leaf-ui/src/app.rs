@@ -1014,12 +1014,12 @@ impl LeafApp {
                     ..
                 } => {
                     self.modifiers = modifiers;
-                    if status == iced::event::Status::Captured {
-                        return Task::none();
-                    }
                     // Autorepeat of a key that just opened/closed a modal
-                    // must not re-fire through the router (typing repeats
-                    // inside pickers are captured by the widget above).
+                    // must not re-fire — checked BEFORE the Captured
+                    // early-return, or the freshly focused picker input
+                    // would capture the opening key's repeats as text.
+                    // (Only modal-transition codes are ever armed, so
+                    // ordinary typing/hold repeats are unaffected.)
                     if repeat
                         && self
                             .engine
@@ -1027,6 +1027,9 @@ impl LeafApp {
                             .release_guard
                             .should_ignore_repeat(physical_key_to_code(&physical_key))
                     {
+                        return Task::none();
+                    }
+                    if status == iced::event::Status::Captured {
                         return Task::none();
                     }
                     self.engine.analytics.on_input_at(
@@ -1039,8 +1042,9 @@ impl LeafApp {
                         && !self.engine.input_router.ime_preedit_active
                         && self.engine.is_library_filter_editing()
                     {
+                        let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
                         match &modified_key {
-                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) if plain => {
                                 if let Some(code) = physical_key_to_code(&physical_key) {
                                     self.engine
                                         .input_router
@@ -1050,7 +1054,7 @@ impl LeafApp {
                                 self.engine.handle_library_filter_cancel();
                                 return Task::none();
                             }
-                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                            keyboard::Key::Named(keyboard::key::Named::Enter) if plain => {
                                 if let Some(code) = physical_key_to_code(&physical_key) {
                                     self.engine
                                         .input_router
@@ -1060,11 +1064,17 @@ impl LeafApp {
                                 self.engine.handle_library_filter_submit();
                                 return Task::none();
                             }
-                            keyboard::Key::Named(keyboard::key::Named::Backspace) => {
+                            keyboard::Key::Named(keyboard::key::Named::Backspace)
+                                if modifiers.control() && !modifiers.alt() && !modifiers.logo() =>
+                            {
+                                self.engine.handle_library_filter_delete_word();
+                                return Task::none();
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Backspace) if plain => {
                                 self.engine.handle_library_filter_backspace();
                                 return Task::none();
                             }
-                            keyboard::Key::Named(keyboard::key::Named::Space) => {
+                            keyboard::Key::Named(keyboard::key::Named::Space) if plain => {
                                 self.engine.handle_library_filter_char(' ');
                                 return Task::none();
                             }
@@ -1251,19 +1261,36 @@ impl LeafApp {
                 )
             }
             RouteOutcome::DispatchCommands { commands, count } => {
+                let modal_before = (
+                    self.engine.picker.is_some(),
+                    self.engine.mode,
+                    self.engine.float.is_some(),
+                );
                 for (i, mut inv) in commands.into_iter().enumerate() {
                     if i == 0 && inv.count.is_none() {
                         inv.count = count;
                     }
                     self.engine.enqueue_command(inv);
                 }
-                if let Some(code) = physical_code {
+                let task = self.process_engine_commands();
+                // Arm autorepeat suppression ONLY when the dispatch
+                // changed modal state (picker opened, submode entered,
+                // float appeared). Arming every dispatch would kill
+                // hold-to-scroll/zoom/step for ordinary motions.
+                let modal_after = (
+                    self.engine.picker.is_some(),
+                    self.engine.mode,
+                    self.engine.float.is_some(),
+                );
+                if modal_before != modal_after
+                    && let Some(code) = physical_code
+                {
                     self.engine
                         .input_router
                         .release_guard
                         .suppress_on_transition([code]);
                 }
-                self.process_engine_commands()
+                task
             }
             RouteOutcome::Esc(action) => {
                 if let Some(code) = physical_code {
@@ -1323,10 +1350,12 @@ impl LeafApp {
                 // A focused link-peek float has no scroll state: j/k
                 // scrolls the document (and drops the peek) instead of
                 // being swallowed for nothing.
-                if matches!(
-                    self.engine.float.as_ref().map(|f| &f.payload),
-                    Some(leaf_core::float::FloatPayload::PdfLinkPeek { .. })
-                ) {
+                if delta_lines.abs() <= 9
+                    && matches!(
+                        self.engine.float.as_ref().map(|f| &f.payload),
+                        Some(leaf_core::float::FloatPayload::PdfLinkPeek { .. })
+                    )
+                {
                     self.engine.float = None;
                     let step = self.engine.active_pane().effective_view().scroll_step_px
                         * delta_lines as f32;
@@ -1359,11 +1388,23 @@ impl LeafApp {
                 Task::none()
             }
             RouteOutcome::FloatYank => {
+                if let Some(code) = physical_code {
+                    self.engine
+                        .input_router
+                        .release_guard
+                        .suppress_on_transition([code]);
+                }
                 let mut effs = Vec::new();
                 self.engine.handle_float_yank(&mut effs);
                 self.apply_effects(effs)
             }
             RouteOutcome::FloatJump => {
+                if let Some(code) = physical_code {
+                    self.engine
+                        .input_router
+                        .release_guard
+                        .suppress_on_transition([code]);
+                }
                 self.engine.handle_float_jump();
                 Task::none()
             }

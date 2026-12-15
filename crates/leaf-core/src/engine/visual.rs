@@ -622,7 +622,11 @@ impl AppState {
                 break;
             }
             let _ = moved;
-            if !self.visual_cross_page(motion) {
+            // The crossing itself is the landing spot of one motion
+            // step on the next page; charge it against the count.
+            if self.visual_cross_page(motion) {
+                remaining = remaining.saturating_sub(1);
+            } else {
                 break;
             }
         }
@@ -957,12 +961,15 @@ impl AppState {
             v.pending_g = false;
             v.pending_obj_around = None;
             v.count = None;
+            v.flash = None;
         }
     }
 
     /// `Ngg` / `NG` in visual mode: move the cursor to the top of
-    /// 1-based page N (mirrors normal-mode count semantics; a yank
-    /// operator keeps the document-edge behavior via the callers).
+    /// 1-based page N (mirrors normal-mode count semantics; with a
+    /// yank operator pending, yanks origin..target linewise).
+    /// Positions the cursor directly instead of via `visual_move`
+    /// (whose Top/Bottom special-case means *document* edges).
     fn visual_goto_page(&mut self, target: u32, effects: &mut Vec<EngineEffect>) {
         let Some(vis) = self.visual.clone() else {
             return;
@@ -975,15 +982,44 @@ impl AppState {
         if total == 0 {
             return;
         }
-        let target = target.min(total - 1);
+        let origin = vis.cursor;
+        let yank = vis.yank_pending;
+        if yank && let Some(v) = &mut self.visual {
+            v.yank_pending = false;
+        }
+        // Resolve to the nearest text-bearing page at/after the
+        // target (blank pages have no entry position to land on).
+        let bid = vis.buffer_id;
+        let mut eff = target.min(total - 1);
+        let mut probe = eff;
+        while probe < total
+            && self
+                .ensure_page_text(bid, probe)
+                .is_none_or(|t| t.chars.is_empty())
+        {
+            probe += 1;
+        }
+        if probe < total {
+            eff = probe;
+        } else {
+            let mut probe = eff;
+            while probe > 0
+                && self
+                    .ensure_page_text(bid, probe)
+                    .is_none_or(|t| t.chars.is_empty())
+            {
+                probe -= 1;
+            }
+            eff = probe;
+        }
         let mut guard = 0u32;
         loop {
             let Some(v) = &self.visual else { return };
             let cur = v.cursor.page;
-            if cur == target || guard > total * 2 {
+            if cur == eff || guard > total * 2 {
                 break;
             }
-            let moved = if target > cur {
+            let moved = if eff > cur {
                 self.visual_cross_page(VisualMotion::Down)
             } else {
                 self.visual_cross_page(VisualMotion::Up)
@@ -993,7 +1029,83 @@ impl AppState {
             }
             guard += 1;
         }
-        self.visual_move(VisualMotion::Top, 1, effects);
+        // Land exactly on the target page's first non-blank char.
+        if let Some(text) = self.ensure_page_text(bid, eff).cloned()
+            && !text.chars.is_empty()
+            && let Some(v) = &mut self.visual
+        {
+            let mut cw = v.curswant;
+            let idx = visual_motion(&text, 0, VisualMotion::Top, &mut cw);
+            v.cursor = VisualPos { page: eff, idx };
+            v.curswant = cw;
+        }
+        if yank {
+            let motion = if eff >= origin.page {
+                VisualMotion::Top
+            } else {
+                VisualMotion::Bottom
+            };
+            self.visual_yank_motion(origin, motion, effects);
+        }
+        if let Some(v) = &mut self.visual
+            && v.kind == VisualKind::Caret
+        {
+            v.anchor = v.cursor;
+        }
+        self.visual_ensure_visible();
+        self.refresh_selection_or_search_flag();
+        self.schedule_renders_for_slot(self.active_slot);
+    }
+
+    /// Lines for a visual PageUp/PageDown (full) or C-d/C-u (half):
+    /// the portion of the cursor page's line count that fits the
+    /// viewport (via the layout row height), instead of the whole
+    /// page. Line counting is a single run-length pass.
+    fn visual_page_step_lines(&mut self, full: bool) -> usize {
+        let Some(vis) = self.visual.clone() else {
+            return 1;
+        };
+        let Some(text) = self.ensure_page_text(vis.buffer_id, vis.cursor.page) else {
+            return 1;
+        };
+        let mut total = 0usize;
+        let mut prev: Option<(usize, usize)> = None;
+        for c in &text.chars {
+            let k = (c.block_idx, c.line_idx);
+            if prev != Some(k) {
+                total += 1;
+                prev = Some(k);
+            }
+        }
+        let total = total.max(1);
+        // Fraction of the page-row visible in the viewport.
+        let pane = self.layout.active_pane(self.active_slot);
+        let (vw, vh) = pane.last_viewport;
+        let fraction = pane
+            .buffer_id
+            .and_then(|bid| self.buffers.get(bid))
+            .map(|buf| {
+                let view = pane.effective_view();
+                let layout = compute_layout_with_metrics(
+                    buf,
+                    &view,
+                    pane.anchor,
+                    pane.just_jumped,
+                    vw,
+                    vh,
+                    self.layout_metrics(),
+                );
+                layout
+                    .rows
+                    .iter()
+                    .flat_map(|r| r.pages.iter())
+                    .find(|p| p.page_idx == vis.cursor.page)
+                    .map(|p| (vh / p.height_px.max(1.0)).clamp(0.05, 1.0))
+                    .unwrap_or(1.0)
+            })
+            .unwrap_or(1.0);
+        let visible = (total as f32 * fraction).round().max(1.0) as usize;
+        if full { visible } else { (visible / 2).max(1) }
     }
 
     fn visual_take_count(vis: &mut VisualState) -> u32 {
@@ -1057,33 +1169,37 @@ impl AppState {
             if digit == 0 && vis.count.is_none() {
                 self.visual_move(VisualMotion::LineStart, 1, effects);
             } else {
-                vis.count = Some((vis.count.unwrap_or(0) * 10 + digit).min(9_999));
+                vis.count = Some((vis.count.unwrap_or(0) * 10 + digit).min(99_999));
             }
             return;
         }
         // Pending `g`.
         if self.visual.as_ref().is_some_and(|v| v.pending_g) {
-            let (count, yank) = match &mut self.visual {
+            let (count, has_count) = match &mut self.visual {
                 Some(v) => {
+                    let hc = v.count.is_some();
                     let c = Self::visual_take_count(v);
-                    let y = v.yank_pending;
                     v.pending_g = false;
-                    (c, y)
+                    (c, hc)
                 }
                 None => (1, false),
             };
             if token == "g" {
-                if count > 1 && !yank {
-                    self.visual_goto_page(count - 1, effects);
+                if has_count {
+                    self.visual_goto_page(count.saturating_sub(1), effects);
                 } else {
                     self.visual_move(VisualMotion::Top, 1, effects);
                 }
+            } else if let Some(v) = &mut self.visual {
+                // Invalid chord continuation cancels a pending yank too.
+                v.yank_pending = false;
             }
             return;
         }
-        let count = {
+        let (count, has_count) = {
             let v = self.visual.as_mut().expect("visual");
-            Self::visual_take_count(v)
+            let hc = v.count.is_some();
+            (Self::visual_take_count(v), hc)
         };
         // Page / half-page scrolls extend the selection like j/k x N.
         if let Some((down, full)) = match token {
@@ -1093,35 +1209,18 @@ impl AppState {
             "C-u" => Some((false, false)),
             _ => None,
         } {
-            let lines = match self.visual.as_ref().map(|v| (v.buffer_id, v.cursor.page)) {
-                Some((bid, page)) => self
-                    .ensure_page_text(bid, page)
-                    .map(|t| {
-                        let mut seen: Vec<(usize, usize)> = Vec::new();
-                        for c in &t.chars {
-                            let k = (c.block_idx, c.line_idx);
-                            if !seen.contains(&k) {
-                                seen.push(k);
-                            }
-                        }
-                        seen.len().max(1)
-                    })
-                    .unwrap_or(1),
-                None => 1,
-            };
-            let step = if full { lines } else { (lines / 2).max(1) };
+            let lines = self.visual_page_step_lines(full);
             let motion = if down {
                 VisualMotion::Down
             } else {
                 VisualMotion::Up
             };
-            self.visual_move(motion, count.saturating_mul(step as u32), effects);
+            self.visual_move(motion, count.saturating_mul(lines as u32), effects);
             return;
         }
         if token == "G" {
-            let yank = self.visual.as_ref().is_some_and(|v| v.yank_pending);
-            if count > 1 && !yank {
-                self.visual_goto_page(count - 1, effects);
+            if has_count {
+                self.visual_goto_page(count.saturating_sub(1), effects);
             } else {
                 self.visual_move(VisualMotion::Bottom, 1, effects);
             }
