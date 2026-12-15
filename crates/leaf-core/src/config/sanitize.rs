@@ -305,6 +305,18 @@ impl ConfigFile {
             80.0,
             900.0,
         );
+        self.floats.peek_anchor_width = clamp_finite(
+            self.floats.peek_anchor_width,
+            defaults.floats.peek_anchor_width,
+            120.0,
+            1200.0,
+        );
+        self.floats.peek_anchor_height = clamp_finite(
+            self.floats.peek_anchor_height,
+            defaults.floats.peek_anchor_height,
+            8.0,
+            200.0,
+        );
         self.floats.dict_list_width = clamp_finite(
             self.floats.dict_list_width,
             defaults.floats.dict_list_width,

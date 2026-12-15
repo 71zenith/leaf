@@ -652,9 +652,12 @@ impl AppState {
                     self.pointer_drag_moved = false;
                     if let Some(link) = clicked {
                         let is_internal = matches!(link.target, LinkTarget::Internal { .. });
-                        let anchor = self
-                            .link_rect_in_pane(pane_id, &link)
-                            .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
+                        let anchor = self.link_rect_in_pane(pane_id, &link).unwrap_or([
+                            pane_pos.0,
+                            pane_pos.1,
+                            self.config.raw.floats.peek_anchor_width,
+                            self.config.raw.floats.peek_anchor_height,
+                        ]);
                         self.peek_link(pane_id, &link, anchor, FloatTier::Tier3Focused);
                         if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {
                             self.schedule_renders_for_slot(slot);

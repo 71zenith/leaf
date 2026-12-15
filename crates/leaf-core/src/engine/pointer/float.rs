@@ -5,9 +5,12 @@ impl AppState {
     /// external links toast their URL). Returns true when handled.
     pub(super) fn peek_link_or_image_at(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> bool {
         if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos) {
-            let anchor = self
-                .link_rect_in_pane(pane_id, &link)
-                .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
+            let anchor = self.link_rect_in_pane(pane_id, &link).unwrap_or([
+                pane_pos.0,
+                pane_pos.1,
+                self.config.raw.floats.peek_anchor_width,
+                self.config.raw.floats.peek_anchor_height,
+            ]);
             self.peek_link(pane_id, &link, anchor, FloatTier::Tier1Hover);
             return true;
         }
@@ -30,9 +33,12 @@ impl AppState {
                 },
                 uri: String::new(),
             };
-            let anchor = self
-                .link_rect_in_pane(pane_id, &synthetic)
-                .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
+            let anchor = self.link_rect_in_pane(pane_id, &synthetic).unwrap_or([
+                pane_pos.0,
+                pane_pos.1,
+                self.config.raw.floats.peek_anchor_width,
+                self.config.raw.floats.peek_anchor_height,
+            ]);
             self.open_link_peek_float(pane_id, &synthetic, anchor, FloatTier::Tier1Hover);
             return true;
         }
