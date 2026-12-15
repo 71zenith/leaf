@@ -247,15 +247,15 @@ fn read_capped_entry<R: Read>(
     cap: u64,
     label: &str,
 ) -> std::result::Result<Vec<u8>, String> {
-    let mut buf = Vec::new();
+    let mut bytes = Vec::new();
     entry
         .take(cap + 1)
-        .read_to_end(&mut buf)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("failed reading {label}: {e}"))?;
-    if buf.len() as u64 > cap {
+    if bytes.len() as u64 > cap {
         return Err(format!("{label} exceeds size cap"));
     }
-    Ok(buf)
+    Ok(bytes)
 }
 
 /// Read + parse one term/meta bank JSON file, charging its bytes
@@ -268,12 +268,12 @@ fn read_bank_json(
     let entry = archive
         .by_name(bank_name)
         .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
-    let buf = read_capped_entry(entry, MAX_BANK_BYTES, bank_name)?;
-    *total_bank_bytes += buf.len() as u64;
+    let bytes = read_capped_entry(entry, MAX_BANK_BYTES, bank_name)?;
+    *total_bank_bytes += bytes.len() as u64;
     if *total_bank_bytes > MAX_TOTAL_BANK_BYTES {
         return Err("dictionary banks exceed total size cap".to_owned());
     }
-    serde_json::from_slice(&buf).map_err(|e| format!("invalid JSON in {bank_name}: {e}"))
+    serde_json::from_slice(&bytes).map_err(|e| format!("invalid JSON in {bank_name}: {e}"))
 }
 
 /// Open `dicts.db` for writing with the schema ensured.
@@ -313,8 +313,8 @@ pub fn import_yomitan_zip(
         let index_entry = archive
             .by_name("index.json")
             .map_err(|_| "archive missing index.json (not a Yomitan v3 dictionary)".to_owned())?;
-        let buf = read_capped_entry(index_entry, MAX_INDEX_BYTES, "index.json")?;
-        serde_json::from_slice(&buf).map_err(|e| format!("invalid index.json: {e}"))?
+        let bytes = read_capped_entry(index_entry, MAX_INDEX_BYTES, "index.json")?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("invalid index.json: {e}"))?
     };
 
     let fmt = index.format.or(index.version).unwrap_or(0);

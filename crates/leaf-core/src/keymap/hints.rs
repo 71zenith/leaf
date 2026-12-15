@@ -76,12 +76,12 @@ pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<S
     let mut labels = Vec::with_capacity(count);
     for idx in 0..count {
         let mut n = idx;
-        let mut buf = vec![chars[0]; width];
+        let mut label_chars = vec![chars[0]; width];
         for pos in (0..width).rev() {
-            buf[pos] = chars[n % base];
+            label_chars[pos] = chars[n % base];
             n /= base;
         }
-        labels.push(buf.into_iter().collect());
+        labels.push(label_chars.into_iter().collect());
     }
     labels
 }

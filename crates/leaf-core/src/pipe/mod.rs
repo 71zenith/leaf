@@ -234,18 +234,18 @@ const PIPE_TIMEOUT_SECS: u64 = 120;
 
 fn read_capped(r: impl std::io::Read) -> (Vec<u8>, bool) {
     use std::io::Read as _;
-    let mut buf = Vec::new();
+    let mut bytes = Vec::new();
     // A read error mid-stream means the buffer is incomplete: report
     // it as truncated rather than presenting partial output as whole.
     let read_failed = r
         .take(PIPE_MAX_OUTPUT_BYTES + 1)
-        .read_to_end(&mut buf)
+        .read_to_end(&mut bytes)
         .is_err();
-    let over = buf.len() as u64 > PIPE_MAX_OUTPUT_BYTES;
+    let over = bytes.len() as u64 > PIPE_MAX_OUTPUT_BYTES;
     if over {
-        buf.truncate(PIPE_MAX_OUTPUT_BYTES as usize);
+        bytes.truncate(PIPE_MAX_OUTPUT_BYTES as usize);
     }
-    (buf, read_failed || over)
+    (bytes, read_failed || over)
 }
 
 /// Join a capped-reader thread with a bounded grace period. A

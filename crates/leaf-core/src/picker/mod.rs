@@ -218,14 +218,14 @@ fn score_raw_candidate(
     item: &RawCandidate,
     pattern: &Pattern,
     matcher: &mut Matcher,
-    buf: &mut Vec<char>,
+    scratch: &mut Vec<char>,
 ) -> Option<(i64, Vec<u32>)> {
     let mut primary_indices = Vec::new();
-    let primary_haystack = Utf32Str::new(&item.primary, buf);
+    let primary_haystack = Utf32Str::new(&item.primary, scratch);
     let primary_score = pattern.indices(primary_haystack, matcher, &mut primary_indices);
 
     let marginalia_score = if primary_score.is_none() && !item.marginalia.is_empty() {
-        let marginalia_haystack = Utf32Str::new(&item.marginalia, buf);
+        let marginalia_haystack = Utf32Str::new(&item.marginalia, scratch);
         pattern.score(marginalia_haystack, matcher)
     } else {
         None
@@ -412,12 +412,12 @@ impl PickerState {
         }
 
         let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
-        let mut buf = Vec::new();
+        let mut scratch = Vec::new();
         let mut scored: Vec<(i64, PickerCandidate)> = Vec::new();
 
         for item in &self.raw_items {
             let Some((total_score, primary_indices)) =
-                score_raw_candidate(item, &pattern, &mut self.matcher, &mut buf)
+                score_raw_candidate(item, &pattern, &mut self.matcher, &mut scratch)
             else {
                 continue;
             };
@@ -518,12 +518,12 @@ impl PickerState {
         };
 
         let pattern = Pattern::parse(cmd_token, CaseMatching::Smart, Normalization::Smart);
-        let mut buf = Vec::new();
+        let mut scratch = Vec::new();
         let mut scored: Vec<(i64, PickerCandidate)> = Vec::new();
 
         for item in &self.raw_items {
             let Some((mut score, indices)) =
-                score_raw_candidate(item, &pattern, &mut self.matcher, &mut buf)
+                score_raw_candidate(item, &pattern, &mut self.matcher, &mut scratch)
             else {
                 continue;
             };
@@ -592,15 +592,15 @@ pub fn delete_last_word(query: &str) -> String {
 }
 
 /// Match PDF logical labels first (`:46`, `:ix`), falling back to 1-based physical page.
-fn resolve_ex_page_jump(token: &str, buf: Option<&Buffer>) -> Option<PickerCandidate> {
-    let buf = buf?;
-    let total = buf.page_count();
+fn resolve_ex_page_jump(token: &str, buffer: Option<&Buffer>) -> Option<PickerCandidate> {
+    let buffer = buffer?;
+    let total = buffer.page_count();
     if total == 0 {
         return None;
     }
 
     // 1. Check logical page labels first (case-insensitive exact match).
-    for (idx, label_opt) in buf.page_labels.iter().enumerate() {
+    for (idx, label_opt) in buffer.page_labels.iter().enumerate() {
         if let Some(label) = label_opt
             && label.eq_ignore_ascii_case(token)
         {
@@ -750,10 +750,11 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             })
             .collect(),
         PickerSource::Toc => {
-            let Some(buf) = ctx.active_buffer else {
+            let Some(buffer) = ctx.active_buffer else {
                 return Vec::new();
             };
-            buf.toc
+            buffer
+                .toc
                 .iter()
                 .map(|entry| {
                     let indent = "  ".repeat(entry.depth.min(6));

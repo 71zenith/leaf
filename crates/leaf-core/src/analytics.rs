@@ -416,14 +416,14 @@ impl AnalyticsEngine {
             .and_then(|s| trimmed_median_pace(s))
     }
 
-    pub fn statusline_eta(&self, buf: &Buffer, active_page: u32) -> Option<String> {
-        let pace = self.pace_for_book(&buf.path)?;
-        let total = buf.page_count();
+    pub fn statusline_eta(&self, buffer: &Buffer, active_page: u32) -> Option<String> {
+        let pace = self.pace_for_book(&buffer.path)?;
+        let total = buffer.page_count();
         if total == 0 {
             return None;
         }
         let cur = active_page as usize;
-        if let Some(next_ch_page) = buf
+        if let Some(next_ch_page) = buffer
             .toc
             .iter()
             .map(|t| t.page_idx as usize)

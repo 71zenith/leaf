@@ -335,8 +335,8 @@ impl AppState {
                 self.jump_to_page(target_slot, page_idx, norm_y, true);
             }
             PickerPayload::Buffer(buffer_id) => {
-                if let Some(buf) = self.buffers.get(buffer_id) {
-                    let path = buf.path.clone();
+                if let Some(buffer) = self.buffers.get(buffer_id) {
+                    let path = buffer.path.clone();
                     if let Err(err) = self.open_path_in_slot(&path, target_slot) {
                         self.push_toast(
                             NotifySeverity::Error,

@@ -113,10 +113,10 @@ impl AppState {
                     .retain(|t, _| !(t.buffer_id == buffer_id && t.page_idx == page_idx as u32));
                 let mut size_changed = false;
                 let mut aspect_changed = false;
-                if let Some(buf) = self.buffers.get_mut(buffer_id)
-                    && buffer_generation(buf.id) == generation
-                    && buf.reload_epoch == reload_epoch
-                    && let Some(slot) = buf.page_sizes.get_mut(page_idx)
+                if let Some(buffer) = self.buffers.get_mut(buffer_id)
+                    && buffer_generation(buffer.id) == generation
+                    && buffer.reload_epoch == reload_epoch
+                    && let Some(slot) = buffer.page_sizes.get_mut(page_idx)
                 {
                     size_changed = slot.width != size.width || slot.height != size.height;
                     let old_aspect = slot.width / slot.height.max(1.0);
@@ -125,7 +125,7 @@ impl AppState {
                         old_aspect > 0.0 && (new_aspect - old_aspect).abs() / old_aspect > 0.02;
                     *slot = size;
                     if size_changed {
-                        buf.sizes_version = crate::buffer::next_sizes_version();
+                        buffer.sizes_version = crate::buffer::next_sizes_version();
                     }
                 }
                 if aspect_changed {
@@ -257,15 +257,15 @@ impl AppState {
             WorkerEvent::SignalQuit => Vec::new(),
             WorkerEvent::FileChangedOnDisk(path) => {
                 if let Some(buffer_id) = self.buffers.find_by_canonical_path(&path)
-                    && let Some(buf) = self.buffers.get(buffer_id)
+                    && let Some(buffer) = self.buffers.get(buffer_id)
                 {
                     self.pool.mailbox().enqueue_verify_reload(VerifyReloadJob {
                         buffer_id,
                         generation: buffer_generation(buffer_id),
-                        expected_epoch: buf.reload_epoch,
+                        expected_epoch: buffer.reload_epoch,
                         seq: 0, // assigned by the mailbox at enqueue
-                        path: buf.path.clone(),
-                        format: buf.format,
+                        path: buffer.path.clone(),
+                        format: buffer.format,
                     });
                 }
                 Vec::new()

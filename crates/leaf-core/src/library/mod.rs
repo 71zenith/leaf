@@ -584,11 +584,11 @@ impl LibraryState {
             let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
             let pat = Pattern::parse(q, CaseMatching::Ignore, Normalization::Smart);
             let mut matched_set: HashSet<usize> = HashSet::new();
-            let mut buf = Vec::new();
+            let mut scratch = Vec::new();
             for (idx, item) in self.all_items.iter().enumerate() {
                 let hay = &item.search_haystack;
-                buf.clear();
-                let u32_hay = Utf32Str::new(hay, &mut buf);
+                scratch.clear();
+                let u32_hay = Utf32Str::new(hay, &mut scratch);
                 if pat.score(u32_hay, &mut matcher).is_some() {
                     matched_set.insert(idx);
                 }

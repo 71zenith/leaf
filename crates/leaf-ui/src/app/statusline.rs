@@ -13,7 +13,7 @@ impl LeafApp {
         &'a self,
         ui: &UiTheme,
         pane: &Pane,
-        buf: Option<&'a Buffer>,
+        buffer: Option<&'a Buffer>,
     ) -> Element<'a, Message> {
         let view = pane.effective_view();
         let mut data = StatuslineData {
@@ -33,10 +33,10 @@ impl LeafApp {
             logical_page_label: None,
         };
 
-        if let Some(buf) = buf {
+        if let Some(buffer) = buffer {
             let (viewport_width, viewport_height) = pane.last_viewport;
             let layout = compute_layout_with_metrics(
-                buf,
+                buffer,
                 &view,
                 pane.anchor,
                 pane.just_jumped,
@@ -67,14 +67,14 @@ impl LeafApp {
                     .max()
                     .unwrap_or(first);
                 if first == last {
-                    format!("{first}/{}", buf.page_count())
+                    format!("{first}/{}", buffer.page_count())
                 } else {
-                    format!("{first}-{last}/{}", buf.page_count())
+                    format!("{first}-{last}/{}", buffer.page_count())
                 }
             } else {
-                format!("{}/{}", pane.active_page + 1, buf.page_count())
+                format!("{}/{}", pane.active_page + 1, buffer.page_count())
             };
-            data.logical_page_label = buf
+            data.logical_page_label = buffer
                 .page_label(pane.active_page as usize)
                 .map(|label| format!("({label})"));
 
@@ -95,7 +95,7 @@ impl LeafApp {
                 .selection()
                 .as_ref()
                 .is_some_and(|selection| Some(selection.version.buffer_id) == pane.buffer_id);
-            data.format_label = Some(buf.format.as_str());
+            data.format_label = Some(buffer.format.as_str());
             data.scroll_flags = scroll_flags;
             data.shader_label = view.shader.label();
             data.zoom_label = view.zoom_mode.format_status(layout.scale);
@@ -112,12 +112,12 @@ impl LeafApp {
                 });
             if self.engine.config().raw.analytics.enabled
                 && self.engine.config().raw.analytics.statusline_eta
-                && !self.engine.config().is_analytics_ignored(&buf.path)
+                && !self.engine.config().is_analytics_ignored(&buffer.path)
             {
                 data.eta_label = self
                     .engine
                     .analytics()
-                    .statusline_eta(buf, pane.active_page);
+                    .statusline_eta(buffer, pane.active_page);
             }
         } else if let Some(library) = pane.library() {
             if library.filter_locked {

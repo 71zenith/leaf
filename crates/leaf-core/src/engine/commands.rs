@@ -371,8 +371,8 @@ impl AppState {
             "nav.goto_last" => {
                 if let Some(c) = count {
                     self.jump_to_page(self.active_slot, c.saturating_sub(1), 0.0, true);
-                } else if let Some(buf) = self.active_buffer() {
-                    self.jump_to_page(self.active_slot, last_page_index(buf), 0.0, true);
+                } else if let Some(buffer) = self.active_buffer() {
+                    self.jump_to_page(self.active_slot, last_page_index(buffer), 0.0, true);
                 }
             }
             "nav.goto" => {

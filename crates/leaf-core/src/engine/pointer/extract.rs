@@ -37,15 +37,15 @@ impl AppState {
         crate::buffer::BufferVersion,
         usize,
     )> {
-        let buf = self.buffers.get(buffer_id)?;
-        if page_idx as usize >= buf.page_count() {
+        let buffer = self.buffers.get(buffer_id)?;
+        if page_idx as usize >= buffer.page_count() {
             return None;
         }
         Some((
-            buf.path.clone(),
-            buf.format,
-            buf.version(),
-            buf.mupdf_page_index(page_idx as usize),
+            buffer.path.clone(),
+            buffer.format,
+            buffer.version(),
+            buffer.mupdf_page_index(page_idx as usize),
         ))
     }
 
@@ -115,9 +115,9 @@ impl AppState {
         let mut active: SmallVec<[crate::buffer::BufferVersion; 2]> = SmallVec::new();
         for pane in self.layout.iter() {
             if let Some(buffer_id) = pane.buffer_id
-                && let Some(buf) = self.buffers.get(buffer_id)
+                && let Some(buffer) = self.buffers.get(buffer_id)
             {
-                let key = buf.version();
+                let key = buffer.version();
                 if !active.contains(&key) {
                     active.push(key);
                 }

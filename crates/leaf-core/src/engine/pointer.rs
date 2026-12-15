@@ -12,11 +12,11 @@ impl AppState {
     ) -> Option<(crate::buffer::PageKey, f32, f32)> {
         let pane = self.layout.active_pane(slot);
         let buffer_id = pane.buffer_id?;
-        let buf = self.buffers.get(buffer_id)?;
+        let buffer = self.buffers.get(buffer_id)?;
         let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
         let layout = compute_layout_with_metrics(
-            buf,
+            buffer,
             &view,
             pane.anchor,
             pane.just_jumped,
@@ -36,7 +36,7 @@ impl AppState {
                 if px >= left && px <= left + p.width_px && py >= top && py <= top + p.height_px {
                     let nx = ((px - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
                     let ny = ((py - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
-                    return Some((buf.page_key(p.page_idx), nx, ny));
+                    return Some((buffer.page_key(p.page_idx), nx, ny));
                 }
             }
         }
@@ -1107,12 +1107,12 @@ impl AppState {
             return effects;
         };
 
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return effects;
         };
-        let path = buf.path.clone();
-        let format = buf.format;
-        let mu_idx = buf.mupdf_page_index(page_idx as usize);
+        let path = buffer.path.clone();
+        let format = buffer.format;
+        let mu_idx = buffer.mupdf_page_index(page_idx as usize);
         let epub_cfg = self.config.raw.epub.clone();
 
         match rasterize_page_region_png(

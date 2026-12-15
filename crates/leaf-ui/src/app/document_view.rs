@@ -105,7 +105,7 @@ impl LeafApp {
         &self,
         ui: &UiTheme,
         pane: &Pane,
-        buf: &Buffer,
+        buffer: &Buffer,
         layout: &ComputedLayout,
         is_focused: bool,
     ) -> Element<'_, Message> {
@@ -115,12 +115,12 @@ impl LeafApp {
             effective_display_scroll(pane, layout, viewport_width, viewport_height);
 
         let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
-        let epoch = buf.reload_epoch;
+        let epoch = buffer.reload_epoch;
         let frame_rgba = ui.palette.page_frame.to_array();
         let is_dark = view.shader == leaf_core::pane::ShaderMode::Dark;
         let selection_rgb = ui.palette.base0d;
         let active_hit_rgb = ui.palette.base0a;
-        let show_search_for_pane = self.engine.active_pane().buffer_id == Some(buf.id);
+        let show_search_for_pane = self.engine.active_pane().buffer_id == Some(buffer.id);
 
         let mut pages = Vec::new();
         let mut frame_rects = Vec::new();
@@ -148,7 +148,9 @@ impl LeafApp {
                 let tile_id = self
                     .engine
                     .tiles()
-                    .best_available_with_epoch_fallback_cached(buf.id, epoch, p.page_idx, bucket);
+                    .best_available_with_epoch_fallback_cached(
+                        buffer.id, epoch, p.page_idx, bucket,
+                    );
                 let page_x = p.doc_x - display_scroll_x;
                 let page_y = p.doc_y - display_scroll_y;
                 pages.push(DrawPageQuad {
@@ -216,7 +218,10 @@ impl LeafApp {
                     }
                 }
 
-                for r in self.engine.selection_line_rects(&buf.page_key(p.page_idx)) {
+                for r in self
+                    .engine
+                    .selection_line_rects(&buffer.page_key(p.page_idx))
+                {
                     overlay_rects.push(DrawSolidRect {
                         rect: Rectangle {
                             x: page_x + r[0] * p.width_px,
@@ -240,7 +245,7 @@ impl LeafApp {
 
                 {
                     let (visual_rects, visual_caret) =
-                        self.engine.visual_page_rects(buf.id, p.page_idx);
+                        self.engine.visual_page_rects(buffer.id, p.page_idx);
                     for r in visual_rects {
                         overlay_rects.push(DrawSolidRect {
                             rect: Rectangle {
@@ -408,7 +413,7 @@ impl LeafApp {
         &self,
         ui: &UiTheme,
         pane: &Pane,
-        buf: &Buffer,
+        buffer: &Buffer,
         layout: &ComputedLayout,
         magnify: &leaf_core::pane::MagnifyState,
     ) -> Option<Element<'_, Message>> {
@@ -448,8 +453,8 @@ impl LeafApp {
             .engine
             .tiles()
             .best_available_with_epoch_fallback_cached(
-                buf.id,
-                buf.reload_epoch,
+                buffer.id,
+                buffer.reload_epoch,
                 target_page.page_idx,
                 magnify_bucket,
             );

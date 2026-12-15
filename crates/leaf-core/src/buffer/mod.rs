@@ -151,7 +151,7 @@ impl Buffer {
 /// Copy the snapshot fields shared by insert-replace and reload-apply,
 /// returning the snapshot page sizes (callers assign or merge them).
 fn apply_snapshot_metadata(
-    buf: &mut Buffer,
+    buffer: &mut Buffer,
     snapshot: DocumentMetadataSnapshot,
 ) -> Vec<PageSizePt> {
     let DocumentMetadataSnapshot {
@@ -162,12 +162,12 @@ fn apply_snapshot_metadata(
         toc,
         cbz_remap,
     } = snapshot;
-    buf.format = format;
-    buf.title = title;
-    buf.page_labels = page_labels;
-    buf.toc = toc;
-    buf.cbz_remap = cbz_remap;
-    buf.sizes_version = next_sizes_version();
+    buffer.format = format;
+    buffer.title = title;
+    buffer.page_labels = page_labels;
+    buffer.toc = toc;
+    buffer.cbz_remap = cbz_remap;
+    buffer.sizes_version = next_sizes_version();
     page_sizes
 }
 
@@ -193,7 +193,7 @@ impl BufferManager {
         snapshot: DocumentMetadataSnapshot,
     ) -> BufferId {
         if let Some(&existing) = self.by_path.get(&canonical_path) {
-            if let Some(buf) = self.buffers.get_mut(existing) {
+            if let Some(buffer) = self.buffers.get_mut(existing) {
                 // Bump the epoch only when content actually changed:
                 // a racing duplicate async open re-inserting an
                 // identical snapshot must not invalidate the sibling
@@ -208,41 +208,42 @@ impl BufferManager {
                 // the eager window) are guesses, not evidence of
                 // change: only pages measured on BOTH sides count.
                 let measured_changed =
-                    buf.page_sizes
+                    buffer
+                        .page_sizes
                         .iter()
                         .zip(&snapshot.page_sizes)
                         .any(|(a, b)| {
                             a.measured && b.measured && (a.width != b.width || a.height != b.height)
                         });
                 let sizes_changed =
-                    measured_changed || buf.page_sizes.len() != snapshot.page_sizes.len();
+                    measured_changed || buffer.page_sizes.len() != snapshot.page_sizes.len();
                 let changed = sizes_changed
-                    || buf.format != snapshot.format
-                    || buf.title != snapshot.title
-                    || buf.toc != snapshot.toc
-                    || buf.cbz_remap != snapshot.cbz_remap
-                    || buf.page_labels != snapshot.page_labels;
+                    || buffer.format != snapshot.format
+                    || buffer.title != snapshot.title
+                    || buffer.toc != snapshot.toc
+                    || buffer.cbz_remap != snapshot.cbz_remap
+                    || buffer.page_labels != snapshot.page_labels;
                 if !changed {
                     self.touch_mru(existing);
                     return existing;
                 }
-                buf.reload_epoch.bump();
-                let snapshot_sizes = apply_snapshot_metadata(buf, snapshot);
+                buffer.reload_epoch.bump();
+                let snapshot_sizes = apply_snapshot_metadata(buffer, snapshot);
                 // Keep lazy-measured sizes where the snapshot only
                 // has seeds for the same page — but only when the
                 // measured pages agree (same file). If they differ,
                 // the file really changed: take the snapshot sizes
                 // wholesale so stale measurements can't pin layouts.
-                if buf.page_sizes.len() == snapshot_sizes.len() && !measured_changed {
+                if buffer.page_sizes.len() == snapshot_sizes.len() && !measured_changed {
                     let mut merged = snapshot_sizes;
-                    for (seed, measured) in merged.iter_mut().zip(buf.page_sizes.iter()) {
+                    for (seed, measured) in merged.iter_mut().zip(buffer.page_sizes.iter()) {
                         if !seed.measured && measured.measured {
                             *seed = *measured;
                         }
                     }
-                    buf.page_sizes = merged;
+                    buffer.page_sizes = merged;
                 } else {
-                    buf.page_sizes = snapshot_sizes;
+                    buffer.page_sizes = snapshot_sizes;
                 }
             }
             self.touch_mru(existing);
@@ -271,10 +272,10 @@ impl BufferManager {
         id: BufferId,
         snapshot: DocumentMetadataSnapshot,
     ) -> Option<ReloadEpoch> {
-        let buf = self.buffers.get_mut(id)?;
-        buf.reload_epoch.bump();
-        buf.page_sizes = apply_snapshot_metadata(buf, snapshot);
-        Some(buf.reload_epoch)
+        let buffer = self.buffers.get_mut(id)?;
+        buffer.reload_epoch.bump();
+        buffer.page_sizes = apply_snapshot_metadata(buffer, snapshot);
+        Some(buffer.reload_epoch)
     }
 
     pub fn get(&self, id: BufferId) -> Option<&Buffer> {

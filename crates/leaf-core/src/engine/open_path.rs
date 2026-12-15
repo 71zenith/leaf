@@ -102,16 +102,16 @@ impl AppState {
         slot: SplitSlot,
     ) -> BufferId {
         let id = self.buffers.insert_or_replace(canonical.clone(), snapshot);
-        if let Some(buf) = self.buffers.get(id) {
-            let epoch = buf.reload_epoch;
-            let version = buf.version();
+        if let Some(buffer) = self.buffers.get(id) {
+            let epoch = buffer.reload_epoch;
+            let version = buffer.version();
             if let Some(doc) = main_doc {
                 self.main_docs.insert(version, doc);
             }
             self.main_docs
                 .retain(|v, _| version_survives_reload(v, id, epoch));
             self.pool.mailbox().set_buffer_epoch(id, epoch);
-            let unmeasured_pages: Vec<usize> = buf
+            let unmeasured_pages: Vec<usize> = buffer
                 .page_sizes
                 .iter()
                 .enumerate()
@@ -121,7 +121,7 @@ impl AppState {
             let measure_jobs: Vec<MeasurePageJob> = self
                 .capped_measure_pages(id, &unmeasured_pages)
                 .into_iter()
-                .map(|logical_page| Self::make_measure_job(buf, epoch, logical_page))
+                .map(|logical_page| Self::make_measure_job(buffer, epoch, logical_page))
                 .collect();
             // enqueue_measure_jobs marks the requested set, so the
             // immediately following render scheduling doesn't duplicate jobs.
@@ -238,15 +238,15 @@ impl AppState {
             self.zen_mode = z;
         }
 
-        if let Some(buf) = self.buffers.get(buffer_id) {
+        if let Some(buffer) = self.buffers.get(buffer_id) {
             if let Some(w) = &self.watcher {
-                w.watch(&buf.path);
+                w.watch(&buffer.path);
             }
             let entry = RecentFileEntry {
-                path: buf.path.clone(),
-                title: buf.title.clone(),
+                path: buffer.path.clone(),
+                title: buffer.title.clone(),
                 page: recorded_page,
-                format: buf.format.as_str().to_owned(),
+                format: buffer.format.as_str().to_owned(),
             };
             self.record_recent_entry(entry);
         }

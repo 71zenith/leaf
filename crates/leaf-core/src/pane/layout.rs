@@ -963,9 +963,9 @@ mod tests {
     #[test]
     fn continuous_narrow_anchor_row_keeps_pan_and_centres_on_total_width() {
         // Viewport 400 wide; a wide row makes total width 800.
-        let buf = buffer_with_sizes(&[(800.0, 100.0), (200.0, 100.0)]);
+        let buffer = buffer_with_sizes(&[(800.0, 100.0), (200.0, 100.0)]);
         let layout = compute_layout(
-            &buf,
+            &buffer,
             ScrollMode::Continuous,
             ZoomMode::Manual(1.0),
             SpreadMode::Single,
@@ -986,9 +986,9 @@ mod tests {
         assert_eq!(layout.scroll_x, 300.0);
 
         // Total width within viewport: no pan at all.
-        let buf = buffer_with_sizes(&[(200.0, 100.0)]);
+        let buffer = buffer_with_sizes(&[(200.0, 100.0)]);
         let layout = compute_layout(
-            &buf,
+            &buffer,
             ScrollMode::Continuous,
             ZoomMode::Manual(1.0),
             SpreadMode::Single,
@@ -1009,10 +1009,10 @@ mod tests {
     #[test]
     fn active_page_is_largest_per_page_slice_in_both_modes() {
         // Dual pair: tall page 0 (200) beside short page 1 (100, centred).
-        let buf = buffer_with_sizes(&[(100.0, 200.0), (100.0, 100.0)]);
+        let buffer = buffer_with_sizes(&[(100.0, 200.0), (100.0, 100.0)]);
         for scroll_mode in [ScrollMode::Continuous, ScrollMode::Paged] {
             let layout = compute_layout(
-                &buf,
+                &buffer,
                 scroll_mode,
                 ZoomMode::Manual(1.0),
                 SpreadMode::Dual,
@@ -1031,10 +1031,10 @@ mod tests {
         }
 
         // Equal partners: anchor wins the tie in both modes.
-        let buf = buffer_with_sizes(&[(100.0, 100.0), (100.0, 100.0)]);
+        let buffer = buffer_with_sizes(&[(100.0, 100.0), (100.0, 100.0)]);
         for scroll_mode in [ScrollMode::Continuous, ScrollMode::Paged] {
             let layout = compute_layout(
-                &buf,
+                &buffer,
                 scroll_mode,
                 ZoomMode::Manual(1.0),
                 SpreadMode::Dual,

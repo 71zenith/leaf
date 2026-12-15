@@ -135,14 +135,14 @@ pub enum EngineEffect {
 type ImageRectCache =
     crate::render::LruCache<crate::buffer::PageKey, std::sync::Arc<Vec<[f32; 4]>>>;
 
-/// Last valid page index of `buf` (0 for an empty buffer).
-fn last_page_index(buf: &Buffer) -> u32 {
-    buf.page_count().saturating_sub(1) as u32
+/// Last valid page index of `buffer` (0 for an empty buffer).
+fn last_page_index(buffer: &Buffer) -> u32 {
+    buffer.page_count().saturating_sub(1) as u32
 }
 
-/// `page` clamped to `buf`'s last page.
-fn clamp_page(page: u32, buf: &Buffer) -> u32 {
-    page.min(last_page_index(buf))
+/// `page` clamped to `buffer`'s last page.
+fn clamp_page(page: u32, buffer: &Buffer) -> u32 {
+    page.min(last_page_index(buffer))
 }
 
 /// Whether a cached `version` entry survives a reload of `buffer_id`
@@ -472,12 +472,12 @@ impl AppState {
         if defer_if_cached
             && let Some(pane) = self.layout.pane_by_id(pane_id)
             && let Some(buffer_id) = pane.buffer_id
-            && let Some(buf) = self.buffers.get(buffer_id)
+            && let Some(buffer) = self.buffers.get(buffer_id)
             && self
                 .tiles
                 .best_available_with_epoch_fallback_cached(
-                    buf.id,
-                    buf.reload_epoch,
+                    buffer.id,
+                    buffer.reload_epoch,
                     pane.active_page,
                     quantize_zoom_bucket(1.0, self.scale_factor),
                 )
@@ -602,24 +602,24 @@ impl AppState {
         let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
         let eff = pane.effective_view();
         let saved = SavedDocState {
-            canonical_path: buf.path.clone(),
-            title: buf.title.clone(),
-            format: buf.format.as_str().to_owned(),
+            canonical_path: buffer.path.clone(),
+            title: buffer.title.clone(),
+            format: buffer.format.as_str().to_owned(),
             page: pane.anchor.anchor_page,
             norm_y: pane.anchor.norm_y,
             norm_x: pane.anchor.norm_x,
             zoom_mode: eff.zoom_mode,
             overrides: pane.overrides,
             last_opened: now_unix_secs(),
-            total_pages: buf.page_count() as u32,
-            pace_samples: self.analytics.pace_samples_for(&buf.path).to_vec(),
+            total_pages: buffer.page_count() as u32,
+            pace_samples: self.analytics.pace_samples_for(&buffer.path).to_vec(),
         };
-        self.saved_docs.insert(buf.path.clone(), saved.clone());
+        self.saved_docs.insert(buffer.path.clone(), saved.clone());
         if let Some(store) = &self.store {
             store.save_doc_debounced(saved);
         }
@@ -682,13 +682,14 @@ impl AppState {
             return PresenceSnapshot::Empty;
         };
         let Some((file_path, title, format, total_pages, chapter)) =
-            self.buffers.get(buffer_id).map(|buf| {
+            self.buffers.get(buffer_id).map(|buffer| {
                 (
-                    buf.path.clone(),
-                    buf.title.clone(),
-                    buf.format,
-                    buf.page_count().max(1) as u32,
-                    crate::buffer::chapter_for_page(&buf.toc, active_page).map(|t| t.title.clone()),
+                    buffer.path.clone(),
+                    buffer.title.clone(),
+                    buffer.format,
+                    buffer.page_count().max(1) as u32,
+                    crate::buffer::chapter_for_page(&buffer.toc, active_page)
+                        .map(|t| t.title.clone()),
                 )
             })
         else {
@@ -739,7 +740,7 @@ impl AppState {
             return;
         }
         let is_private_or_empty = match self.active_buffer() {
-            Some(buf) => self.config.is_discord_private(&buf.path),
+            Some(buffer) => self.config.is_discord_private(&buffer.path),
             None => true,
         };
         if is_private_or_empty {
@@ -765,14 +766,14 @@ impl AppState {
         let Some(buffer_id) = pane.buffer_id else {
             return pages;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return pages;
         };
         let view = pane.effective_view();
         let rows = build_spread_rows_cached(
-            buf.id,
-            buf.sizes_version,
-            &buf.page_sizes,
+            buffer.id,
+            buffer.sizes_version,
+            &buffer.page_sizes,
             view.spread,
             view.spread_offset,
             view.direction,
@@ -784,7 +785,7 @@ impl AppState {
                 }
             }
         }
-        if pages.is_empty() && (pane.active_page as usize) < buf.page_count() {
+        if pages.is_empty() && (pane.active_page as usize) < buffer.page_count() {
             pages.push(pane.active_page as usize);
         }
         pages
@@ -800,13 +801,13 @@ impl AppState {
                 .clear_active_pane(now, now_unix, self.store.as_ref());
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             self.analytics
                 .clear_active_pane(now, now_unix, self.store.as_ref());
             return;
         };
-        let file_path = buf.path.clone();
-        let format = buf.format;
+        let file_path = buffer.path.clone();
+        let format = buffer.format;
         let ignored =
             !self.config.raw.analytics.enabled || self.config.is_analytics_ignored(&file_path);
         let pages = self.visible_pages_for_slot(self.active_slot);

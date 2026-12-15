@@ -105,8 +105,8 @@ impl AppState {
             if pane.buffer_id == Some(victim_bid) {
                 if let Some(nbid) = next_bid {
                     pane.set_document(nbid);
-                    if let Some(buf) = self.buffers.get(nbid) {
-                        pane.base_view = self.config.view_settings_for_path(Some(&buf.path));
+                    if let Some(buffer) = self.buffers.get(nbid) {
+                        pane.base_view = self.config.view_settings_for_path(Some(&buffer.path));
                     }
                 } else {
                     pane.set_empty();
@@ -151,14 +151,14 @@ impl AppState {
         let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
         let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
         let metrics = self.layout_metrics();
         let layout = compute_layout_with_metrics(
-            buf,
+            buffer,
             &view,
             pane.anchor,
             pane.just_jumped,
@@ -176,7 +176,7 @@ impl AppState {
 
         let new_anchor = anchor_from_scroll(&layout, view.scroll_mode, new_sx, new_sy);
         let new_layout = compute_layout_with_metrics(
-            buf, &view, new_anchor, false, viewport_w, viewport_h, metrics,
+            buffer, &view, new_anchor, false, viewport_w, viewport_h, metrics,
         );
 
         let pane_mut = self.layout.active_pane_mut(slot);
@@ -228,13 +228,13 @@ impl AppState {
         let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
         let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
         let layout = compute_layout_with_metrics(
-            buf,
+            buffer,
             &view,
             pane.anchor,
             pane.just_jumped,
@@ -261,14 +261,14 @@ impl AppState {
         let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
         let view = pane.effective_view();
         let rows = build_spread_rows_cached(
-            buf.id,
-            buf.sizes_version,
-            &buf.page_sizes,
+            buffer.id,
+            buffer.sizes_version,
+            &buffer.page_sizes,
             view.spread,
             view.spread_offset,
             view.direction,
@@ -324,14 +324,14 @@ impl AppState {
         norm_y: f32,
     ) -> (f32, f32) {
         let pane = self.layout.active_pane(slot);
-        let Some(buf) = self.buffer_for_pane(pane) else {
+        let Some(buffer) = self.buffer_for_pane(pane) else {
             return (norm_x, norm_y);
         };
         let view = pane.effective_view();
         let rows = build_spread_rows_cached(
-            buf.id,
-            buf.sizes_version,
-            &buf.page_sizes,
+            buffer.id,
+            buffer.sizes_version,
+            &buffer.page_sizes,
             view.spread,
             view.spread_offset,
             view.direction,
@@ -360,14 +360,14 @@ impl AppState {
         let pane = self.layout.active_pane(slot);
         let page_idx = pane.anchor.anchor_page;
         let (rx, ry) = (pane.anchor.norm_x, pane.anchor.norm_y);
-        let Some(buf) = self.buffer_for_pane(pane) else {
+        let Some(buffer) = self.buffer_for_pane(pane) else {
             return (rx, ry);
         };
         let view = pane.effective_view();
         let rows = build_spread_rows_cached(
-            buf.id,
-            buf.sizes_version,
-            &buf.page_sizes,
+            buffer.id,
+            buffer.sizes_version,
+            &buffer.page_sizes,
             view.spread,
             view.spread_offset,
             view.direction,
@@ -407,10 +407,10 @@ impl AppState {
         let Some(buffer_id) = buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
-        let clamped_page = clamp_page(page_0based, buf);
+        let clamped_page = clamp_page(page_0based, buffer);
         let origin_entry = JumpTarget::document(
             buffer_id,
             origin_anchor.anchor_page,
@@ -465,10 +465,10 @@ impl AppState {
         let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
-        let clamped_page = clamp_page(page_0based, buf);
+        let clamped_page = clamp_page(page_0based, buffer);
         self.apply_page_anchor(slot, clamped_page, norm_x, norm_y);
         self.schedule_renders_for_pane_impl(self.layout.active_pane(slot), false);
     }
@@ -485,12 +485,12 @@ impl AppState {
         let anchor = pane.anchor;
         let just_jumped = pane.just_jumped;
         let (viewport_w, viewport_h) = pane.last_viewport;
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
         let metrics = self.layout_metrics();
         let active_page = compute_layout_with_metrics(
-            buf,
+            buffer,
             &view,
             anchor,
             just_jumped,
@@ -507,14 +507,14 @@ impl AppState {
         let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
         let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
         let metrics = self.layout_metrics();
         let layout = compute_layout_with_metrics(
-            buf,
+            buffer,
             &view,
             pane.anchor,
             pane.just_jumped,
@@ -525,7 +525,7 @@ impl AppState {
         let new_scale = (layout.scale * factor).clamp(metrics.min_zoom, metrics.max_zoom);
         let (cx, cy) = cursor_pane_pos.unwrap_or((viewport_w * 0.5, viewport_h * 0.5));
         let (new_zoom, new_anchor) = zoom_around_cursor_with_metrics(
-            buf,
+            buffer,
             &view,
             new_scale,
             pane.anchor,
@@ -589,11 +589,11 @@ impl AppState {
                 norm_y,
                 norm_x,
             } => {
-                let Some(buf) = self.buffers.get(buffer_id) else {
+                let Some(buffer) = self.buffers.get(buffer_id) else {
                     return;
                 };
-                let clamped_page = clamp_page(page, buf);
-                let new_base = self.config.view_settings_for_path(Some(&buf.path));
+                let clamped_page = clamp_page(page, buffer);
+                let new_base = self.config.view_settings_for_path(Some(&buffer.path));
                 let switched = self.active_pane().buffer_id != Some(buffer_id);
                 if switched {
                     self.park_pane_library(self.active_slot);
@@ -684,13 +684,13 @@ impl AppState {
         };
 
         let visible_pages = {
-            let Some(buf) = self.buffers.get(buffer_id) else {
+            let Some(buffer) = self.buffers.get(buffer_id) else {
                 return;
             };
             let pane = self.active_pane();
             let view = pane.effective_view();
             let layout = compute_layout_with_metrics(
-                buf,
+                buffer,
                 &view,
                 pane.anchor,
                 pane.just_jumped,
@@ -840,10 +840,10 @@ impl AppState {
             let Some(buffer_id) = self.layout.pane_by_id(pane_id).and_then(|p| p.buffer_id) else {
                 return effects;
             };
-            let Some(buf) = self.buffers.get(buffer_id) else {
+            let Some(buffer) = self.buffers.get(buffer_id) else {
                 return effects;
             };
-            if buf.version() != version {
+            if buffer.version() != version {
                 self.push_toast(
                     NotifySeverity::Warn,
                     "Image copy failed",
@@ -851,10 +851,10 @@ impl AppState {
                 );
                 return effects;
             }
-            let path = buf.path.clone();
-            let format = buf.format;
+            let path = buffer.path.clone();
+            let format = buffer.format;
             let epub_cfg = self.config.raw.epub.clone();
-            let mu_idx = buf.mupdf_page_index(page as usize);
+            let mu_idx = buffer.mupdf_page_index(page as usize);
             let region_copy_dpi = self.config.raw.render.region_copy_dpi;
             let region_copy_max_edge = self.config.raw.render.region_copy_max_edge;
             let tx = self.worker_events_tx.clone();
@@ -950,10 +950,10 @@ impl AppState {
             let Some(buffer_id) = pane.buffer_id else {
                 return;
             };
-            let Some(buf) = self.buffers.get(buffer_id) else {
+            let Some(buffer) = self.buffers.get(buffer_id) else {
                 return;
             };
-            let ch_label = buf
+            let ch_label = buffer
                 .chapter_title(pane.anchor.anchor_page)
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Page {}", pane.anchor.anchor_page + 1));
@@ -963,8 +963,8 @@ impl AppState {
             // dual-spread views.
             let (page_norm_x, page_norm_y) = self.page_norm_for_anchor(self.active_slot);
             (
-                buf.path.clone(),
-                buf.title.clone(),
+                buffer.path.clone(),
+                buffer.title.clone(),
                 ch_label,
                 pane.anchor.anchor_page,
                 page_norm_y,

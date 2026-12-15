@@ -295,10 +295,10 @@ impl AppState {
         let fraction = pane
             .buffer_id
             .and_then(|buffer_id| self.buffers.get(buffer_id))
-            .map(|buf| {
+            .map(|buffer| {
                 let view = pane.effective_view();
                 let layout = compute_layout_with_metrics(
-                    buf,
+                    buffer,
                     &view,
                     pane.anchor,
                     pane.just_jumped,

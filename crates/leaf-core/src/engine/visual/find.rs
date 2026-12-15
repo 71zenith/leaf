@@ -170,11 +170,11 @@ impl AppState {
         }
         let metrics = self.layout_metrics();
         let (active_page, new_anchor, visible_pages) = {
-            let Some(buf) = self.buffers.get(buffer_id) else {
+            let Some(buffer) = self.buffers.get(buffer_id) else {
                 return;
             };
             let layout = compute_layout_with_metrics(
-                buf,
+                buffer,
                 &view,
                 anchor,
                 just_jumped,
@@ -248,10 +248,10 @@ impl AppState {
         if visual_state.buffer_id != buffer_id {
             return (Vec::new(), None);
         }
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return (Vec::new(), None);
         };
-        let page_key = buf.page_key(page_idx);
+        let page_key = buffer.page_key(page_idx);
         let Some(text) = self.text_cache.peek(&page_key) else {
             return (Vec::new(), None);
         };

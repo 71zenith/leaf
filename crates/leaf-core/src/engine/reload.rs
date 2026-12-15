@@ -7,20 +7,20 @@ impl AppState {
         new_epoch: crate::buffer::ReloadEpoch,
         old_page_count: usize,
     ) {
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
-        let page_count = buf.page_count().max(1);
-        let last_page = last_page_index(buf);
-        let generation = buffer_generation(buf.id);
-        let path = buf.path.clone();
-        let format = buf.format;
-        let unmeasured: Vec<(usize, usize)> = buf
+        let page_count = buffer.page_count().max(1);
+        let last_page = last_page_index(buffer);
+        let generation = buffer_generation(buffer.id);
+        let path = buffer.path.clone();
+        let format = buffer.format;
+        let unmeasured: Vec<(usize, usize)> = buffer
             .page_sizes
             .iter()
             .enumerate()
             .filter(|&(_, sz)| !sz.measured)
-            .map(|(lp, _)| (lp, buf.mupdf_page_index(lp)))
+            .map(|(lp, _)| (lp, buffer.mupdf_page_index(lp)))
             .collect();
 
         self.pool.mailbox().set_buffer_epoch(buffer_id, new_epoch);
@@ -168,14 +168,14 @@ impl AppState {
         let epub_cfg = self.config.raw.epub.clone();
         let all_ids = self.buffers.mru_ids().to_vec();
         for buffer_id in all_ids {
-            let Some(buf) = self.buffers.get(buffer_id) else {
+            let Some(buffer) = self.buffers.get(buffer_id) else {
                 continue;
             };
-            if buf.format != DocFormat::Epub {
+            if buffer.format != DocFormat::Epub {
                 continue;
             }
-            let path = buf.path.clone();
-            let old_count = buf.page_count().max(1);
+            let path = buffer.path.clone();
+            let old_count = buffer.page_count().max(1);
 
             match open_mupdf_document(&path, &epub_cfg) {
                 Ok((doc, snapshot)) => {

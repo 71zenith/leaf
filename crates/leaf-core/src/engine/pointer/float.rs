@@ -100,11 +100,11 @@ impl AppState {
     ) -> Option<[f32; 4]> {
         let slot = self.slot_for_pane_id(pane_id)?;
         let pane = self.layout.active_pane(slot);
-        let buf = self.buffers.get(pane.buffer_id?)?;
+        let buffer = self.buffers.get(pane.buffer_id?)?;
         let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
         let layout = compute_layout_with_metrics(
-            buf,
+            buffer,
             &view,
             pane.anchor,
             pane.just_jumped,
@@ -145,7 +145,7 @@ impl AppState {
         let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
         let (target_page, norm_x, norm_y) = match &link.target {
@@ -160,9 +160,9 @@ impl AppState {
         self.hover_grace_seq += 1;
         let seq = self.hover_grace_seq;
 
-        let payload = if buf.format == DocFormat::Epub
+        let payload = if buffer.format == DocFormat::Epub
             && link.uri.contains('#')
-            && let Some(text) = extract_epub_footnote(&buf.path, &link.uri)
+            && let Some(text) = extract_epub_footnote(&buffer.path, &link.uri)
         {
             FloatPayload::EpubFootnote {
                 title: format!("Footnote · p.{}", target_page + 1),
@@ -172,12 +172,12 @@ impl AppState {
                 scroll_line: 0,
             }
         } else {
-            let clamped_page = clamp_page(target_page, buf);
-            let sz = buf.page_sizes[clamped_page as usize];
+            let clamped_page = clamp_page(target_page, buffer);
+            let sz = buffer.page_sizes[clamped_page as usize];
             let view = pane.effective_view();
             let (viewport_w, viewport_h) = pane.last_viewport;
             let layout = compute_layout_with_metrics(
-                buf,
+                buffer,
                 &view,
                 pane.anchor,
                 pane.just_jumped,
@@ -187,8 +187,8 @@ impl AppState {
             );
             let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
             let tile_id = TileId {
-                buffer_id: buf.id,
-                reload_epoch: buf.reload_epoch,
+                buffer_id: buffer.id,
+                reload_epoch: buffer.reload_epoch,
                 page_idx: clamped_page,
                 zoom_bucket: bucket,
             };
@@ -203,9 +203,9 @@ impl AppState {
                 let job = RenderPageJob {
                     pane_id,
                     tile_id,
-                    path: buf.path.clone(),
-                    format: buf.format,
-                    mupdf_page_idx: buf.mupdf_page_index(clamped_page as usize),
+                    path: buffer.path.clone(),
+                    format: buffer.format,
+                    mupdf_page_idx: buffer.mupdf_page_index(clamped_page as usize),
                     target_w: tw,
                     target_h: th,
                 };

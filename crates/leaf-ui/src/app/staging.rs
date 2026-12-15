@@ -63,14 +63,14 @@ impl LeafApp {
                 self.last_staged_pages.remove(&pane.id);
                 continue;
             };
-            let Some(buf) = self.engine.buffers().get(buffer_id) else {
+            let Some(buffer) = self.engine.buffers().get(buffer_id) else {
                 self.last_staged_pages.remove(&pane.id);
                 continue;
             };
             let view = pane.effective_view();
             let (viewport_width, viewport_height) = pane.last_viewport;
             let layout = compute_layout_with_metrics(
-                buf,
+                buffer,
                 &view,
                 pane.anchor,
                 pane.just_jumped,
@@ -79,7 +79,7 @@ impl LeafApp {
                 metrics,
             );
             let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
-            let epoch = buf.reload_epoch;
+            let epoch = buffer.reload_epoch;
             let (_, display_scroll_y) =
                 effective_display_scroll(pane, &layout, viewport_width, viewport_height);
             let visible_doc_top = layout.scroll_y.min(display_scroll_y) - 20.0;
@@ -103,7 +103,7 @@ impl LeafApp {
             if min_visible_page == u32::MAX {
                 continue;
             }
-            let staged_signature = (buf.id, epoch, min_visible_page, max_visible_page, bucket);
+            let staged_signature = (buffer.id, epoch, min_visible_page, max_visible_page, bucket);
             if skip_if_unchanged && self.last_staged_pages.get(&pane.id) == Some(&staged_signature)
             {
                 continue;
@@ -123,7 +123,7 @@ impl LeafApp {
                         .engine
                         .tiles()
                         .best_available_with_epoch_fallback_cached(
-                            buf.id,
+                            buffer.id,
                             epoch,
                             page.page_idx,
                             bucket,

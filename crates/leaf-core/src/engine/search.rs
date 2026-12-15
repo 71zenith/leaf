@@ -37,7 +37,7 @@ impl AppState {
             self.search.pending_jump = false;
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             self.search.pending_jump = false;
             return;
         };
@@ -45,20 +45,20 @@ impl AppState {
         let case_sensitive =
             crate::search::is_query_case_sensitive(&trimmed, self.config.raw.search.case_mode);
         let max_hits = self.config.raw.search.max_hits;
-        let total_pages = buf.page_count();
+        let total_pages = buffer.page_count();
         let job = SearchDocumentJob {
             buffer_id,
             generation: buffer_generation(buffer_id),
-            reload_epoch: buf.reload_epoch,
+            reload_epoch: buffer.reload_epoch,
             search_gen: generation,
             active_search_gen: Arc::clone(&self.search.active_gen),
-            path: buf.path.clone(),
-            format: buf.format,
+            path: buffer.path.clone(),
+            format: buffer.format,
             query: trimmed,
             case_sensitive,
             max_hits,
             total_pages,
-            cbz_remap: buf.cbz_remap.clone(),
+            cbz_remap: buffer.cbz_remap.clone(),
         };
 
         self.search.buffer_id = Some(buffer_id);
