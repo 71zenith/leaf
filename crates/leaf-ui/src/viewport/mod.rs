@@ -915,11 +915,11 @@ impl Primitive for ViewportPrimitive {
         let after_start = before_end;
         // Crisp 1px physical outer perimeter frames around single/spread rows.
         for frame in &self.frame_rects {
-            let frame_x = ((bounds.x + frame.rect.x) * scale).round();
-            let frame_y = ((bounds.y + frame.rect.y) * scale).round();
-            let frame_w = (frame.rect.width * scale).round().max(1.0);
-            let frame_h = (frame.rect.height * scale).round().max(1.0);
-            push_perimeter_frame(pipeline, [frame_x, frame_y, frame_w, frame_h], frame.color);
+            push_perimeter_frame(
+                pipeline,
+                frame_phys_rect(bounds, &frame.rect, scale),
+                frame.color,
+            );
         }
 
         for ov in &self.overlay_rects {
@@ -929,16 +929,7 @@ impl Primitive for ViewportPrimitive {
             let overlay_h = (ov.rect.height * scale).max(1.0);
             pipeline.push_solid([overlay_x, overlay_y, overlay_w, overlay_h], ov.color);
             if let Some(bcol) = ov.border_color {
-                push_perimeter_frame(
-                    pipeline,
-                    [
-                        overlay_x.round(),
-                        overlay_y.round(),
-                        overlay_w.round().max(1.0),
-                        overlay_h.round().max(1.0),
-                    ],
-                    bcol,
-                );
+                push_perimeter_frame(pipeline, frame_phys_rect(bounds, &ov.rect, scale), bcol);
             }
         }
         let after_end = pipeline.solid_staging.len() as u32;
@@ -1026,6 +1017,19 @@ impl Primitive for ViewportPrimitive {
 
         true
     }
+}
+
+/// Physical-pixel rect for a perimeter frame. Near edges round,
+/// far edges floor — matching the scissor computation above, whose
+/// floored far edge otherwise clips the bottom/right 1px border
+/// quads whenever the rect sits at a fractional offset (the
+/// magnifier lens losing its bottom/right border).
+fn frame_phys_rect(bounds: &Rectangle, rect: &Rectangle, scale: f32) -> [f32; 4] {
+    let x0 = ((bounds.x + rect.x) * scale).round();
+    let y0 = ((bounds.y + rect.y) * scale).round();
+    let x1 = ((bounds.x + rect.x + rect.width) * scale).floor();
+    let y1 = ((bounds.y + rect.y + rect.height) * scale).floor();
+    [x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0)]
 }
 
 fn push_perimeter_frame(pipeline: &mut ViewportPipeline, rect_phys: [f32; 4], color: [f32; 4]) {
