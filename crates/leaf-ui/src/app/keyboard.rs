@@ -14,7 +14,7 @@ use leaf_core::{InputMode, NotifySeverity};
 use crate::input::{physical_key_to_code, to_raw_key_input};
 use crate::widgets::picker::{PICKER_INPUT_ID, PickerControlKey, match_picker_control_key};
 
-use super::timers::async_sleep;
+use super::timers::delayed_task;
 use super::{LeafApp, Message};
 
 impl LeafApp {
@@ -41,9 +41,7 @@ impl LeafApp {
         if cmd.is_empty() {
             return Task::none();
         }
-        self.engine
-            .enqueue_command(leaf_core::command::CommandInvocation::new(cmd));
-        let task = self.process_engine_commands();
+        let task = self.dispatch_command(cmd);
         self.engine.refresh_settings_menu();
         task
     }
@@ -74,14 +72,27 @@ impl LeafApp {
             }
             PickerControlKey::ClearLine => {
                 self.engine.picker_clear_query();
-                let effs = self.engine.drain_pending_effects();
-                self.apply_effects(effs)
+                let effects = self.engine.drain_pending_effects();
+                self.apply_effects(effects)
             }
             PickerControlKey::DeleteWord => {
                 self.engine.picker_delete_word();
-                let effs = self.engine.drain_pending_effects();
-                self.apply_effects(effs)
+                let effects = self.engine.drain_pending_effects();
+                self.apply_effects(effects)
             }
+        }
+    }
+
+    /// Move picker selection to `idx`. The bounds guard matters for
+    /// clicks/hovers queued before a refresh shrank the candidate
+    /// list: wrapping would land on an arbitrary row.
+    pub(super) fn move_picker_selection_to(&mut self, idx: usize) {
+        let Some(picker) = self.engine.picker() else {
+            return;
+        };
+        if idx < picker.candidates.len() {
+            let delta = idx as isize - picker.selected as isize;
+            self.engine.move_picker_selection(delta);
         }
     }
 
@@ -103,15 +114,20 @@ impl LeafApp {
         }
     }
 
+    /// Arm autorepeat suppression for a press that changed modal
+    /// state, so its held-key repeats cannot re-fire the transition.
+    fn suppress_repeat(&mut self, physical_code: Option<u32>) {
+        if let Some(code) = physical_code {
+            self.engine
+                .input_router_mut()
+                .release_guard
+                .suppress_on_transition([code]);
+        }
+    }
+
     pub(super) fn spawn_hover_grace_timer(&self, seq: u64) -> Task<Message> {
         let delay = self.engine.config().raw.general.hover_grace_ms;
-        Task::perform(
-            async move {
-                async_sleep(Duration::from_millis(delay)).await;
-                seq
-            },
-            Message::HoverGraceTimer,
-        )
+        delayed_task(Duration::from_millis(delay), seq, Message::HoverGraceTimer)
     }
 
     /// Pointer left the window (or window lost focus): clear hover state and
@@ -187,19 +203,17 @@ impl LeafApp {
                     if self.sync_pane_viewports_on_resize() {
                         self.resize_seq += 1;
                         let seq = self.resize_seq;
-                        return Task::perform(
-                            async move {
-                                async_sleep(Duration::from_millis(90)).await;
-                                seq
-                            },
-                            Message::ResizeSettle,
+                        return delayed_task(
+                            Duration::from_millis(90),
+                            seq,
+                            Message::ResizeSettleTimer,
                         );
                     }
                     Task::none()
                 }
                 window::Event::Rescaled(factor) => {
                     let evictions = self.engine.set_scale_factor(factor);
-                    self.refresh_cached_themes();
+                    self.refresh_themes();
                     self.push_gpu_evictions(evictions);
                     Task::none()
                 }
@@ -308,22 +322,12 @@ impl LeafApp {
                             });
                         match filter_action.as_deref() {
                             Some("cancel") => {
-                                if let Some(code) = physical_key_to_code(&physical_key) {
-                                    self.engine
-                                        .input_router_mut()
-                                        .release_guard
-                                        .suppress_on_transition([code]);
-                                }
+                                self.suppress_repeat(physical_key_to_code(&physical_key));
                                 self.engine.handle_library_filter_cancel();
                                 return Task::none();
                             }
                             Some("confirm") => {
-                                if let Some(code) = physical_key_to_code(&physical_key) {
-                                    self.engine
-                                        .input_router_mut()
-                                        .release_guard
-                                        .suppress_on_transition([code]);
-                                }
+                                self.suppress_repeat(physical_key_to_code(&physical_key));
                                 self.engine.handle_library_filter_submit();
                                 return Task::none();
                             }
@@ -344,22 +348,12 @@ impl LeafApp {
                         let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
                         match &modified_key {
                             keyboard::Key::Named(keyboard::key::Named::Escape) if plain => {
-                                if let Some(code) = physical_key_to_code(&physical_key) {
-                                    self.engine
-                                        .input_router_mut()
-                                        .release_guard
-                                        .suppress_on_transition([code]);
-                                }
+                                self.suppress_repeat(physical_key_to_code(&physical_key));
                                 self.engine.handle_library_filter_cancel();
                                 return Task::none();
                             }
                             keyboard::Key::Named(keyboard::key::Named::Enter) if plain => {
-                                if let Some(code) = physical_key_to_code(&physical_key) {
-                                    self.engine
-                                        .input_router_mut()
-                                        .release_guard
-                                        .suppress_on_transition([code]);
-                                }
+                                self.suppress_repeat(physical_key_to_code(&physical_key));
                                 self.engine.handle_library_filter_submit();
                                 return Task::none();
                             }
@@ -471,12 +465,12 @@ impl LeafApp {
                         .map(|r| r.pane_id)
                 } else if visual_drag && sel_buffer.is_none() {
                     Some(self.engine.active_pane().id)
-                } else if let Some(bid) = sel_buffer {
+                } else if let Some(buffer_id) = sel_buffer {
                     self.engine
                         .layout()
                         .iter()
                         .iter()
-                        .find(|p| p.buffer_id == Some(bid))
+                        .find(|p| p.buffer_id == Some(buffer_id))
                         .map(|p| p.id)
                         .or(Some(self.engine.active_pane().id))
                 } else {
@@ -489,7 +483,7 @@ impl LeafApp {
                     return Task::none();
                 };
                 let content = self.content_bounds();
-                let ui = self.ui_theme();
+                let ui = &self.ui_theme;
                 let strip_h = if self.engine.zen_mode() {
                     0.0
                 } else {
@@ -511,8 +505,8 @@ impl LeafApp {
                     (self.cursor_pos.x - content.x - x_off).clamp(0.0, pane_w.max(1.0)),
                     (self.cursor_pos.y - content.y - strip_h).clamp(0.0, pane_h),
                 );
-                let effs = self.engine.on_pane_pointer_up(pane_id, pos);
-                self.apply_effects(effs)
+                let effects = self.engine.on_pane_pointer_up(pane_id, pos);
+                self.apply_effects(effects)
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 if self.engine.picker().is_some() || self.engine.float().is_some() {
@@ -549,13 +543,7 @@ impl LeafApp {
                 start_which_key_seq: Some(seq),
             } => {
                 let delay = self.engine.config().raw.general.which_key_delay_ms;
-                Task::perform(
-                    async move {
-                        async_sleep(Duration::from_millis(delay)).await;
-                        seq
-                    },
-                    Message::WhichKeyTimer,
-                )
+                delayed_task(Duration::from_millis(delay), seq, Message::WhichKeyTimer)
             }
             RouteOutcome::DispatchCommands { commands, count } => {
                 let modal_before = (
@@ -579,23 +567,13 @@ impl LeafApp {
                     self.engine.mode(),
                     self.engine.float().is_some(),
                 );
-                if modal_before != modal_after
-                    && let Some(code) = physical_code
-                {
-                    self.engine
-                        .input_router_mut()
-                        .release_guard
-                        .suppress_on_transition([code]);
+                if modal_before != modal_after {
+                    self.suppress_repeat(physical_code);
                 }
                 task
             }
             RouteOutcome::Esc(action) => {
-                if let Some(code) = physical_code {
-                    self.engine
-                        .input_router_mut()
-                        .release_guard
-                        .suppress_on_transition([code]);
-                }
+                self.suppress_repeat(physical_code);
                 match action {
                     EscAction::ClosePickerAndRestore => {
                         self.engine.close_picker_and_restore();
@@ -648,39 +626,24 @@ impl LeafApp {
                         || v.pending_find.is_some()
                         || v.pending_obj_around.is_some()
                 });
-                if (visual_pending || matches!(token.as_str(), "v" | "V" | "K"))
-                    && let Some(code) = physical_code
-                {
-                    self.engine
-                        .input_router_mut()
-                        .release_guard
-                        .suppress_on_transition([code]);
+                if visual_pending || matches!(token.as_str(), "v" | "V" | "K") {
+                    self.suppress_repeat(physical_code);
                 }
-                let mut effs = Vec::new();
-                self.engine.on_visual_key(&token, &mut effs);
-                self.apply_effects(effs)
+                let mut effects = Vec::new();
+                self.engine.on_visual_key(&token, &mut effects);
+                self.apply_effects(effects)
             }
             RouteOutcome::LinkHintChar(ch) => {
                 // First press exits hint mode; arm suppression so its
                 // repeats don't execute as Normal-mode keys.
-                if let Some(code) = physical_code {
-                    self.engine
-                        .input_router_mut()
-                        .release_guard
-                        .suppress_on_transition([code]);
-                }
-                let effs = self.engine.on_link_hint_char(ch);
-                self.apply_effects(effs)
+                self.suppress_repeat(physical_code);
+                let effects = self.engine.on_link_hint_char(ch);
+                self.apply_effects(effects)
             }
             RouteOutcome::MarkRegisterKey(ch) => {
-                if let Some(code) = physical_code {
-                    self.engine
-                        .input_router_mut()
-                        .release_guard
-                        .suppress_on_transition([code]);
-                }
-                let effs = self.engine.on_mark_register_key(ch);
-                self.apply_effects(effs)
+                self.suppress_repeat(physical_code);
+                let effects = self.engine.on_mark_register_key(ch);
+                self.apply_effects(effects)
             }
             RouteOutcome::FloatScroll { delta_lines } => {
                 // A focused link-peek float has no scroll state: j/k
@@ -724,15 +687,10 @@ impl LeafApp {
                 Task::none()
             }
             RouteOutcome::FloatYank => {
-                if let Some(code) = physical_code {
-                    self.engine
-                        .input_router_mut()
-                        .release_guard
-                        .suppress_on_transition([code]);
-                }
-                let mut effs = Vec::new();
-                self.engine.handle_float_yank(&mut effs);
-                self.apply_effects(effs)
+                self.suppress_repeat(physical_code);
+                let mut effects = Vec::new();
+                self.engine.handle_float_yank(&mut effects);
+                self.apply_effects(effects)
             }
             RouteOutcome::FloatJump => {
                 let settings_selected = match self.engine.float().map(|f| &f.payload) {
@@ -744,24 +702,14 @@ impl LeafApp {
                 if let Some(selected) = settings_selected {
                     // Entity actions (toggles, cycles) must not repeat
                     // while Enter is held.
-                    if let Some(code) = physical_code {
-                        self.engine
-                            .input_router_mut()
-                            .release_guard
-                            .suppress_on_transition([code]);
-                    }
+                    self.suppress_repeat(physical_code);
                     let action = leaf_core::float::SETTINGS_MENU_ACTIONS
                         .get(selected)
                         .copied()
                         .unwrap_or("shader");
                     return self.handle_settings_action(action);
                 }
-                if let Some(code) = physical_code {
-                    self.engine
-                        .input_router_mut()
-                        .release_guard
-                        .suppress_on_transition([code]);
-                }
+                self.suppress_repeat(physical_code);
                 self.engine.handle_float_jump();
                 self.apply_effects(Vec::new())
             }

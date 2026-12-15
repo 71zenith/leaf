@@ -43,18 +43,18 @@ fn quad_corner(vid: u32) -> vec2<f32> {
     }
 }
 
-fn srgb_to_linear_ch(c: f32) -> f32 {
-    if c <= 0.04045 {
-        return c / 12.92;
+fn srgb_to_linear_channel(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        return channel / 12.92;
     }
-    return pow((c + 0.055) / 1.055, 2.4);
+    return pow((channel + 0.055) / 1.055, 2.4);
 }
 
 fn srgb_to_linear(rgb: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(
-        srgb_to_linear_ch(rgb.r),
-        srgb_to_linear_ch(rgb.g),
-        srgb_to_linear_ch(rgb.b),
+        srgb_to_linear_channel(rgb.r),
+        srgb_to_linear_channel(rgb.g),
+        srgb_to_linear_channel(rgb.b),
     );
 }
 

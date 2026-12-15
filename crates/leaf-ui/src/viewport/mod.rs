@@ -11,31 +11,28 @@ use iced::wgpu;
 use iced::widget::shader::{self, Pipeline, Primitive, Viewport};
 use rustc_hash::FxHashMap;
 
+use leaf_core::config::RgbColor;
+use leaf_core::pane::{PaneId, ShaderMode};
+use leaf_core::render::TileId;
+
 static NEXT_PRIMITIVE_ID: AtomicU64 = AtomicU64::new(1);
 
+// Panes whose current press began unfocused (focus-only click), keyed
+// by pane. Lives outside widget Tree state on purpose: the Tree node
+// can be recreated between press and release.
 thread_local! {
-    /// Panes whose current press began unfocused (focus-only click), keyed
-    /// by pane. Lives outside widget Tree state on purpose: the Tree node
     static UNFOCUSED_PANE_PRESSES: RefCell<HashSet<PaneId>> = RefCell::new(HashSet::new());
 }
 
 fn mark_unfocused_press(pane_id: PaneId) {
-    UNFOCUSED_PANE_PRESSES.with(|s| {
-        s.borrow_mut().insert(pane_id);
+    UNFOCUSED_PANE_PRESSES.with(|presses| {
+        presses.borrow_mut().insert(pane_id);
     });
 }
 
 fn take_unfocused_press(pane_id: PaneId) -> bool {
-    UNFOCUSED_PANE_PRESSES.with(|s| s.borrow_mut().remove(&pane_id))
+    UNFOCUSED_PANE_PRESSES.with(|presses| presses.borrow_mut().remove(&pane_id))
 }
-
-fn clear_unfocused_press(pane_id: PaneId) {
-    let _ = take_unfocused_press(pane_id);
-}
-
-use leaf_core::config::RgbColor;
-use leaf_core::pane::{PaneId, ShaderMode};
-use leaf_core::render::TileId;
 
 #[derive(Debug, Clone)]
 pub struct PendingTextureUpload {
@@ -200,7 +197,7 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                         );
                     }
                     state.pointer_down_unfocused = false;
-                    clear_unfocused_press(self.pane_id);
+                    let _ = take_unfocused_press(self.pane_id);
                     return Some(
                         shader::Action::publish((self.on_interaction)(
                             ViewportInteraction::PointerDown {
@@ -410,20 +407,20 @@ const SOLID_INSTANCE_ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array
     1 => Float32x4,
 ];
 
-fn srgb_to_linear_ch(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
+fn srgb_to_linear_channel(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        channel / 12.92
     } else {
-        ((c + 0.055) / 1.055).powf(2.4)
+        ((channel + 0.055) / 1.055).powf(2.4)
     }
 }
 
 fn prepare_solid_color(color: [f32; 4], target_is_srgb: u32) -> [f32; 4] {
     if target_is_srgb == 1 {
         [
-            srgb_to_linear_ch(color[0]),
-            srgb_to_linear_ch(color[1]),
-            srgb_to_linear_ch(color[2]),
+            srgb_to_linear_channel(color[0]),
+            srgb_to_linear_channel(color[1]),
+            srgb_to_linear_channel(color[2]),
             color[3],
         ]
     } else {
@@ -870,7 +867,6 @@ impl Primitive for ViewportPrimitive {
         let before_start = pipeline.solid_staging.len() as u32;
         let mut pages = Vec::new();
 
-        // Viewport void background for this pane.
         pipeline.push_solid(
             [
                 bounds.x * scale,
@@ -882,10 +878,10 @@ impl Primitive for ViewportPrimitive {
         );
 
         for page in &self.pages {
-            let rx = ((bounds.x + page.rect.x) * scale).round();
-            let ry = ((bounds.y + page.rect.y) * scale).round();
-            let rw = (page.rect.width * scale).round().max(1.0);
-            let rh = (page.rect.height * scale).round().max(1.0);
+            let rect_x = ((bounds.x + page.rect.x) * scale).round();
+            let rect_y = ((bounds.y + page.rect.y) * scale).round();
+            let rect_w = (page.rect.width * scale).round().max(1.0);
+            let rect_h = (page.rect.height * scale).round().max(1.0);
 
             if let Some(tid) = page.tile_id
                 && pipeline.textures.contains_key(&tid)
@@ -895,7 +891,7 @@ impl Primitive for ViewportPrimitive {
                     _ => (self.dark_paper.to_array(), self.dark_ink.to_array()),
                 };
                 let uniform = PageUniform {
-                    rect_phys: [rx, ry, rw, rh],
+                    rect_phys: [rect_x, rect_y, rect_w, rect_h],
                     uv_rect: page.uv_rect,
                     dark_bg: bg,
                     dark_fg: fg,
@@ -912,34 +908,34 @@ impl Primitive for ViewportPrimitive {
                 ShaderMode::Dark => self.dark_paper.to_array(),
                 ShaderMode::Sepia => self.sepia_paper.to_array(),
             };
-            pipeline.push_solid([rx, ry, rw, rh], paper);
+            pipeline.push_solid([rect_x, rect_y, rect_w, rect_h], paper);
         }
         let before_end = pipeline.solid_staging.len() as u32;
 
         let after_start = before_end;
-        // Crisp 1px physical outer perimeter frames (#1e1e1e) around single/spread rows.
+        // Crisp 1px physical outer perimeter frames around single/spread rows.
         for frame in &self.frame_rects {
-            let fx = ((bounds.x + frame.rect.x) * scale).round();
-            let fy = ((bounds.y + frame.rect.y) * scale).round();
-            let fw = (frame.rect.width * scale).round().max(1.0);
-            let fh = (frame.rect.height * scale).round().max(1.0);
-            push_perimeter_frame(pipeline, [fx, fy, fw, fh], frame.color);
+            let frame_x = ((bounds.x + frame.rect.x) * scale).round();
+            let frame_y = ((bounds.y + frame.rect.y) * scale).round();
+            let frame_w = (frame.rect.width * scale).round().max(1.0);
+            let frame_h = (frame.rect.height * scale).round().max(1.0);
+            push_perimeter_frame(pipeline, [frame_x, frame_y, frame_w, frame_h], frame.color);
         }
 
         for ov in &self.overlay_rects {
-            let ox = (bounds.x + ov.rect.x) * scale;
-            let oy = (bounds.y + ov.rect.y) * scale;
-            let ow = (ov.rect.width * scale).max(1.0);
-            let oh = (ov.rect.height * scale).max(1.0);
-            pipeline.push_solid([ox, oy, ow, oh], ov.color);
+            let overlay_x = (bounds.x + ov.rect.x) * scale;
+            let overlay_y = (bounds.y + ov.rect.y) * scale;
+            let overlay_w = (ov.rect.width * scale).max(1.0);
+            let overlay_h = (ov.rect.height * scale).max(1.0);
+            pipeline.push_solid([overlay_x, overlay_y, overlay_w, overlay_h], ov.color);
             if let Some(bcol) = ov.border_color {
                 push_perimeter_frame(
                     pipeline,
                     [
-                        ox.round(),
-                        oy.round(),
-                        ow.round().max(1.0),
-                        oh.round().max(1.0),
+                        overlay_x.round(),
+                        overlay_y.round(),
+                        overlay_w.round().max(1.0),
+                        overlay_h.round().max(1.0),
                     ],
                     bcol,
                 );
@@ -1032,10 +1028,10 @@ impl Primitive for ViewportPrimitive {
     }
 }
 
-fn push_perimeter_frame(pipeline: &mut ViewportPipeline, rect_phys: [f32; 4], col: [f32; 4]) {
-    let [fx, fy, fw, fh] = rect_phys;
-    pipeline.push_solid([fx, fy, fw, 1.0], col);
-    pipeline.push_solid([fx, fy + fh - 1.0, fw, 1.0], col);
-    pipeline.push_solid([fx, fy, 1.0, fh], col);
-    pipeline.push_solid([fx + fw - 1.0, fy, 1.0, fh], col);
+fn push_perimeter_frame(pipeline: &mut ViewportPipeline, rect_phys: [f32; 4], color: [f32; 4]) {
+    let [frame_x, frame_y, frame_w, frame_h] = rect_phys;
+    pipeline.push_solid([frame_x, frame_y, frame_w, 1.0], color);
+    pipeline.push_solid([frame_x, frame_y + frame_h - 1.0, frame_w, 1.0], color);
+    pipeline.push_solid([frame_x, frame_y, 1.0, frame_h], color);
+    pipeline.push_solid([frame_x + frame_w - 1.0, frame_y, 1.0, frame_h], color);
 }

@@ -4,13 +4,14 @@ mod theme;
 mod viewport;
 mod widgets;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use leaf_core::config::{Config, XdgDirs, init_logging, install_panic_hook};
-use leaf_core::expand_tilde;
 
 use crate::app::LeafApp;
-use crate::theme::{font_for_family};
+use crate::theme::{
+    font_for_family, load_custom_font_bytes,
+};
 
 fn main() -> iced::Result {
     let xdg = XdgDirs::ensure_created().expect("failed to create XDG directories");
@@ -32,15 +33,7 @@ fn main() -> iced::Result {
         .theme
         .font_path
         .as_deref()
-        .filter(|p| !p.trim().is_empty())
-        .map(|p| expand_tilde(Path::new(p)))
-        .and_then(|p| match std::fs::read(&p) {
-            Ok(bytes) => Some(bytes),
-            Err(e) => {
-                tracing::warn!(%e, path = %p.display(), "theme.font_path unreadable; using bundled font");
-                None
-            }
-        });
+        .and_then(load_custom_font_bytes);
 
     let (win_w, win_h) = (config.raw.window.width, config.raw.window.height);
 

@@ -81,17 +81,17 @@ pub fn to_raw_key_input(
     }
 }
 
-pub fn to_modifiers_state(m: Modifiers) -> ModifiersState {
+pub fn to_modifiers_state(modifiers: Modifiers) -> ModifiersState {
     ModifiersState {
-        shift: m.shift(),
-        control: m.control(),
-        alt: m.alt(),
-        logo: m.logo(),
+        shift: modifiers.shift(),
+        control: modifiers.control(),
+        alt: modifiers.alt(),
+        logo: modifiers.logo(),
     }
 }
 
-pub fn physical_key_to_code(pk: &keyboard::key::Physical) -> Option<u32> {
-    match pk {
+pub fn physical_key_to_code(physical_key: &keyboard::key::Physical) -> Option<u32> {
+    match physical_key {
         keyboard::key::Physical::Code(code) => Some(*code as u32),
         keyboard::key::Physical::Unidentified(_) => None,
     }

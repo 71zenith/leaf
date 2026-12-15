@@ -148,7 +148,8 @@ use leaf_core::library::{
 };
 use leaf_core::pane::PaneId;
 
-use crate::theme::{SPACING_MD, UiTheme, sharp_border, to_iced};
+use super::{sharp_card_style, solid_fill};
+use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color};
 
 #[allow(clippy::too_many_arguments)]
 pub fn library_pane_view<'a, M: Clone + 'a>(
@@ -161,18 +162,18 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
     on_focus_pane: M,
 ) -> Element<'a, M> {
-    let p = &ui.palette;
+    let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
-    let bg_void = to_iced(p.base00);
-    let surface = to_iced(p.base01);
-    let sel_bg = to_iced(p.base02);
-    let divider_col = to_iced(p.base03);
-    let accent = to_iced(p.base0d);
-    let primary_fg = to_iced(p.base05);
-    let active_fg = to_iced(p.base06);
-    let secondary_fg = to_iced(p.base04);
-    let muted_fg = to_iced(p.base0f);
+    let bg_void = to_iced_color(palette.base00);
+    let surface = to_iced_color(palette.base01);
+    let sel_bg = to_iced_color(palette.base02);
+    let divider_col = to_iced_color(palette.base03);
+    let accent = to_iced_color(palette.base0d);
+    let primary_fg = to_iced_color(palette.base05);
+    let active_fg = to_iced_color(palette.base06);
+    let secondary_fg = to_iced_color(palette.base04);
+    let muted_fg = to_iced_color(palette.base0f);
 
     let (pane_w, pane_h) = pane_size;
     let filter_bar_h = if lib.filter_editing { 28.0 } else { 0.0 };
@@ -217,10 +218,10 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         let vis_bot = lib.scroll_y + body_h;
         let mut first_drawn_y: Option<f32> = None;
 
-        let adv13 = ui.char_advance(ui.sizes.picker_label);
+        let label_advance = ui.char_advance(ui.sizes.picker_label);
 
-        for sec in &lib.visible_sections {
-            if sec.items.is_empty() {
+        for section in &lib.visible_sections {
+            if section.items.is_empty() {
                 continue;
             }
             let header_top = y_cursor;
@@ -241,7 +242,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 }
                 content = content.push(section_header(
                     ui,
-                    sec,
+                    section,
                     inner_w,
                     primary_fg,
                     secondary_fg,
@@ -258,7 +259,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 LibraryViewMode::List => LIBRARY_LIST_ROW_H,
             };
 
-            for chunk in sec.items.chunks(cols) {
+            for chunk in section.items.chunks(cols) {
                 let row_top = y_cursor;
                 let row_bot = y_cursor + row_h;
                 y_cursor = row_bot;
@@ -287,7 +288,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 ui,
                                 pane_id,
                                 item,
-                                sec.kind,
+                                section.kind,
                                 card_w,
                                 cover_h,
                                 is_sel,
@@ -311,12 +312,12 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 ui,
                                 pane_id,
                                 item,
-                                sec.kind,
+                                section.kind,
                                 inner_w,
                                 is_sel,
                                 format_priority,
                                 cover_handle,
-                                adv13,
+                                label_advance,
                                 sel_bg,
                                 accent,
                                 divider_col,
@@ -331,9 +332,10 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     }
                 }
             }
-            y_cursor += 10.0;
+            y_cursor += SPACING_MD;
             if first_drawn_y.is_some() && y_cursor < vis_bot {
-                content = content.push(space::vertical().height(Length::Fixed(10.0))._boxed());
+                content =
+                    content.push(space::vertical().height(Length::Fixed(SPACING_MD))._boxed());
             }
         }
 
@@ -362,9 +364,10 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     let mut root_col = column![body].width(Length::Fill).height(Length::Fill);
 
     if lib.filter_editing {
-        let match_cnt = format!("{} matches", lib.total_visible_items());
-        let match_w = match_cnt.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
-        let prompt_avail = (inner_w - match_w - 24.0).max(40.0);
+        let match_count = format!("{} matches", lib.total_visible_items());
+        let match_count_width =
+            match_count.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
+        let prompt_avail = (inner_w - match_count_width - 24.0).max(40.0);
         let max_prompt_chars = (prompt_avail / ui.char_advance(ui.sizes.which_key))
             .floor()
             .max(8.0) as usize;
@@ -381,7 +384,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 )
                 .width(Length::Fill)
                 .clip(true),
-                text(match_cnt)
+                text(match_count)
                     .font(font)
                     .size(ui.sizes.statusline)
                     .color(secondary_fg)
@@ -395,11 +398,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(surface)),
-            border: sharp_border(accent, hairline),
-            ..Default::default()
-        });
+        .style(move |_| sharp_card_style(surface, accent, hairline));
         root_col = root_col.push(filter_bar._boxed());
     }
 
@@ -407,10 +406,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         container(root_col)
             .width(Length::Fill)
             .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(bg_void)),
-                ..Default::default()
-            }),
+            .style(move |_| solid_fill(bg_void)),
     )
     .on_press(on_focus_pane)
     ._boxed()
@@ -418,34 +414,35 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
 
 fn section_header<'a, M: 'a>(
     ui: &UiTheme,
-    sec: &LibrarySection,
+    section: &LibrarySection,
     inner_w: f32,
     primary_fg: iced::Color,
     secondary_fg: iced::Color,
     divider_col: iced::Color,
     hairline: f32,
 ) -> Element<'a, M> {
-    let font_bold = ui.font_bold();
+    let bold_font = ui.bold_font();
     let font = ui.font();
-    let count_str = format!("{}", sec.items.len());
-    let count_w = count_str.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
-    let title_budget = (inner_w - count_w - 16.0).max(40.0);
-    let max_sec_chars = (title_budget / ui.char_advance(ui.sizes.header_title))
+    let section_count_label = format!("{}", section.items.len());
+    let count_width =
+        section_count_label.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
+    let title_budget = (inner_w - count_width - 16.0).max(40.0);
+    let max_section_chars = (title_budget / ui.char_advance(ui.sizes.header_title))
         .floor()
         .max(6.0) as usize;
-    let sec_title = super::truncate_ellipsis(&sec.name, max_sec_chars);
+    let section_title = super::truncate_ellipsis(&section.name, max_section_chars);
 
     let header_row = row![
         container(
-            text(sec_title)
-                .font(font_bold)
+            text(section_title)
+                .font(bold_font)
                 .size(ui.sizes.header_title)
                 .color(primary_fg)
                 .wrapping(text::Wrapping::None),
         )
         .width(Length::Fill)
         .clip(true),
-        text(count_str)
+        text(section_count_label)
             .font(font)
             .size(ui.sizes.statusline)
             .color(secondary_fg)
@@ -469,7 +466,7 @@ fn grid_card<'a, M: Clone + 'a>(
     ui: &UiTheme,
     pane_id: PaneId,
     item: &LibraryItem,
-    sec_kind: leaf_core::library::SectionKind,
+    section_kind: leaf_core::library::SectionKind,
     card_w: f32,
     cover_h: f32,
     selected: bool,
@@ -477,29 +474,37 @@ fn grid_card<'a, M: Clone + 'a>(
     cover_handle: Option<iced_image::Handle>,
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
 ) -> Element<'a, M> {
-    let p = &ui.palette;
+    let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
-    let border_col = to_iced(if selected { p.base0d } else { p.base03 });
-    let well_bg = to_iced(p.dark_paper);
-    let placeholder_bg = to_iced(p.base01);
-    let footer_bg = to_iced(if selected { p.base02 } else { p.base01 });
-    let accent = to_iced(p.base0d);
-    let track_bg = to_iced(p.base02);
-
-    let title_col = to_iced(if item.is_missing() {
-        p.base0f
-    } else if selected {
-        p.base06
+    let border_col = to_iced_color(if selected {
+        palette.base0d
     } else {
-        p.base05
+        palette.base03
     });
-    let sub_col = to_iced(if item.is_missing() {
-        p.base0f
-    } else if selected {
-        p.base0d
+    let well_bg = to_iced_color(palette.dark_paper);
+    let placeholder_bg = to_iced_color(palette.base01);
+    let footer_bg = to_iced_color(if selected {
+        palette.base02
     } else {
-        p.base04
+        palette.base01
+    });
+    let accent = to_iced_color(palette.base0d);
+    let track_bg = to_iced_color(palette.base02);
+
+    let title_col = to_iced_color(if item.is_missing() {
+        palette.base0f
+    } else if selected {
+        palette.base06
+    } else {
+        palette.base05
+    });
+    let sub_col = to_iced_color(if item.is_missing() {
+        palette.base0f
+    } else if selected {
+        palette.base0d
+    } else {
+        palette.base04
     });
 
     let cover_el: Element<'a, M> = if let Some(handle) = cover_handle {
@@ -513,27 +518,21 @@ fn grid_card<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(well_bg)),
-            ..Default::default()
-        })
+        .style(move |_| solid_fill(well_bg))
         ._boxed()
     } else {
         container(
             text(item.primary_format_str(format_priority))
                 .font(font)
                 .size(ui.sizes.statusline)
-                .color(to_iced(p.base0f))
+                .color(to_iced_color(palette.base0f))
                 .wrapping(text::Wrapping::None),
         )
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(placeholder_bg)),
-            ..Default::default()
-        })
+        .style(move |_| solid_fill(placeholder_bg))
         ._boxed()
     };
 
@@ -567,7 +566,10 @@ fn grid_card<'a, M: Clone + 'a>(
     let chars_per_line = ((card_w - 14.0) / title_adv).floor().max(8.0) as usize;
     let sub_chars = ((card_w - 14.0) / sub_adv).floor().max(8.0) as usize;
     let (line1, line2) = wrap_two_lines(item.title(), chars_per_line);
-    let sub = super::truncate_ellipsis(&item.grid_subtitle(sec_kind, format_priority), sub_chars);
+    let sub = super::truncate_ellipsis(
+        &item.grid_subtitle(section_kind, format_priority),
+        sub_chars,
+    );
 
     let meta = container(
         column![
@@ -591,12 +593,9 @@ fn grid_card<'a, M: Clone + 'a>(
     )
     .width(Length::Fill)
     .height(Length::Fixed(LIBRARY_CARD_META_H))
-    .padding(Padding::from([4.0, 6.0]))
+    .padding(Padding::from([SPACING_XS, SPACING_SM]))
     .clip(true)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(footer_bg)),
-        ..Default::default()
-    });
+    .style(move |_| solid_fill(footer_bg));
 
     let card = container(column![well, meta].width(Length::Fill))
         .width(Length::Fixed(card_w))
@@ -617,12 +616,12 @@ fn list_row<'a, M: Clone + 'a>(
     ui: &UiTheme,
     pane_id: PaneId,
     item: &LibraryItem,
-    sec_kind: leaf_core::library::SectionKind,
+    section_kind: leaf_core::library::SectionKind,
     inner_w: f32,
     selected: bool,
     format_priority: &[String],
     cover_handle: Option<iced_image::Handle>,
-    adv13: f32,
+    label_advance: f32,
     sel_bg: iced::Color,
     accent: iced::Color,
     divider_col: iced::Color,
@@ -634,7 +633,7 @@ fn list_row<'a, M: Clone + 'a>(
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
 ) -> Element<'a, M> {
     let font = ui.font();
-    let placeholder_bg = to_iced(ui.palette.base01);
+    let placeholder_bg = to_iced_color(ui.palette.base01);
     let strip_col = if selected {
         accent
     } else {
@@ -643,10 +642,7 @@ fn list_row<'a, M: Clone + 'a>(
     let strip = container(space::vertical().width(Length::Fixed(3.0)))
         .width(Length::Fixed(3.0))
         .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(strip_col)),
-            ..Default::default()
-        });
+        .style(move |_| solid_fill(strip_col));
 
     let mini_cover: Element<'a, M> = if let Some(handle) = cover_handle {
         container(
@@ -664,16 +660,13 @@ fn list_row<'a, M: Clone + 'a>(
         container(space::horizontal().width(Length::Fixed(26.0)))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(38.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(placeholder_bg)),
-                ..Default::default()
-            })
+            .style(move |_| solid_fill(placeholder_bg))
             ._boxed()
     };
 
     let show_vol = inner_w >= 320.0;
     let reserved_w = if show_vol { 230.0 } else { 145.0 };
-    let title_budget = ((inner_w - reserved_w) / adv13).floor().max(8.0) as usize;
+    let title_budget = ((inner_w - reserved_w) / label_advance).floor().max(8.0) as usize;
     let title_col = if item.is_missing() {
         muted_fg
     } else if selected {
@@ -712,20 +705,21 @@ fn list_row<'a, M: Clone + 'a>(
     let sub_adv = ui.char_advance(ui.sizes.statusline).max(1.0);
     let vol_chars = (76.0 / sub_adv).floor().max(5.0) as usize;
     let fmt_chars = (86.0 / sub_adv).floor().max(6.0) as usize;
-    let vol_str = super::truncate_ellipsis(&item.list_volume_col(sec_kind), vol_chars);
-    let fmt_prog = super::truncate_ellipsis(&item.list_format_progress(format_priority), fmt_chars);
+    let volume_text = super::truncate_ellipsis(&item.list_volume_col(section_kind), vol_chars);
+    let format_progress =
+        super::truncate_ellipsis(&item.list_format_progress(format_priority), fmt_chars);
 
     let mut main_row = row![
         strip,
         space::horizontal().width(Length::Fixed(8.0)),
         mini_cover,
-        space::horizontal().width(Length::Fixed(10.0)),
+        space::horizontal().width(Length::Fixed(SPACING_MD)),
         title_block,
     ];
     if show_vol {
         main_row = main_row.push(
             container(
-                text(vol_str)
+                text(volume_text)
                     .font(font)
                     .size(ui.sizes.statusline)
                     .color(secondary_fg)
@@ -740,7 +734,7 @@ fn list_row<'a, M: Clone + 'a>(
     let main_row = main_row
         .push(
             container(
-                text(fmt_prog)
+                text(format_progress)
                     .font(font)
                     .size(ui.sizes.statusline)
                     .color(if item.is_missing() {
@@ -769,10 +763,10 @@ fn list_row<'a, M: Clone + 'a>(
             ..Default::default()
         });
 
-    let div = super::hairline_h(divider_col, hairline);
+    let divider = super::hairline_h(divider_col, hairline);
 
     mouse_area(
-        column![row_bg, div]
+        column![row_bg, divider]
             .width(Length::Fill)
             .height(Length::Fixed(LIBRARY_LIST_ROW_H)),
     )

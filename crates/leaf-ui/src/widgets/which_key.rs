@@ -1,11 +1,12 @@
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, row, space, text};
-use iced::{Background, Element, Length};
+use iced::{Element, Length};
 
 use leaf_core::keymap::WhichKeyEntry;
 
-use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, UiTheme, sharp_border, to_iced};
+use super::sharp_card_style;
+use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, to_iced_color};
 
 pub fn which_key_popup<'a, M: Clone + 'a>(
     theme: &UiTheme,
@@ -13,18 +14,18 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     entries: &[WhichKeyEntry],
     window_width: f32,
 ) -> Element<'a, M> {
-    let p = &theme.palette;
+    let palette = &theme.palette;
     let hairline = theme.hairline();
-    let bg = to_iced(p.base01);
-    let border_col = to_iced(p.border_strong);
-    let key_col = to_iced(p.base05);
-    let label_col = to_iced(p.base04);
-    let group_col = to_iced(p.base0d);
-    let prefix_col = to_iced(p.base06);
+    let bg = to_iced_color(palette.base01);
+    let border_col = to_iced_color(palette.border_strong);
+    let key_col = to_iced_color(palette.base05);
+    let label_col = to_iced_color(palette.base04);
+    let group_col = to_iced_color(palette.base0d);
+    let prefix_col = to_iced_color(palette.base06);
     let size = theme.sizes.which_key;
     let font = theme.font();
-    let font_bold = theme.font_bold();
-    let adv = theme.char_advance(size);
+    let bold_font = theme.bold_font();
+    let char_advance = theme.char_advance(size);
 
     let max_key_chars = entries
         .iter()
@@ -32,16 +33,16 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         .max()
         .unwrap_or(3)
         .max(2);
-    let max_lbl_chars = entries
+    let max_label_chars = entries
         .iter()
         .map(|e| e.label.chars().count())
         .max()
         .unwrap_or(14);
 
-    let key_col_w = ((max_key_chars as f32) * adv + 10.0)
+    let key_col_w = ((max_key_chars as f32) * char_advance + 10.0)
         .ceil()
         .clamp(28.0, 80.0);
-    let raw_col_w = (key_col_w + SPACING_SM + (max_lbl_chars as f32) * adv + 18.0)
+    let raw_col_w = (key_col_w + SPACING_SM + (max_label_chars as f32) * char_advance + 18.0)
         .ceil()
         .max(150.0);
 
@@ -61,7 +62,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         .clamp(1, 5)
         .min(max_fit_cols);
     let rows_per_col = entries.len().div_ceil(num_cols).max(1);
-    let max_lbl_fit = ((col_w - key_col_w - SPACING_SM - 4.0).max(40.0) / adv)
+    let max_label_fit_chars = ((col_w - key_col_w - SPACING_SM - 4.0).max(40.0) / char_advance)
         .floor()
         .max(6.0) as usize;
 
@@ -72,23 +73,23 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
             break;
         }
         let end = (start + rows_per_col).min(entries.len());
-        let mut col_stack = column![].spacing(4.0).width(Length::Fixed(col_w));
+        let mut col_stack = column![].spacing(SPACING_XS).width(Length::Fixed(col_w));
         for entry in &entries[start..end] {
-            let lbl_color = if entry.is_group { group_col } else { label_col };
-            let lbl_text = super::truncate_ellipsis(&entry.label, max_lbl_fit);
+            let label_color = if entry.is_group { group_col } else { label_col };
+            let label_text = super::truncate_ellipsis(&entry.label, max_label_fit_chars);
             let item_row = row![
                 container(
                     text(entry.key.clone())
-                        .font(font_bold)
+                        .font(bold_font)
                         .size(size)
                         .color(key_col)
                         .wrapping(text::Wrapping::None)
                 )
                 .width(Length::Fixed(key_col_w)),
-                text(lbl_text)
+                text(label_text)
                     .font(font)
                     .size(size)
-                    .color(lbl_color)
+                    .color(label_color)
                     .wrapping(text::Wrapping::None),
             ]
             .width(Length::Fixed(col_w))
@@ -100,7 +101,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     }
 
     let prefix_header = text(prefix.join(" "))
-        .font(font_bold)
+        .font(bold_font)
         .size(size)
         .color(prefix_col)
         .wrapping(text::Wrapping::None);
@@ -111,11 +112,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
 
     let card = container(card_content)
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
-            border: sharp_border(border_col, hairline),
-            ..Default::default()
-        });
+        .style(move |_| sharp_card_style(bg, border_col, hairline));
 
     container(
         column![

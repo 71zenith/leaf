@@ -3,13 +3,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, mouse_area, row, text};
-use iced::{Background, Element, Length};
+use iced::{Element, Length};
 
-use leaf_core::config::RgbColor;
+use leaf_core::config::{RgbColor, ThemePalette};
 use leaf_core::pane::PaneId;
 
-use crate::theme::{UiTheme, to_iced};
+use crate::theme::{SPACING_LG, SPACING_SM, UiTheme, to_iced_color};
 use crate::viewport::ViewportInteraction;
+use crate::widgets::solid_fill;
 
 use super::{LeafApp, Message};
 
@@ -39,61 +40,65 @@ pub(super) fn random_accent_slot() -> usize {
     (x as usize) % 7
 }
 
-impl LeafApp {
-    pub(super) fn compute_home_username_color(
-        p: &leaf_core::config::ThemePalette,
-        slot: usize,
-    ) -> RgbColor {
-        let raw = [
-            p.base08, p.base09, p.base0a, p.base0b, p.base0c, p.base0d, p.base0e,
-        ];
-        let mut unique: Vec<RgbColor> = Vec::with_capacity(raw.len());
-        for c in raw {
-            if !unique.iter().any(|u| {
-                (u.r - c.r).abs() < 0.005 && (u.g - c.g).abs() < 0.005 && (u.b - c.b).abs() < 0.005
-            }) {
-                unique.push(c);
-            }
+pub(super) fn home_username_color(palette: &ThemePalette, slot: usize) -> RgbColor {
+    let raw = [
+        palette.base08,
+        palette.base09,
+        palette.base0a,
+        palette.base0b,
+        palette.base0c,
+        palette.base0d,
+        palette.base0e,
+    ];
+    let mut unique: Vec<RgbColor> = Vec::with_capacity(raw.len());
+    for color in raw {
+        if !unique.iter().any(|existing| {
+            (existing.r - color.r).abs() < 0.005
+                && (existing.g - color.g).abs() < 0.005
+                && (existing.b - color.b).abs() < 0.005
+        }) {
+            unique.push(color);
         }
-        let chromatic: Vec<RgbColor> = unique
-            .iter()
-            .copied()
-            .filter(|c| (c.r - c.g).abs() > 0.01 || (c.g - c.b).abs() > 0.01)
-            .collect();
-        let pool = if chromatic.is_empty() {
-            &unique
-        } else {
-            &chromatic
-        };
-        pool[slot % pool.len()]
     }
+    let chromatic: Vec<RgbColor> = unique
+        .iter()
+        .copied()
+        .filter(|color| (color.r - color.g).abs() > 0.01 || (color.g - color.b).abs() > 0.01)
+        .collect();
+    let pool = if chromatic.is_empty() {
+        &unique
+    } else {
+        &chromatic
+    };
+    pool[slot % pool.len()]
+}
 
+impl LeafApp {
     pub(super) fn view_home_screen<'a>(
         &self,
         ui: &UiTheme,
         pane_id: PaneId,
     ) -> Element<'a, Message> {
-        let p = &ui.palette;
+        let palette = &ui.palette;
         let font = ui.font();
-        let font_bold = ui.font_bold();
-        let bg = to_iced(p.base00);
-        let fg = to_iced(p.base05);
-        let muted = to_iced(p.base04);
-        let key_col = to_iced(p.base0d);
-        let rule_col = to_iced(p.base03);
-        let user_col = to_iced(self.home_user_color_cached);
+        let bold_font = ui.bold_font();
+        let bg = to_iced_color(palette.base00);
+        let fg = to_iced_color(palette.base05);
+        let muted = to_iced_color(palette.base04);
+        let key_col = to_iced_color(palette.base0d);
+        let rule_col = to_iced_color(palette.base03);
+        let user_col = to_iced_color(self.home_user_color);
 
-        let greeting_sz = (ui.sizes.picker_prompt * 1.55).round();
-        let hint_sz = ui.sizes.statusline;
+        let greeting_size = (ui.sizes.picker_prompt * 1.55).round();
+        let hint_size = ui.sizes.statusline;
 
-        // Config-driven greeting: [welcome] message/show_username.
         let welcome_cfg = &self.engine.config().raw.welcome;
         let mut greeting = row![].align_y(Vertical::Center);
         if !welcome_cfg.message.trim().is_empty() {
             greeting = greeting.push(
                 text(format!("{}, ", welcome_cfg.message.trim()))
                     .font(font)
-                    .size(greeting_sz)
+                    .size(greeting_size)
                     .color(fg)
                     .wrapping(text::Wrapping::None),
             );
@@ -101,8 +106,8 @@ impl LeafApp {
         if welcome_cfg.show_username {
             greeting = greeting.push(
                 text(self.username.clone())
-                    .font(font_bold)
-                    .size(greeting_sz)
+                    .font(bold_font)
+                    .size(greeting_size)
                     .color(user_col)
                     .wrapping(text::Wrapping::None),
             );
@@ -111,29 +116,29 @@ impl LeafApp {
             greeting = greeting.push(
                 text("welcome")
                     .font(font)
-                    .size(greeting_sz)
+                    .size(greeting_size)
                     .color(fg)
                     .wrapping(text::Wrapping::None),
             );
         }
 
-        let rule_w = (greeting_sz * 10.5).round().max(220.0);
+        let rule_width = (greeting_size * 10.5).round().max(220.0);
         let rule = container(crate::widgets::hairline_h(rule_col, ui.hairline()))
-            .width(Length::Fixed(rule_w));
+            .width(Length::Fixed(rule_width));
 
         let hint_row = |key: &str, desc: &str| -> Element<'a, Message> {
             row![
                 container(
                     text(key.to_owned())
-                        .font(font_bold)
-                        .size(hint_sz)
+                        .font(bold_font)
+                        .size(hint_size)
                         .color(key_col)
                         .wrapping(text::Wrapping::None)
                 )
-                .width(Length::Fixed((ui.char_advance(hint_sz) * 9.0).ceil())),
+                .width(Length::Fixed((ui.char_advance(hint_size) * 9.0).ceil())),
                 text(desc.to_owned())
                     .font(font)
-                    .size(hint_sz)
+                    .size(hint_size)
                     .color(muted)
                     .wrapping(text::Wrapping::None),
             ]
@@ -145,16 +150,15 @@ impl LeafApp {
         // Shortcut rows come from the effective welcome keymap: each
         // configured token resolves to its binding label, unbound
         // tokens (removed in user config) are skipped.
-        let mut hints_col = column![].spacing(6.0);
+        let mut hints = column![].spacing(SPACING_SM);
         for token in &welcome_cfg.shortcuts {
             if let Some(label) = self.engine.welcome_shortcut_label(token) {
-                hints_col = hints_col.push(hint_row(token, &label));
+                hints = hints.push(hint_row(token, &label));
             }
         }
-        let hints = hints_col;
 
         let body = column![greeting, rule, hints]
-            .spacing(14.0)
+            .spacing(SPACING_LG)
             .align_x(Horizontal::Center);
 
         let box_el = container(body)
@@ -162,10 +166,7 @@ impl LeafApp {
             .height(Length::Fill)
             .align_x(Horizontal::Center)
             .align_y(Vertical::Center)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(bg)),
-                ..Default::default()
-            });
+            .style(move |_| solid_fill(bg));
 
         mouse_area(box_el)
             .on_press(Message::Viewport(ViewportInteraction::FocusPane(pane_id)))

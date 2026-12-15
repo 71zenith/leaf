@@ -5,9 +5,10 @@ use iced::advanced::{Renderer as _, renderer};
 use iced::alignment::{Alignment, Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::{column, container, mouse_area, row, space, text};
-use iced::{Background, Border, Color, Element, Length, Rectangle, Shadow, Size};
+use iced::{Border, Color, Element, Length, Rectangle, Shadow, Size};
 
-use crate::theme::{SPACING_MD, UiTheme, sharp_border, to_iced};
+use super::{sharp_card_style, solid_fill};
+use crate::theme::{SPACING_LG, SPACING_MD, SPACING_XS, UiTheme, to_iced_color};
 
 pub fn header_bar<'a, M: Clone + 'a>(
     theme: &UiTheme,
@@ -17,7 +18,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
     on_menu: M,
     on_chapter: M,
 ) -> Element<'a, M> {
-    let p = &theme.palette;
+    let palette = &theme.palette;
     let show_chapter = window_width >= 480.0;
     let font = theme.font();
     let header_h = theme.header_height();
@@ -33,7 +34,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
     let title_widget = text(title_str)
         .font(font)
         .size(theme.sizes.header_title)
-        .color(to_iced(p.base05))
+        .color(to_iced_color(palette.base05))
         .wrapping(text::Wrapping::None);
 
     let mut bar = row![title_widget._boxed()].align_y(Vertical::Center);
@@ -42,17 +43,14 @@ pub fn header_bar<'a, M: Clone + 'a>(
     // Small vertical three-dot quick-settings button (top-right).
     // Squared 3px dots: guaranteed to render in any font and to fit
     // the header height (text glyphs clip at the container edge).
-    let dot_col = to_iced(p.base05);
+    let dot_col = to_iced_color(palette.base05);
     let dot = move |c| {
         container(
             space::horizontal()
                 .width(Length::Fixed(3.0))
                 .height(Length::Fixed(3.0)),
         )
-        .style(move |_| container::Style {
-            background: Some(Background::Color(c)),
-            ..Default::default()
-        })
+        .style(move |_| solid_fill(c))
         ._boxed()
     };
     let menu_button = mouse_area(
@@ -61,7 +59,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
                 .spacing(3.0)
                 .align_x(Alignment::Center),
         )
-        .padding([4.0, 8.0])
+        .padding([SPACING_XS, 8.0])
         .align_y(Vertical::Center)
         .align_x(Horizontal::Center),
     )
@@ -78,29 +76,29 @@ pub fn header_bar<'a, M: Clone + 'a>(
                 text(ch_str)
                     .font(font)
                     .size(theme.sizes.header_chapter)
-                    .color(to_iced(p.base04))
+                    .color(to_iced_color(palette.base04))
                     .wrapping(text::Wrapping::None),
             )
             .on_press(on_chapter.clone())
             ._boxed(),
         );
     }
-    bar = bar.push(space::horizontal().width(Length::Fixed(14.0))._boxed());
+    bar = bar.push(
+        space::horizontal()
+            .width(Length::Fixed(SPACING_LG))
+            ._boxed(),
+    );
     bar = bar.push(menu_button);
 
-    let bg = to_iced(p.base01);
-    let border_col = to_iced(p.base03);
+    let bg = to_iced_color(palette.base01);
+    let border_col = to_iced_color(palette.base03);
     container(bar)
         .width(Length::Fill)
         .height(Length::Fixed(header_h))
         .clip(true)
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
-            border: sharp_border(border_col, 0.0),
-            ..Default::default()
-        })
+        .style(move |_| sharp_card_style(bg, border_col, 0.0))
         ._boxed()
 }
 
@@ -165,10 +163,8 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
             return;
         }
 
-        // Full-width track.
         renderer.fill_quad(mk_quad(bounds), self.track_col);
 
-        // Local active progress fill.
         let pct = self.progress.clamp(0.0, 1.0);
         let fill_w = (bounds.width * pct).round().clamp(0.0, bounds.width);
         if fill_w > 0.0 {
@@ -183,7 +179,6 @@ impl<M> Widget<M, iced::Theme, iced::Renderer> for ProgressBarWidget {
             );
         }
 
-        // Crisp physical-pixel chapter tick markings along the track.
         let tick_w = (self.hairline * 1.5).max(1.5);
         for &t in &self.ticks {
             let tx = (bounds.x + t * bounds.width)
@@ -220,19 +215,19 @@ pub fn pane_top_progress_strip<'a, M: 'a>(
     progress: f32,
     chapter_ticks: &[f32],
 ) -> Element<'a, M> {
-    let p = &theme.palette;
+    let palette = &theme.palette;
     ProgressBarWidget {
         height: theme.progress_bar_height(),
         hairline: theme.hairline(),
         has_buffer,
         progress,
         ticks: chapter_ticks.to_vec(),
-        track_col: to_iced(p.base02),
-        fill_col: to_iced(p.base0d),
-        tick_past_col: to_iced(p.base06),
-        tick_future_col: to_iced(p.base04),
-        idle_rule_col: to_iced(p.base03),
-        idle_bg_col: to_iced(p.base00),
+        track_col: to_iced_color(palette.base02),
+        fill_col: to_iced_color(palette.base0d),
+        tick_past_col: to_iced_color(palette.base06),
+        tick_future_col: to_iced_color(palette.base04),
+        idle_rule_col: to_iced_color(palette.base03),
+        idle_bg_col: to_iced_color(palette.base00),
     }
     ._boxed()
 }

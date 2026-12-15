@@ -5,6 +5,8 @@ use iced::mouse;
 use iced::widget::{container, row, space};
 use iced::{Background, Color, Element, Event, Length, Rectangle, Size};
 
+use crate::theme::sharp_border;
+
 pub mod float;
 pub mod header;
 pub mod library;
@@ -55,15 +57,29 @@ pub fn truncate_left_ellipsis(s: &str, max_chars: usize) -> String {
     out
 }
 
+/// Flat solid container fill: no border, shadow, or radius (AGENTS.md).
+pub fn solid_fill(color: Color) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(color)),
+        ..Default::default()
+    }
+}
+
+/// Flat card fill with a sharp (0px-radius) border.
+pub fn sharp_card_style(background: Color, border: Color, width: f32) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(background)),
+        border: sharp_border(border, width),
+        ..Default::default()
+    }
+}
+
 /// Crisp physical `1px` horizontal hairline rule.
 pub fn hairline_h<'a, M: 'a>(color: Color, hairline: f32) -> Element<'a, M> {
     container(space::horizontal().height(Length::Fixed(hairline)))
         .width(Length::Fill)
         .height(Length::Fixed(hairline))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(color)),
-            ..Default::default()
-        })
+        .style(move |_| solid_fill(color))
         ._boxed()
 }
 
@@ -75,35 +91,22 @@ pub fn progress_bar_strip<'a, M: 'a>(
     accent: Color,
     track: Color,
 ) -> Element<'a, M> {
+    let segment = move |color: Color, width: Length| {
+        container(space::horizontal().height(Length::Fixed(height)))
+            .width(width)
+            .height(Length::Fixed(height))
+            .style(move |_| solid_fill(color))
+    };
     let fill_w = (total_w.max(0.0) * progress.clamp(0.0, 1.0)).round();
     if fill_w > 0.0 {
         row![
-            container(space::horizontal().height(Length::Fixed(height)))
-                .width(Length::Fixed(fill_w))
-                .height(Length::Fixed(height))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(accent)),
-                    ..Default::default()
-                }),
-            container(space::horizontal().height(Length::Fixed(height)))
-                .width(Length::Fill)
-                .height(Length::Fixed(height))
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(track)),
-                    ..Default::default()
-                }),
+            segment(accent, Length::Fixed(fill_w)),
+            segment(track, Length::Fill),
         ]
         .width(Length::Fill)
         ._boxed()
     } else {
-        container(space::horizontal().height(Length::Fixed(height)))
-            .width(Length::Fill)
-            .height(Length::Fixed(height))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(track)),
-                ..Default::default()
-            })
-            ._boxed()
+        segment(track, Length::Fill)._boxed()
     }
 }
 

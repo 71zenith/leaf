@@ -3,6 +3,7 @@ use leaf_core::AppState;
 use crate::theme::{UiTheme, build_iced_theme};
 
 use super::LeafApp;
+use super::welcome::home_username_color;
 
 impl LeafApp {
     pub(super) fn build_ui_theme(engine: &AppState) -> UiTheme {
@@ -14,14 +15,10 @@ impl LeafApp {
         }
     }
 
-    pub(super) fn refresh_cached_themes(&mut self) {
-        self.ui_theme_cached = Self::build_ui_theme(&self.engine);
-        self.iced_theme_cached = build_iced_theme(&self.engine.config().palette);
-        self.home_user_color_cached =
-            Self::compute_home_username_color(&self.engine.config().palette, self.home_accent_slot);
-    }
-
-    pub(super) fn ui_theme(&self) -> &UiTheme {
-        &self.ui_theme_cached
+    pub(super) fn refresh_themes(&mut self) {
+        self.ui_theme = Self::build_ui_theme(&self.engine);
+        self.iced_theme = build_iced_theme(&self.engine.config().palette);
+        self.home_user_color =
+            home_username_color(&self.engine.config().palette, self.home_accent_slot);
     }
 }

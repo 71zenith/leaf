@@ -1,30 +1,46 @@
 use std::sync::Arc;
 
-use leaf_core::pane::{PaneId, SplitLayout, compute_layout_with_metrics, quantize_zoom_bucket};
+use leaf_core::pane::{
+    PaneId, SplitLayout, compute_layout_with_metrics, effective_display_scroll,
+    quantize_zoom_bucket,
+};
 use leaf_core::render::TileId;
 
 use crate::viewport::{GpuSyncOp, PendingTextureUpload};
 
 use super::LeafApp;
-use super::effective_display_scroll;
+
+fn row_is_visible(doc_y: f32, height_px: f32, vis_top: f32, vis_bot: f32) -> bool {
+    doc_y + height_px >= vis_top && doc_y <= vis_bot
+}
 
 impl LeafApp {
+    /// CPU cache emptied but GPU still holds tiles: drop the GPU
+    /// residents and queue a clear. Returns whether a clear happened.
+    fn clear_gpu_tiles_if_orphaned(&mut self) -> bool {
+        if self.engine.tiles().is_empty() && !self.gpu_resident_tiles.is_empty() {
+            self.gpu_resident_tiles.clear();
+            let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
+            sync.ops.push(GpuSyncOp::ClearAll);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn push_gpu_evictions(&mut self, evictions: Vec<TileId>) {
         let orphan_clear = self.engine.tiles().is_empty() && !self.gpu_resident_tiles.is_empty();
         if evictions.is_empty() && !orphan_clear {
             return;
         }
-        if orphan_clear {
-            self.gpu_resident_tiles.clear();
+        let _ = self.clear_gpu_tiles_if_orphaned();
+        for tile_id in &evictions {
+            self.gpu_resident_tiles.remove(tile_id);
         }
-        for tid in &evictions {
-            self.gpu_resident_tiles.remove(tid);
+        if !evictions.is_empty() {
+            let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
+            sync.ops.extend(evictions.into_iter().map(GpuSyncOp::Evict));
         }
-        let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-        if orphan_clear {
-            sync.ops.push(GpuSyncOp::ClearAll);
-        }
-        sync.ops.extend(evictions.into_iter().map(GpuSyncOp::Evict));
     }
 
     pub(super) fn stage_missing_gpu_tiles(&mut self) {
@@ -32,20 +48,17 @@ impl LeafApp {
     }
 
     pub(super) fn stage_missing_gpu_tiles_if_needed(&mut self, skip_if_unchanged: bool) {
-        if self.engine.tiles().is_empty() && !self.gpu_resident_tiles.is_empty() {
-            self.gpu_resident_tiles.clear();
+        if self.clear_gpu_tiles_if_orphaned() {
             self.last_staged_pages.clear();
-            let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-            sync.ops.push(GpuSyncOp::ClearAll);
         }
         let metrics = self.engine.layout_metrics();
         let mut uploads = Vec::new();
         for pane in self.engine.layout().iter() {
-            let Some(bid) = pane.buffer_id else {
+            let Some(buffer_id) = pane.buffer_id else {
                 self.last_staged_pages.remove(&pane.id);
                 continue;
             };
-            let Some(buf) = self.engine.buffers().get(bid) else {
+            let Some(buf) = self.engine.buffers().get(buffer_id) else {
                 self.last_staged_pages.remove(&pane.id);
                 continue;
             };
@@ -68,39 +81,43 @@ impl LeafApp {
             let mut min_vis = u32::MAX;
             let mut max_vis = 0u32;
             for row in &layout.rows {
-                if row.doc_y + row.height_px < vis_top || row.doc_y > vis_bot {
+                if !row_is_visible(row.doc_y, row.height_px, vis_top, vis_bot) {
                     continue;
                 }
-                for p in &row.pages {
-                    min_vis = min_vis.min(p.page_idx);
-                    max_vis = max_vis.max(p.page_idx);
+                for page in &row.pages {
+                    min_vis = min_vis.min(page.page_idx);
+                    max_vis = max_vis.max(page.page_idx);
                 }
             }
             if min_vis == u32::MAX {
                 continue;
             }
-            let sig = (buf.id, epoch, min_vis, max_vis, bucket);
-            if skip_if_unchanged && self.last_staged_pages.get(&pane.id) == Some(&sig) {
+            let staged_signature = (buf.id, epoch, min_vis, max_vis, bucket);
+            if skip_if_unchanged && self.last_staged_pages.get(&pane.id) == Some(&staged_signature)
+            {
                 continue;
             }
-            self.last_staged_pages.insert(pane.id, sig);
+            self.last_staged_pages.insert(pane.id, staged_signature);
             for row in &layout.rows {
-                if row.doc_y + row.height_px < vis_top || row.doc_y > vis_bot {
+                if !row_is_visible(row.doc_y, row.height_px, vis_top, vis_bot) {
                     continue;
                 }
-                for p in &row.pages {
-                    if let Some(tid) = self
+                for page in &row.pages {
+                    if let Some(tile_id) = self
                         .engine
                         .tiles()
                         .best_available_with_epoch_fallback_readonly(
-                            buf.id, epoch, p.page_idx, bucket,
+                            buf.id,
+                            epoch,
+                            page.page_idx,
+                            bucket,
                         )
-                        && !self.gpu_resident_tiles.contains(&tid)
-                        && let Some(cached) = self.engine.tiles().get_readonly(&tid)
+                        && !self.gpu_resident_tiles.contains(&tile_id)
+                        && let Some(cached) = self.engine.tiles().get_readonly(&tile_id)
                     {
-                        self.gpu_resident_tiles.insert(tid);
+                        self.gpu_resident_tiles.insert(tile_id);
                         uploads.push(PendingTextureUpload {
-                            tile_id: tid,
+                            tile_id,
                             width: cached.width,
                             height: cached.height,
                             rgba: Arc::clone(&cached.rgba),
@@ -123,11 +140,10 @@ impl LeafApp {
         self.sync_pane_viewports_inner(true)
     }
 
-    pub(super) fn sync_pane_viewports_inner(&mut self, defer_if_cached: bool) -> bool {
+    fn sync_pane_viewports_inner(&mut self, defer_if_cached: bool) -> bool {
         let content = self.content_bounds();
-        let ui = self.ui_theme();
-        let show_prog = !self.engine.zen_mode() && self.engine.config().raw.view.show_progress_bar;
-        let strip_h = if show_prog {
+        let ui = &self.ui_theme;
+        let strip_h = if self.progress_bar_visible() {
             ui.progress_bar_height()
         } else {
             0.0

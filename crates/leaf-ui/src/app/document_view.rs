@@ -3,17 +3,16 @@ use std::sync::Arc;
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{container, row, shader, text};
-use iced::{Background, Element, Length, Padding, Rectangle};
+use iced::{Element, Length, Padding, Rectangle};
 
 use leaf_core::InputMode;
 use leaf_core::buffer::Buffer;
-use leaf_core::pane::{ComputedLayout, Pane, quantize_zoom_bucket};
-use leaf_core::render::TileId;
+use leaf_core::pane::{ComputedLayout, Pane, effective_display_scroll, quantize_zoom_bucket};
 
-use crate::theme::{UiTheme, sharp_border, to_iced};
+use crate::theme::{UiTheme, to_iced_color};
 use crate::viewport::{DrawPageQuad, DrawSolidRect, ViewportProgram};
+use crate::widgets::sharp_card_style;
 
-use super::effective_display_scroll;
 use super::{LeafApp, Message};
 
 impl LeafApp {
@@ -26,17 +25,17 @@ impl LeafApp {
     ) -> Vec<Element<'a, Message>> {
         let (vw, vh) = pane.last_viewport;
         let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, vw, vh);
-        let p = &ui.palette;
+        let palette = &ui.palette;
         let font = ui.font();
-        let font_bold = ui.font_bold();
+        let bold_font = ui.bold_font();
         let size = ui.sizes.statusline;
         let hairline = ui.hairline();
-        let bg = to_iced(p.base01);
-        let border_col = to_iced(p.base0a);
-        let typed_col = to_iced(p.base04);
-        let rem_col = to_iced(p.base0a);
+        let bg = to_iced_color(palette.base01);
+        let border_col = to_iced_color(palette.base0a);
+        let typed_color = to_iced_color(palette.base04);
+        let remaining_color = to_iced_color(palette.base0a);
         let badge_h = (size * 1.55).round().max(18.0);
-        let adv = ui.char_advance(size);
+        let char_advance = ui.char_advance(size);
 
         let mut layers = Vec::new();
         for item in hints.matching_items() {
@@ -51,11 +50,11 @@ impl LeafApp {
             };
             let px = page_pos.doc_x - disp_sx;
             let py = page_pos.doc_y - disp_sy;
-            let lx = px + item.link.rect_norm[0] * page_pos.width_px;
-            let ly = py + item.link.rect_norm[1] * page_pos.height_px;
-            let badge_w = (item.label.len() as f32 * adv + 10.0).ceil();
-            let clamped_x = lx.clamp(4.0, (vw - badge_w - 4.0).max(4.0));
-            let clamped_y = ly.clamp(4.0, (vh - badge_h - 4.0).max(4.0));
+            let link_x = px + item.link.rect_norm[0] * page_pos.width_px;
+            let link_y = py + item.link.rect_norm[1] * page_pos.height_px;
+            let badge_w = (item.label.len() as f32 * char_advance + 10.0).ceil();
+            let clamped_x = link_x.clamp(4.0, (vw - badge_w - 4.0).max(4.0));
+            let clamped_y = link_y.clamp(4.0, (vh - badge_h - 4.0).max(4.0));
 
             let typed_len = hints.typed.len().min(item.label.len());
             let (typed_part, rem_part) = item.label.split_at(typed_len);
@@ -65,30 +64,26 @@ impl LeafApp {
                     text(typed_part.to_owned())
                         .font(font)
                         .size(size)
-                        .color(typed_col)
+                        .color(typed_color)
                         .wrapping(text::Wrapping::None),
                 );
             }
             label_row = label_row.push(
                 text(rem_part.to_owned())
-                    .font(font_bold)
+                    .font(bold_font)
                     .size(size)
-                    .color(rem_col)
+                    .color(remaining_color)
                     .wrapping(text::Wrapping::None),
             );
 
-            let pill = container(label_row)
+            let badge = container(label_row)
                 .height(Length::Fixed(badge_h))
                 .padding([0.0, 5.0])
                 .align_y(Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(bg)),
-                    border: sharp_border(border_col, hairline),
-                    ..Default::default()
-                });
+                .style(move |_| sharp_card_style(bg, border_col, hairline));
 
             layers.push(
-                container(pill)
+                container(badge)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .padding(Padding {
@@ -148,7 +143,10 @@ impl LeafApp {
             });
 
             for p in &row.pages {
-                let tile_id = self.find_best_tile_readonly(buf.id, epoch, p.page_idx, bucket);
+                let tile_id = self
+                    .engine
+                    .tiles()
+                    .best_available_with_epoch_fallback_readonly(buf.id, epoch, p.page_idx, bucket);
                 let page_x = p.doc_x - disp_sx;
                 let page_y = p.doc_y - disp_sy;
                 pages.push(DrawPageQuad {
@@ -211,7 +209,6 @@ impl LeafApp {
                     }
                 }
 
-                // Post-shader line-merged text selection overlays.
                 for r in self.engine.selection_line_rects(&buf.page_key(p.page_idx)) {
                     overlay_rects.push(DrawSolidRect {
                         rect: Rectangle {
@@ -234,7 +231,6 @@ impl LeafApp {
                     });
                 }
 
-                // Visual-mode selection + caret overlays.
                 {
                     let (vis_rects, vis_caret) = self.engine.visual_page_rects(buf.id, p.page_idx);
                     for r in vis_rects {
@@ -405,35 +401,41 @@ impl LeafApp {
     ) -> Option<Element<'_, Message>> {
         let view = pane.effective_view();
         let (vw, vh) = pane.last_viewport;
-        // Source anchor is the lens box's *clamped* centre, not the raw
-        // reticle position: at pane edges the box is displaced inward, and
         let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, vw, vh);
-        let [lx, ly, lw, lh] = mag.lens_rect_in_pane(vw, vh);
-        let (cx, cy) = (lx + lw * 0.5, ly + lh * 0.5);
+        let [lens_x, lens_y, lens_w, lens_h] = mag.lens_rect_in_pane(vw, vh);
+        // Anchor on the lens box's clamped centre, not the raw reticle:
+        // at pane edges the box is displaced inward.
+        let (center_x, center_y) = (lens_x + lens_w * 0.5, lens_y + lens_h * 0.5);
         let target_page = layout.rows.iter().flat_map(|r| r.pages.iter()).find(|p| {
             let px = p.doc_x - disp_sx;
             let py = p.doc_y - disp_sy;
-            cx >= px && cx <= px + p.width_px && cy >= py && cy <= py + p.height_px
+            center_x >= px
+                && center_x <= px + p.width_px
+                && center_y >= py
+                && center_y <= py + p.height_px
         })?;
 
         let px = target_page.doc_x - disp_sx;
         let py = target_page.doc_y - disp_sy;
-        let nx = ((cx - px) / target_page.width_px.max(1.0)).clamp(0.0, 1.0);
-        let ny = ((cy - py) / target_page.height_px.max(1.0)).clamp(0.0, 1.0);
+        let nx = ((center_x - px) / target_page.width_px.max(1.0)).clamp(0.0, 1.0);
+        let ny = ((center_y - py) / target_page.height_px.max(1.0)).clamp(0.0, 1.0);
 
         let zoomed_w = target_page.width_px * mag.zoom_factor;
         let zoomed_h = target_page.height_px * mag.zoom_factor;
-        let draw_x = lw * 0.5 - nx * zoomed_w;
-        let draw_y = lh * 0.5 - ny * zoomed_h;
+        let draw_x = lens_w * 0.5 - nx * zoomed_w;
+        let draw_y = lens_h * 0.5 - ny * zoomed_h;
 
         let mag_bucket =
             quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.engine.scale_factor());
-        let tile_id = self.find_best_tile_readonly(
-            buf.id,
-            buf.reload_epoch.0,
-            target_page.page_idx,
-            mag_bucket,
-        );
+        let tile_id = self
+            .engine
+            .tiles()
+            .best_available_with_epoch_fallback_readonly(
+                buf.id,
+                buf.reload_epoch.0,
+                target_page.page_idx,
+                mag_bucket,
+            );
 
         let program = ViewportProgram {
             pane_id: pane.id,
@@ -473,8 +475,8 @@ impl LeafApp {
                 rect: Rectangle {
                     x: 0.0,
                     y: 0.0,
-                    width: lw,
-                    height: lh,
+                    width: lens_w,
+                    height: lens_h,
                 },
                 color: [0.0, 0.0, 0.0, 0.0],
                 border_color: Some(ui.palette.base04.to_array()),
@@ -485,39 +487,22 @@ impl LeafApp {
         };
 
         let lens_box = container(shader(program).width(Length::Fill).height(Length::Fill))
-            .width(Length::Fixed(lw))
-            .height(Length::Fixed(lh));
+            .width(Length::Fixed(lens_w))
+            .height(Length::Fixed(lens_h));
 
         Some(
             container(lens_box)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(Padding {
-                    top: ly.max(0.0),
+                    top: lens_y.max(0.0),
                     right: 0.0,
                     bottom: 0.0,
-                    left: lx.max(0.0),
+                    left: lens_x.max(0.0),
                 })
                 .align_x(Horizontal::Left)
                 .align_y(Vertical::Top)
                 ._boxed(),
         )
-    }
-
-    pub(super) fn find_best_tile_readonly(
-        &self,
-        buffer_id: leaf_core::buffer::BufferId,
-        reload_epoch: u64,
-        page_idx: u32,
-        target_bucket: u16,
-    ) -> Option<TileId> {
-        self.engine
-            .tiles()
-            .best_available_with_epoch_fallback_readonly(
-                buffer_id,
-                reload_epoch,
-                page_idx,
-                target_bucket,
-            )
     }
 }

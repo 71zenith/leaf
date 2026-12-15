@@ -9,22 +9,22 @@ use iced::advanced::Widget as _;
 use iced::keyboard::Modifiers;
 use iced::widget::{column, container, image as iced_image, operation, row, space, stack};
 use iced::window;
-use iced::{Background, Element, Length, Point, Rectangle, Size, Subscription, Task};
+use iced::{Element, Length, Point, Rectangle, Size, Subscription, Task};
 use rustc_hash::FxHashSet;
 
-use leaf_core::buffer::{Buffer, BufferId};
+use leaf_core::buffer::BufferId;
 #[cfg(feature = "qa-harness")]
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
 use leaf_core::float::{FloatPayload, FloatTier};
 use leaf_core::pane::{
-    ComputedLayout, Pane, PaneContent, PaneId, ScrollMode, SplitLayout, SplitSlot, SpreadMode,
+    ComputedLayout, Pane, PaneContent, PaneId, ScrollMode, SplitLayout, SplitSlot,
     compute_layout_with_metrics, quantize_zoom_bucket,
 };
 use leaf_core::render::{TileId, WorkerEvent};
-use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity, expand_tilde};
+use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity};
 
-use crate::theme::{UiTheme, build_iced_theme, to_iced};
+use crate::theme::{UiTheme, build_iced_theme, load_custom_font_bytes, to_iced_color};
 use crate::viewport::{
     GpuSyncOp, GpuSyncQueue, PendingTextureUpload, SharedGpuSync, ViewportInteraction,
 };
@@ -33,25 +33,29 @@ use crate::widgets::header::{header_bar, pane_top_progress_strip};
 use crate::widgets::library::library_pane_view;
 use crate::widgets::notify::notification_stack;
 use crate::widgets::picker::{PICKER_INPUT_ID, PickerControlKey, picker_modal};
-use crate::widgets::statusline::{StatuslineData, statusline};
+use crate::widgets::solid_fill;
 use crate::widgets::which_key::which_key_popup;
 
-use self::timers::{async_sleep, install_signal_watcher, spawn_toast_timer};
-use self::welcome::{random_accent_slot, resolve_username};
+use self::timers::{delayed_task, install_signal_watcher, spawn_toast_timer};
+use self::welcome::{home_username_color, random_accent_slot, resolve_username};
 
 mod document_view;
 mod keyboard;
 mod staging;
+mod statusline;
 mod theme_build;
 mod timers;
 mod welcome;
 
 #[derive(Clone)]
-struct WorkerStreamHandle(u64, Arc<Mutex<Option<Receiver<WorkerEvent>>>>);
+struct WorkerStreamHandle {
+    id: u64,
+    receiver: Arc<Mutex<Option<Receiver<WorkerEvent>>>>,
+}
 
 impl Hash for WorkerStreamHandle {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
+        self.id.hash(state);
     }
 }
 
@@ -62,7 +66,7 @@ pub enum Message {
     WindowOpened(Option<window::Id>),
     Viewport(ViewportInteraction),
     OpenDialogResult(Option<PathBuf>),
-    ResizeSettle(u64),
+    ResizeSettleTimer(u64),
     SmoothScrollFrame(Instant),
     FontLoaded(std::result::Result<(), iced::font::Error>),
     WhichKeyTimer(u64),
@@ -76,7 +80,7 @@ pub enum Message {
     StatuslineZoomClick,
     WhichKeyHideTimer(u64),
     HoverGraceTimer(u64),
-    DiscordDebounce(u64),
+    DiscordDebounceTimer(u64),
     SearchDebounceTimer(u64),
     DismissToast(u64),
     FloatMouseEnter,
@@ -86,7 +90,7 @@ pub enum Message {
     PickerControl(PickerControlKey),
     PickerSelectRow(usize),
     PickerBackdropDismiss,
-    PickerCardNoop,
+    Noop,
     LibraryFocusPane(PaneId),
     LibraryClickItem(PaneId, String),
     #[cfg(feature = "qa-harness")]
@@ -109,15 +113,33 @@ pub struct LeafApp {
     cursor_pos: Point,
     username: String,
     home_accent_slot: usize,
-    ui_theme_cached: UiTheme,
-    iced_theme_cached: iced::Theme,
-    home_user_color_cached: RgbColor,
+    ui_theme: UiTheme,
+    iced_theme: iced::Theme,
+    home_user_color: RgbColor,
     resize_seq: u64,
     last_anim_instant: Option<Instant>,
     wheel_accum: f32,
 }
 
 impl LeafApp {
+    fn open_initial_path(engine: &mut AppState, path: &Path, slot: SplitSlot) {
+        let is_epub = leaf_core::buffer::DocFormat::detect(path).ok()
+            == Some(leaf_core::buffer::DocFormat::Epub);
+        let result = if is_epub {
+            engine.open_path_async_in_slot(path, slot).map(|_| ())
+        } else {
+            engine.open_path_in_slot(path, slot).map(|_| ())
+        };
+        if let Err(err) = result {
+            let label = match slot {
+                SplitSlot::Primary => "failed to open initial file",
+                SplitSlot::Secondary => "failed to open second file",
+            };
+            tracing::error!(path = %path.display(), %err, "{label}");
+            engine.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
+        }
+    }
+
     pub fn boot(
         xdg: XdgDirs,
         config: Config,
@@ -134,39 +156,11 @@ impl LeafApp {
         }
 
         if let Some(first) = initial_files.first() {
-            let is_epub = leaf_core::buffer::DocFormat::detect(first).ok()
-                == Some(leaf_core::buffer::DocFormat::Epub);
-            let res = if is_epub {
-                engine
-                    .open_path_async_in_slot(first, SplitSlot::Primary)
-                    .map(|_| ())
-            } else {
-                engine
-                    .open_path_in_slot(first, SplitSlot::Primary)
-                    .map(|_| ())
-            };
-            if let Err(err) = res {
-                tracing::error!(path = %first.display(), %err, "failed to open initial file");
-                engine.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
-            }
+            Self::open_initial_path(&mut engine, first, SplitSlot::Primary);
         }
         if let Some(second) = initial_files.get(1) {
             engine.split_active();
-            let is_epub = leaf_core::buffer::DocFormat::detect(second).ok()
-                == Some(leaf_core::buffer::DocFormat::Epub);
-            let res = if is_epub {
-                engine
-                    .open_path_async_in_slot(second, SplitSlot::Secondary)
-                    .map(|_| ())
-            } else {
-                engine
-                    .open_path_in_slot(second, SplitSlot::Secondary)
-                    .map(|_| ())
-            };
-            if let Err(err) = res {
-                tracing::error!(path = %second.display(), %err, "failed to open second file");
-                engine.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
-            }
+            Self::open_initial_path(&mut engine, second, SplitSlot::Secondary);
             engine.set_active_slot(SplitSlot::Primary);
         }
 
@@ -182,10 +176,9 @@ impl LeafApp {
         let win_w = engine.config().raw.window.width;
         let win_h = engine.config().raw.window.height;
         let home_accent_slot = random_accent_slot();
-        let ui_theme_cached = Self::build_ui_theme(&engine);
-        let iced_theme_cached = build_iced_theme(&engine.config().palette);
-        let home_user_color_cached =
-            Self::compute_home_username_color(&engine.config().palette, home_accent_slot);
+        let ui_theme = Self::build_ui_theme(&engine);
+        let iced_theme = build_iced_theme(&engine.config().palette);
+        let home_user_color = home_username_color(&engine.config().palette, home_accent_slot);
 
         let mut app = Self {
             engine,
@@ -194,16 +187,19 @@ impl LeafApp {
             last_staged_pages: HashMap::new(),
             cover_handles: HashMap::new(),
             last_library_click: None,
-            worker_rx_handle: WorkerStreamHandle(1, Arc::new(Mutex::new(Some(rx)))),
+            worker_rx_handle: WorkerStreamHandle {
+                id: 1,
+                receiver: Arc::new(Mutex::new(Some(rx))),
+            },
             modifiers: Modifiers::empty(),
             window_id: None,
             window_size: Size::new(win_w, win_h),
             cursor_pos: Point::ORIGIN,
             username: resolve_username(),
             home_accent_slot,
-            ui_theme_cached,
-            iced_theme_cached,
-            home_user_color_cached,
+            ui_theme,
+            iced_theme,
+            home_user_color,
             resize_seq: 0,
             last_anim_instant: None,
             wheel_accum: 0.0,
@@ -230,11 +226,11 @@ impl LeafApp {
                 } else if let Some(q) = raw_cmd.strip_prefix("search ") {
                     engine.start_search(q.to_owned());
                 } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
-                    let mut effs = Vec::new();
+                    let mut effects = Vec::new();
                     for tok in keys.split_whitespace() {
-                        engine.on_visual_key(tok, &mut effs);
+                        engine.on_visual_key(tok, &mut effects);
                     }
-                    boot_effects.extend(effs);
+                    boot_effects.extend(effects);
                 } else {
                     let mut parts = raw_cmd.split_whitespace();
                     if let Some(name) = parts.next() {
@@ -259,11 +255,9 @@ impl LeafApp {
             && let Ok(ms) = ms_str.parse::<u64>()
         {
             let path = PathBuf::from(out_path);
-            boot_tasks.push(Task::perform(
-                async move {
-                    async_sleep(Duration::from_millis(ms)).await;
-                    path
-                },
+            boot_tasks.push(delayed_task(
+                Duration::from_millis(ms),
+                path,
                 Message::TakeScreenshot,
             ));
         }
@@ -282,8 +276,8 @@ impl LeafApp {
         if pane.is_library() {
             return "Library — leaf".to_owned();
         }
-        if let Some(bid) = pane.buffer_id
-            && let Some(buf) = self.engine.buffers().get(bid)
+        if let Some(buffer_id) = pane.buffer_id
+            && let Some(buf) = self.engine.buffers().get(buffer_id)
         {
             return format!("{} — leaf", buf.title);
         }
@@ -291,13 +285,13 @@ impl LeafApp {
     }
 
     pub fn theme(&self) -> iced::Theme {
-        self.iced_theme_cached.clone()
+        self.iced_theme.clone()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
         let worker_sub = Subscription::run_with(self.worker_rx_handle.clone(), |handle| {
             let rx = handle
-                .1
+                .receiver
                 .lock()
                 .expect("worker rx lock poisoned")
                 .take()
@@ -391,10 +385,10 @@ impl LeafApp {
                             self.modifiers.alt(),
                             self.modifiers.control(),
                         );
-                        let effs = self
+                        let effects = self
                             .engine
                             .on_pane_pointer_moved_with_mods(pane_id, pos, mods);
-                        let mut task = self.apply_effects(effs);
+                        let mut task = self.apply_effects(effects);
                         // Dragging near the pane edge: start the
                         // auto-scroll ticker (it self-sustains while
                         // the pointer stays in the edge zone).
@@ -404,11 +398,9 @@ impl LeafApp {
                             let edge_ms = self.engine.config().raw.view.edge_scroll_ms;
                             task = Task::batch([
                                 task,
-                                Task::perform(
-                                    async move {
-                                        async_sleep(Duration::from_millis(edge_ms)).await;
-                                        pane_id
-                                    },
+                                delayed_task(
+                                    Duration::from_millis(edge_ms),
+                                    pane_id,
                                     Message::SelectionEdgeTick,
                                 ),
                             ]);
@@ -422,30 +414,30 @@ impl LeafApp {
                         if self.engine.picker().is_some() {
                             return Task::none();
                         }
-                        let effs = self.engine.on_pane_right_click(pane_id, pos);
-                        return self.apply_effects(effs);
+                        let effects = self.engine.on_pane_right_click(pane_id, pos);
+                        return self.apply_effects(effects);
                     }
                     ViewportInteraction::MiddleClick { pane_id, pos } => {
                         if self.engine.picker().is_some() {
                             return Task::none();
                         }
-                        let effs = self.engine.on_pane_middle_click(pane_id, pos);
-                        return self.apply_effects(effs);
+                        let effects = self.engine.on_pane_middle_click(pane_id, pos);
+                        return self.apply_effects(effects);
                     }
                     ViewportInteraction::PointerDown { pane_id, pos } => {
                         if self.engine.picker().is_some() {
                             return Task::none();
                         }
                         self.engine.analytics_on_input();
-                        let effs = self.engine.on_pane_pointer_down(pane_id, pos);
-                        return self.apply_effects(effs);
+                        let effects = self.engine.on_pane_pointer_down(pane_id, pos);
+                        return self.apply_effects(effects);
                     }
                     ViewportInteraction::PointerUp { pane_id, pos } => {
                         if self.engine.picker().is_some() {
                             return Task::none();
                         }
-                        let effs = self.engine.on_pane_pointer_up(pane_id, pos);
-                        return self.apply_effects(effs);
+                        let effects = self.engine.on_pane_pointer_up(pane_id, pos);
+                        return self.apply_effects(effects);
                     }
                     ViewportInteraction::WheelScroll { pane_id, dx, dy } => {
                         if self.engine.picker().is_some() {
@@ -485,8 +477,8 @@ impl LeafApp {
                                 self.engine.scroll_pane_by(slot, dx, dy);
                             }
                             self.stage_missing_gpu_tiles();
-                            let effs = self.engine.drain_pending_effects();
-                            return self.apply_effects(effs);
+                            let effects = self.engine.drain_pending_effects();
+                            return self.apply_effects(effects);
                         }
                     }
                     ViewportInteraction::WheelZoom {
@@ -532,7 +524,7 @@ impl LeafApp {
                 }
                 Task::none()
             }
-            Message::ResizeSettle(seq) => {
+            Message::ResizeSettleTimer(seq) => {
                 if seq == self.resize_seq {
                     self.engine.schedule_all_pane_renders();
                 }
@@ -556,24 +548,12 @@ impl LeafApp {
                     .resolver
                     .on_which_key_timer(seq)
                 {
-                    Task::perform(
-                        async move {
-                            async_sleep(Duration::from_millis(3000)).await;
-                            seq
-                        },
-                        Message::WhichKeyHideTimer,
-                    )
+                    delayed_task(Duration::from_millis(3000), seq, Message::WhichKeyHideTimer)
                 } else {
                     Task::none()
                 }
             }
-            Message::HeaderMenuToggle => {
-                self.engine
-                    .enqueue_command(leaf_core::command::CommandInvocation::new(
-                        "view.settings_menu",
-                    ));
-                self.process_engine_commands()
-            }
+            Message::HeaderMenuToggle => self.dispatch_command("view.settings_menu"),
             Message::SettingsAction(action) => self.handle_settings_action(action),
             Message::DictEntryClick(idx) => {
                 self.engine.activate_dict_entry(idx);
@@ -581,31 +561,11 @@ impl LeafApp {
             }
             Message::PickerHoverRow(idx) => {
                 // Hover drives the same path as keyboard (live preview).
-                let len = self
-                    .engine
-                    .picker()
-                    .as_ref()
-                    .map(|p| p.candidates.len())
-                    .unwrap_or(0);
-                if idx < len {
-                    let cur = self.engine.picker().map(|p| p.selected).unwrap_or(0);
-                    self.engine
-                        .move_picker_selection(idx as isize - cur as isize);
-                }
+                self.move_picker_selection_to(idx);
                 Task::none()
             }
-            Message::OpenTocPicker => {
-                self.engine
-                    .enqueue_command(leaf_core::command::CommandInvocation::new("picker.toc"));
-                self.process_engine_commands()
-            }
-            Message::StatuslineModeClick => {
-                self.engine
-                    .enqueue_command(leaf_core::command::CommandInvocation::new(
-                        "picker.commands",
-                    ));
-                self.process_engine_commands()
-            }
+            Message::OpenTocPicker => self.dispatch_command("picker.toc"),
+            Message::StatuslineModeClick => self.dispatch_command("picker.commands"),
             Message::StatuslineZoomClick => self.handle_settings_action("zoom_cycle"),
             Message::SelectionEdgeTick(pane_id) => {
                 let stepped = self.engine.selection_edge_step(pane_id)
@@ -615,11 +575,9 @@ impl LeafApp {
                     let edge_ms = self.engine.config().raw.view.edge_scroll_ms;
                     Task::batch([
                         drain,
-                        Task::perform(
-                            async move {
-                                async_sleep(Duration::from_millis(edge_ms)).await;
-                                pane_id
-                            },
+                        delayed_task(
+                            Duration::from_millis(edge_ms),
+                            pane_id,
                             Message::SelectionEdgeTick,
                         ),
                     ])
@@ -635,7 +593,7 @@ impl LeafApp {
                 self.engine.on_hover_grace_timer(seq);
                 Task::none()
             }
-            Message::DiscordDebounce(seq) => {
+            Message::DiscordDebounceTimer(seq) => {
                 self.engine.on_discord_debounce_timer(seq);
                 Task::none()
             }
@@ -679,23 +637,12 @@ impl LeafApp {
                 self.engine.update_picker_query(q);
                 // Drain a possible ScheduleSearchDebounce effect so the
                 // timer task actually spawns.
-                let effs = self.engine.drain_pending_effects();
-                self.apply_effects(effs)
+                let effects = self.engine.drain_pending_effects();
+                self.apply_effects(effects)
             }
             Message::PickerControl(ctrl) => self.handle_picker_control(ctrl),
             Message::PickerSelectRow(idx) => {
-                // Guard like hover: a click queued before a refresh
-                // shrank the list must not wrap onto an arbitrary row.
-                let len = self
-                    .engine
-                    .picker()
-                    .map(|p| p.candidates.len())
-                    .unwrap_or(0);
-                if idx < len {
-                    let cur = self.engine.picker().map(|p| p.selected).unwrap_or(0);
-                    self.engine
-                        .move_picker_selection(idx as isize - cur as isize);
-                }
+                self.move_picker_selection_to(idx);
                 let effects = self.engine.commit_picker(false);
                 let mut task = self.apply_effects(effects);
                 if self.engine.picker().is_some() {
@@ -707,7 +654,7 @@ impl LeafApp {
                 self.engine.close_picker_and_restore();
                 Task::none()
             }
-            Message::PickerCardNoop => Task::none(),
+            Message::Noop => Task::none(),
             Message::LibraryFocusPane(pid) => {
                 self.focus_pane_by_id(pid);
                 Task::none()
@@ -771,32 +718,31 @@ impl LeafApp {
         (w1, w2)
     }
 
+    fn dispatch_command(&mut self, name: &str) -> Task<Message> {
+        self.engine
+            .enqueue_command(leaf_core::command::CommandInvocation::new(name));
+        self.process_engine_commands()
+    }
+
     fn process_engine_commands(&mut self) -> Task<Message> {
         let was_picker_open = self.engine.picker().is_some();
         let prev_font_path = self.engine.config().raw.theme.font_path.clone();
         let effects = self.engine.process_commands();
-        self.refresh_cached_themes();
+        self.refresh_themes();
         self.sync_pane_viewports();
         self.stage_missing_gpu_tiles();
         let mut task = self.apply_effects(effects);
         if self.engine.config().raw.theme.font_path != prev_font_path
-            && let Some(p) = self
+            && let Some(bytes) = self
                 .engine
                 .config()
                 .raw
                 .theme
                 .font_path
                 .as_deref()
-                .filter(|p| !p.trim().is_empty())
+                .and_then(load_custom_font_bytes)
         {
-            match std::fs::read(expand_tilde(Path::new(p))) {
-                Ok(bytes) => {
-                    task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
-                }
-                Err(e) => {
-                    tracing::warn!(%e, path = %p, "theme.font_path unreadable after reload");
-                }
-            }
+            task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
         }
         if !was_picker_open && self.engine.picker().is_some() {
             task = Task::batch([task, operation::focus(PICKER_INPUT_ID)]);
@@ -810,8 +756,8 @@ impl LeafApp {
         let mut effects = effects;
         effects.extend(self.engine.drain_pending_effects());
         let mut tasks = Vec::new();
-        for eff in effects {
-            match eff {
+        for effect in effects {
+            match effect {
                 EngineEffect::Quit => {
                     self.engine.shutdown_flush();
                     tasks.push(iced::exit());
@@ -838,7 +784,7 @@ impl LeafApp {
                     tasks.push(spawn_toast_timer(&toast));
                 }
                 EngineEffect::CopyToClipboard(text) => {
-                    tasks.push(iced::clipboard::write(text).map(|_| Message::PickerCardNoop));
+                    tasks.push(iced::clipboard::write(text).map(|_| Message::Noop));
                 }
                 EngineEffect::CopyImageToClipboard {
                     rgba,
@@ -851,28 +797,24 @@ impl LeafApp {
                     };
                     tasks.push(
                         iced::clipboard::write(iced::clipboard::Content::Image(image))
-                            .map(|_| Message::PickerCardNoop),
+                            .map(|_| Message::Noop),
                     );
                 }
                 EngineEffect::StartHoverGraceTimer(seq) => {
                     tasks.push(self.spawn_hover_grace_timer(seq));
                 }
                 EngineEffect::ScheduleSearchDebounce { seq, delay_ms } => {
-                    tasks.push(Task::perform(
-                        async move {
-                            async_sleep(Duration::from_millis(delay_ms)).await;
-                            seq
-                        },
+                    tasks.push(delayed_task(
+                        Duration::from_millis(delay_ms),
+                        seq,
                         Message::SearchDebounceTimer,
                     ));
                 }
                 EngineEffect::ScheduleDiscordDebounce { seq, delay_secs } => {
-                    tasks.push(Task::perform(
-                        async move {
-                            async_sleep(Duration::from_secs(delay_secs)).await;
-                            seq
-                        },
-                        Message::DiscordDebounce,
+                    tasks.push(delayed_task(
+                        Duration::from_secs(delay_secs),
+                        seq,
+                        Message::DiscordDebounceTimer,
                     ));
                 }
             }
@@ -880,13 +822,27 @@ impl LeafApp {
         Task::batch(tasks)
     }
 
+    fn header_visible(&self) -> bool {
+        !self.engine.zen_mode() && self.engine.config().raw.view.show_header
+    }
+
+    fn statusline_visible(&self) -> bool {
+        !self.engine.zen_mode() && self.engine.config().raw.view.show_statusline
+    }
+
+    fn progress_bar_visible(&self) -> bool {
+        !self.engine.zen_mode() && self.engine.config().raw.view.show_progress_bar
+    }
+
     fn content_bounds(&self) -> Rectangle {
-        let ui = self.ui_theme();
+        let ui = &self.ui_theme;
         let hairline = ui.hairline();
-        let show_header = !self.engine.zen_mode() && self.engine.config().raw.view.show_header;
-        let show_status = !self.engine.zen_mode() && self.engine.config().raw.view.show_statusline;
-        let top = if show_header { ui.header_height() } else { 0.0 };
-        let bottom = if show_status {
+        let top = if self.header_visible() {
+            ui.header_height()
+        } else {
+            0.0
+        };
+        let bottom = if self.statusline_visible() {
             ui.statusline_height() + hairline
         } else {
             0.0
@@ -933,8 +889,8 @@ impl LeafApp {
         if let Some(slot) = self.slot_for_pane(id) {
             let changed = self.engine.active_slot() != slot;
             self.engine.set_active_slot(slot);
-            if let Some(bid) = self.engine.active_pane().buffer_id {
-                self.engine.buffers_mut().touch_mru(bid);
+            if let Some(buffer_id) = self.engine.active_pane().buffer_id {
+                self.engine.buffers_mut().touch_mru(buffer_id);
             }
             if changed {
                 self.engine.input_router_mut().resolver.clear();
@@ -944,17 +900,15 @@ impl LeafApp {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let ui = self.ui_theme();
+        let ui = &self.ui_theme;
         let active_pane = self.engine.active_pane();
         let active_buf = active_pane
             .buffer_id
-            .and_then(|bid| self.engine.buffers().get(bid));
-        let show_header = !self.engine.zen_mode() && self.engine.config().raw.view.show_header;
-        let show_status = !self.engine.zen_mode() && self.engine.config().raw.view.show_statusline;
+            .and_then(|buffer_id| self.engine.buffers().get(buffer_id));
 
         let mut base_col = column![].width(Length::Fill).height(Length::Fill);
 
-        if show_header {
+        if self.header_visible() {
             let lib_sub = active_pane.library().and_then(|l| l.status_filter_badge());
             let (title, chapter) = if let Some(buf) = active_buf {
                 (
@@ -984,7 +938,7 @@ impl LeafApp {
                 ._boxed(),
         );
 
-        if show_status {
+        if self.statusline_visible() {
             let status_el = self.view_statusline(ui, active_pane, active_buf);
             base_col = base_col.push(status_el);
         }
@@ -1010,7 +964,7 @@ impl LeafApp {
                 Message::PickerQueryChanged,
                 Message::PickerControl,
                 Message::PickerBackdropDismiss,
-                Message::PickerCardNoop,
+                Message::Noop,
                 Message::PickerSelectRow,
                 Message::PickerHoverRow,
             ));
@@ -1068,7 +1022,7 @@ impl LeafApp {
     fn view_single_pane(&self, ui: &UiTheme, pane: &Pane, is_active: bool) -> Element<'_, Message> {
         let buf = pane
             .buffer_id
-            .and_then(|bid| self.engine.buffers().get(bid));
+            .and_then(|buffer_id| self.engine.buffers().get(buffer_id));
         let (progress, chapter_ticks) = if let Some(buf) = buf {
             let total = buf.page_count().max(1) as f32;
             ((pane.active_page as f32 + 1.0) / total, buf.chapter_ticks())
@@ -1077,8 +1031,7 @@ impl LeafApp {
         };
 
         let mut col = column![].width(Length::Fill).height(Length::Fill);
-        let show_prog = !self.engine.zen_mode() && self.engine.config().raw.view.show_progress_bar;
-        if show_prog {
+        if self.progress_bar_visible() {
             // Progress bars take dedicated layout height and stay locally active on every buffer pane.
             col = col.push(pane_top_progress_strip(
                 ui,
@@ -1107,22 +1060,22 @@ impl LeafApp {
             match (&pane.content, buf, doc_layout.as_deref()) {
                 (PaneContent::Document(_), Some(buf), Some(layout)) => {
                     let canvas = self.view_document_shader(ui, pane, buf, layout, is_active);
-                    let mut v = vec![canvas];
+                    let mut layers = vec![canvas];
                     if is_active
                         && self.engine.mode() == InputMode::LinkHints
                         && let Some(hints) = &self.engine.link_hints()
                         && hints.pane_id == pane.id
                     {
-                        v.extend(self.view_link_hint_badges(ui, pane, layout, hints));
+                        layers.extend(self.view_link_hint_badges(ui, pane, layout, hints));
                     }
                     if is_active
                         && self.engine.mode() == InputMode::Magnify
                         && let Some(mag) = &self.engine.magnify()
                         && let Some(lens) = self.view_magnify_lens(ui, pane, buf, layout, mag)
                     {
-                        v.push(lens);
+                        layers.push(lens);
                     }
-                    v
+                    layers
                 }
                 (PaneContent::Library(lib), _, _) => vec![library_pane_view(
                     ui,
@@ -1137,15 +1090,12 @@ impl LeafApp {
                 // While an async open is in flight for this pane,
                 // show void instead of flashing the welcome screen.
                 _ if self.engine.pane_has_pending_open(pane.id) => {
-                    let void_col = to_iced(ui.palette.base00);
+                    let void_col = to_iced_color(ui.palette.base00);
                     vec![
                         container(space::vertical().height(Length::Fill))
                             .width(Length::Fill)
                             .height(Length::Fill)
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(void_col)),
-                                ..Default::default()
-                            })
+                            .style(move |_| solid_fill(void_col))
                             ._boxed(),
                     ]
                 }
@@ -1188,8 +1138,15 @@ impl LeafApp {
                         )
                         .scale
                     };
-                    let bkt = quantize_zoom_bucket(scale, self.engine.scale_factor());
-                    self.find_best_tile_readonly(tb.id, tb.reload_epoch.0, *target_page, bkt)
+                    let bucket = quantize_zoom_bucket(scale, self.engine.scale_factor());
+                    self.engine
+                        .tiles()
+                        .best_available_with_epoch_fallback_readonly(
+                            tb.id,
+                            tb.reload_epoch.0,
+                            *target_page,
+                            bucket,
+                        )
                 }),
                 _ => None,
             };
@@ -1224,187 +1181,4 @@ impl LeafApp {
 
         col._boxed()
     }
-
-    fn view_statusline<'a>(
-        &'a self,
-        ui: &UiTheme,
-        pane: &Pane,
-        buf: Option<&'a Buffer>,
-    ) -> Element<'a, Message> {
-        let view = pane.effective_view();
-        let pending = self.engine.input_router().resolver.pending_display();
-
-        if let Some(buf) = buf {
-            let (vw, vh) = pane.last_viewport;
-            let layout = compute_layout_with_metrics(
-                buf,
-                &view,
-                pane.anchor,
-                pane.just_jumped,
-                vw,
-                vh,
-                self.engine.layout_metrics(),
-            );
-            let active_row_opt = layout
-                .rows
-                .iter()
-                .find(|r| r.pages.iter().any(|p| p.page_idx == pane.active_page))
-                .or_else(|| layout.rows.get(layout.active_row));
-            let physical_page_label = if let Some(row) = active_row_opt {
-                let first = row
-                    .pages
-                    .iter()
-                    .map(|p| p.page_idx + 1)
-                    .min()
-                    .unwrap_or(pane.active_page + 1);
-                let last = row
-                    .pages
-                    .iter()
-                    .map(|p| p.page_idx + 1)
-                    .max()
-                    .unwrap_or(first);
-                if first == last {
-                    format!("{first}/{}", buf.page_count())
-                } else {
-                    format!("{first}-{last}/{}", buf.page_count())
-                }
-            } else {
-                format!("{}/{}", pane.active_page + 1, buf.page_count())
-            };
-
-            let logical_page_label = buf
-                .page_label(pane.active_page as usize)
-                .map(|lbl| format!("({lbl})"));
-
-            let mut scroll_flags = vec![match view.scroll_mode {
-                ScrollMode::Continuous => "CONT",
-                ScrollMode::Paged => "PAGE",
-            }];
-            if view.spread == SpreadMode::Dual {
-                scroll_flags.push("DUAL");
-            }
-            if view.direction == leaf_core::pane::ReadingDirection::Rtl {
-                scroll_flags.push("RTL");
-            }
-
-            let hovered_link = self
-                .engine
-                .hovered_link()
-                .as_ref()
-                .filter(|(pid, _)| *pid == pane.id)
-                .map(|(_, link)| match &link.target {
-                    leaf_core::buffer::LinkTarget::External(url) => url.clone(),
-                    leaf_core::buffer::LinkTarget::Internal { page_idx, .. } => {
-                        format!("-> p.{}", page_idx + 1)
-                    }
-                });
-
-            let selection_active = self
-                .engine
-                .selection()
-                .as_ref()
-                .is_some_and(|s| Some(s.version.buffer_id) == pane.buffer_id);
-
-            let eta_label = if self.engine.config().raw.analytics.enabled
-                && self.engine.config().raw.analytics.statusline_eta
-                && !self.engine.config().is_analytics_ignored(&buf.path)
-            {
-                self.engine
-                    .analytics()
-                    .statusline_eta(buf, pane.active_page)
-            } else {
-                None
-            };
-
-            let data = StatuslineData {
-                mode_label: self.engine.status_mode_label(),
-                search_counter: self.engine.search().status_badge(),
-                filter_label: None,
-                selection_active,
-                pipe_label: self.engine.status_pipe_label(),
-                format_label: Some(buf.format.as_str()),
-                scroll_flags,
-                shader_label: view.shader.label(),
-                eta_label,
-                hovered_link,
-                pending_keys: pending,
-                zoom_label: view.zoom_mode.format_status(layout.scale),
-                physical_page_label,
-                logical_page_label,
-            };
-            statusline(
-                ui,
-                &data,
-                self.window_size.width,
-                Message::StatuslineModeClick,
-                Message::StatuslineZoomClick,
-            )
-        } else if let Some(lib) = pane.library() {
-            let filter_label = if lib.filter_locked {
-                lib.status_filter_badge()
-            } else {
-                None
-            };
-            let view_lbl = match lib.view_mode {
-                leaf_core::config::LibraryViewMode::Grid => "GRID",
-                leaf_core::config::LibraryViewMode::List => "LIST",
-            };
-            let data = StatuslineData {
-                mode_label: self.engine.status_mode_label(),
-                search_counter: None,
-                filter_label,
-                selection_active: false,
-                pipe_label: self.engine.status_pipe_label(),
-                format_label: Some("LIB"),
-                scroll_flags: vec![view_lbl],
-                shader_label: None,
-                eta_label: None,
-                hovered_link: None,
-                pending_keys: pending,
-                zoom_label: String::new(),
-                physical_page_label: format!("{} books", lib.total_visible_items()),
-                logical_page_label: None,
-            };
-            statusline(
-                ui,
-                &data,
-                self.window_size.width,
-                Message::StatuslineModeClick,
-                Message::StatuslineZoomClick,
-            )
-        } else {
-            let data = StatuslineData {
-                mode_label: self.engine.status_mode_label(),
-                search_counter: None,
-                filter_label: None,
-                selection_active: false,
-                pipe_label: self.engine.status_pipe_label(),
-                format_label: None,
-                scroll_flags: Vec::new(),
-                shader_label: None,
-                eta_label: None,
-                hovered_link: None,
-                pending_keys: pending,
-                zoom_label: String::new(),
-                physical_page_label: "0/0".to_owned(),
-                logical_page_label: None,
-            };
-            statusline(
-                ui,
-                &data,
-                self.window_size.width,
-                Message::StatuslineModeClick,
-                Message::StatuslineZoomClick,
-            )
-        }
-    }
-}
-
-fn effective_display_scroll(
-    pane: &Pane,
-    layout: &leaf_core::pane::ComputedLayout,
-    vw: f32,
-    vh: f32,
-) -> (f32, f32) {
-    leaf_core::pane::effective_display_scroll(pane, layout, vw, vh)
 }

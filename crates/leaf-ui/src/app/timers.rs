@@ -157,14 +157,27 @@ pub(super) async fn async_sleep(duration: Duration) {
     let _ = rx.await;
 }
 
-pub(super) fn spawn_toast_timer(toast: &ToastItem) -> Task<Message> {
-    let id = toast.id;
-    let ms = toast.duration_ms;
+/// One-shot delayed message: sleep `delay`, then deliver `value`
+/// through `to_message`. Every seq/timer task in the app goes
+/// through here so the sleep-and-deliver shape exists once.
+pub(super) fn delayed_task<T, M>(delay: Duration, value: T, to_message: fn(T) -> M) -> Task<M>
+where
+    T: Send + 'static,
+    M: Send + 'static,
+{
     Task::perform(
         async move {
-            async_sleep(Duration::from_millis(ms)).await;
-            id
+            async_sleep(delay).await;
+            value
         },
+        to_message,
+    )
+}
+
+pub(super) fn spawn_toast_timer(toast: &ToastItem) -> Task<Message> {
+    delayed_task(
+        Duration::from_millis(toast.duration_ms),
+        toast.id,
         Message::DismissToast,
     )
 }

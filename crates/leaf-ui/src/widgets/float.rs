@@ -2,7 +2,7 @@ use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::Modifiers;
 use iced::widget::{column, container, mouse_area, row, shader, space, text};
-use iced::{Background, Element, Length, Padding, Rectangle};
+use iced::{Element, Length, Padding, Rectangle};
 
 use leaf_core::float::{
     DictRenderLine, FLOAT_VISIBLE_DICT_LINES, FLOAT_VISIBLE_FOOTNOTE_LINES,
@@ -12,7 +12,8 @@ use leaf_core::float::{
 use leaf_core::pane::ShaderMode;
 use leaf_core::render::TileId;
 
-use crate::theme::{SPACING_MD, UiTheme, sharp_border, to_iced};
+use super::sharp_card_style;
+use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, to_iced_color};
 use crate::viewport::{
     DrawPageQuad, DrawSolidRect, SharedGpuSync, ViewportInteraction, ViewportProgram,
 };
@@ -34,20 +35,21 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     on_settings: fn(&'static str) -> M,
     on_dict_entry: fn(usize) -> M,
 ) -> Element<'a, M> {
-    let p = &ui.palette;
+    let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
-    let font_bold = ui.font_bold();
-    let bg = to_iced(p.base01);
-    let border_col = to_iced(p.border_strong);
-    let sep_col = to_iced(p.base03);
-    let title_col = to_iced(p.base05);
-    let body_col = to_iced(p.base05);
+    let bold_font = ui.bold_font();
+    let bg = to_iced_color(palette.base01);
+    let border_col = to_iced_color(palette.border_strong);
+    let sep_col = to_iced_color(palette.base03);
+    let title_col = to_iced_color(palette.base05);
+    let body_col = to_iced_color(palette.base05);
 
-    let [fx, fy, fw, fh] = float_state.compute_rect_in_pane(pane_size.0, pane_size.1);
+    let [float_x, float_y, float_w, float_h] =
+        float_state.compute_rect_in_pane(pane_size.0, pane_size.1);
     let header_h = ui.float_header_height();
-    let inner_w = (fw - hairline * 2.0).max(40.0);
-    let body_h = (fh - header_h - hairline * 2.0).max(40.0);
+    let inner_w = (float_w - hairline * 2.0).max(40.0);
+    let body_h = (float_h - header_h - hairline * 2.0).max(40.0);
 
     let max_header_chars = ((inner_w - SPACING_MD * 2.0).max(40.0)
         / ui.char_advance(ui.sizes.which_key))
@@ -56,7 +58,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let header_title = super::truncate_ellipsis(&float_state.title(), max_header_chars);
     let header = container(
         text(header_title)
-            .font(font_bold)
+            .font(bold_font)
             .size(ui.sizes.which_key)
             .color(title_col)
             .wrapping(text::Wrapping::None),
@@ -83,18 +85,18 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             }
             let uv_x = (*norm_x - uv_w * 0.5).clamp(0.0, 1.0 - uv_w);
             let uv_y = (*norm_y - uv_h * 0.5).clamp(0.0, 1.0 - uv_h);
-            let frame_rgba = p.page_frame.to_array();
+            let frame_rgba = palette.page_frame.to_array();
             let program = ViewportProgram {
                 pane_id: float_state.pane_id,
                 interactive: false,
                 is_focused: false,
                 over_link: false,
                 is_region_select: false,
-                void_color: p.base01,
-                dark_paper: p.dark_paper,
-                dark_ink: p.base05,
-                sepia_paper: p.sepia_paper,
-                sepia_ink: p.sepia_ink,
+                void_color: palette.base01,
+                dark_paper: palette.dark_paper,
+                dark_ink: palette.base05,
+                sepia_paper: palette.sepia_paper,
+                sepia_ink: palette.sepia_ink,
                 wheel_scroll_px: 48.0,
                 wheel_zoom_step: 1.10,
                 pages: vec![DrawPageQuad {
@@ -183,11 +185,11 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             smooth,
             zen,
         } => {
-            let label_col = to_iced(p.base04);
-            let value_col = to_iced(p.base0d);
+            let label_col = to_iced_color(palette.base04);
+            let value_col = to_iced_color(palette.base0d);
             // Selected row = active emphasis (base06), not the blue
             // reserved for values/links (AGENTS.md palette rule).
-            let selected_col = to_iced(p.base06);
+            let selected_col = to_iced_color(palette.base06);
             let on_off = |b: bool| if b { "ON" } else { "OFF" };
             // Row actions come from core's SETTINGS_MENU_ACTIONS by
             // position — the widget only supplies labels/values, so
@@ -228,7 +230,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                     .clip(true)
                     ._boxed(),
                     text(value)
-                        .font(font_bold)
+                        .font(bold_font)
                         .size(ui.sizes.which_key)
                         .color(value_col)
                         .wrapping(text::Wrapping::None)
@@ -240,7 +242,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 col = col.push(
                     mouse_area(
                         container(r)
-                            .padding([6.0, SPACING_MD])
+                            .padding([SPACING_SM, SPACING_MD])
                             .width(Length::Fill)
                             .clip(true),
                     )
@@ -248,7 +250,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                     ._boxed(),
                 );
             }
-            container(col).padding([6.0, 0.0])._boxed()
+            container(col).padding([SPACING_SM, 0.0])._boxed()
         }
         FloatPayload::Dictionary {
             result,
@@ -256,13 +258,13 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             active_entry,
             ..
         } => {
-            let muted_col = to_iced(p.base04);
-            let dim_col = to_iced(p.base03);
-            let accent_col = to_iced(p.base0d);
-            let head_col = to_iced(p.base06);
-            let body_pad_h = 14.0_f32;
-            let body_pad_v = 10.0_f32;
-            let content_w = (inner_w - body_pad_h * 2.0).max(40.0);
+            let muted_col = to_iced_color(palette.base04);
+            let dim_col = to_iced_color(palette.base03);
+            let accent_col = to_iced_color(palette.base0d);
+            let heading_col = to_iced_color(palette.base06);
+            let body_padding_horizontal = SPACING_LG;
+            let body_padding_vertical = SPACING_MD;
+            let content_w = (inner_w - body_padding_horizontal * 2.0).max(40.0);
             let wrap_cols = (content_w / ui.char_advance(ui.sizes.which_key))
                 .floor()
                 .max(20.0) as usize;
@@ -272,22 +274,14 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let start = (*scroll_line).min(max_scroll);
             let end = (start + FLOAT_VISIBLE_DICT_LINES).min(lines.len());
 
-            // No footer in any float popup: the card ends at the content.
-            let _scroll_area_max_h = body_h;
-
             let mut list_col = column![].spacing(3.0).width(Length::Fill);
             for line in &lines[start..end] {
                 match line {
                     DictRenderLine::Divider => {
-                        let div = container(space::horizontal().height(Length::Fixed(hairline)))
-                            .width(Length::Fill)
-                            .height(Length::Fixed(hairline))
-                            .padding([4.0, 0.0])
-                            .style(move |_| container::Style {
-                                background: Some(Background::Color(sep_col)),
-                                ..Default::default()
-                            });
-                        list_col = list_col.push(div._boxed());
+                        let divider = container(super::hairline_h(sep_col, hairline))
+                            .padding([SPACING_XS, 0.0])
+                            .width(Length::Fill);
+                        list_col = list_col.push(divider._boxed());
                     }
                     DictRenderLine::EntryHeader {
                         entry_idx,
@@ -296,7 +290,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         freq_badge,
                     } => {
                         let is_active = *entry_idx == *active_entry;
-                        let expr_col = if is_active { accent_col } else { head_col };
+                        let expr_col = if is_active { accent_col } else { heading_col };
                         let freq_str = freq_badge
                             .as_ref()
                             .map(|f| {
@@ -328,7 +322,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
 
                         let mut hrow = row![
                             text(expr_trunc)
-                                .font(font_bold)
+                                .font(bold_font)
                                 .size(ui.sizes.which_key + 3.0)
                                 .color(expr_col)
                                 .wrapping(text::Wrapping::None)
@@ -384,7 +378,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         let t_trunc = super::truncate_ellipsis(title, max_title);
                         let mut drow = row![
                             text(t_trunc)
-                                .font(font_bold)
+                                .font(bold_font)
                                 .size(ui.sizes.float_footer)
                                 .color(muted_col)
                                 .wrapping(text::Wrapping::None)
@@ -433,13 +427,13 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 .width(Length::Fill)
                 .height(Length::Shrink)
                 .clip(true)
-                .padding([body_pad_v, body_pad_h])
+                .padding([body_padding_vertical, body_padding_horizontal])
                 ._boxed()
         }
     };
 
     let card_h = match &float_state.payload {
-        FloatPayload::PdfLinkPeek { .. } => Length::Fixed(fh),
+        FloatPayload::PdfLinkPeek { .. } => Length::Fixed(float_h),
         FloatPayload::EpubFootnote { .. }
         | FloatPayload::PipeOutput { .. }
         | FloatPayload::Dictionary { .. }
@@ -449,14 +443,10 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let card_col = column![header, header_div, body];
 
     let card = container(card_col)
-        .width(Length::Fixed(fw))
+        .width(Length::Fixed(float_w))
         .height(card_h)
         .clip(true)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg)),
-            border: sharp_border(border_col, hairline),
-            ..Default::default()
-        });
+        .style(move |_| sharp_card_style(bg, border_col, hairline));
 
     let interactive_card = mouse_area(card)
         .on_enter(on_enter)
@@ -467,10 +457,10 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding {
-            top: fy.max(0.0),
+            top: float_y.max(0.0),
             right: 0.0,
             bottom: 0.0,
-            left: fx.max(0.0),
+            left: float_x.max(0.0),
         })
         .align_x(Horizontal::Left)
         .align_y(Vertical::Top)

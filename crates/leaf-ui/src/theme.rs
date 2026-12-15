@@ -1,9 +1,11 @@
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use iced::font::{Family, Weight};
 use iced::{Border, Color, Font};
 
 use leaf_core::config::{FontSizes, RgbColor, ThemePalette};
+use leaf_core::expand_tilde;
 
 pub const DEFAULT_FONT_FAMILY: &str = "monospace";
 
@@ -41,17 +43,35 @@ pub fn font_for_family(family_name: &str, bold: bool) -> Font {
     }
 }
 
+pub const SPACING_XS: f32 = 4.0;
 pub const SPACING_SM: f32 = 6.0;
 pub const SPACING_MD: f32 = 10.0;
 pub const SPACING_LG: f32 = 14.0;
 
 #[inline]
-pub fn to_iced(c: RgbColor) -> Color {
-    Color::from_rgb(c.r, c.g, c.b)
+pub fn to_iced_color(rgb: RgbColor) -> Color {
+    Color::from_rgb(rgb.r, rgb.g, rgb.b)
+}
+
+/// Read a user-configured `theme.font_path`; empty/unreadable paths
+/// log a warning and fall back to the bundled font.
+pub fn load_custom_font_bytes(font_path: &str) -> Option<Vec<u8>> {
+    let trimmed = font_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = expand_tilde(Path::new(trimmed));
+    match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) => {
+            tracing::warn!(%err, path = %path.display(), "theme.font_path unreadable; using bundled font");
+            None
+        }
+    }
 }
 
 #[inline]
-pub fn hairline_px(scale_factor: f32) -> f32 {
+fn hairline_px(scale_factor: f32) -> f32 {
     1.0 / scale_factor.clamp(1.0, 3.0)
 }
 
@@ -68,12 +88,12 @@ pub fn build_iced_theme(palette: &ThemePalette) -> iced::Theme {
     iced::Theme::custom(
         palette.name.clone(),
         iced::theme::palette::Seed {
-            background: to_iced(palette.base00),
-            text: to_iced(palette.base05),
-            primary: to_iced(palette.base0d),
-            success: to_iced(palette.base0b),
-            warning: to_iced(palette.base0a),
-            danger: to_iced(palette.base08),
+            background: to_iced_color(palette.base00),
+            text: to_iced_color(palette.base05),
+            primary: to_iced_color(palette.base0d),
+            success: to_iced_color(palette.base0b),
+            warning: to_iced_color(palette.base0a),
+            danger: to_iced_color(palette.base08),
         },
     )
 }
@@ -95,12 +115,12 @@ impl UiTheme {
         font_for_family(&self.font_family, false)
     }
 
-    pub fn font_bold(&self) -> Font {
+    pub fn bold_font(&self) -> Font {
         font_for_family(&self.font_family, true)
     }
 
-    pub fn char_advance(&self, px: f32) -> f32 {
-        (px * 0.62).max(4.0)
+    pub fn char_advance(&self, font_size_px: f32) -> f32 {
+        (font_size_px * 0.62).max(4.0)
     }
 
     pub fn header_height(&self) -> f32 {

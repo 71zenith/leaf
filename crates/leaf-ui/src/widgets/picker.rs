@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use leaf_core::config::BindingValue;
 use leaf_core::picker::{PickerCandidate, PickerState};
 
-use crate::theme::{SPACING_MD, UiTheme, sharp_border, to_iced};
+use super::{sharp_card_style, solid_fill};
+use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color};
 
 pub const PICKER_INPUT_ID: &str = "leaf-picker-input";
 
@@ -270,46 +271,46 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     on_select_row: fn(usize) -> M,
     on_hover_row: fn(usize) -> M,
 ) -> Element<'a, M> {
-    let p = &theme.palette;
+    let palette = &theme.palette;
     let hairline = theme.hairline();
     let card_w = (window_width - 32.0).clamp(0.0, max_card_width.max(320.0));
     let font = theme.font();
-    let font_bold = theme.font_bold();
+    let bold_font = theme.bold_font();
     let row_h = theme.picker_row_height();
 
-    let bg = to_iced(p.base01);
-    let active_bg = to_iced(p.base02);
-    let border_col = to_iced(p.border_strong);
-    let divider_col = to_iced(p.base03);
-    let prompt_col = to_iced(p.base06);
-    let prefix_col = to_iced(p.base0d);
-    let label_col = to_iced(p.base05);
-    let match_col = to_iced(p.base0d);
-    let marg_col = to_iced(p.base0f);
-    let meta_col = to_iced(p.base04);
+    let bg = to_iced_color(palette.base01);
+    let active_bg = to_iced_color(palette.base02);
+    let border_col = to_iced_color(palette.border_strong);
+    let divider_col = to_iced_color(palette.base03);
+    let prompt_col = to_iced_color(palette.base06);
+    let prefix_col = to_iced_color(palette.base0d);
+    let label_col = to_iced_color(palette.base05);
+    let match_col = to_iced_color(palette.base0d);
+    let marginalia_col = to_iced_color(palette.base0f);
+    let meta_col = to_iced_color(palette.base04);
 
-    let count_str = if let Some(note) = &picker.header_note {
+    let candidate_count_label = if let Some(note) = &picker.header_note {
         format!("{note} · {}", picker.candidates.len())
     } else {
         format!("{}", picker.candidates.len())
     };
     let header_row = row![
         text(picker.source.title())
-            .font(font_bold)
+            .font(bold_font)
             .size(theme.sizes.picker_marginalia)
             .color(meta_col)
             .wrapping(text::Wrapping::None),
         space::horizontal().width(Length::Fill),
         container(
-            text(count_str)
+            text(candidate_count_label)
                 .font(font)
                 .size(theme.sizes.picker_marginalia)
-                .color(marg_col)
+                .color(marginalia_col)
                 .wrapping(text::Wrapping::None)
         )
         .align_x(Horizontal::Right),
     ]
-    .padding([6.0, SPACING_MD])
+    .padding([SPACING_SM, SPACING_MD])
     .align_y(Vertical::Center);
 
     let input = text_input(picker.source.query_placeholder(), &picker.query)
@@ -317,12 +318,12 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         .on_input(on_query)
         .font(font)
         .size(theme.sizes.picker_prompt)
-        .padding([4.0, 4.0])
+        .padding([SPACING_XS, SPACING_XS])
         .width(Length::Fill)
         .style(move |_, _| text_input::Style {
             background: Background::Color(bg),
             border: sharp_border(bg, 0.0),
-            placeholder: marg_col,
+            placeholder: marginalia_col,
             value: prompt_col,
             selection: active_bg,
         });
@@ -337,13 +338,13 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 
     let prompt_row = row![
         text(picker.source.prompt_prefix())
-            .font(font_bold)
+            .font(bold_font)
             .size(theme.sizes.picker_prompt)
             .color(prefix_col),
         intercepted_input,
     ]
-    .spacing(4.0)
-    .padding([4.0, SPACING_MD])
+    .spacing(SPACING_XS)
+    .padding([SPACING_XS, SPACING_MD])
     .align_y(Vertical::Center);
 
     let prompt_divider = super::hairline_h(divider_col, hairline);
@@ -357,7 +358,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 text(picker.source.empty_text(!picker.query.is_empty()))
                     .font(font)
                     .size(theme.sizes.picker_label)
-                    .color(marg_col)
+                    .color(marginalia_col)
                     .wrapping(text::Wrapping::None),
             )
             .width(Length::Fill)
@@ -367,32 +368,32 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             ._boxed(),
         );
     } else {
-        let marg_adv = theme.char_advance(theme.sizes.picker_marginalia);
-        let lbl_adv = theme.char_advance(theme.sizes.picker_label);
+        let marginalia_advance = theme.char_advance(theme.sizes.picker_marginalia);
+        let label_advance = theme.char_advance(theme.sizes.picker_label);
         let row_inner_w = (card_w - SPACING_MD * 2.0).max(80.0);
 
         // Compute uniform right-aligned marginalia width if numeric page labels exist so column numbers align cleanly.
-        let max_marg_px = visible
+        let max_marginalia_px = visible
             .iter()
-            .map(|c| c.marginalia.chars().count() as f32 * marg_adv + 8.0)
+            .map(|c| c.marginalia.chars().count() as f32 * marginalia_advance + 8.0)
             .fold(0.0f32, f32::max)
             .min(row_inner_w * 0.40);
 
-        for (rel_idx, cand) in visible.iter().enumerate() {
+        for (rel_idx, candidate) in visible.iter().enumerate() {
             let abs_idx = start_idx + rel_idx;
             let is_selected = abs_idx == picker.selected;
             let row_bg = if is_selected { active_bg } else { bg };
-            let marg_w = if cand.marginalia.is_empty() {
+            let marginalia_width = if candidate.marginalia.is_empty() {
                 0.0
             } else {
-                max_marg_px.max(48.0).min(row_inner_w * 0.40)
+                max_marginalia_px.max(48.0).min(row_inner_w * 0.40)
             };
-            let gap = if marg_w > 0.0 { 10.0 } else { 0.0 };
-            let primary_avail_px = (row_inner_w - marg_w - gap).max(40.0);
-            let max_primary_chars = (primary_avail_px / lbl_adv).floor().max(6.0) as usize;
+            let gap = if marginalia_width > 0.0 { 10.0 } else { 0.0 };
+            let primary_avail_px = (row_inner_w - marginalia_width - gap).max(40.0);
+            let max_primary_chars = (primary_avail_px / label_advance).floor().max(6.0) as usize;
 
             let primary_el =
-                render_highlighted_label(theme, cand, max_primary_chars, label_col, match_col);
+                render_highlighted_label(theme, candidate, max_primary_chars, label_col, match_col);
             let primary_box = container(primary_el)
                 .width(Length::Fill)
                 .clip(true)
@@ -400,13 +401,19 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 
             let mut row_items = row![primary_box._boxed()].align_y(Vertical::Center);
 
-            if !cand.marginalia.is_empty() {
-                let m_color = if is_selected { meta_col } else { marg_col };
-                let max_m = ((marg_w - 4.0).max(20.0) / marg_adv).floor().max(4.0) as usize;
+            if !candidate.marginalia.is_empty() {
+                let m_color = if is_selected {
+                    meta_col
+                } else {
+                    marginalia_col
+                };
+                let max_marginalia_chars = ((marginalia_width - 4.0).max(20.0) / marginalia_advance)
+                    .floor()
+                    .max(4.0) as usize;
                 // Head-truncate (keep the start, ellipsis at the end): showing
                 // only the tail made long descriptions unreadable ("…n in
                 // Library grid or list", or a single trailing char).
-                let m_text = super::truncate_ellipsis(&cand.marginalia, max_m);
+                let m_text = super::truncate_ellipsis(&candidate.marginalia, max_marginalia_chars);
                 row_items = row_items.push(space::horizontal().width(Length::Fixed(gap))._boxed());
                 row_items = row_items.push(
                     container(
@@ -416,7 +423,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                             .color(m_color)
                             .wrapping(text::Wrapping::None),
                     )
-                    .width(Length::Fixed(marg_w))
+                    .width(Length::Fixed(marginalia_width))
                     .align_x(Horizontal::Right)
                     .align_y(Vertical::Center)
                     ._boxed(),
@@ -428,10 +435,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 .height(Length::Fixed(row_h))
                 .padding([0.0, SPACING_MD])
                 .align_y(Vertical::Center)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(row_bg)),
-                    ..Default::default()
-                });
+                .style(move |_| solid_fill(row_bg));
 
             list_col = list_col.push(
                 mouse_area(row_container)
@@ -448,11 +452,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let card = mouse_area(
         container(card_body)
             .width(Length::Fixed(card_w))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(bg)),
-                border: sharp_border(border_col, hairline),
-                ..Default::default()
-            }),
+            .style(move |_| sharp_card_style(bg, border_col, hairline)),
     )
     .on_press(on_card_click);
 
@@ -474,17 +474,17 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 
 fn render_highlighted_label<'a, M: 'a>(
     theme: &UiTheme,
-    cand: &PickerCandidate,
+    candidate: &PickerCandidate,
     max_chars: usize,
     base_color: iced::Color,
     hit_color: iced::Color,
 ) -> Element<'a, M> {
     let font = theme.font();
-    let font_bold = theme.font_bold();
+    let bold_font = theme.bold_font();
     let font_size = theme.sizes.picker_label;
 
-    if cand.match_indices.is_empty() {
-        let s = super::truncate_ellipsis(&cand.primary, max_chars);
+    if candidate.match_indices.is_empty() {
+        let s = super::truncate_ellipsis(&candidate.primary, max_chars);
         return text(s)
             .font(font)
             .size(font_size)
@@ -493,8 +493,8 @@ fn render_highlighted_label<'a, M: 'a>(
             ._boxed();
     }
 
-    let truncated = super::truncate_ellipsis(&cand.primary, max_chars);
-    let max_hit_idx = if truncated.len() == cand.primary.len() {
+    let truncated = super::truncate_ellipsis(&candidate.primary, max_chars);
+    let max_hit_idx = if truncated.len() == candidate.primary.len() {
         usize::MAX
     } else {
         max_chars.saturating_sub(1)
@@ -504,7 +504,7 @@ fn render_highlighted_label<'a, M: 'a>(
     let mut cur_buf = String::new();
     let mut cur_hit = false;
     let mut m_pos = 0usize;
-    let matches = &cand.match_indices;
+    let matches = &candidate.match_indices;
 
     for (idx, ch) in truncated.chars().enumerate() {
         while m_pos < matches.len() && (matches[m_pos] as usize) < idx {
@@ -513,7 +513,7 @@ fn render_highlighted_label<'a, M: 'a>(
         let is_hit = idx < max_hit_idx && m_pos < matches.len() && (matches[m_pos] as usize) == idx;
         if idx > 0 && is_hit != cur_hit && !cur_buf.is_empty() {
             let color = if cur_hit { hit_color } else { base_color };
-            let f = if cur_hit { font_bold } else { font };
+            let f = if cur_hit { bold_font } else { font };
             spans.push(span(std::mem::take(&mut cur_buf)).color(color).font(f));
         }
         cur_hit = is_hit;
@@ -521,7 +521,7 @@ fn render_highlighted_label<'a, M: 'a>(
     }
     if !cur_buf.is_empty() {
         let color = if cur_hit { hit_color } else { base_color };
-        let f = if cur_hit { font_bold } else { font };
+        let f = if cur_hit { bold_font } else { font };
         spans.push(span(cur_buf).color(color).font(f));
     }
 

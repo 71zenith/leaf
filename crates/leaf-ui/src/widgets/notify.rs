@@ -1,13 +1,18 @@
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, mouse_area, space, stack, text};
-use iced::{Background, Element, Length, Padding};
+use iced::{Element, Length, Padding};
 
 use leaf_core::NotifySeverity;
 use leaf_core::config::ToastPosition;
 use leaf_core::notify::ToastItem;
 
-use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, sharp_border, to_iced};
+use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, to_iced_color};
+
+/// Inset from window edges; the header/statusline edges are
+/// cleared by adding the bar height to this inset.
+const TOAST_INSET: f32 = 12.0;
+use super::{sharp_card_style, solid_fill};
 
 pub fn notification_stack<'a, M: Clone + 'a>(
     theme: &UiTheme,
@@ -22,14 +27,14 @@ pub fn notification_stack<'a, M: Clone + 'a>(
             ._boxed();
     }
 
-    let p = &theme.palette;
+    let palette = &theme.palette;
     let hairline = theme.hairline();
     let font = theme.font();
-    let font_bold = theme.font_bold();
-    let bg = to_iced(p.base01);
-    let border_col = to_iced(p.border_strong);
-    let title_col = to_iced(p.base05);
-    let body_col = to_iced(p.base04);
+    let bold_font = theme.bold_font();
+    let bg = to_iced_color(palette.base01);
+    let border_col = to_iced_color(palette.border_strong);
+    let title_col = to_iced_color(palette.base05);
+    let body_col = to_iced_color(palette.base04);
 
     let (horizontal, vertical, at_bottom) = match position {
         ToastPosition::TopRight => (Horizontal::Right, Vertical::Top, false),
@@ -42,15 +47,15 @@ pub fn notification_stack<'a, M: Clone + 'a>(
 
     for item in toasts {
         let strip_col = match item.severity {
-            NotifySeverity::Info => to_iced(p.base0d),
-            NotifySeverity::Ok => to_iced(p.base0b),
-            NotifySeverity::Warn => to_iced(p.base0a),
-            NotifySeverity::Error => to_iced(p.base08),
+            NotifySeverity::Info => to_iced_color(palette.base0d),
+            NotifySeverity::Ok => to_iced_color(palette.base0b),
+            NotifySeverity::Warn => to_iced_color(palette.base0a),
+            NotifySeverity::Error => to_iced_color(palette.base08),
         };
 
         let mut text_col = column![
             text(item.title.clone())
-                .font(font_bold)
+                .font(bold_font)
                 .size(theme.sizes.notify_title)
                 .color(title_col)
                 .wrapping(text::Wrapping::WordOrGlyph)
@@ -69,14 +74,10 @@ pub fn notification_stack<'a, M: Clone + 'a>(
             );
         }
 
-        // Flush full-height 3px vertical accent strip along inside-left edge.
         let strip = container(space::horizontal().width(Length::Fixed(3.0)))
             .width(Length::Fixed(3.0))
             .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(strip_col)),
-                ..Default::default()
-            });
+            .style(move |_| solid_fill(strip_col));
 
         let body_box = container(text_col)
             .width(Length::Fixed(340.0))
@@ -91,11 +92,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         let card = container(stack![body_box, strip])
             .width(Length::Fixed(340.0))
             .clip(true)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(bg)),
-                border: sharp_border(border_col, hairline),
-                ..Default::default()
-            });
+            .style(move |_| sharp_card_style(bg, border_col, hairline));
 
         let id = item.id;
         stack_col = stack_col.push(mouse_area(card).on_press(on_dismiss(id)));
@@ -115,17 +112,17 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         })
         .padding(Padding {
             top: if at_bottom {
-                12.0
+                TOAST_INSET
             } else {
-                theme.header_height() + 12.0
+                theme.header_height() + TOAST_INSET
             },
-            right: 12.0,
+            right: TOAST_INSET,
             bottom: if at_bottom {
-                theme.statusline_height() + 12.0
+                theme.statusline_height() + TOAST_INSET
             } else {
-                12.0
+                TOAST_INSET
             },
-            left: 12.0,
+            left: TOAST_INSET,
         })
         .align_x(horizontal)
         .align_y(vertical)
