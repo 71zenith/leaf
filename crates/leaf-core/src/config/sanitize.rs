@@ -317,6 +317,30 @@ impl ConfigFile {
             8.0,
             200.0,
         );
+        self.floats.hover_anchor_width = clamp_finite(
+            self.floats.hover_anchor_width,
+            defaults.floats.hover_anchor_width,
+            8.0,
+            400.0,
+        );
+        self.floats.hover_anchor_height = clamp_finite(
+            self.floats.hover_anchor_height,
+            defaults.floats.hover_anchor_height,
+            8.0,
+            200.0,
+        );
+        self.floats.dict_anchor_width = clamp_finite(
+            self.floats.dict_anchor_width,
+            defaults.floats.dict_anchor_width,
+            8.0,
+            400.0,
+        );
+        self.floats.dict_anchor_height = clamp_finite(
+            self.floats.dict_anchor_height,
+            defaults.floats.dict_anchor_height,
+            8.0,
+            200.0,
+        );
         self.floats.dict_list_width = clamp_finite(
             self.floats.dict_list_width,
             defaults.floats.dict_list_width,

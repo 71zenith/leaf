@@ -156,6 +156,10 @@ peek_footnote_width = 440.0        # EPUB footnote peek float preferred width (p
 peek_footnote_height = 240.0       # EPUB footnote peek float preferred height (px)
 peek_anchor_width = 140.0          # peek fallback anchor width when link rect is unknown (px)
 peek_anchor_height = 18.0          # peek fallback anchor height when link rect is unknown (px)
+hover_anchor_width = 20.0          # hover fallback anchor width when link rect is unknown (px)
+hover_anchor_height = 16.0         # hover fallback anchor height when link rect is unknown (px)
+dict_anchor_width = 48.0           # dict hover fallback anchor width when page rect is unknown (px)
+dict_anchor_height = 16.0          # dict hover fallback anchor height when page rect is unknown (px)
 dict_list_width = 520.0            # installed-dictionaries float preferred width (px)
 dict_list_height = 340.0           # installed-dictionaries float preferred height (px)
 

@@ -174,9 +174,12 @@ impl AppState {
                     .as_ref()
                     .is_none_or(|f| f.tier == FloatTier::Tier1Hover)
                 {
-                    let anchor = self
-                        .link_rect_in_pane(pane_id, l)
-                        .unwrap_or([pane_pos.0, pane_pos.1, 20.0, 16.0]);
+                    let anchor = self.link_rect_in_pane(pane_id, l).unwrap_or([
+                        pane_pos.0,
+                        pane_pos.1,
+                        self.config.raw.floats.hover_anchor_width,
+                        self.config.raw.floats.hover_anchor_height,
+                    ]);
                     self.open_link_peek_float(pane_id, l, anchor, FloatTier::Tier1Hover);
                 }
             }

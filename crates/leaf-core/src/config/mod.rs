@@ -247,6 +247,10 @@ pub struct FloatsConfig {
     pub peek_footnote_height: f32,
     pub peek_anchor_width: f32,
     pub peek_anchor_height: f32,
+    pub hover_anchor_width: f32,
+    pub hover_anchor_height: f32,
+    pub dict_anchor_width: f32,
+    pub dict_anchor_height: f32,
     pub dict_list_width: f32,
     pub dict_list_height: f32,
 }

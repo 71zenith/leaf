@@ -259,7 +259,12 @@ impl AppState {
         let anchor_pane_rect = underline_rects
             .first()
             .and_then(|&r| self.page_norm_rect_to_pane(pane_id, page_idx, r))
-            .unwrap_or([pane_pos.0, pane_pos.1, 48.0, 16.0]);
+            .unwrap_or([
+                pane_pos.0,
+                pane_pos.1,
+                self.config.raw.floats.dict_anchor_width,
+                self.config.raw.floats.dict_anchor_height,
+            ]);
         let page_underline_rects = underline_rects.into_iter().map(|r| (page_idx, r)).collect();
 
         self.hover_grace_seq += 1;
