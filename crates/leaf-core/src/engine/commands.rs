@@ -123,7 +123,6 @@ impl AppState {
                 }
             }
             "picker.yanks" => self.open_picker(PickerSource::Yanks),
-            "analytics.open" => self.open_analytics_float(),
             "library.open" => {
                 self.open_library_in_active_pane();
             }
@@ -654,6 +653,12 @@ impl AppState {
             }
             "buffer.close" => {
                 self.close_active_buffer();
+                self.sync_mode_for_active_pane();
+                self.sync_analytics_for_active_pane(false);
+                self.sync_discord_immediate();
+            }
+            "buffer.welcome" => {
+                self.show_welcome_in_slot(self.active_slot);
                 self.sync_mode_for_active_pane();
                 self.sync_analytics_for_active_pane(false);
                 self.sync_discord_immediate();

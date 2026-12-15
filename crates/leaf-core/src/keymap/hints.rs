@@ -9,6 +9,8 @@ pub struct LinkHintItem {
     pub link: PageLink,
     /// Visual anchor inside the active pane `[x, y, w, h]` computed when entering hint mode.
     pub pane_rect: [f32; 4],
+    /// Some when this hint targets an image (link is synthetic).
+    pub image_rect: Option<[f32; 4]>,
 }
 
 #[derive(Debug, Clone)]
@@ -36,10 +38,6 @@ impl LinkHintState {
 }
 
 /// Generate compact, prefix-free home-row hint labels (`a, s, d, f, ...` or `aa, as, ...`).
-pub fn generate_hint_labels(count: usize) -> Vec<String> {
-    generate_hint_labels_with_alphabet(count, DEFAULT_HINT_ALPHABET)
-}
-
 pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<String> {
     if count == 0 {
         return Vec::new();

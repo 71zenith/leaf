@@ -925,6 +925,15 @@ impl LibraryState {
         false
     }
 
+    /// Clamp scroll into range without moving it toward the cursor
+    /// (used when restoring parked state at a possibly-new pane size).
+    pub fn clamp_scroll(&mut self, pane_w: f32, pane_h: f32) {
+        let filter_bar_h = if self.filter_editing { 28.0 } else { 0.0 };
+        let eff_h = (pane_h - filter_bar_h).max(40.0);
+        let max_scroll = (self.total_content_height(pane_w) - eff_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+    }
+
     pub fn ensure_cursor_visible(&mut self, pane_w: f32, pane_h: f32) {
         let filter_bar_h = if self.filter_editing { 28.0 } else { 0.0 };
         let eff_h = (pane_h - filter_bar_h).max(40.0);
@@ -1390,10 +1399,6 @@ impl CoverCache {
             }
         }
         evicted
-    }
-
-    pub fn clear_failures(&mut self) {
-        self.failed.clear();
     }
 
     pub fn remove(&mut self, key: &str) {

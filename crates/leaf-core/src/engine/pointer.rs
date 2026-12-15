@@ -1,4 +1,5 @@
 use super::*;
+use crate::pane::visual::{VisualKind, VisualPos};
 
 impl AppState {
     pub fn ensure_page_text(
@@ -32,14 +33,7 @@ impl AppState {
             } else {
                 PageTextData::default()
             };
-            while self.text_cache.len() >= MAX_TEXT_CACHE_PAGES {
-                let Some(old) = self.text_cache_order.pop_front() else {
-                    break;
-                };
-                self.text_cache.remove(&old);
-            }
             self.text_cache.insert(key, data);
-            self.text_cache_order.push_back(key);
         }
         self.text_cache.get(&key)
     }
@@ -72,19 +66,38 @@ impl AppState {
             } else {
                 Vec::new()
             };
-            while self.link_cache.len() >= MAX_LINK_CACHE_PAGES {
-                let Some(old) = self.link_cache_order.pop_front() else {
-                    break;
-                };
-                self.link_cache.remove(&old);
-            }
             self.link_cache.insert(key, links);
-            self.link_cache_order.push_back(key);
         }
         self.link_cache
             .get(&key)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// Images on a page (normalized rects), extracted on demand
+    /// from the main-thread document handle and LRU-cached. Pages
+    /// without a main doc (async-opened) yield no images.
+    pub fn ensure_page_images(
+        &mut self,
+        buffer_id: BufferId,
+        page_idx: u32,
+    ) -> Option<std::sync::Arc<Vec<[f32; 4]>>> {
+        let (epoch, mu_idx) = {
+            let buf = self.buffers.get(buffer_id)?;
+            if page_idx as usize >= buf.page_count() {
+                return None;
+            }
+            (buf.reload_epoch.0, buf.mupdf_page_index(page_idx as usize))
+        };
+        let key = (buffer_id, epoch, page_idx);
+        if let Some(hit) = self.image_cache.get(&key) {
+            return Some(std::sync::Arc::clone(hit));
+        }
+        let doc = self.main_docs.get(&(buffer_id, epoch))?.clone();
+        let rects = crate::text::extract_page_images_from_doc(&doc, mu_idx).ok()?;
+        let arc = std::sync::Arc::new(rects);
+        self.image_cache.insert(key, std::sync::Arc::clone(&arc));
+        Some(arc)
     }
 
     pub(super) fn prune_inactive_main_docs(&mut self) {
@@ -172,6 +185,11 @@ impl AppState {
             && let Some(slot) = self.slot_for_pane_id(pane_id)
             && slot == self.active_slot
         {
+            if let Some((ox, oy)) = self.pointer_drag_origin
+                && (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2) > 16.0
+            {
+                self.pointer_drag_moved = true;
+            }
             let (vw, vh) = self.active_pane().last_viewport;
             if let Some(mag) = &mut self.magnify {
                 mag.on_mouse_move(pane_pos, vw, vh);
@@ -190,13 +208,50 @@ impl AppState {
             return effects;
         }
 
-        // Keyboard submodes own the pointer too: no hover peeks/dict
-        // scans/drag extensions underneath hint labels or a visual
-        // selection. A leftover dragging selection from a pre-submode
-        // press also stops extending here.
+        // Visual mode: dragging from a mouse press extends the head
+        // (4px threshold for Char/Line so pointer tremor doesn't
+        // extend; Caret follows freely). Edge auto-scroll applies.
+        if self.mode == InputMode::Visual {
+            if let Some((ox, oy)) = self.pointer_drag_origin {
+                let beyond = (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2) > 16.0;
+                if beyond {
+                    self.pointer_drag_moved = true;
+                }
+                let is_caret = self
+                    .visual
+                    .as_ref()
+                    .is_some_and(|v| v.kind == VisualKind::Caret);
+                if (beyond || is_caret)
+                    && let Some(slot) = self.slot_for_pane_id(pane_id)
+                    && let Some((bid, _epoch, page_idx, nx, ny)) =
+                        self.page_point_at_pane_pos(slot, pane_pos)
+                    && self.visual.as_ref().is_some_and(|v| v.buffer_id == bid)
+                    && let Some(text) = self.ensure_page_text(bid, page_idx)
+                    && let Some(idx) = hit_test_char(text, nx, ny)
+                {
+                    if let Some(v) = &mut self.visual {
+                        v.cursor = VisualPos {
+                            page: page_idx,
+                            idx,
+                        };
+                        if v.kind == VisualKind::Caret {
+                            v.anchor = v.cursor;
+                        }
+                        v.curswant = -1.0;
+                    }
+                    self.visual_ensure_visible();
+                    self.schedule_renders_for_slot(slot);
+                }
+            }
+            return effects;
+        }
+        // Other keyboard submodes own the pointer too: no hover
+        // peeks/dict scans/drag extensions underneath hint labels. A
+        // leftover dragging selection from a pre-submode press also
+        // stops extending here.
         if matches!(
             self.mode,
-            InputMode::Visual | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
+            InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
         ) {
             if let Some(sel) = &mut self.selection {
                 sel.is_dragging = false;
@@ -273,11 +328,19 @@ impl AppState {
                     if let Some(text) = self.ensure_page_text(bid, page_idx)
                         && let Some(idx) = hit_test_char(text, nx, ny)
                     {
+                        // Anchor at the press char when the drag
+                        // started on a link (recorded at pointer-down).
+                        let (anchor_page, anchor_idx) = match self.selection_press_anchor {
+                            Some((pbid, pepoch, ppage, pidx)) if pbid == bid && pepoch == epoch => {
+                                (ppage, pidx)
+                            }
+                            _ => (page_idx, idx),
+                        };
                         self.selection = Some(SelectionState {
                             buffer_id: bid,
                             reload_epoch: epoch,
-                            anchor_page: page_idx,
-                            anchor_idx: idx,
+                            anchor_page,
+                            anchor_idx,
                             head_page: page_idx,
                             head_idx: idx,
                             is_dragging: true,
@@ -338,6 +401,84 @@ impl AppState {
         }
 
         if self.mode == InputMode::Magnify {
+            // Plain click (no drag) exits magnify on release.
+            self.pointer_drag_origin = Some(pane_pos);
+            self.pointer_drag_moved = false;
+            return effects;
+        }
+        if self.mode == InputMode::Visual {
+            // Mouse is first-class in Visual too: click places the
+            // caret (restarting the anchor there), double-click
+            // selects the word, dragging extends the selection head.
+            // A mouse reposition cancels keyboard pendings (yank
+            // operator, find, count) so they cannot fire from the
+            // clicked origin, and drops any stale mouse selection.
+            self.clear_visual_pendings();
+            self.selection = None;
+            self.refresh_selection_or_search_flag();
+            self.pointer_drag_origin = Some(pane_pos);
+            self.pointer_drag_moved = false;
+            let now = Instant::now();
+            let click_count = match self.click_state {
+                Some((prev_t, prev_pane, prev_pos, prev_cnt))
+                    if prev_pane == pane_id
+                        && now.duration_since(prev_t) <= Duration::from_millis(380)
+                        && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1) <= 6.0 =>
+                {
+                    (prev_cnt % 3) + 1
+                }
+                _ => 1,
+            };
+            if let Some(slot) = self.slot_for_pane_id(pane_id)
+                && let Some((bid, _epoch, page_idx, nx, ny)) =
+                    self.page_point_at_pane_pos(slot, pane_pos)
+                && self.visual.as_ref().is_some_and(|v| v.buffer_id == bid)
+                && let Some(text) = self.ensure_page_text(bid, page_idx)
+                && let Some(idx) = hit_test_char(text, nx, ny)
+            {
+                if click_count >= 2 {
+                    let (wa, wb) = word_bounds_around(text, idx);
+                    if let Some(v) = &mut self.visual {
+                        v.kind = VisualKind::Char;
+                        v.anchor = VisualPos {
+                            page: page_idx,
+                            idx: wa,
+                        };
+                        v.cursor = VisualPos {
+                            page: page_idx,
+                            idx: wb,
+                        };
+                        v.curswant = -1.0;
+                    }
+                } else if let Some(v) = &mut self.visual {
+                    v.cursor = VisualPos {
+                        page: page_idx,
+                        idx,
+                    };
+                    // Single click restarts the selection anchor at
+                    // the click point (kind preserved).
+                    v.anchor = v.cursor;
+                    v.curswant = -1.0;
+                }
+                self.click_state = Some((now, pane_id, pane_pos, click_count));
+                self.visual_ensure_visible();
+                self.schedule_renders_for_slot(slot);
+            }
+            return effects;
+        }
+        if matches!(self.mode, InputMode::MarkSet | InputMode::MarkJump) {
+            // Clicking cancels the mark prompt (like Esc); swallow
+            // the matching release so it can't clear a selection.
+            self.exit_submode_to_base();
+            self.swallow_next_pointer_up = true;
+            return effects;
+        }
+        if self.mode == InputMode::LinkHints {
+            // Record the press so the release can act as a click
+            // (follow, or peek when hinting with `F`).
+            self.pointer_drag_origin = Some(pane_pos);
+            self.pointer_drag_moved = false;
+            self.click_state = Some((Instant::now(), pane_id, pane_pos, 1));
             return effects;
         }
         // Pointer input must not spawn a mouse selection (or follow
@@ -429,8 +570,14 @@ impl AppState {
             }
         } else {
             let over_link = self.link_at_pane_pos(pane_id, pane_pos).is_some();
-            if !over_link
-                && let Some(text) = self.ensure_page_text(bid, page_idx)
+            if over_link {
+                // Record the press char so a drag starting on the
+                // link anchors at the press, not the threshold point.
+                self.selection_press_anchor = self
+                    .ensure_page_text(bid, page_idx)
+                    .and_then(|text| hit_test_char(text, nx, ny))
+                    .map(|idx| (bid, epoch, page_idx, idx));
+            } else if let Some(text) = self.ensure_page_text(bid, page_idx)
                 && !text.chars.is_empty()
                 && let Some(idx) = hit_test_char(text, nx, ny)
             {
@@ -448,21 +595,297 @@ impl AppState {
         effects
     }
 
+    /// Right-click: dismiss this pane's float; otherwise yank an
+    /// active selection when clicked inside it; otherwise follow
+    /// the link under the cursor (Normal mode only — in Visual,
+    /// only the yank-inside-selection case applies).
+    pub fn on_pane_right_click(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        if self.float.as_ref().is_some_and(|f| f.pane_id == pane_id) {
+            self.float = None;
+            return effects;
+        }
+        if matches!(
+            self.mode,
+            InputMode::Magnify
+                | InputMode::RegionSelect
+                | InputMode::LinkHints
+                | InputMode::MarkSet
+                | InputMode::MarkJump
+        ) {
+            return effects;
+        }
+        // Yank only when the click lands inside the selection itself.
+        if let Some(sel) = self.selection.clone()
+            && let Some(slot) = self.slot_for_pane_id(pane_id)
+            && let Some((bid, epoch, page_idx, nx, ny)) =
+                self.page_point_at_pane_pos(slot, pane_pos)
+            && bid == sel.buffer_id
+            && epoch == sel.reload_epoch
+            && let Some((lo, hi)) = sel.segment_range(page_idx)
+            && let Some(text) = self.text_cache.peek(&(bid, epoch, page_idx))
+            && let Some(idx) = hit_test_char(text, nx, ny)
+            && (lo..=hi.min(text.chars.len().saturating_sub(1))).contains(&idx)
+        {
+            self.yank_selection(&mut effects);
+            return effects;
+        }
+        if self.mode == InputMode::Visual {
+            return effects;
+        }
+        if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
+            && let Some(slot) = self.slot_for_pane_id(pane_id)
+        {
+            match link.target {
+                LinkTarget::External(url) => {
+                    effects.extend(self.launch_external_url(&url));
+                }
+                LinkTarget::Internal {
+                    page_idx,
+                    norm_x,
+                    norm_y,
+                } => {
+                    self.float = None;
+                    self.jump_to_page_xy(
+                        slot,
+                        page_idx,
+                        norm_x.unwrap_or(0.0),
+                        norm_y.unwrap_or(0.0),
+                        true,
+                    );
+                }
+            }
+        }
+        effects
+    }
+
+    /// Middle-click: peek the link/image under the cursor (like
+    /// `F`); with an active selection clicked inside it, yank it.
+    /// No-op in submodes and over sticky Tier3 floats.
+    pub fn on_pane_middle_click(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) -> Vec<EngineEffect> {
+        let mut effects = Vec::new();
+        if self.mode != InputMode::Normal && self.mode != InputMode::Library {
+            return effects;
+        }
+        if self
+            .float
+            .as_ref()
+            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled())
+        {
+            return effects;
+        }
+        if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos) {
+            match &link.target {
+                LinkTarget::Internal { .. } => {
+                    let anchor = self
+                        .link_rect_in_pane(pane_id, &link)
+                        .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
+                    self.open_link_peek_float(pane_id, &link, anchor, FloatTier::Tier1Hover);
+                }
+                LinkTarget::External(url) => {
+                    let t = self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
+                    effects.push(EngineEffect::Toast(t));
+                }
+            }
+            return effects;
+        }
+        // Image under the cursor: peek it like a link target.
+        if let Some(slot) = self.slot_for_pane_id(pane_id)
+            && let Some((bid, _epoch, page_idx, nx, ny)) =
+                self.page_point_at_pane_pos(slot, pane_pos)
+            && let Some(images) = self.ensure_page_images(bid, page_idx)
+            && let Some(rect) = images
+                .iter()
+                .find(|r| nx >= r[0] && nx <= r[2] && ny >= r[1] && ny <= r[3])
+                .copied()
+        {
+            let synthetic = PageLink {
+                rect_norm: rect,
+                source_page: page_idx,
+                target: LinkTarget::Internal {
+                    page_idx,
+                    norm_x: Some((rect[0] + rect[2]) * 0.5),
+                    norm_y: Some((rect[1] + rect[3]) * 0.5),
+                },
+                uri: String::new(),
+            };
+            let anchor = self
+                .link_rect_in_pane(pane_id, &synthetic)
+                .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
+            self.open_link_peek_float(pane_id, &synthetic, anchor, FloatTier::Tier1Hover);
+            return effects;
+        }
+        if let Some(sel) = self.selection.clone()
+            && let Some(slot) = self.slot_for_pane_id(pane_id)
+            && let Some((bid, epoch, page_idx, nx, ny)) =
+                self.page_point_at_pane_pos(slot, pane_pos)
+            && bid == sel.buffer_id
+            && epoch == sel.reload_epoch
+            && let Some((lo, hi)) = sel.segment_range(page_idx)
+            && let Some(text) = self.text_cache.peek(&(bid, epoch, page_idx))
+            && let Some(idx) = hit_test_char(text, nx, ny)
+            && (lo..=hi.min(text.chars.len().saturating_sub(1))).contains(&idx)
+        {
+            self.yank_selection(&mut effects);
+        }
+        effects
+    }
+
+    /// Clear transient pointer-drag state (used on mode exits and
+    /// welcome switches so a stale origin can't ghost-start a drag).
+    pub fn clear_pointer_drag_state(&mut self) {
+        self.pointer_drag_origin = None;
+        self.pointer_drag_moved = false;
+        self.click_state = None;
+        self.swallow_next_pointer_up = false;
+        self.selection_press_anchor = None;
+    }
+
+    pub fn has_pointer_drag_origin(&self) -> bool {
+        self.pointer_drag_origin.is_some()
+    }
+
+    /// Visual-drag edge state: Some(dir) while a mouse press started
+    /// in Visual mode is held near the pane's top/bottom edge.
+    pub fn visual_edge_dir(&self, pane_id: PaneId) -> Option<i32> {
+        if self.mode != InputMode::Visual || self.pointer_drag_origin.is_none() {
+            return None;
+        }
+        let pos = self.last_pane_cursor_pos?;
+        let slot = self.slot_for_pane_id(pane_id)?;
+        let pane = self.layout.active_pane(slot);
+        if pane.id != pane_id {
+            return None;
+        }
+        let vh = pane.last_viewport.1;
+        if pos.1 < 28.0 {
+            Some(-1)
+        } else if pos.1 > vh - 28.0 {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// One visual-drag edge step: scroll toward the held edge and
+    /// extend the caret head to the text now under the pointer.
+    pub fn visual_edge_step(&mut self, pane_id: PaneId) -> bool {
+        let Some(dir) = self.visual_edge_dir(pane_id) else {
+            return false;
+        };
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return false;
+        };
+        let (vh, view) = {
+            let pane = self.layout.active_pane(slot);
+            (pane.last_viewport.1, pane.effective_view())
+        };
+        match view.scroll_mode {
+            ScrollMode::Paged => self.turn_row(slot, dir as isize),
+            ScrollMode::Continuous => {
+                let step = (vh * 0.12).max(view.scroll_step_px);
+                self.scroll_pane_by(slot, 0.0, dir as f32 * step);
+            }
+        }
+        self.schedule_renders_for_slot(slot);
+        if let Some(pos) = self.last_pane_cursor_pos
+            && let Some((bid, _epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
+            && self.visual.as_ref().is_some_and(|v| v.buffer_id == bid)
+            && let Some(text) = self.ensure_page_text(bid, page_idx)
+            && let Some(idx) = hit_test_char(text, nx, ny)
+            && let Some(v) = &mut self.visual
+        {
+            v.cursor = VisualPos {
+                page: page_idx,
+                idx,
+            };
+            if v.kind == VisualKind::Caret {
+                v.anchor = v.cursor;
+            }
+            v.curswant = -1.0;
+            self.visual_ensure_visible();
+        }
+        self.visual_edge_dir(pane_id).is_some()
+    }
+
     pub fn on_pane_pointer_up(
         &mut self,
         pane_id: PaneId,
         pane_pos: (f32, f32),
     ) -> Vec<EngineEffect> {
         let mut effects = Vec::new();
+        self.selection_press_anchor = None;
         if self.mode == InputMode::RegionSelect {
             return self.finish_region_select(pane_id, pane_pos);
         }
         if self.mode == InputMode::Magnify {
+            if self.pointer_drag_origin.take().is_some() && !self.pointer_drag_moved {
+                self.exit_submode_to_base();
+            }
+            self.pointer_drag_moved = false;
             return effects;
         }
-        if matches!(
+        if std::mem::take(&mut self.swallow_next_pointer_up) {
+            self.pointer_drag_origin.take();
+            self.pointer_drag_moved = false;
+            return effects;
+        }
+        if self.mode == InputMode::LinkHints {
+            // Clicking a link while hinting follows it directly
+            // (exits the submode, then falls through to the normal
+            // release/follow path below); with `F` (peek_only) it
+            // peeks instead, like the keyboard path.
+            if self.link_at_pane_pos(pane_id, pane_pos).is_some() {
+                let peek_only = self.link_hints.as_ref().is_some_and(|h| h.peek_only);
+                let clicked = self.link_at_pane_pos(pane_id, pane_pos);
+                self.exit_submode_to_base();
+                if peek_only {
+                    self.pointer_drag_origin.take();
+                    self.pointer_drag_moved = false;
+                    if let Some(link) = clicked {
+                        match &link.target {
+                            LinkTarget::Internal { .. } => {
+                                let anchor = self
+                                    .link_rect_in_pane(pane_id, &link)
+                                    .unwrap_or([pane_pos.0, pane_pos.1, 140.0, 18.0]);
+                                self.open_link_peek_float(
+                                    pane_id,
+                                    &link,
+                                    anchor,
+                                    FloatTier::Tier3Focused,
+                                );
+                                if let Some(slot) = self.slot_for_pane_id(pane_id) {
+                                    self.schedule_renders_for_slot(slot);
+                                }
+                            }
+                            LinkTarget::External(url) => {
+                                let t = self.push_toast(
+                                    NotifySeverity::Info,
+                                    "External link URL",
+                                    url.clone(),
+                                );
+                                effects.push(EngineEffect::Toast(t));
+                            }
+                        }
+                    }
+                    return effects;
+                }
+            } else {
+                self.pointer_drag_origin.take();
+                self.pointer_drag_moved = false;
+                return effects;
+            }
+        } else if matches!(
             self.mode,
-            InputMode::Visual | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
+            InputMode::Visual | InputMode::MarkSet | InputMode::MarkJump
         ) {
             self.pointer_drag_origin.take();
             self.pointer_drag_moved = false;
@@ -557,11 +980,17 @@ impl AppState {
         let ((p0, _), (p1, _)) = sel.ordered();
         let mut parts: Vec<String> = Vec::new();
         for page in p0..=p1 {
-            let text = self.ensure_page_text(sel.buffer_id, page)?;
+            // A page whose text lookup fails (e.g. selection outlived
+            // a page-count shrink) is skipped, not fatal to the yank.
+            let Some(text) = self.ensure_page_text(sel.buffer_id, page) else {
+                continue;
+            };
             if text.chars.is_empty() {
                 continue;
             }
-            let (start, end) = sel.segment_range(page)?;
+            let Some((start, end)) = sel.segment_range(page) else {
+                continue;
+            };
             let hi = end.min(text.chars.len().saturating_sub(1));
             if start > hi {
                 continue;
@@ -979,7 +1408,7 @@ impl AppState {
             FloatPayload::PdfLinkPeek { .. } => (420.0, 240.0),
             FloatPayload::EpubFootnote { .. } => (440.0, 240.0),
             FloatPayload::PipeOutput { .. } => (520.0, 360.0),
-            FloatPayload::Analytics { .. } => (560.0, 480.0),
+            FloatPayload::SettingsMenu { .. } => (280.0, 420.0),
             FloatPayload::Dictionary { .. } => (
                 self.config.raw.dict.float_max_width,
                 self.config.raw.dict.float_max_height,
@@ -1079,7 +1508,7 @@ impl AppState {
             // Single click candidate before any drag movement; double-click/word could still be 1 char if 1-letter word.
         }
         self.text_cache
-            .get(&(buffer_id, epoch, page_idx))
+            .peek(&(buffer_id, epoch, page_idx))
             .map(|text| sel.line_rects(page_idx, text))
             .unwrap_or_default()
     }

@@ -54,17 +54,27 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
     } = handle
     {
         let key = (path.clone(), *idx);
-        let mut guard = ENTRY_DEDUPE.lock().unwrap_or_else(|e| e.into_inner());
-        let (map, total_bytes) = guard.get_or_insert_with(|| (HashMap::new(), 0usize));
-        if let Some(hit) = map.get(&key) {
-            return Some(hit.clone());
+        {
+            let guard = ENTRY_DEDUPE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((map, _)) = guard.as_ref()
+                && let Some(hit) = map.get(&key)
+            {
+                return Some(hit.clone());
+            }
         }
+        // Load outside the lock (tens of MB): a racing loader may
+        // duplicate the work, but the lock is never held across I/O.
         let loaded = handle.load().ok()?;
         let entry = FontEntry {
             family: loaded.family_name(),
             font_index,
             data: loaded.copy_font_data()?,
         };
+        let mut guard = ENTRY_DEDUPE.lock().unwrap_or_else(|e| e.into_inner());
+        let (map, total_bytes) = guard.get_or_insert_with(|| (HashMap::new(), 0usize));
+        if let Some(hit) = map.get(&key) {
+            return Some(hit.clone());
+        }
         if *total_bytes + entry.data.len() <= ENTRY_DEDUPE_MAX_BYTES {
             *total_bytes += entry.data.len();
             map.insert(key, entry.clone());
@@ -111,8 +121,11 @@ fn load_named_entry_with(
                 } else {
                     Style::Normal
                 });
-            src.select_best_match(&[FamilyName::Title(stripped.to_owned())], &props)
-                .ok()?
+            let mut families = vec![FamilyName::Title(stripped.to_owned())];
+            if hints.serif {
+                families.push(FamilyName::Serif);
+            }
+            src.select_best_match(&families, &props).ok()?
         }
     };
     let entry = entry_from_handle(&handle)?;
@@ -528,7 +541,13 @@ impl DocFormat {
         if let Ok(mut f) = std::fs::File::open(path) {
             use std::io::Read;
             let mut head = [0u8; 1024];
-            let n = f.read(&mut head).unwrap_or(0);
+            let mut n = 0usize;
+            while n < head.len() {
+                match f.read(&mut head[n..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => n += k,
+                }
+            }
             let head = &head[..n];
             if head.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
                 // ZIP container: EPUB has mimetype as the FIRST entry
@@ -544,7 +563,7 @@ impl DocFormat {
                             .by_index_raw(0)
                             .is_ok_and(|e| e.name().is_ok_and(|nm| nm == "mimetype"));
                         first_is_mimetype
-                            || (0..a.len().min(64)).any(|i| {
+                            || (0..a.len().min(1024)).any(|i| {
                                 a.by_index_raw(i).is_ok_and(|e| {
                                     e.name().is_ok_and(|nm| nm == "META-INF/container.xml")
                                 })
@@ -1071,9 +1090,23 @@ pub fn rasterize_mupdf_page(
     }
     let cookie = Cookie::new()?;
     cookie_hook(&cookie as *const Cookie as usize);
+    // Declared after `cookie` so it drops (and unregisters) first:
+    // on the panic path the registry entry is removed before
+    // `Cookie::drop` frees the allocation, so no abort can write
+    // through a dangling pointer.
+    struct CookieGuard<'a>(&'a dyn Fn(usize), std::cell::Cell<bool>);
+    impl Drop for CookieGuard<'_> {
+        fn drop(&mut self) {
+            if self.1.get() {
+                (self.0)(0);
+            }
+        }
+    }
+    let guard = CookieGuard(cookie_hook, std::cell::Cell::new(true));
     let run_result = rasterize_with_cookie(&cookie, &page, w, h, &bounds, list_slot, should_abort);
     // Unregister before the cookie drops: the registry must never hold
     // a dangling pointer.
+    guard.1.set(false);
     cookie_hook(0);
     let pixmap = run_result?;
     if should_abort() || cookie.incomplete() {

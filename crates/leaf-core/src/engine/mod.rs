@@ -8,7 +8,7 @@ mod render;
 mod search;
 mod visual;
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -127,6 +127,9 @@ pub enum EngineEffect {
     },
 }
 
+/// Per-page image rects (normalized) for `f`-hint image targeting.
+type ImageRectCache = crate::render::LruCache<(BufferId, u64, u32), std::sync::Arc<Vec<[f32; 4]>>>;
+
 pub struct AppState {
     pub xdg: XdgDirs,
     pub config: Config,
@@ -161,15 +164,20 @@ pub struct AppState {
     /// Monotonic seq for debounced search starts; stale timers are ignored.
     pub search_debounce_seq: u64,
     pub yank_ring: Vec<String>,
-    pub text_cache: HashMap<(BufferId, u64, u32), PageTextData>,
-    text_cache_order: VecDeque<(BufferId, u64, u32)>,
-    pub link_cache: HashMap<(BufferId, u64, u32), Vec<PageLink>>,
-    link_cache_order: VecDeque<(BufferId, u64, u32)>,
+    pub text_cache: crate::render::LruCache<(BufferId, u64, u32), PageTextData>,
+    image_cache: ImageRectCache,
+    pub link_cache: crate::render::LruCache<(BufferId, u64, u32), Vec<PageLink>>,
     main_docs: HashMap<(BufferId, u64), mupdf::Document>,
     pub hovered_link: Option<(PaneId, PageLink)>,
     pub store: Option<StoreHandle>,
     pub saved_docs: HashMap<PathBuf, SavedDocState>,
     pub cover_cache: CoverCache,
+    /// Library states parked when a pane switches to a document, so
+    /// reopening the library restores scroll/filter/cursor instead
+    /// of rebuilding from scratch.
+    parked_libraries: HashMap<PaneId, LibraryState>,
+    /// Set when a mark-prompt cancel click must swallow its release.
+    swallow_next_pointer_up: bool,
     cover_gen: u64,
     pub last_calibre_books: Vec<CalibreBookRecord>,
     pub analytics: AnalyticsEngine,
@@ -195,6 +203,10 @@ pub struct AppState {
     pipe_finished_seq: u64,
     pointer_drag_moved: bool,
     pointer_drag_origin: Option<(f32, f32)>,
+    /// Char hit at press time when the press landed on a link (no
+    /// selection is created then); a subsequent drag anchors there,
+    /// not at the threshold-crossing point.
+    selection_press_anchor: Option<(BufferId, u64, u32, usize)>,
     pending_open_seq: u64,
     pending_open_by_pane: HashMap<PaneId, (u64, PathBuf, Option<JumpTarget>)>,
     pub dict_reader: Option<DictReader>,
@@ -251,11 +263,7 @@ impl AppState {
             .iter()
             .map(|(p, doc)| (p.clone(), doc.pace_samples.clone()))
             .collect();
-        analytics.hydrate(
-            initial_data.page_dwell,
-            initial_data.reading_sessions,
-            pace_by_path,
-        );
+        analytics.hydrate(initial_data.page_dwell, pace_by_path);
 
         let watcher = DocumentWatcher::spawn(
             config.raw.general.reload_debounce_ms,
@@ -306,15 +314,16 @@ impl AppState {
             search: SearchState::default(),
             search_debounce_seq: 0,
             yank_ring: initial_data.yank_ring,
-            text_cache: HashMap::new(),
-            text_cache_order: VecDeque::new(),
-            link_cache: HashMap::new(),
-            link_cache_order: VecDeque::new(),
+            text_cache: crate::render::LruCache::new(MAX_TEXT_CACHE_PAGES),
+            image_cache: crate::render::LruCache::new(64),
+            link_cache: crate::render::LruCache::new(MAX_LINK_CACHE_PAGES),
             main_docs: HashMap::new(),
             hovered_link: None,
             store,
             saved_docs: initial_data.docs,
             cover_cache: CoverCache::default(),
+            parked_libraries: HashMap::new(),
+            swallow_next_pointer_up: false,
             cover_gen: 0,
             last_calibre_books: Vec::new(),
             analytics,
@@ -335,6 +344,7 @@ impl AppState {
             pipe_finished_seq: 0,
             pointer_drag_moved: false,
             pointer_drag_origin: None,
+            selection_press_anchor: None,
             pending_open_seq: 0,
             pending_open_by_pane: HashMap::new(),
             dict_reader,
@@ -433,6 +443,7 @@ impl AppState {
         let old_vram = self.config.raw.render.vram_budget_mb;
         let old_ram = self.config.raw.render.ram_budget_mb;
         let old_analytics = self.config.raw.analytics.enabled;
+        let old_library_path = self.config.raw.calibre.library_path.clone();
 
         self.trie = KeyTrie::from_config(&new_cfg.raw);
         self.pool.update_epub_config(new_cfg.raw.epub.clone());
@@ -457,6 +468,9 @@ impl AppState {
                     lib.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
                 }
             }
+        }
+        for state in self.parked_libraries.values_mut() {
+            state.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
         }
 
         if self.config.raw.epub != old_epub {
@@ -489,6 +503,32 @@ impl AppState {
 
         self.reload_discord_worker();
         self.schedule_all_pane_renders();
+
+        // A changed Calibre path invalidates the cached book list;
+        // reload every live (and parked) library from the new path.
+        if self.config.raw.calibre.library_path != old_library_path {
+            self.last_calibre_books = Vec::new();
+            self.invalidate_covers();
+            let pane_ids: Vec<PaneId> = self
+                .layout
+                .iter()
+                .into_iter()
+                .filter(|p| p.library().is_some())
+                .map(|p| p.id)
+                .collect();
+            if pane_ids.is_empty() {
+                // Invalidate any in-flight query so its completion
+                // cannot resurrect books from the old path.
+                self.library_reload_seq += 1;
+                self.library_applied_seq = self.library_reload_seq;
+            }
+            for pid in pane_ids {
+                self.reload_library_in_pane(pid);
+            }
+            for state in self.parked_libraries.values_mut() {
+                state.loading = !self.config.raw.calibre.library_path.trim().is_empty();
+            }
+        }
         Ok(())
     }
 
@@ -573,6 +613,8 @@ impl AppState {
         existing_id: BufferId,
         slot: SplitSlot,
     ) -> BufferId {
+        let pid = self.layout.active_pane(slot).id;
+        self.pending_open_by_pane.remove(&pid);
         self.buffers.touch_mru(existing_id);
         let sibling_state = self
             .layout
@@ -621,9 +663,55 @@ impl AppState {
                     mupdf_page_idx: buf.mupdf_page_index(logical_page),
                 });
             }
+            // Same gate the lazy path uses, so the immediately
+            // following render scheduling doesn't duplicate jobs.
+            if let Ok(mut req) = self.measure_requested.lock() {
+                for job in &measure_jobs {
+                    req.insert((job.buffer_id, job.reload_epoch, job.logical_page));
+                }
+            }
             self.pool.mailbox().enqueue_measure_jobs(measure_jobs);
         }
         self.finish_attach_buffer_in_slot(&canonical, id, None, slot)
+    }
+
+    /// Switch the slot pane to the welcome screen (empty content):
+    /// parks any library state and drops document transient state.
+    pub fn show_welcome_in_slot(&mut self, slot: SplitSlot) {
+        self.persist_pane_doc_state(slot);
+        self.park_pane_library(slot);
+        // Cancel any in-flight async open for this pane so a late
+        // completion can't overwrite the welcome screen.
+        let pid = self.layout.active_pane(slot).id;
+        self.pending_open_by_pane.remove(&pid);
+        self.clear_pointer_drag_state();
+        {
+            let pane = self.layout.active_pane_mut(slot);
+            pane.set_empty();
+            pane.anchor = ScrollAnchor::default();
+            pane.active_page = 0;
+            pane.overrides = Default::default();
+            pane.just_jumped = true;
+        }
+        if slot == self.active_slot {
+            self.clear_search();
+            self.selection = None;
+            self.visual = None;
+            self.float = None;
+            self.hovered_link = None;
+            self.sync_mode_for_active_pane();
+            self.sync_discord_immediate();
+        }
+        self.schedule_renders_for_slot(slot);
+    }
+
+    /// Park the slot pane's library state (if any) before its
+    /// content is replaced by a document.
+    pub(super) fn park_pane_library(&mut self, slot: SplitSlot) {
+        let pane_id = self.layout.active_pane(slot).id;
+        if let Some(state) = self.layout.active_pane_mut(slot).take_library() {
+            self.parked_libraries.insert(pane_id, state);
+        }
     }
 
     fn finish_attach_buffer_in_slot(
@@ -659,6 +747,7 @@ impl AppState {
 
         let base_view = self.config.view_settings_for_path(Some(canonical));
         let prev_bid = self.layout.active_pane(slot).buffer_id;
+        self.park_pane_library(slot);
         let pane = self.layout.active_pane_mut(slot);
         pane.set_document(buffer_id);
         pane.base_view = base_view;
@@ -669,7 +758,13 @@ impl AppState {
         } else {
             pane.anchor = ScrollAnchor::default();
             pane.active_page = 0;
-            pane.overrides = Default::default();
+            // Fresh attach from Welcome/Library: keep the pane's
+            // existing overrides (toggles made on the pseudo-buffer
+            // apply to the document about to open). A doc->doc
+            // switch still resets.
+            if prev_bid.is_some() {
+                pane.overrides = Default::default();
+            }
         }
         pane.just_jumped = true;
         pane.stop_smooth_scroll();
@@ -728,6 +823,10 @@ impl AppState {
         self.cover_cache.clear_all();
     }
 
+    pub fn pane_has_pending_open(&self, pane_id: PaneId) -> bool {
+        self.pending_open_by_pane.contains_key(&pane_id)
+    }
+
     pub fn handle_worker_event(&mut self, event: WorkerEvent) -> Vec<TileId> {
         match event {
             WorkerEvent::TileRendered {
@@ -762,6 +861,15 @@ impl AppState {
                                 && (tile_aspect - page_aspect).abs() / page_aspect > 0.05
                         });
                 if aspect_stale {
+                    // The app already GPU-uploaded this raster (it
+                    // enqueues before the engine sees the event):
+                    // queue its eviction or the texture leaks. The
+                    // failed-tile timestamp suppresses immediate
+                    // re-render (a persistent >5% mismatch after
+                    // the dimension clamp would otherwise busy-loop);
+                    // a PageMeasured for this page clears it.
+                    self.tiles.note_external_upload(tile_id);
+                    self.failed_tiles.insert(tile_id, Instant::now());
                     for pane in self.layout.iter() {
                         if pane.buffer_id == Some(tile_id.buffer_id) {
                             self.schedule_renders_for_pane(pane);
@@ -786,8 +894,12 @@ impl AppState {
                 size,
             } => {
                 // A failed probe reports the unmeasured default: never
-                // overwrite the seed with it (it would never retry).
+                // overwrite the seed with it, but do clear the
+                // requested key so a later render pass retries.
                 if !size.measured {
+                    if let Ok(mut req) = self.measure_requested.lock() {
+                        req.remove(&(buffer_id, reload_epoch, page_idx));
+                    }
                     return Vec::new();
                 }
                 if let Ok(mut req) = self.measure_requested.lock() {
@@ -864,7 +976,9 @@ impl AppState {
                 if self.search.buffer_id != Some(buffer_id) {
                     return Vec::new();
                 }
-                self.search.scanned_pages = scanned_pages;
+                // Monotonic within a generation: the panic-path
+                // synthetic event reports 0 and must not regress M/N.
+                self.search.scanned_pages = scanned_pages.max(self.search.scanned_pages);
                 self.search.total_pages = total_pages;
                 self.search.done = done;
                 let had_new_hits = !new_hits.is_empty();
@@ -879,11 +993,13 @@ impl AppState {
                     if self.search.pending_jump {
                         let forward = !self.search.backward;
                         let ready = if forward {
-                            done || self
-                                .search
-                                .hits
-                                .iter()
-                                .any(|h| (h.page_idx, h.norm_y) >= (cur_p, cur_y))
+                            done || self.search.hits.iter().any(|h| {
+                                h.page_idx > cur_p
+                                    || (h.page_idx == cur_p
+                                        && (h.norm_y > cur_y
+                                            || ((h.norm_y - cur_y).abs() <= 2e-3
+                                                && h.norm_x >= cur_x)))
+                            })
                         } else {
                             done || (scanned_pages > cur_p
                                 && self
@@ -1109,6 +1225,9 @@ impl AppState {
                             lib.loading = false;
                         }
                     }
+                    for state in self.parked_libraries.values_mut() {
+                        state.loading = false;
+                    }
                     return Vec::new();
                 }
                 self.last_calibre_books = calibre_books;
@@ -1124,6 +1243,9 @@ impl AppState {
                     if let Some(lib) = pane.library_mut() {
                         lib.set_data(items.clone(), sections.clone());
                     }
+                }
+                for state in self.parked_libraries.values_mut() {
+                    state.set_data(items.clone(), sections.clone());
                 }
                 self.request_visible_covers_for_pane_id(pane_id);
                 Vec::new()
@@ -1234,12 +1356,10 @@ impl AppState {
         // they are the zero-flicker fallback until their new-epoch
         self.text_cache
             .retain(|&(bid, ep, _), _| bid != buffer_id || ep == new_epoch);
-        self.text_cache_order
-            .retain(|&(bid, ep, _)| bid != buffer_id || ep == new_epoch);
+        self.image_cache
+            .retain(|&(bid, ep, _), _| bid != buffer_id || ep == new_epoch);
         self.link_cache
             .retain(|&(bid, ep, _), _| bid != buffer_id || ep == new_epoch);
-        self.link_cache_order
-            .retain(|&(bid, ep, _)| bid != buffer_id || ep == new_epoch);
         self.main_docs
             .retain(|&(bid, ep), _| bid != buffer_id || ep == new_epoch);
         self.prune_inactive_main_docs();
@@ -1313,7 +1433,7 @@ impl AppState {
                 )
                 .into_iter()
                 .collect();
-            let jobs = unmeasured
+            let jobs: Vec<MeasurePageJob> = unmeasured
                 .into_iter()
                 .filter(|(lp, _)| keep.contains(lp))
                 .map(|(lp, mu)| MeasurePageJob {
@@ -1326,6 +1446,11 @@ impl AppState {
                     mupdf_page_idx: mu,
                 })
                 .collect();
+            if let Ok(mut req) = self.measure_requested.lock() {
+                for job in &jobs {
+                    req.insert((job.buffer_id, job.reload_epoch, job.logical_page));
+                }
+            }
             self.pool.mailbox().enqueue_measure_jobs(jobs);
         }
         self.schedule_all_pane_renders();
@@ -1604,33 +1729,105 @@ impl AppState {
         );
     }
 
-    pub fn open_analytics_float(&mut self) {
-        let now = Instant::now();
-        let now_unix = now_unix_secs();
-        self.analytics
-            .on_input_at(now, now_unix, self.store.as_ref());
-        let pane = self.active_pane();
-        let pane_id = pane.id;
-        let (vw, vh) = pane.last_viewport;
-        let active_page = pane.active_page;
-        let active_buf = pane.buffer_id.and_then(|bid| self.buffers.get(bid));
-        let snapshot = self
-            .analytics
-            .build_overlay_snapshot(active_buf, active_page, now_unix);
+    pub fn settings_menu_payload(&self) -> FloatPayload {
+        let view = self.active_pane().effective_view();
+        FloatPayload::SettingsMenu {
+            selected: 0,
+            shader: view.shader.label().unwrap_or("NONE").to_owned(),
+            zoom: match view.zoom_mode {
+                crate::pane::ZoomMode::FitWidth => "FIT-W".to_owned(),
+                crate::pane::ZoomMode::FitPage => "FIT-P".to_owned(),
+                crate::pane::ZoomMode::Manual(m) => format!("{:.0}%", m * 100.0),
+            },
+            spread: view.spread != crate::pane::SpreadMode::Single,
+            rtl: view.direction == crate::pane::ReadingDirection::Rtl,
+            paged: view.scroll_mode == crate::pane::ScrollMode::Paged,
+            smooth: view.smooth_scroll,
+            zen: self.zen_mode,
+        }
+    }
+
+    /// Cycle zoom mode (statusline zoom click): fit-width -> fit-page
+    /// -> 100% -> fit-width.
+    pub fn cycle_zoom_mode(&mut self) {
+        let next = match self.active_pane().effective_view().zoom_mode {
+            crate::pane::ZoomMode::FitWidth => crate::pane::ZoomMode::FitPage,
+            crate::pane::ZoomMode::FitPage => crate::pane::ZoomMode::Manual(1.0),
+            crate::pane::ZoomMode::Manual(_) => crate::pane::ZoomMode::FitWidth,
+        };
+        self.active_pane_mut().overrides.zoom_mode = Some(next);
+        // Same tail as step_zoom: layout depends on zoom mode, so
+        // re-anchor the page and persist, not just re-render tiles.
+        self.refresh_active_page(self.active_slot);
+        self.schedule_renders_for_slot(self.active_slot);
+        self.persist_pane_doc_state(self.active_slot);
+    }
+
+    pub fn toggle_settings_menu(&mut self) {
+        let is_menu = matches!(
+            self.float.as_ref().map(|f| &f.payload),
+            Some(FloatPayload::SettingsMenu { .. })
+        );
+        if is_menu {
+            self.float = None;
+            return;
+        }
+        // Tier discipline: the menu (Tier3) must not open over the
+        // exclusive picker or from a keyboard submode, and must not
+        // silently destroy a sticky focused float.
+        if self.picker.is_some() {
+            return;
+        }
+        if matches!(
+            self.mode,
+            InputMode::Visual
+                | InputMode::LinkHints
+                | InputMode::MarkSet
+                | InputMode::MarkJump
+                | InputMode::Magnify
+                | InputMode::RegionSelect
+        ) {
+            return;
+        }
+        if self
+            .float
+            .as_ref()
+            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled())
+        {
+            return;
+        }
+        let pane = self.active_pane().clone();
+        let (vw, _vh) = pane.last_viewport;
         self.float = Some(FloatSurfaceState {
-            pane_id,
+            pane_id: pane.id,
             tier: FloatTier::Tier3Focused,
-            anchor_pane_rect: [vw * 0.5 - 280.0, vh * 0.5 - 240.0, 560.0, 480.0],
-            preferred_w: 560.0,
-            preferred_h: 480.0,
+            // Card top lands at pane-local y=14 (anchor -12 + height 20
+            // + gap 6): tucked just under the header button, above the
+            // command-palette card line.
+            anchor_pane_rect: [(vw - 296.0).max(8.0), -12.0, 280.0, 20.0],
+            preferred_w: 280.0,
+            preferred_h: 420.0,
             hover_seq: self.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,
-            payload: FloatPayload::Analytics {
-                snapshot,
-                selected_idx: 0,
-            },
+            payload: self.settings_menu_payload(),
         });
+    }
+
+    pub fn refresh_settings_menu(&mut self) {
+        let prior_selected = match self.float.as_ref().map(|f| &f.payload) {
+            Some(FloatPayload::SettingsMenu { selected, .. }) => Some(*selected),
+            _ => None,
+        };
+        if prior_selected.is_some() {
+            let mut payload = self.settings_menu_payload();
+            if let FloatPayload::SettingsMenu { selected, .. } = &mut payload {
+                *selected = prior_selected.unwrap_or(0);
+            }
+            if let Some(f) = &mut self.float {
+                f.payload = payload;
+            }
+        }
     }
 
     pub fn status_mode_label(&self) -> String {
@@ -1688,6 +1885,7 @@ impl AppState {
             return;
         }
         self.input_router.resolver.clear();
+        self.clear_pointer_drag_state();
         if self.visual.is_some() {
             self.save_visual_last();
         }
@@ -1748,6 +1946,12 @@ impl AppState {
                     }
                 }
             }
+        }
+        // A float anchored to another pane is invisible here but
+        // would still swallow keys: drop it on focus switch.
+        let active_id = self.active_pane().id;
+        if self.float.as_ref().is_some_and(|f| f.pane_id != active_id) {
+            self.float = None;
         }
         self.refresh_selection_or_search_flag();
     }

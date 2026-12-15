@@ -128,6 +128,19 @@ impl Pane {
         self.content = PaneContent::Document(bid);
     }
 
+    /// Take the library state out (leaving the pane Empty) so the
+    /// engine can park it across a document switch.
+    pub fn take_library(&mut self) -> Option<LibraryState> {
+        if matches!(self.content, PaneContent::Library(_)) {
+            match std::mem::replace(&mut self.content, PaneContent::Empty) {
+                PaneContent::Library(b) => Some(*b),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+
     pub fn set_library(&mut self, state: LibraryState) {
         self.buffer_id = None;
         self.content = PaneContent::Library(Box::new(state));

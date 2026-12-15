@@ -18,6 +18,21 @@ impl AppState {
     }
 
     pub fn open_picker(&mut self, source: PickerSource) {
+        // Mouse openers (header chapter, statusline mode) can reach
+        // here from Visual/LinkHints/etc, states the keyboard router
+        // cannot open pickers from: unwind the submode first so its
+        // stale cursor/state doesn't outlive the picker's nav jumps.
+        if matches!(
+            self.mode,
+            InputMode::Visual
+                | InputMode::LinkHints
+                | InputMode::MarkSet
+                | InputMode::MarkJump
+                | InputMode::Magnify
+                | InputMode::RegionSelect
+        ) {
+            self.exit_submode_to_base();
+        }
         if source.is_search() {
             self.search.backward = source == PickerSource::SearchBackward;
         }
@@ -43,6 +58,15 @@ impl AppState {
             picker.refresh_search_results(&self.search.hits, self.search_picker_header_note());
         }
         self.picker = Some(picker);
+        // The exclusive picker supersedes the settings menu (the two
+        // must not coexist; Esc would unwind the picker and strand
+        // the menu).
+        if matches!(
+            self.float.as_ref().map(|f| &f.payload),
+            Some(crate::float::FloatPayload::SettingsMenu { .. })
+        ) {
+            self.float = None;
+        }
     }
 
     pub(super) fn search_picker_header_note(&self) -> Option<String> {
@@ -249,7 +273,10 @@ impl AppState {
         let target_slot = if secondary_action
             && matches!(
                 cand.payload,
-                PickerPayload::Buffer(_) | PickerPayload::RecentFile(_)
+                PickerPayload::Buffer(_)
+                    | PickerPayload::RecentFile(_)
+                    | PickerPayload::Library
+                    | PickerPayload::Welcome
             ) {
             if !self.layout.is_dual() {
                 self.split_active();
@@ -298,6 +325,12 @@ impl AppState {
                         effects.push(EngineEffect::Toast(t));
                     }
                 }
+            }
+            PickerPayload::Library => {
+                self.open_library_in_slot(target_slot);
+            }
+            PickerPayload::Welcome => {
+                self.show_welcome_in_slot(target_slot);
             }
             PickerPayload::RecentFile(path) => {
                 if let Err(err) = self.open_path_async_in_slot(&path, target_slot) {

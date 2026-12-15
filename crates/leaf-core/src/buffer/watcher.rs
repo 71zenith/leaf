@@ -61,7 +61,8 @@ impl DocumentWatcher {
                 let mut pending_deadlines: HashMap<PathBuf, Instant> = HashMap::new();
                 // Dirs whose rewatch failed because the directory was
                 // not yet recreated when FsRemove was processed.
-                let mut pending_rewatch: Vec<PathBuf> = Vec::new();
+                // dir -> (next retry instant, failed attempts)
+                let mut pending_rewatch: HashMap<PathBuf, (Instant, u32)> = HashMap::new();
 
                 loop {
                     let mut next_timeout = pending_deadlines
@@ -69,8 +70,8 @@ impl DocumentWatcher {
                         .copied()
                         .min()
                         .map(|dl| dl.saturating_duration_since(Instant::now()));
-                    if !pending_rewatch.is_empty() {
-                        let retry = Duration::from_millis(500);
+                    if let Some(&(when, _)) = pending_rewatch.values().min_by_key(|(w, _)| *w) {
+                        let retry = when.saturating_duration_since(Instant::now());
                         next_timeout = Some(match next_timeout {
                             Some(w) => w.min(retry),
                             None => retry,
@@ -89,8 +90,15 @@ impl DocumentWatcher {
                                 && let Some(parent) = path.parent()
                             {
                                 let count = dir_counts.entry(parent.to_path_buf()).or_insert(0);
-                                if *count == 0 {
-                                    let _ = watcher.watch(parent, RecursiveMode::NonRecursive);
+                                if *count == 0
+                                    && watcher.watch(parent, RecursiveMode::NonRecursive).is_err()
+                                {
+                                    // Parent momentarily missing: retry
+                                    // via the pending path instead of
+                                    // silently never watching.
+                                    pending_rewatch.entry(parent.to_path_buf()).or_insert_with(
+                                        || (Instant::now() + Duration::from_millis(500), 0),
+                                    );
                                 }
                                 *count += 1;
                             }
@@ -138,8 +146,10 @@ impl DocumentWatcher {
                                     }
                                     Entry::Vacant(_) => {}
                                 }
-                                if rewatch_failed && !pending_rewatch.contains(&p) {
-                                    pending_rewatch.push(p);
+                                if rewatch_failed {
+                                    pending_rewatch.entry(p.clone()).or_insert_with(|| {
+                                        (Instant::now() + Duration::from_millis(500), 0)
+                                    });
                                 }
                             }
                         }
@@ -155,25 +165,50 @@ impl DocumentWatcher {
                     }
 
                     // Retry pending rewatches (dir may have been recreated
-                    // since FsRemove was processed).
-                    if !pending_rewatch.is_empty() {
-                        pending_rewatch.retain(|dir| {
+                    // since FsRemove was processed), with exponential
+                    // backoff capped at 30s and a hard attempt cap so a
+                    // permanently deleted directory can't spin this
+                    // thread forever.
+                    {
+                        let now = Instant::now();
+                        let due: Vec<PathBuf> = pending_rewatch
+                            .iter()
+                            .filter(|(_, v)| v.0 <= now)
+                            .map(|(d, _)| d.clone())
+                            .collect();
+                        for dir in due {
                             let n = watched_files
                                 .iter()
                                 .filter(|f| f.parent() == Some(dir.as_path()))
                                 .count();
                             if n == 0 {
-                                dir_counts.remove(dir);
-                                return false;
+                                dir_counts.remove(&dir);
+                                pending_rewatch.remove(&dir);
+                                continue;
                             }
                             if dir.is_dir()
-                                && watcher.watch(dir, RecursiveMode::NonRecursive).is_ok()
+                                && watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok()
                             {
                                 dir_counts.insert(dir.clone(), n);
-                                return false;
+                                pending_rewatch.remove(&dir);
+                                continue;
                             }
-                            true
-                        });
+                            let mut exhausted = false;
+                            if let Some((when, attempts)) = pending_rewatch.get_mut(&dir) {
+                                *attempts += 1;
+                                if *attempts > 20 {
+                                    exhausted = true;
+                                } else {
+                                    let shift = (*attempts).min(6);
+                                    let delay = Duration::from_millis(500u64 << shift)
+                                        .min(Duration::from_secs(30));
+                                    *when = now + delay;
+                                }
+                            }
+                            if exhausted {
+                                pending_rewatch.remove(&dir);
+                            }
+                        }
                     }
 
                     let now = Instant::now();

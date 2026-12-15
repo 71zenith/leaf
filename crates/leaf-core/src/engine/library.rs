@@ -6,17 +6,41 @@ impl AppState {
     }
 
     pub fn open_library_in_slot(&mut self, slot: SplitSlot) {
-        let mut state = LibraryState::from_config(&self.config.raw.calibre);
-        let calibre_configured = !self.config.raw.calibre.library_path.trim().is_empty();
-        if !calibre_configured || !self.last_calibre_books.is_empty() {
-            let (items, sections) = build_library_items_and_sections(
-                self.last_calibre_books.clone(),
-                &self.saved_docs,
-                &self.analytics,
-            );
-            state.set_data(items, sections);
+        let pane_id = self.layout.active_pane(slot).id;
+        // Already in the library: keep the live state (scroll/filter/
+        // cursor) and just refresh it below.
+        if matches!(
+            self.layout.active_pane(slot).content,
+            PaneContent::Library(_)
+        ) {
+            self.reload_library_in_pane(pane_id);
+            return;
         }
-        state.loading = calibre_configured;
+        // Restore the parked state when this pane had a library before
+        // (scroll/filter/cursor preserved; the reload below refreshes
+        // the data asynchronously). Fresh panes build from scratch.
+        let mut state = if let Some(mut parked) = self.parked_libraries.remove(&pane_id) {
+            parked.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
+            parked
+        } else {
+            let mut state = LibraryState::from_config(&self.config.raw.calibre);
+            let calibre_configured = !self.config.raw.calibre.library_path.trim().is_empty();
+            if !calibre_configured || !self.last_calibre_books.is_empty() {
+                let (items, sections) = build_library_items_and_sections(
+                    self.last_calibre_books.clone(),
+                    &self.saved_docs,
+                    &self.analytics,
+                );
+                state.set_data(items, sections);
+            }
+            state.loading = calibre_configured;
+            state
+        };
+        // Clamp restored scroll to the current pane size.
+        let (vw, vh) = self.layout.active_pane(slot).last_viewport;
+        if vw > 0.0 && vh > 0.0 {
+            state.clamp_scroll(vw, vh);
+        }
 
         let pane_id = {
             let pane = self.layout.active_pane_mut(slot);
@@ -50,6 +74,9 @@ impl AppState {
                 if let Some(lib) = pane.library_mut() {
                     lib.set_data(items.clone(), sections.clone());
                 }
+            }
+            for state in self.parked_libraries.values_mut() {
+                state.set_data(items.clone(), sections.clone());
             }
             self.request_visible_covers_for_pane_id(pane_id);
             return;
@@ -344,6 +371,10 @@ impl AppState {
                 lib.remove_local_item(&path);
                 panes_to_refresh.push(pane.id);
             }
+        }
+        // Parked libraries must not resurrect the deleted item.
+        for state in self.parked_libraries.values_mut() {
+            state.remove_local_item(&path);
         }
         for pid in panes_to_refresh {
             self.request_visible_covers_for_pane_id(pid);

@@ -34,16 +34,6 @@ pub struct PageDwellRecord {
     pub last_ts: i64,
 }
 
-#[derive(Debug, Clone)]
-pub struct ReadingSessionRecord {
-    pub file_path: PathBuf,
-    pub format: String,
-    pub start_ts: i64,
-    pub end_ts: i64,
-    pub active_secs: i64,
-    pub unique_pages_added: u32,
-}
-
 #[derive(Debug, Default)]
 pub struct InitialStoreData {
     pub docs: HashMap<PathBuf, SavedDocState>,
@@ -51,7 +41,6 @@ pub struct InitialStoreData {
     pub yank_ring: Vec<String>,
     pub bookmarks: Vec<BookmarkEntry>,
     pub page_dwell: Vec<PageDwellRecord>,
-    pub reading_sessions: Vec<ReadingSessionRecord>,
 }
 
 enum StoreMsg {
@@ -73,7 +62,6 @@ enum StoreMsg {
         delta_visits: u32,
         last_ts: i64,
     },
-    RecordSession(ReadingSessionRecord),
     UpdatePaceSamples {
         file_path: PathBuf,
         pace_samples_json: String,
@@ -172,11 +160,6 @@ impl StoreHandle {
                                 last_ts,
                             ) {
                                 tracing::error!(%e, "sqlite page dwell write failed");
-                            }
-                        }
-                        Ok(StoreMsg::RecordSession(rec)) => {
-                            if let Err(e) = write_reading_session(&conn, &rec) {
-                                tracing::error!(%e, "sqlite reading session write failed");
                             }
                         }
                         Ok(StoreMsg::UpdatePaceSamples {
@@ -282,10 +265,6 @@ impl StoreHandle {
             delta_visits,
             last_ts,
         });
-    }
-
-    pub fn record_session(&self, rec: ReadingSessionRecord) {
-        self.send_logged(StoreMsg::RecordSession(rec));
     }
 
     pub fn update_pace_samples(&self, file_path: PathBuf, pace_samples_json: String) {
@@ -580,10 +559,7 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
     // Append-only tables: unify storage class in place (no PK merges).
-    for (table, col) in [
-        ("reading_sessions", "file_path"),
-        ("yank_ring", "source_path"),
-    ] {
+    for (table, col) in [("yank_ring", "source_path")] {
         let mut stmt = conn.prepare(&format!(
             "SELECT rowid, {col} FROM {table} WHERE {col} IS NOT NULL"
         ))?;
@@ -813,31 +789,6 @@ fn load_initial_sync_with_options(
         for pd in pd_rows.flatten() {
             out.page_dwell.push(pd);
         }
-
-        let mut rs_stmt = conn.prepare(
-            "SELECT file_path, format, start_ts, end_ts, active_secs, unique_pages_added
-             FROM reading_sessions
-             ORDER BY start_ts ASC",
-        )?;
-        let rs_rows = rs_stmt.query_map([], |row| {
-            let path_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(0)?);
-            let format: String = row.get(1)?;
-            let start_ts: i64 = row.get(2)?;
-            let end_ts: i64 = row.get(3)?;
-            let active_secs: i64 = row.get(4)?;
-            let unique_pages_added: i64 = row.get(5)?;
-            Ok(ReadingSessionRecord {
-                file_path: path_from_bytes(&path_s),
-                format,
-                start_ts,
-                end_ts,
-                active_secs: active_secs.max(0),
-                unique_pages_added: unique_pages_added.max(0) as u32,
-            })
-        })?;
-        for rs in rs_rows.flatten() {
-            out.reading_sessions.push(rs);
-        }
     }
 
     Ok(out)
@@ -982,22 +933,6 @@ fn write_page_dwell(
             delta_secs as f64,
             delta_visits as i64,
             last_ts,
-        ],
-    )?;
-    Ok(())
-}
-
-fn write_reading_session(conn: &Connection, rec: &ReadingSessionRecord) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO reading_sessions (file_path, format, start_ts, end_ts, active_secs, unique_pages_added)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            path_param(&rec.file_path),
-            rec.format,
-            rec.start_ts,
-            rec.end_ts,
-            rec.active_secs,
-            rec.unique_pages_added as i64,
         ],
     )?;
     Ok(())

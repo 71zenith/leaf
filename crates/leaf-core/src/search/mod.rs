@@ -71,14 +71,6 @@ pub fn normalize_search_query_with_case(raw: &str, case_sensitive: bool) -> Stri
 
 /// Search `PageTextData` for normalized `norm_query` (case-insensitive), handling
 /// case folding, ligature expansion, whitespace collapsing, and soft line-break de-hyphenation.
-pub fn search_page_normalized(
-    page_idx: u32,
-    text: &PageTextData,
-    norm_query: &str,
-) -> Vec<SearchHit> {
-    search_page_with_case(page_idx, text, norm_query, false)
-}
-
 /// Build the normalized search haystack for one page plus its
 /// byte->source-char index map (shared by per-page and cross-page
 /// search). Caller guarantees `chars` is non-empty.
@@ -215,7 +207,7 @@ pub fn search_page_with_case(
                     "{}{}{}",
                     if snip_lo > 0 { "…" } else { "" },
                     snip.trim(),
-                    if hi + 36 < chars.len() { "…" } else { "" },
+                    if snip_hi + 1 < chars.len() { "…" } else { "" },
                 );
                 // B-S4: ligature expansion maps several hay bytes onto the
                 // same source char. A later match starting at that same
@@ -263,14 +255,26 @@ pub fn search_cross_page_hits(
     }
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut seen: Vec<(usize, usize)> = Vec::new();
-    for with_space in [true, false] {
-        let sep = hay_a.len(); // byte offset where B starts is sep (+1 with space)
-        let combined = if with_space {
-            format!("{hay_a} {hay_b}")
-        } else {
-            format!("{hay_a}{hay_b}")
-        };
-        let b_start = if with_space { sep + 1 } else { sep };
+    // Boundary joins: space (word-boundary split), concatenated
+    // (mid-word split), and hyphen-dropped concatenated (the prev
+    // page ends `exam-`, cur starts `ple` — the soft hyphen is
+    // typesetting, not text). The hyphen variant only prefixes
+    // hay_a, so byte->char map offsets stay valid.
+    let dehyphenated = hay_a
+        .trim_end_matches(['-', '\u{00ad}', '\u{2010}'])
+        .to_owned();
+    let mut variants: Vec<(String, usize, usize)> = vec![
+        (format!("{hay_a} {hay_b}"), hay_a.len(), hay_a.len() + 1),
+        (format!("{hay_a}{hay_b}"), hay_a.len(), hay_a.len()),
+    ];
+    if dehyphenated.len() != hay_a.len() && !dehyphenated.is_empty() {
+        variants.push((
+            format!("{dehyphenated}{hay_b}"),
+            dehyphenated.len(),
+            dehyphenated.len(),
+        ));
+    }
+    for (combined, sep, b_start) in variants {
         let q_len = norm_query.len();
         let mut from = 0usize;
         while let Some(rel) = combined[from..].find(norm_query) {
@@ -303,8 +307,9 @@ pub fn search_cross_page_hits(
                 .copied()
                 .unwrap_or(blo)
                 .min(cur_text.chars.len() - 1);
+            let snip_lo = lo.saturating_sub(24);
             let mut snip = String::new();
-            for c in &prev_text.chars[lo.saturating_sub(24)..=hi] {
+            for c in &prev_text.chars[snip_lo..=hi] {
                 snip.push(if c.ch.is_whitespace() { ' ' } else { c.ch });
             }
             snip.push(' ');
@@ -314,7 +319,7 @@ pub fn search_cross_page_hits(
             }
             let snippet = format!(
                 "{}{}{}",
-                if lo > 0 { "\u{2026}" } else { "" },
+                if snip_lo > 0 { "\u{2026}" } else { "" },
                 snip.trim(),
                 if b_snip_hi + 1 < cur_text.chars.len() {
                     "\u{2026}"
@@ -398,9 +403,15 @@ impl SearchState {
             return None;
         }
         const EPS: f32 = 2e-3;
+        // "At the active hit" also requires the viewport not to have
+        // scrolled horizontally past it — y alone would mis-step
+        // same-line hits after a manual horizontal scroll.
         let at_anchor = |idx: usize, hits: &[SearchHit]| {
-            hits.get(idx)
-                .is_some_and(|h| h.page_idx == cur_page && (h.norm_y - cur_norm_y).abs() <= EPS)
+            hits.get(idx).is_some_and(|h| {
+                h.page_idx == cur_page
+                    && (h.norm_y - cur_norm_y).abs() <= EPS
+                    && cur_norm_x <= h.norm_x + EPS
+            })
         };
         if forward {
             let after_viewport = self.hits.iter().position(|h| {

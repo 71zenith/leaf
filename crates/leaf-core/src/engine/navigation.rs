@@ -39,6 +39,10 @@ impl AppState {
                 self.layout = SplitLayout::Single(survivor);
                 self.active_slot = SplitSlot::Primary;
                 self.pending_open_by_pane.remove(&active_id);
+                self.parked_libraries.remove(&active_id);
+                if self.float.as_ref().is_some_and(|f| f.pane_id == active_id) {
+                    self.float = None;
+                }
                 self.tiles.clear_pane_protected(active_id);
                 self.prune_inactive_main_docs();
                 self.schedule_all_pane_renders();
@@ -47,6 +51,19 @@ impl AppState {
     }
 
     pub(super) fn close_active_buffer(&mut self) {
+        // Library is a pseudo-buffer: `:bd` parks it and lands on the
+        // most-recently-used document (or the welcome screen).
+        if self.active_pane().library().is_some() {
+            self.park_pane_library(self.active_slot);
+            if let Some(next_bid) = self.buffers.mru_ids().first().copied()
+                && let Some(path) = self.buffers.get(next_bid).map(|b| b.path.clone())
+            {
+                self.attach_existing_buffer_in_slot(&path, next_bid, self.active_slot);
+            } else {
+                self.show_welcome_in_slot(self.active_slot);
+            }
+            return;
+        }
         let Some(victim_bid) = self.active_pane().buffer_id else {
             return;
         };
@@ -60,11 +77,8 @@ impl AppState {
             req.retain(|(bid, _, _)| *bid != victim_bid);
         }
         self.text_cache.retain(|&(bid, _, _), _| bid != victim_bid);
-        self.text_cache_order
-            .retain(|&(bid, _, _)| bid != victim_bid);
+        self.image_cache.retain(|&(bid, _, _), _| bid != victim_bid);
         self.link_cache.retain(|&(bid, _, _), _| bid != victim_bid);
-        self.link_cache_order
-            .retain(|&(bid, _, _)| bid != victim_bid);
         self.main_docs.retain(|&(bid, _), _| bid != victim_bid);
         if self
             .selection
@@ -530,6 +544,9 @@ impl AppState {
                 let clamped_page = page.min(max_page);
                 let new_base = self.config.view_settings_for_path(Some(&buf.path));
                 let switched = self.active_pane().buffer_id != Some(buffer_id);
+                if switched {
+                    self.park_pane_library(self.active_slot);
+                }
                 let pane = self.active_pane_mut();
                 if switched {
                     pane.set_document(buffer_id);
@@ -568,16 +585,30 @@ impl AppState {
             JumpTarget::Library { item_key, scroll_y } => {
                 let pane_id = self.active_pane().id;
                 let (vw, vh) = self.active_pane().last_viewport;
-                let mut state = LibraryState::from_config(&self.config.raw.calibre);
-                let (items, sections) = build_library_items_and_sections(
-                    self.last_calibre_books.clone(),
-                    &self.saved_docs,
-                    &self.analytics,
-                );
-                state.set_data(items, sections);
+                let mut state = match self.parked_libraries.remove(&pane_id) {
+                    Some(mut parked) => {
+                        parked.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
+                        parked
+                    }
+                    None => {
+                        let mut fresh = LibraryState::from_config(&self.config.raw.calibre);
+                        let (items, sections) = build_library_items_and_sections(
+                            self.last_calibre_books.clone(),
+                            &self.saved_docs,
+                            &self.analytics,
+                        );
+                        fresh.set_data(items, sections);
+                        fresh
+                    }
+                };
                 state.scroll_y = scroll_y.max(0.0);
                 if !item_key.is_empty() {
                     let _ = state.select_by_key(&item_key, vw, vh);
+                }
+                // Clamp the restored scroll to the (possibly
+                // resized) pane.
+                if vw > 0.0 && vh > 0.0 {
+                    state.clamp_scroll(vw, vh);
                 }
                 self.active_pane_mut().set_library(state);
                 self.tiles.clear_pane_protected(pane_id);
@@ -632,7 +663,9 @@ impl AppState {
             pages
         };
 
-        let mut candidates: Vec<(PageLink, [f32; 4])> = Vec::new();
+        // Links and images share the hint alphabet: an image hint
+        // copies the image (follow mode) or peeks it (peek mode).
+        let mut candidates: Vec<(PageLink, [f32; 4], Option<[f32; 4]>)> = Vec::new();
         for (page_idx, px, py, pw, ph) in visible_pages {
             let links = self.ensure_page_links(bid, page_idx).to_vec();
             for link in links {
@@ -641,7 +674,28 @@ impl AppState {
                 let lw = ((link.rect_norm[2] - link.rect_norm[0]) * pw).max(4.0);
                 let lh = ((link.rect_norm[3] - link.rect_norm[1]) * ph).max(4.0);
                 if lx + lw >= 0.0 && lx <= vw && ly + lh >= 0.0 && ly <= vh {
-                    candidates.push((link, [lx, ly, lw, lh]));
+                    candidates.push((link, [lx, ly, lw, lh], None));
+                }
+            }
+            if let Some(images) = self.ensure_page_images(bid, page_idx) {
+                for rect in images.iter() {
+                    let lx = px + rect[0] * pw;
+                    let ly = py + rect[1] * ph;
+                    let lw = ((rect[2] - rect[0]) * pw).max(4.0);
+                    let lh = ((rect[3] - rect[1]) * ph).max(4.0);
+                    if lx + lw >= 0.0 && lx <= vw && ly + lh >= 0.0 && ly <= vh {
+                        let synthetic = PageLink {
+                            rect_norm: *rect,
+                            source_page: page_idx,
+                            target: LinkTarget::Internal {
+                                page_idx,
+                                norm_x: Some((rect[0] + rect[2]) * 0.5),
+                                norm_y: Some((rect[1] + rect[3]) * 0.5),
+                            },
+                            uri: String::new(),
+                        };
+                        candidates.push((synthetic, [lx, ly, lw, lh], Some(*rect)));
+                    }
                 }
             }
         }
@@ -649,8 +703,8 @@ impl AppState {
         if candidates.is_empty() {
             let t = self.push_toast(
                 NotifySeverity::Info,
-                "No visible links",
-                "No hyperlinks found on visible pages",
+                "No visible links or images",
+                "No hyperlinks or images found on visible pages",
             );
             effects.push(EngineEffect::Toast(t));
             return;
@@ -663,10 +717,11 @@ impl AppState {
         let items = candidates
             .into_iter()
             .zip(labels)
-            .map(|((link, pane_rect), label)| LinkHintItem {
+            .map(|((link, pane_rect, image_rect), label)| LinkHintItem {
                 label,
                 link,
                 pane_rect,
+                image_rect,
             })
             .collect();
 
@@ -703,7 +758,64 @@ impl AppState {
 
         let pane_id = hints.pane_id;
         let peek_only = hints.peek_only;
+        let image_rect = matched.image_rect;
         self.exit_submode_to_base();
+
+        if let Some(rect) = image_rect {
+            if peek_only {
+                self.open_link_peek_float(
+                    pane_id,
+                    &matched.link,
+                    matched.pane_rect,
+                    FloatTier::Tier3Focused,
+                );
+                if let Some(slot) = self.slot_for_pane_id(pane_id) {
+                    self.schedule_renders_for_slot(slot);
+                }
+                return effects;
+            }
+            // Follow mode on an image hint copies it (PNG path to
+            // clipboard; leaf's clipboard path is text-only).
+            let page = matched.link.source_page;
+            let copied = self
+                .layout
+                .pane_by_id(pane_id)
+                .and_then(|p| p.buffer_id)
+                .and_then(|bid| {
+                    let buf = self.buffers.get(bid)?;
+                    crate::pipe::rasterize_page_region_png(
+                        &buf.path.clone(),
+                        buf.format,
+                        &self.config.raw.epub.clone(),
+                        buf.mupdf_page_index(page as usize),
+                        rect,
+                    )
+                    .ok()
+                    .map(|png| (bid, png))
+                });
+            match copied {
+                Some((_bid, png)) => {
+                    let text = png.display().to_string();
+                    self.record_yank(text.clone());
+                    effects.push(EngineEffect::CopyToClipboard(text));
+                    let t = self.push_toast(
+                        NotifySeverity::Ok,
+                        "Image copied",
+                        "PNG path on clipboard (image bytes not copied)",
+                    );
+                    effects.push(EngineEffect::Toast(t));
+                }
+                None => {
+                    let t = self.push_toast(
+                        NotifySeverity::Warn,
+                        "Image copy failed",
+                        "Could not rasterize the hinted image region",
+                    );
+                    effects.push(EngineEffect::Toast(t));
+                }
+            }
+            return effects;
+        }
 
         if peek_only {
             match &matched.link.target {

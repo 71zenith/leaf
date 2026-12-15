@@ -26,6 +26,67 @@ pub struct CachedTile {
     last_used_seq: Cell<u64>,
 }
 
+/// Small LRU map shared by the engine page-text/link caches and
+/// the worker text cache (formerly three hand-rolled copies).
+#[derive(Debug)]
+pub struct LruCache<K, V>
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    map: HashMap<K, V>,
+    order: std::collections::VecDeque<K>,
+    cap: usize,
+}
+
+impl<K, V> LruCache<K, V>
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    pub fn new(cap: usize) -> Self {
+        Self {
+            map: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            cap,
+        }
+    }
+
+    pub fn get(&mut self, key: &K) -> Option<&V> {
+        if self.map.contains_key(key) {
+            self.order.retain(|k| k != key);
+            self.order.push_back(key.clone());
+        }
+        self.map.get(key)
+    }
+
+    pub fn peek(&self, key: &K) -> Option<&V> {
+        self.map.get(key)
+    }
+
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
+
+    pub fn insert(&mut self, key: K, value: V) {
+        // Existing key: replace value and promote to MRU (a fresh
+        // write must not keep its old, possibly LRU-end, position).
+        self.map.insert(key.clone(), value);
+        self.order.retain(|k| k != &key);
+        self.order.push_back(key);
+        while self.order.len() > self.cap {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            self.map.remove(&old);
+        }
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&K, &mut V) -> bool) {
+        self.map.retain(keep);
+        let map = &self.map;
+        self.order.retain(|k| map.contains_key(k));
+    }
+}
+
 /// CPU-side LRU tile cache whose evictions emit `TileId`s so the GPU `wgpu`
 /// texture/bind-group cache drops VRAM in strict lockstep (`TileEvicted`).
 #[derive(Debug)]
@@ -309,6 +370,13 @@ impl TileCache {
     pub fn take_evictions(&mut self) -> Vec<TileId> {
         std::mem::take(&mut self.pending_evictions)
     }
+
+    /// Queue a GPU eviction for a tile that was never inserted into
+    /// this cache (e.g. an aspect-stale raster the app already
+    /// uploaded): without this its texture leaks in VRAM forever.
+    pub fn note_external_upload(&mut self, id: TileId) {
+        self.pending_evictions.push(id);
+    }
 }
 
 #[cfg(test)]
@@ -419,5 +487,18 @@ mod tests {
         assert_eq!(evicted, vec![t1, t2]);
         assert!(cache.contains(&t3));
         assert_eq!(cache.total_bytes(), chunk.len());
+    }
+
+    #[test]
+    fn lru_insert_existing_key_promotes() {
+        let mut c: LruCache<u32, u32> = LruCache::new(2);
+        c.insert(1, 10);
+        c.insert(2, 20);
+        c.insert(1, 11); // refresh 1 -> MRU
+        c.insert(3, 30); // evicts 2
+        assert!(c.contains_key(&1));
+        assert!(!c.contains_key(&2));
+        assert!(c.contains_key(&3));
+        assert_eq!(c.peek(&1), Some(&11));
     }
 }

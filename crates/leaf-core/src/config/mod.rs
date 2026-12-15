@@ -274,16 +274,16 @@ pub struct FontSizes {
 impl Default for FontSizes {
     fn default() -> Self {
         Self {
-            header_title: 15.0,
-            header_chapter: 14.5,
-            statusline: 14.0,
-            float_footer: 13.5,
-            which_key: 15.0,
-            notify_title: 15.0,
-            notify_body: 14.5,
-            picker_prompt: 17.5,
-            picker_label: 16.0,
-            picker_marginalia: 14.5,
+            header_title: 18.0,
+            header_chapter: 18.0,
+            statusline: 18.0,
+            float_footer: 15.0,
+            which_key: 16.0,
+            notify_title: 17.0,
+            notify_body: 15.0,
+            picker_prompt: 18.0,
+            picker_label: 18.0,
+            picker_marginalia: 16.0,
         }
     }
 }
@@ -562,16 +562,16 @@ impl ConfigFile {
         self.dict.float_max_height = clamp_finite(self.dict.float_max_height, 360.0, 160.0, 900.0);
 
         let fs = &mut self.theme.font_sizes;
-        fs.header_title = clamp_finite(fs.header_title, 15.0, 6.0, 64.0);
-        fs.header_chapter = clamp_finite(fs.header_chapter, 14.5, 6.0, 64.0);
-        fs.statusline = clamp_finite(fs.statusline, 14.0, 6.0, 64.0);
-        fs.float_footer = clamp_finite(fs.float_footer, 13.5, 6.0, 64.0);
-        fs.which_key = clamp_finite(fs.which_key, 15.0, 6.0, 64.0);
-        fs.notify_title = clamp_finite(fs.notify_title, 15.0, 6.0, 64.0);
-        fs.notify_body = clamp_finite(fs.notify_body, 14.5, 6.0, 64.0);
-        fs.picker_prompt = clamp_finite(fs.picker_prompt, 17.5, 6.0, 64.0);
-        fs.picker_label = clamp_finite(fs.picker_label, 16.0, 6.0, 64.0);
-        fs.picker_marginalia = clamp_finite(fs.picker_marginalia, 14.5, 6.0, 64.0);
+        fs.header_title = clamp_finite(fs.header_title, 18.0, 6.0, 64.0);
+        fs.header_chapter = clamp_finite(fs.header_chapter, 18.0, 6.0, 64.0);
+        fs.statusline = clamp_finite(fs.statusline, 18.0, 6.0, 64.0);
+        fs.float_footer = clamp_finite(fs.float_footer, 15.0, 6.0, 64.0);
+        fs.which_key = clamp_finite(fs.which_key, 16.0, 6.0, 64.0);
+        fs.notify_title = clamp_finite(fs.notify_title, 17.0, 6.0, 64.0);
+        fs.notify_body = clamp_finite(fs.notify_body, 15.0, 6.0, 64.0);
+        fs.picker_prompt = clamp_finite(fs.picker_prompt, 18.0, 6.0, 64.0);
+        fs.picker_label = clamp_finite(fs.picker_label, 18.0, 6.0, 64.0);
+        fs.picker_marginalia = clamp_finite(fs.picker_marginalia, 16.0, 6.0, 64.0);
     }
 }
 

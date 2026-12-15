@@ -279,70 +279,13 @@ impl AppState {
         (content_w / advance).floor().max(20.0) as usize
     }
 
-    pub(super) fn lookup_selection_dict(&mut self, effects: &mut Vec<EngineEffect>) {
-        let Some(sel) = self.selection.clone() else {
-            let t = self.push_toast(
-                NotifySeverity::Warn,
-                "No selection",
-                "Select text or use :dict <term>",
-            );
-            effects.push(EngineEffect::Toast(t));
-            return;
-        };
-        let pane_id = self.active_pane().id;
-        let max_words = self.config.raw.dict.max_phrase_words;
-        let extracted = {
-            let sel_text = self.selection_yank_text(&sel).unwrap_or_default();
-            let Some(pt) = self.ensure_page_text(sel.buffer_id, sel.anchor_page) else {
-                return;
-            };
-            let sel_rects = sel.line_rects(sel.anchor_page, pt);
-            let start_idx = sel.anchor_idx.min(sel.head_idx);
-            let scan_res = Self::build_scan_window_from_page(pt, start_idx).map(|(w, _, _)| w);
-            (sel_text, sel_rects, scan_res)
-        };
-        let (sel_text, sel_rects, scan_win) = extracted;
-        let Some(reader) = &self.dict_reader else {
-            let t = self.push_toast(
-                NotifySeverity::Warn,
-                "No dictionaries installed",
-                "Import a Yomitan v3 .zip with :dict.import <path>",
-            );
-            effects.push(EngineEffect::Toast(t));
-            return;
-        };
-
-        let result = if sel_text.split_whitespace().count() <= 1
-            && let Some(win) = scan_win.as_ref()
-        {
-            reader
-                .lookup_scan(win, max_words)
-                .or_else(|| reader.lookup_term(&sel_text))
-        } else {
-            reader.lookup_term(&sel_text)
-        };
-
-        let Some(result) = result else {
-            let t = self.push_toast(
-                NotifySeverity::Info,
-                "No definition found",
-                sel_text.trim().to_owned(),
-            );
-            effects.push(EngineEffect::Toast(t));
-            return;
-        };
-
-        let anchor_pane_rect = sel_rects
-            .first()
-            .and_then(|&r| self.page_norm_rect_to_pane(pane_id, sel.anchor_page, r))
-            .unwrap_or_else(|| {
-                let (vw, vh) = self.active_pane().last_viewport;
-                [vw * 0.5 - 120.0, vh * 0.35, 240.0, 20.0]
-            });
-        let page_underline_rects = sel_rects
-            .into_iter()
-            .map(|r| (sel.anchor_page, r))
-            .collect();
+    fn install_dict_float(
+        &mut self,
+        pane_id: PaneId,
+        anchor_pane_rect: [f32; 4],
+        result: crate::dict::lookup::LookupResult,
+        page_underline_rects: Vec<(u32, [f32; 4])>,
+    ) {
         self.float = Some(FloatSurfaceState {
             pane_id,
             tier: FloatTier::Tier3Focused,
@@ -359,6 +302,210 @@ impl AppState {
                 page_underline_rects,
             },
         });
+    }
+
+    pub(super) fn lookup_selection_dict(&mut self, effects: &mut Vec<EngineEffect>) {
+        let Some(sel) = self.selection.clone() else {
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                "No selection",
+                "Select text or use :dict <term>",
+            );
+            effects.push(EngineEffect::Toast(t));
+            return;
+        };
+        let pane_id = self.active_pane().id;
+        let extracted = {
+            let sel_text = self.selection_yank_text(&sel).unwrap_or_default();
+            // Selection start is the lexicographically smaller
+            // (page, idx) endpoint — anchor/head may be reversed,
+            // and each page has its own char indices.
+            let (start_page, start_idx) =
+                if (sel.anchor_page, sel.anchor_idx) <= (sel.head_page, sel.head_idx) {
+                    (sel.anchor_page, sel.anchor_idx)
+                } else {
+                    (sel.head_page, sel.head_idx)
+                };
+            let Some(pt) = self.ensure_page_text(sel.buffer_id, start_page).cloned() else {
+                return;
+            };
+            let mut page_underline_rects: Vec<(u32, [f32; 4])> = Vec::new();
+            let ((lo_p, _), (hi_p, _)) = sel.ordered();
+            for page in lo_p..=hi_p {
+                let Some(ptext) = self.ensure_page_text(sel.buffer_id, page).cloned() else {
+                    continue;
+                };
+                for r in sel.line_rects(page, &ptext) {
+                    page_underline_rects.push((page, r));
+                }
+            }
+            let scan_res = Self::build_scan_window_from_page(&pt, start_idx).map(|(w, _, _)| w);
+            (sel_text, page_underline_rects, scan_res, start_page)
+        };
+        let (sel_text, page_underline_rects, scan_win, start_page) = extracted;
+        let anchor_pane_rect = page_underline_rects
+            .first()
+            .and_then(|&(pg, r)| self.page_norm_rect_to_pane(pane_id, pg, r))
+            .unwrap_or_else(|| {
+                let (vw, vh) = self.active_pane().last_viewport;
+                [vw * 0.5 - 120.0, vh * 0.35, 240.0, 20.0]
+            });
+        let _ = start_page;
+        self.dict_lookup_and_install(
+            sel_text,
+            scan_win,
+            page_underline_rects,
+            anchor_pane_rect,
+            pane_id,
+            effects,
+        );
+    }
+
+    /// Shared lookup+install tail for selection/visual dictionary.
+    fn dict_lookup_and_install(
+        &mut self,
+        text: String,
+        scan_win: Option<crate::dict::lookup::ScanWindow>,
+        rects: Vec<(u32, [f32; 4])>,
+        anchor_pane_rect: [f32; 4],
+        pane_id: PaneId,
+        effects: &mut Vec<EngineEffect>,
+    ) {
+        let max_words = self.config.raw.dict.max_phrase_words;
+        let Some(reader) = &self.dict_reader else {
+            let t = self.push_toast(
+                NotifySeverity::Warn,
+                "No dictionaries installed",
+                "Import a Yomitan v3 .zip with :dict.import <path>",
+            );
+            effects.push(EngineEffect::Toast(t));
+            return;
+        };
+        let result = if text.split_whitespace().count() <= 1
+            && let Some(win) = scan_win.as_ref()
+        {
+            reader
+                .lookup_scan(win, max_words)
+                .or_else(|| reader.lookup_term(&text))
+        } else {
+            reader.lookup_term(&text)
+        };
+        let Some(result) = result else {
+            let t = self.push_toast(
+                NotifySeverity::Info,
+                "No definition found",
+                text.trim().to_owned(),
+            );
+            effects.push(EngineEffect::Toast(t));
+            return;
+        };
+        self.install_dict_float(pane_id, anchor_pane_rect, result, rects);
+    }
+
+    /// `K` in visual mode: dictionary lookup for the visual
+    /// selection (or the word under the caret in Caret kind).
+    pub(super) fn lookup_visual_dict(&mut self, effects: &mut Vec<EngineEffect>) {
+        self.clear_visual_pendings();
+        let Some(vis) = self.visual.clone() else {
+            return;
+        };
+        let bid = vis.buffer_id;
+        let pane_id = self.active_pane().id;
+        let (first, last) = if vis.kind == crate::pane::visual::VisualKind::Caret {
+            let Some(text) = self.ensure_page_text(bid, vis.cursor.page).cloned() else {
+                return;
+            };
+            if text.chars.is_empty() {
+                return;
+            }
+            let idx = vis.cursor.idx.min(text.chars.len() - 1);
+            let (a, b) = word_bounds_around(&text, idx);
+            (
+                crate::pane::visual::VisualPos {
+                    page: vis.cursor.page,
+                    idx: a,
+                },
+                crate::pane::visual::VisualPos {
+                    page: vis.cursor.page,
+                    idx: b,
+                },
+            )
+        } else {
+            Self::visual_selection_bounds(&vis)
+        };
+        let mut parts: Vec<String> = Vec::new();
+        let mut rects: Vec<(u32, [f32; 4])> = Vec::new();
+        let mut scan_win: Option<crate::dict::lookup::ScanWindow> = None;
+        for page in first.page..=last.page {
+            let Some(text) = self.ensure_page_text(bid, page).cloned() else {
+                continue;
+            };
+            if text.chars.is_empty() {
+                continue;
+            }
+            let lo = if page == first.page { first.idx } else { 0 };
+            let hi = if page == last.page {
+                last.idx.min(text.chars.len() - 1)
+            } else {
+                text.chars.len() - 1
+            };
+            if lo <= hi {
+                let seg = crate::text::normalize_selected_text(&text.chars[lo..=hi]);
+                if !seg.is_empty() {
+                    parts.push(seg);
+                }
+            }
+            if page == first.page {
+                scan_win = Self::build_scan_window_from_page(&text, lo).map(|(w, _, _)| w);
+            }
+            for r in self.visual_page_rects(bid, page).0 {
+                rects.push((page, r));
+            }
+        }
+        let text = parts.join(" ");
+        if text.trim().is_empty() {
+            return;
+        }
+        let anchor_pane_rect = rects
+            .first()
+            .and_then(|&(pg, r)| self.page_norm_rect_to_pane(pane_id, pg, r))
+            .unwrap_or_else(|| {
+                let (vw, vh) = self.active_pane().last_viewport;
+                [vw * 0.5 - 120.0, vh * 0.35, 240.0, 20.0]
+            });
+        self.dict_lookup_and_install(text, scan_win, rects, anchor_pane_rect, pane_id, effects);
+    }
+
+    /// Click/keyboard activation of a dictionary entry: set the
+    /// active entry, scroll it into view, and promote to focused.
+    pub fn activate_dict_entry(&mut self, idx: usize) {
+        let wrap_cols = match &self.float {
+            Some(f) => self.dict_wrap_cols_for_float(f),
+            None => return,
+        };
+        let Some(f) = &mut self.float else {
+            return;
+        };
+        let FloatPayload::Dictionary {
+            result,
+            scroll_line,
+            active_entry,
+            ..
+        } = &mut f.payload
+        else {
+            return;
+        };
+        if idx >= result.entries.len() {
+            return;
+        }
+        *active_entry = idx;
+        f.tier = FloatTier::Tier3Focused;
+        let (lines, starts) = crate::float::build_dict_render_lines(result, wrap_cols);
+        let _ = lines;
+        let max_scroll = lines
+            .len()
+            .saturating_sub(crate::float::FLOAT_VISIBLE_DICT_LINES);
+        *scroll_line = starts.get(idx).copied().unwrap_or(0).min(max_scroll);
     }
 
     pub(super) fn lookup_manual_dict(&mut self, term: &str, effects: &mut Vec<EngineEffect>) {
@@ -399,27 +546,17 @@ impl AppState {
         // scan marker or a later hover of the old word would wrongly
         // treat this float as that word's hover card.
         self.last_dict_scan = None;
-        self.float = Some(FloatSurfaceState {
+        self.install_dict_float(
             pane_id,
-            tier: FloatTier::Tier3Focused,
-            anchor_pane_rect: [
+            [
                 (vw - pw).max(16.0) * 0.5,
                 (vh - ph).max(16.0) * 0.35,
                 pw,
                 0.0,
             ],
-            preferred_w: pw,
-            preferred_h: ph,
-            hover_seq: self.hover_grace_seq,
-            pointer_over_link: false,
-            pointer_over_card: false,
-            payload: FloatPayload::Dictionary {
-                result,
-                scroll_line: 0,
-                active_entry: 0,
-                page_underline_rects: Vec::new(),
-            },
-        });
+            result,
+            Vec::new(),
+        );
     }
 
     pub(super) fn import_dict_async(&mut self, raw_path: &str, effects: &mut Vec<EngineEffect>) {

@@ -236,5 +236,5 @@ scroll_step_px = 96.0
     let view = cfg.view_settings_for_path(Some(Path::new("/tmp/a.pdf")));
     assert_eq!(view.scroll_step_px, 96.0);
     // FontSizes default consistency.
-    assert_eq!(cfg.raw.theme.font_sizes.picker_prompt, 17.5);
+    assert_eq!(cfg.raw.theme.font_sizes.picker_prompt, 18.0);
 }

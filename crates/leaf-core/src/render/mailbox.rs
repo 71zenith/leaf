@@ -547,6 +547,9 @@ impl RenderMailbox {
                 .values()
                 .any(|wanted| wanted.contains(&job.tile_id))
         {
+            // Nobody wants it: don't leak the abort mark / attempts.
+            st.cancel_requeues.remove(&job.tile_id);
+            st.cookie_aborted.remove(&job.tile_id);
             return;
         }
         let already_queued = st
@@ -558,6 +561,8 @@ impl RenderMailbox {
         }
         let attempts = st.cancel_requeues.entry(job.tile_id).or_insert(0);
         if *attempts >= 3 {
+            st.cancel_requeues.remove(&job.tile_id);
+            st.cookie_aborted.remove(&job.tile_id);
             return;
         }
         *attempts += 1;

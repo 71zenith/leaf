@@ -55,12 +55,6 @@ impl CommandRegistry {
         reg
     }
 
-    pub fn get(&self, name: &str) -> Option<&CommandSpec> {
-        self.commands
-            .get(name)
-            .or_else(|| self.commands.values().find(|s| s.aliases.contains(&name)))
-    }
-
     /// Canonical spec for a name or alias (linear scan over the static
     /// builtin table; used at keymap-build time, not per keypress).
     pub fn canonical_name(name: &str) -> Option<&'static str> {
@@ -290,6 +284,11 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         aliases: &["q", "quit"],
     },
     CommandSpec {
+        name: "buffer.welcome",
+        description: "Show the welcome screen in the active pane",
+        aliases: &["welcome"],
+    },
+    CommandSpec {
         name: "buffer.close",
         description: "Close active buffer (:bd)",
         aliases: &["bd", "bdelete"],
@@ -383,11 +382,6 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         name: "picker.yanks",
         description: "Open persistent Yank List",
         aliases: &["yanks"],
-    },
-    CommandSpec {
-        name: "analytics.open",
-        description: "Open Reading Analytics overlay (:stats)",
-        aliases: &["stats", "analytics"],
     },
     CommandSpec {
         name: "library.open",

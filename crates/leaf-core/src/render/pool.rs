@@ -25,45 +25,36 @@ use crate::text::{PageTextData, extract_page_text_from_doc};
 
 const WORKER_TEXT_CACHE_CAP: usize = 512;
 
-#[derive(Default)]
 struct WorkerTextCache {
-    map: HashMap<(BufferId, u64, usize), Arc<PageTextData>>,
-    order: VecDeque<(BufferId, u64, usize)>,
+    inner: crate::render::LruCache<(BufferId, u64, usize), Arc<PageTextData>>,
+}
+
+impl Default for WorkerTextCache {
+    fn default() -> Self {
+        Self {
+            inner: crate::render::LruCache::new(WORKER_TEXT_CACHE_CAP),
+        }
+    }
 }
 
 impl WorkerTextCache {
-    fn get(&self, key: (BufferId, u64, usize)) -> Option<&Arc<PageTextData>> {
-        self.map.get(&key)
+    fn get(&mut self, key: (BufferId, u64, usize)) -> Option<&Arc<PageTextData>> {
+        self.inner.get(&key)
     }
 
     fn insert(&mut self, key: (BufferId, u64, usize), val: Arc<PageTextData>) {
-        if let std::collections::hash_map::Entry::Occupied(mut e) = self.map.entry(key) {
-            e.insert(val);
-            return;
-        }
-        while self.map.len() >= WORKER_TEXT_CACHE_CAP {
-            let Some(old) = self.order.pop_front() else {
-                break;
-            };
-            self.map.remove(&old);
-        }
-        self.map.insert(key, val);
-        self.order.push_back(key);
+        self.inner.insert(key, val);
     }
 
     fn prune_removed(&mut self, removed: &[BufferId]) {
-        if removed.is_empty() {
-            return;
+        if !removed.is_empty() {
+            self.inner.retain(|&(bid, _, _), _| !removed.contains(&bid));
         }
-        self.map.retain(|&(bid, _, _), _| !removed.contains(&bid));
-        self.order.retain(|&(bid, _, _)| !removed.contains(&bid));
     }
 
     fn prune_old_epochs(&mut self, buffer_id: BufferId, current_epoch: u64) {
-        self.map
+        self.inner
             .retain(|&(bid, ep, _), _| !(bid == buffer_id && ep < current_epoch));
-        self.order
-            .retain(|&(bid, ep, _)| !(bid == buffer_id && ep < current_epoch));
     }
 }
 
@@ -266,7 +257,12 @@ fn worker_loop(
                 request_seq: u64,
             },
             Cover(String, u64),
-            Measure,
+            Measure {
+                buffer_id: BufferId,
+                generation: u32,
+                reload_epoch: u64,
+                page_idx: usize,
+            },
         }
         let panic_ctx = match &job {
             WorkerJob::RenderPage { job, .. } => PanicCtx::Render(job.tile_id, job.pane_id),
@@ -287,7 +283,12 @@ fn worker_loop(
                 request_seq: job.request_seq,
             },
             WorkerJob::RenderCover(job) => PanicCtx::Cover(job.item_key.clone(), job.generation),
-            WorkerJob::MeasurePage(_) => PanicCtx::Measure,
+            WorkerJob::MeasurePage(job) => PanicCtx::Measure {
+                buffer_id: job.buffer_id,
+                generation: job.generation,
+                reload_epoch: job.reload_epoch,
+                page_idx: job.logical_page,
+            },
         };
         // A panic inside MuPDF glue must not kill the thread: a dead
         // worker wedges its in-flight tile forever (and, with EPUB
@@ -342,27 +343,34 @@ fn worker_loop(
                         generation: mjob.generation,
                         reload_epoch: mjob.reload_epoch,
                     };
-                    if let Ok(doc) = get_or_open_worker_doc(
-                        &mut doc_cache,
-                        &mut preopened_docs,
-                        key.as_tuple(),
-                        &mjob.path,
-                        mjob.format,
-                        &epub_config,
-                    ) && let Ok(size) = measure_page_size(
-                        doc,
-                        mjob.format,
-                        None, // mjob carries exact mupdf_page_idx
-                        mjob.mupdf_page_idx,
-                    ) {
-                        let _ = tx.unbounded_send(WorkerEvent::PageMeasured {
-                            buffer_id: mjob.buffer_id,
-                            generation: mjob.generation,
-                            reload_epoch: mjob.reload_epoch,
-                            page_idx: mjob.logical_page,
-                            size,
-                        });
-                    }
+                    let measured = (|| {
+                        let doc = get_or_open_worker_doc(
+                            &mut doc_cache,
+                            &mut preopened_docs,
+                            key.as_tuple(),
+                            &mjob.path,
+                            mjob.format,
+                            &epub_config,
+                        )
+                        .ok()?;
+                        measure_page_size(
+                            doc,
+                            mjob.format,
+                            None, // mjob carries exact mupdf_page_idx
+                            mjob.mupdf_page_idx,
+                        )
+                        .ok()
+                    })();
+                    // Always report back: on failure the unmeasured
+                    // default clears the engine's requested key so
+                    // the page can be measured again on a later pass.
+                    let _ = tx.unbounded_send(WorkerEvent::PageMeasured {
+                        buffer_id: mjob.buffer_id,
+                        generation: mjob.generation,
+                        reload_epoch: mjob.reload_epoch,
+                        page_idx: mjob.logical_page,
+                        size: measured.unwrap_or_default(),
+                    });
                 }
                 WorkerJob::SearchDocument(sjob) => {
                     handle_search_job(
@@ -466,7 +474,22 @@ fn worker_loop(
                         item_key,
                     });
                 }
-                PanicCtx::Measure => {}
+                PanicCtx::Measure {
+                    buffer_id,
+                    generation,
+                    reload_epoch,
+                    page_idx,
+                } => {
+                    // Unmeasured default: engine clears the requested
+                    // key so a later render pass can retry.
+                    let _ = tx.unbounded_send(WorkerEvent::PageMeasured {
+                        buffer_id,
+                        generation,
+                        reload_epoch,
+                        page_idx,
+                        size: crate::buffer::PageSizePt::default(),
+                    });
+                }
             }
         }
     }
@@ -567,7 +590,13 @@ fn handle_search_job(
                 capped = true;
             }
             batch_hits.extend(page_hits);
-            prev_page_text = Some((page_idx as u32, Arc::clone(&page_text)));
+            // Known-empty pages (image plates) don't break the
+            // cross-page chain: they contribute no text, so the
+            // previous text page stays the join partner. Only an
+            // extraction error (else branch) breaks it.
+            if !page_text.chars.is_empty() {
+                prev_page_text = Some((page_idx as u32, Arc::clone(&page_text)));
+            }
         } else {
             prev_page_text = None;
         }

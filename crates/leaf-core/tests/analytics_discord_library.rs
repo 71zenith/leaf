@@ -98,7 +98,6 @@ analytics_ignore = true
     // and is excluded; p1-p4 departures were sequential; p5 at shutdown is not paced.
     assert_eq!(doc_row.pace_samples.len(), 4);
     assert!(!reloaded.page_dwell.is_empty());
-    assert_eq!(reloaded.reading_sessions.len(), 1);
 }
 
 #[test]

@@ -33,7 +33,7 @@ impl AppState {
         }
     }
 
-    fn visual_selection_bounds(vis: &VisualState) -> (VisualPos, VisualPos) {
+    pub(super) fn visual_selection_bounds(vis: &VisualState) -> (VisualPos, VisualPos) {
         if vis.anchor.page != vis.cursor.page
             && (vis.anchor.page, vis.anchor.idx) <= (vis.cursor.page, vis.cursor.idx)
         {
@@ -785,7 +785,7 @@ impl AppState {
         self.schedule_renders_for_slot(self.active_slot);
     }
 
-    fn visual_ensure_visible(&mut self) {
+    pub(super) fn visual_ensure_visible(&mut self) {
         let Some(vis) = self.visual.clone() else {
             return;
         };
@@ -910,7 +910,7 @@ impl AppState {
             .get(buffer_id)
             .map(|b| b.reload_epoch.0)
             .unwrap_or(0);
-        let Some(text) = self.text_cache.get(&(buffer_id, epoch, page_idx)) else {
+        let Some(text) = self.text_cache.peek(&(buffer_id, epoch, page_idx)) else {
             return (Vec::new(), None);
         };
         if text.chars.is_empty() {
@@ -1266,6 +1266,7 @@ impl AppState {
                 self.visual_ensure_visible();
                 self.schedule_renders_for_slot(self.active_slot);
             }
+            "K" => self.lookup_visual_dict(effects),
             "y" => self.visual_yank(count, effects),
             "Y" => self.visual_yank_line_end(count, effects),
             "f" | "F" | "t" | "T" => {

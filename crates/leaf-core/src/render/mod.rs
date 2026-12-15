@@ -2,7 +2,7 @@ pub mod cache;
 pub mod mailbox;
 pub mod pool;
 
-pub use cache::{CachedTile, TileCache, TileId};
+pub use cache::{CachedTile, LruCache, TileCache, TileId};
 pub use mailbox::{
     MeasurePageJob, OpenDocumentJob, RenderCoverJob, RenderMailbox, RenderPageJob, RenderPriority,
     SearchDocumentJob, VerifyReloadJob, WorkerJob,

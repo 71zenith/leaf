@@ -122,11 +122,23 @@ impl BufferManager {
                 // identical snapshot must not invalidate the sibling
                 // pane's caches. Changed content under the same epoch
                 // would leave epoch-keyed caches serving stale data.
-                let changed = buf.page_sizes != snapshot.page_sizes
+                // measured-blind size compare: a racing duplicate
+                // async open carries seed sizes where the resident
+                // buffer has lazy-measured ones — that alone is not
+                // a change (else epoch bumps spuriously and lazy
+                // measurements are lost).
+                let sizes_changed = buf.page_sizes.len() != snapshot.page_sizes.len()
+                    || buf
+                        .page_sizes
+                        .iter()
+                        .zip(&snapshot.page_sizes)
+                        .any(|(a, b)| a.width != b.width || a.height != b.height);
+                let changed = sizes_changed
                     || buf.format != snapshot.format
                     || buf.title != snapshot.title
                     || buf.toc != snapshot.toc
-                    || buf.cbz_remap != snapshot.cbz_remap;
+                    || buf.cbz_remap != snapshot.cbz_remap
+                    || buf.page_labels != snapshot.page_labels;
                 if !changed {
                     self.touch_mru(existing);
                     return existing;
@@ -134,7 +146,19 @@ impl BufferManager {
                 buf.reload_epoch.0 += 1;
                 buf.format = snapshot.format;
                 buf.title = snapshot.title;
-                buf.page_sizes = snapshot.page_sizes;
+                // Keep lazy-measured sizes where the snapshot only
+                // has seeds for the same page.
+                if buf.page_sizes.len() == snapshot.page_sizes.len() {
+                    let mut merged = snapshot.page_sizes;
+                    for (m, old) in merged.iter_mut().zip(buf.page_sizes.iter()) {
+                        if !m.measured && old.measured {
+                            *m = *old;
+                        }
+                    }
+                    buf.page_sizes = merged;
+                } else {
+                    buf.page_sizes = snapshot.page_sizes;
+                }
                 buf.page_labels = snapshot.page_labels;
                 buf.toc = snapshot.toc;
                 buf.cbz_remap = snapshot.cbz_remap;

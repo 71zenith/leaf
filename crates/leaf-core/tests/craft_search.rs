@@ -16,7 +16,7 @@ use leaf_core::float::{FloatPayload, FloatSurfaceState, FloatTier};
 use leaf_core::pane::SplitSlot;
 use leaf_core::picker::PickerSource;
 use leaf_core::render::{TileId, WorkerEvent};
-use leaf_core::search::search_page_normalized;
+use leaf_core::search::search_page_with_case;
 use leaf_core::selection::SelectionState;
 use leaf_core::text::{PageTextData, TextCharBox, normalize_selected_text};
 use leaf_core::{AppState, EngineEffect, NotifySeverity};
@@ -668,7 +668,7 @@ fn test_search_soft_hyphen_map_and_ligature_dedup() {
             bx('d', [0.04, 0.14, 0.06, 0.16], 1),
         ],
     };
-    let hits = search_page_normalized(0, &shy, "cd");
+    let hits = search_page_with_case(0, &shy, "cd", false);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].line_rects, vec![[0.02, 0.14, 0.06, 0.16]]);
 
@@ -676,7 +676,7 @@ fn test_search_soft_hyphen_map_and_ligature_dedup() {
     let one_lig = PageTextData {
         chars: vec![bx('\u{FB00}', [0.1, 0.1, 0.2, 0.12], 0)],
     };
-    assert_eq!(search_page_normalized(0, &one_lig, "f").len(), 1);
+    assert_eq!(search_page_with_case(0, &one_lig, "f", false).len(), 1);
 
     let two_lig = PageTextData {
         chars: vec![
@@ -684,7 +684,7 @@ fn test_search_soft_hyphen_map_and_ligature_dedup() {
             bx('\u{FB00}', [0.2, 0.1, 0.3, 0.12], 0),
         ],
     };
-    let hits = search_page_normalized(0, &two_lig, "ff");
+    let hits = search_page_with_case(0, &two_lig, "ff", false);
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0].line_rects, vec![[0.1, 0.1, 0.2, 0.12]]);
     assert_eq!(hits[1].line_rects, vec![[0.2, 0.1, 0.3, 0.12]]);
@@ -865,6 +865,15 @@ fn test_search_cross_page_hits() {
     let q2 = normalize_search_query_with_case("example", false);
     let hits2 = search_cross_page_hits(0, &prev2, &cur2, &q2, false);
     assert_eq!(hits2.len(), 1, "mid-word split across pages must hit");
+    // Hyphen-split word at the boundary: prev ends `exam-`.
+    let prev_h = synthetic_page("an exam-");
+    let hits_h = search_cross_page_hits(0, &prev_h, &cur2, &q2, false);
+    assert_eq!(hits_h.len(), 1, "hyphen-split word across pages must hit");
+    // ß folds to ss under case-insensitive normalization.
+    let page_sharp = synthetic_page("die Straße ist breit");
+    let q_sharp = normalize_search_query_with_case("STRASSE", false);
+    let hits_sharp = search_page_with_case(0, &page_sharp, &q_sharp, false);
+    assert_eq!(hits_sharp.len(), 1, "ss query must match ß text");
     // Non-crossing phrases produce no cross hits (per-page search owns them).
     let q3 = normalize_search_query_with_case("quick brown", false);
     let hits3 = search_cross_page_hits(3, &prev, &cur, &q3, false);
@@ -926,4 +935,68 @@ fn test_visual_count_goto_page() {
         yank_len_before,
         "cancelled g-chord must not leave yank_pending armed"
     );
+}
+
+#[test]
+fn test_library_and_welcome_are_pseudo_buffers() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_test_app(&tmp);
+    let pdf = tmp.path().join("pseudo.pdf");
+    write_text_pdf(&pdf, &["pseudo buffer page"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    assert!(app.active_pane().buffer_id.is_some());
+    // Enough saved docs that a scroll offset of 123 is within range
+    // (restore clamps to the fitted range).
+    for i in 0..40 {
+        let extra = tmp.path().join(format!("pseudo-extra-{i}.pdf"));
+        write_text_pdf(&extra, &["extra"]);
+        app.open_path_in_slot(&extra, SplitSlot::Primary).unwrap();
+    }
+
+    // Open library, dirty its state, then switch away via :bd.
+    app.open_library_in_active_pane();
+    assert!(app.active_pane().library().is_some());
+    {
+        let lib = app.active_pane_mut().library_mut().unwrap();
+        lib.filter_query = "pseudo".to_owned();
+        lib.scroll_y = 123.0;
+    }
+    app.enqueue_command(CommandInvocation::new("buffer.close"));
+    let _ = app.process_commands();
+    assert!(
+        app.active_pane().buffer_id.is_some(),
+        ":bd from library lands back on the MRU document"
+    );
+    assert!(app.active_pane().library().is_none());
+
+    // Buffers picker lists Library + Welcome pseudo-buffers.
+    app.enqueue_command(CommandInvocation::new("picker.buffers"));
+    let _ = app.process_commands();
+    let picker = app.picker.as_ref().expect("buffers picker open");
+    let has_library = picker
+        .candidates
+        .iter()
+        .any(|c| matches!(c.payload, leaf_core::picker::PickerPayload::Library));
+    let has_welcome = picker
+        .candidates
+        .iter()
+        .any(|c| matches!(c.payload, leaf_core::picker::PickerPayload::Welcome));
+    assert!(has_library && has_welcome, "pseudo-buffers listed");
+    let welcome_idx = picker
+        .candidates
+        .iter()
+        .position(|c| matches!(c.payload, leaf_core::picker::PickerPayload::Welcome))
+        .unwrap();
+    app.picker.as_mut().unwrap().selected = welcome_idx;
+    let _ = app.commit_picker(false);
+    assert!(
+        app.active_pane().buffer_id.is_none() && app.active_pane().library().is_none(),
+        "welcome commit shows the empty screen"
+    );
+
+    // Reopening the library restores the parked state (no rebuild).
+    app.open_library_in_active_pane();
+    let lib = app.active_pane().library().expect("library restored");
+    assert_eq!(lib.filter_query, "pseudo", "parked filter preserved");
+    assert_eq!(lib.scroll_y, 123.0, "parked scroll preserved");
 }

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use zip::ZipArchive;
 
-use crate::analytics::AnalyticsSnapshot;
 use crate::buffer::BufferId;
 use crate::dict::LookupResult;
 use crate::pane::PaneId;
@@ -32,6 +31,20 @@ pub enum FloatTier {
     Tier3Focused,
 }
 
+/// Settings-menu row actions in display order (keyboard + mouse share it).
+pub const SETTINGS_MENU_ACTIONS: [&str; 10] = [
+    "shader",
+    "zoom_cycle",
+    "spread",
+    "direction",
+    "scroll_mode",
+    "smooth",
+    "zen",
+    "toc",
+    "recent",
+    "commands",
+];
+
 #[derive(Debug, Clone)]
 pub enum FloatPayload {
     PdfLinkPeek {
@@ -47,16 +60,22 @@ pub enum FloatPayload {
         norm_y: f32,
         scroll_line: usize,
     },
+    SettingsMenu {
+        selected: usize,
+        shader: String,
+        zoom: String,
+        spread: bool,
+        rtl: bool,
+        paged: bool,
+        smooth: bool,
+        zen: bool,
+    },
     PipeOutput {
         title: String,
         source_page: u32,
         lines: Vec<String>,
         scroll_line: usize,
         full_text: String,
-    },
-    Analytics {
-        snapshot: AnalyticsSnapshot,
-        selected_idx: usize,
     },
     Dictionary {
         result: LookupResult,
@@ -185,9 +204,7 @@ impl FloatSurfaceState {
     pub fn dismiss_on_unhandled(&self) -> bool {
         !matches!(
             self.payload,
-            FloatPayload::PipeOutput { .. }
-                | FloatPayload::Analytics { .. }
-                | FloatPayload::Dictionary { .. }
+            FloatPayload::PipeOutput { .. } | FloatPayload::Dictionary { .. }
         )
     }
 
@@ -198,7 +215,7 @@ impl FloatSurfaceState {
             }
             FloatPayload::EpubFootnote { title, .. } => title.clone(),
             FloatPayload::PipeOutput { title, .. } => title.clone(),
-            FloatPayload::Analytics { .. } => "Reading Analytics".to_owned(),
+            FloatPayload::SettingsMenu { .. } => "Settings".to_owned(),
             FloatPayload::Dictionary { result, .. } => result
                 .entries
                 .first()
@@ -226,19 +243,9 @@ impl FloatSurfaceState {
                 let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
                 *scroll_line = next;
             }
-            FloatPayload::Analytics {
-                snapshot,
-                selected_idx,
-            } => {
-                let len = snapshot
-                    .active_book
-                    .as_ref()
-                    .map(|b| b.high_dwell_pages.len())
-                    .unwrap_or(0);
-                if len > 0 {
-                    let next = (*selected_idx as isize + delta).clamp(0, len as isize - 1) as usize;
-                    *selected_idx = next;
-                }
+            FloatPayload::SettingsMenu { selected, .. } => {
+                let max = SETTINGS_MENU_ACTIONS.len() as isize - 1;
+                *selected = (*selected as isize + delta).clamp(0, max.max(0)) as usize;
             }
             FloatPayload::Dictionary {
                 result,
@@ -259,6 +266,11 @@ impl FloatSurfaceState {
     }
 
     pub fn step_entry(&mut self, delta: isize, wrap_cols: usize) {
+        if let FloatPayload::SettingsMenu { selected, .. } = &mut self.payload {
+            let max = SETTINGS_MENU_ACTIONS.len() as isize - 1;
+            *selected = (*selected as isize + delta).clamp(0, max.max(0)) as usize;
+            return;
+        }
         if let FloatPayload::Dictionary {
             result,
             scroll_line,
@@ -307,7 +319,7 @@ impl FloatSurfaceState {
                     Some(format!("{} — {}", entry.expression, first_gloss))
                 }
             }
-            FloatPayload::PdfLinkPeek { .. } | FloatPayload::Analytics { .. } => None,
+            FloatPayload::PdfLinkPeek { .. } | FloatPayload::SettingsMenu { .. } => None,
         }
     }
 
@@ -323,15 +335,9 @@ impl FloatSurfaceState {
                 norm_y,
                 ..
             } => Some((*target_page, *norm_y)),
-            FloatPayload::Analytics {
-                snapshot,
-                selected_idx,
-            } => snapshot
-                .active_book
-                .as_ref()
-                .and_then(|b| b.high_dwell_pages.get(*selected_idx))
-                .map(|p| (p.page_idx, 0.0)),
-            FloatPayload::PipeOutput { .. } | FloatPayload::Dictionary { .. } => None,
+            FloatPayload::PipeOutput { .. }
+            | FloatPayload::Dictionary { .. }
+            | FloatPayload::SettingsMenu { .. } => None,
         }
     }
 
@@ -343,12 +349,6 @@ impl FloatSurfaceState {
         let max_h = (pane_h - margin * 2.0).max(96.0);
         let w = self.preferred_w.min(max_w);
         let h = self.preferred_h.min(max_h);
-
-        if matches!(self.payload, FloatPayload::Analytics { .. }) {
-            let x = ((pane_w - w) * 0.5).max(margin);
-            let y = ((pane_h - h) * 0.35).max(margin);
-            return [x, y, w, h];
-        }
 
         let [ax, ay, aw, ah] = self.anchor_pane_rect;
         let gap = 6.0_f32;

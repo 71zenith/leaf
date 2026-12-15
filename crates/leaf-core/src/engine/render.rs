@@ -35,6 +35,44 @@ impl AppState {
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5))
     }
 
+    fn make_tile_job(
+        &self,
+        pane_id: PaneId,
+        buf: &Buffer,
+        page_idx: u32,
+        bucket: u16,
+        scale: f32,
+    ) -> (TileId, RenderPageJob) {
+        let tile_id = TileId {
+            buffer_id: buf.id,
+            generation: buffer_generation(buf.id),
+            reload_epoch: buf.reload_epoch.0,
+            page_idx,
+            zoom_bucket: bucket,
+        };
+        let sz = buf.page_sizes[page_idx as usize];
+        let (tw, th) = clamp_raster_dimensions(
+            sz.width,
+            sz.height,
+            scale,
+            self.scale_factor,
+            self.config.raw.render.max_texture_edge,
+        );
+        (
+            tile_id,
+            RenderPageJob {
+                pane_id,
+                pane_seq: 0,
+                tile_id,
+                path: buf.path.clone(),
+                format: buf.format,
+                mupdf_page_idx: buf.mupdf_page_index(page_idx as usize),
+                target_w: tw,
+                target_h: th,
+            },
+        )
+    }
+
     pub fn schedule_all_pane_renders(&self) {
         match &self.layout {
             SplitLayout::Single(p) => self.schedule_renders_for_pane(p),
@@ -91,7 +129,6 @@ impl AppState {
         let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
         let generation = buffer_generation(buf.id);
         let epoch = buf.reload_epoch.0;
-        let max_edge = self.config.raw.render.max_texture_edge;
 
         let mut visible_jobs = Vec::new();
         let mut visible_rows = Vec::new();
@@ -111,36 +148,14 @@ impl AppState {
             if is_visible {
                 visible_rows.push(row.row_idx);
                 for page in &row.pages {
-                    let tile_id = TileId {
-                        buffer_id: buf.id,
-                        generation,
-                        reload_epoch: epoch,
-                        page_idx: page.page_idx,
-                        zoom_bucket: bucket,
-                    };
+                    let (tile_id, job) =
+                        self.make_tile_job(pane.id, buf, page.page_idx, bucket, layout.scale);
                     protected_tiles.insert(tile_id);
                     if !buf.page_sizes[page.page_idx as usize].measured {
                         self.enqueue_lazy_measure(buf, page.page_idx);
                     }
                     if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
-                        let sz = buf.page_sizes[page.page_idx as usize];
-                        let (tw, th) = clamp_raster_dimensions(
-                            sz.width,
-                            sz.height,
-                            layout.scale,
-                            self.scale_factor,
-                            max_edge,
-                        );
-                        visible_jobs.push(RenderPageJob {
-                            pane_id: pane.id,
-                            pane_seq: 0,
-                            tile_id,
-                            path: buf.path.clone(),
-                            format: buf.format,
-                            mupdf_page_idx: buf.mupdf_page_index(page.page_idx as usize),
-                            target_w: tw,
-                            target_h: th,
-                        });
+                        visible_jobs.push(job);
                     }
                 }
             }
@@ -171,33 +186,16 @@ impl AppState {
                     let px = p.doc_x - disp_sx;
                     let py = p.doc_y - disp_sy;
                     if cx >= px && cx <= px + p.width_px && cy >= py && cy <= py + p.height_px {
-                        let mag_tid = TileId {
-                            buffer_id: buf.id,
-                            generation,
-                            reload_epoch: epoch,
-                            page_idx: p.page_idx,
-                            zoom_bucket: mag_bucket,
-                        };
+                        let (mag_tid, job) = self.make_tile_job(
+                            pane.id,
+                            buf,
+                            p.page_idx,
+                            mag_bucket,
+                            layout.scale * mag.zoom_factor,
+                        );
                         protected_tiles.insert(mag_tid);
                         if !self.tiles.contains(&mag_tid) && !self.tile_failed_recently(&mag_tid) {
-                            let sz = buf.page_sizes[p.page_idx as usize];
-                            let (tw, th) = clamp_raster_dimensions(
-                                sz.width,
-                                sz.height,
-                                layout.scale * mag.zoom_factor,
-                                self.scale_factor,
-                                max_edge,
-                            );
-                            visible_jobs.push(RenderPageJob {
-                                pane_id: pane.id,
-                                pane_seq: 0,
-                                tile_id: mag_tid,
-                                path: buf.path.clone(),
-                                format: buf.format,
-                                mupdf_page_idx: buf.mupdf_page_index(p.page_idx as usize),
-                                target_w: tw,
-                                target_h: th,
-                            });
+                            visible_jobs.push(job);
                         }
                     }
                 }
@@ -228,24 +226,8 @@ impl AppState {
                 && !self.tile_failed_recently(&peek_tid)
                 && !visible_jobs.iter().any(|j| j.tile_id == peek_tid)
             {
-                let sz = tb.page_sizes[*target_page as usize];
-                let (tw, th) = clamp_raster_dimensions(
-                    sz.width,
-                    sz.height,
-                    layout.scale,
-                    self.scale_factor,
-                    max_edge,
-                );
-                visible_jobs.push(RenderPageJob {
-                    pane_id: pane.id,
-                    pane_seq: 0,
-                    tile_id: peek_tid,
-                    path: tb.path.clone(),
-                    format: tb.format,
-                    mupdf_page_idx: tb.mupdf_page_index(*target_page as usize),
-                    target_w: tw,
-                    target_h: th,
-                });
+                let (_, job) = self.make_tile_job(pane.id, tb, *target_page, bucket, layout.scale);
+                visible_jobs.push(job);
             }
         }
 
@@ -289,24 +271,9 @@ impl AppState {
                         self.enqueue_lazy_measure(buf, slot.page_idx);
                     }
                     if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
-                        let sz = buf.page_sizes[slot.page_idx as usize];
-                        let (tw, th) = clamp_raster_dimensions(
-                            sz.width,
-                            sz.height,
-                            layout.scale,
-                            self.scale_factor,
-                            max_edge,
-                        );
-                        prefetch_jobs.push(RenderPageJob {
-                            pane_id: pane.id,
-                            pane_seq: 0,
-                            tile_id,
-                            path: buf.path.clone(),
-                            format: buf.format,
-                            mupdf_page_idx: buf.mupdf_page_index(slot.page_idx as usize),
-                            target_w: tw,
-                            target_h: th,
-                        });
+                        let (_, job) =
+                            self.make_tile_job(pane.id, buf, slot.page_idx, bucket, layout.scale);
+                        prefetch_jobs.push(job);
                     }
                 }
             }

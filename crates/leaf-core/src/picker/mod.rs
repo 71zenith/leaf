@@ -77,6 +77,10 @@ pub enum PickerPayload {
         record_ex_mru: Option<String>,
     },
     Buffer(BufferId),
+    /// Pseudo-buffer: the per-pane library screen.
+    Library,
+    /// Pseudo-buffer: the empty/welcome screen.
+    Welcome,
     RecentFile(PathBuf),
     Toc {
         page_idx: u32,
@@ -617,7 +621,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             {
                 ordered.swap(0, 1);
             }
-            ordered
+            let mut out: Vec<RawCandidate> = ordered
                 .into_iter()
                 .map(|b| RawCandidate {
                     primary: b.title.clone(),
@@ -625,7 +629,22 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     mru_rank: None,
                     payload: PickerPayload::Buffer(b.id),
                 })
-                .collect()
+                .collect();
+            // Pseudo-buffers at the tail: switching to them never
+            // disturbs MRU document ordering above.
+            out.push(RawCandidate {
+                primary: "Library".to_owned(),
+                marginalia: "leaf  library".to_owned(),
+                mru_rank: None,
+                payload: PickerPayload::Library,
+            });
+            out.push(RawCandidate {
+                primary: "Welcome".to_owned(),
+                marginalia: "leaf  welcome screen".to_owned(),
+                mru_rank: None,
+                payload: PickerPayload::Welcome,
+            });
+            out
         }
         PickerSource::RecentFiles => ctx
             .recent_files

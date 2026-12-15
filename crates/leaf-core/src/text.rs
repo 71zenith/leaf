@@ -16,6 +16,90 @@ pub struct PageTextData {
     pub chars: Vec<TextCharBox>,
 }
 
+/// Extract normalized image rects from a page via a native-device
+/// probe: every painted image contributes its page-space rect,
+/// deduped and normalized to 0..=1. Images under 16pt on both axes
+/// are skipped (the hint-label threshold).
+pub fn extract_page_images_from_doc(
+    doc: &Document,
+    mupdf_page_idx: usize,
+) -> Result<Vec<[f32; 4]>> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    #[derive(Default)]
+    struct ImageProbeDevice {
+        rects: Vec<mupdf::Rect>,
+    }
+    impl mupdf::NativeDevice for ImageProbeDevice {
+        fn fill_image(
+            &mut self,
+            _img: &mupdf::Image,
+            cmt: mupdf::Matrix,
+            alpha: f32,
+            _cp: mupdf::ColorParams,
+        ) {
+            if alpha <= 0.0 {
+                return;
+            }
+            self.rects
+                .push(mupdf::Rect::new(0.0, 0.0, 1.0, 1.0).transform(&cmt));
+        }
+        fn fill_image_mask(
+            &mut self,
+            _img: &mupdf::Image,
+            cmt: mupdf::Matrix,
+            _colorspace: &mupdf::Colorspace,
+            _samples: &[f32],
+            alpha: f32,
+            _cp: mupdf::ColorParams,
+        ) {
+            if alpha <= 0.0 {
+                return;
+            }
+            self.rects
+                .push(mupdf::Rect::new(0.0, 0.0, 1.0, 1.0).transform(&cmt));
+        }
+    }
+    let page = doc.load_page(mupdf_page_idx as i32)?;
+    let bounds = page.bounds()?;
+    let bw = bounds.width().max(1.0);
+    let bh = bounds.height().max(1.0);
+    let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
+    let dev = mupdf::Device::from_native(probe.clone())?;
+    let _ = page.run(&dev, &mupdf::Matrix::IDENTITY);
+    drop(dev);
+    let mut out: Vec<[f32; 4]> = Vec::new();
+    for r in probe.borrow().rects.iter() {
+        if (r.x1 - r.x0).abs() < 16.0 && (r.y1 - r.y0).abs() < 16.0 {
+            continue;
+        }
+        let norm = [
+            ((r.x0 - bounds.x0) / bw).clamp(0.0, 1.0),
+            ((r.y0 - bounds.y0) / bh).clamp(0.0, 1.0),
+            ((r.x1 - bounds.x0) / bw).clamp(0.0, 1.0),
+            ((r.y1 - bounds.y0) / bh).clamp(0.0, 1.0),
+        ];
+        let key = (
+            (norm[0] * 1000.0) as i32,
+            (norm[1] * 1000.0) as i32,
+            (norm[2] * 1000.0) as i32,
+            (norm[3] * 1000.0) as i32,
+        );
+        let dup = out.iter().any(|o| {
+            (
+                (o[0] * 1000.0) as i32,
+                (o[1] * 1000.0) as i32,
+                (o[2] * 1000.0) as i32,
+                (o[3] * 1000.0) as i32,
+            ) == key
+        });
+        if !dup {
+            out.push(norm);
+        }
+    }
+    Ok(out)
+}
+
 /// Extract structured normalized characters from a page via MuPDF `fz_stext_page`.
 pub fn extract_page_text_from_doc(doc: &Document, mupdf_page_idx: usize) -> Result<PageTextData> {
     let page = doc.load_page(mupdf_page_idx as i32)?;
@@ -106,7 +190,11 @@ pub fn expand_ligature(ch: char) -> Option<&'static str> {
 }
 
 pub fn push_expanded_char(out: &mut String, ch: char, lowercase: bool) {
-    if let Some(rep) = expand_ligature(ch) {
+    if lowercase && (ch == 'ß' || ch == 'ẞ') {
+        // German sharp s folds to "ss" for case-insensitive search
+        // (`to_lowercase` alone never matches a typed "ss").
+        out.push_str("ss");
+    } else if let Some(rep) = expand_ligature(ch) {
         out.push_str(rep);
     } else if lowercase {
         for lc in ch.to_lowercase() {
