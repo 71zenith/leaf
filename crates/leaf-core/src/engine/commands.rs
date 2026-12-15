@@ -80,9 +80,7 @@ impl AppState {
                         self.open_path_in_active_pane(path).map(|_| ())
                     };
                     if let Err(err) = res {
-                        let t =
-                            self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
-                        effects.push(EngineEffect::Toast(t));
+                        self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                     }
                 } else {
                     effects.push(EngineEffect::OpenFileDialog);
@@ -90,16 +88,14 @@ impl AppState {
             }
             "config.reload" => match self.reload_config() {
                 Ok(()) => {
-                    let t = self.push_toast(
+                    self.push_toast(
                         NotifySeverity::Ok,
                         "Config reloaded",
                         "Preserved live WindowOverrides",
                     );
-                    effects.push(EngineEffect::Toast(t));
                 }
                 Err(err) => {
-                    let t = self.push_toast(NotifySeverity::Error, "Config reload failed", err);
-                    effects.push(EngineEffect::Toast(t));
+                    self.push_toast(NotifySeverity::Error, "Config reload failed", err);
                 }
             },
             "picker.commands" => self.open_picker(PickerSource::Commands),
@@ -107,18 +103,18 @@ impl AppState {
             "picker.buffers" => self.open_picker(PickerSource::Buffers),
             "picker.recent" => self.open_picker(PickerSource::RecentFiles),
             "picker.toc" => {
-                if self.require_open_doc(effects) {
+                if self.require_open_doc() {
                     self.open_picker(PickerSource::Toc);
                 }
             }
             "picker.bookmarks" => self.open_picker(PickerSource::Bookmarks),
             "picker.search" => {
-                if self.require_open_doc(effects) {
+                if self.require_open_doc() {
                     self.open_picker(PickerSource::Search);
                 }
             }
             "picker.search_backward" => {
-                if self.require_open_doc(effects) {
+                if self.require_open_doc() {
                     self.open_picker(PickerSource::SearchBackward);
                 }
             }
@@ -146,7 +142,7 @@ impl AppState {
                     .library_mut()
                     .is_some_and(|lib| lib.move_right(vw, vh));
                 if should_open {
-                    self.open_selected_library_item(false, effects);
+                    self.open_selected_library_item(false);
                 } else {
                     self.request_visible_covers_for_pane_id(pid);
                 }
@@ -272,10 +268,10 @@ impl AppState {
                 self.request_visible_covers_for_pane_id(pid);
             }
             "library.open_selected" => {
-                self.open_selected_library_item(false, effects);
+                self.open_selected_library_item(false);
             }
             "library.open_selected_split" => {
-                self.open_selected_library_item(true, effects);
+                self.open_selected_library_item(true);
             }
             "library.reload" => {
                 let pid = self.active_pane().id;
@@ -283,12 +279,12 @@ impl AppState {
                 self.reload_library_in_pane(pid);
             }
             "library.delete_local" => {
-                self.delete_selected_local_item(effects);
+                self.delete_selected_local_item();
             }
-            "link.follow" => self.enter_link_hints(false, effects),
-            "link.peek" => self.enter_link_hints(true, effects),
+            "link.follow" => self.enter_link_hints(false),
+            "link.peek" => self.enter_link_hints(true),
             "mark.set_prompt" => {
-                if self.require_open_doc(effects) {
+                if self.require_open_doc() {
                     self.mode = InputMode::MarkSet;
                 }
             }
@@ -296,22 +292,22 @@ impl AppState {
                 self.mode = InputMode::MarkJump;
             }
             "mark.set" => {
-                if !self.require_open_doc(effects) {
+                if !self.require_open_doc() {
                     return;
                 }
                 if let Some(reg) = inv.args.first().and_then(|s| s.chars().next()) {
-                    self.set_bookmark(reg, effects);
+                    self.set_bookmark(reg);
                 } else {
                     self.mode = InputMode::MarkSet;
                 }
             }
             "mark.del" => {
                 if let Some(reg) = inv.args.first().and_then(|s| s.chars().next()) {
-                    self.delete_bookmark(reg, effects);
+                    self.delete_bookmark(reg);
                 }
             }
             "view.set" => {
-                self.execute_view_set(&inv.args, effects);
+                self.execute_view_set(&inv.args);
             }
             "view.toggle_zen" => {
                 self.zen_mode = !self.zen_mode;
@@ -496,12 +492,12 @@ impl AppState {
             }
             "search.next" => {
                 for _ in 0..count.unwrap_or(1).min(1000) {
-                    self.step_search(true, effects);
+                    self.step_search(true);
                 }
             }
             "search.prev" => {
                 for _ in 0..count.unwrap_or(1).min(1000) {
-                    self.step_search(false, effects);
+                    self.step_search(false);
                 }
             }
             "search.clear" => {
@@ -511,17 +507,17 @@ impl AppState {
                 self.yank_selection(effects);
             }
             "visual.enter" => {
-                if self.require_open_doc(effects) {
-                    self.enter_visual(crate::pane::visual::VisualKind::Caret, effects);
+                if self.require_open_doc() {
+                    self.enter_visual(crate::pane::visual::VisualKind::Caret);
                 }
             }
             "visual.enter_line" => {
-                if self.require_open_doc(effects) {
-                    self.enter_visual(crate::pane::visual::VisualKind::Line, effects);
+                if self.require_open_doc() {
+                    self.enter_visual(crate::pane::visual::VisualKind::Line);
                 }
             }
             "visual.reselect" => {
-                self.reselect_visual(effects);
+                self.reselect_visual();
             }
             "visual.exit" => {
                 if self.mode == InputMode::Visual {
@@ -533,7 +529,7 @@ impl AppState {
                 self.visual_yank(count, effects);
             }
             "mode.magnify" => {
-                if self.mode == InputMode::Magnify || self.require_open_doc(effects) {
+                if self.mode == InputMode::Magnify || self.require_open_doc() {
                     self.toggle_magnify(inv.cursor_pane_pos);
                 }
             }
@@ -563,41 +559,41 @@ impl AppState {
             "magnify.zoom_in" => self.zoom_magnify(true),
             "magnify.zoom_out" => self.zoom_magnify(false),
             "mode.region_select" => {
-                if self.require_open_doc(effects) {
+                if self.require_open_doc() {
                     self.enter_region_select(inv.args.first().cloned());
                 }
             }
             "pipe.ocr" => {
-                if self.require_open_doc(effects) {
+                if self.require_open_doc() {
                     self.enter_region_select(Some("ocr".to_owned()));
                 }
             }
             "dict.lookup_selection" => {
-                if self.require_open_doc(effects) {
-                    self.lookup_selection_dict(effects);
+                if self.require_open_doc() {
+                    self.lookup_selection_dict();
                 }
             }
             "dict.lookup" => {
-                self.lookup_manual_dict(&inv.args.join(" "), effects);
+                self.lookup_manual_dict(&inv.args.join(" "));
             }
             "dict.import" => {
-                self.import_dict_async(&inv.args.join(" "), effects);
+                self.import_dict_async(&inv.args.join(" "));
             }
             "dict.list" => {
-                self.open_dict_list_float(effects);
+                self.open_dict_list_float();
             }
             "dict.toggle" => {
-                self.cmd_toggle_dict(&inv.args.join(" "), effects);
+                self.cmd_toggle_dict(&inv.args.join(" "));
             }
             "dict.remove" => {
-                self.cmd_remove_dict(&inv.args.join(" "), effects);
+                self.cmd_remove_dict(&inv.args.join(" "));
             }
             "dict.priority" => {
-                self.cmd_priority_dict(&inv.args, effects);
+                self.cmd_priority_dict(&inv.args);
             }
             "sys.pipe" => {
-                if self.require_open_doc(effects) {
-                    self.execute_sys_pipe(&inv.args, effects);
+                if self.require_open_doc() {
+                    self.execute_sys_pipe(&inv.args);
                 }
             }
             "pane.split_vertical" => {
@@ -652,20 +648,18 @@ impl AppState {
             }
             _ => {
                 tracing::warn!(cmd = %inv.name, "unknown command dispatched");
-                let t = self.push_toast(NotifySeverity::Error, "Unknown command", inv.name.clone());
-                effects.push(EngineEffect::Toast(t));
+                self.push_toast(NotifySeverity::Error, "Unknown command", inv.name.clone());
             }
         }
     }
 
-    pub(super) fn execute_view_set(&mut self, args: &[String], effects: &mut Vec<EngineEffect>) {
+    pub(super) fn execute_view_set(&mut self, args: &[String]) {
         if args.len() < 2 {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :set <key> <value>",
                 "Keys: shader, spread, spread_offset, direction, scroll_mode, zen, smooth_scroll, font_family, scroll_step_px, zoom_step, wheel_zoom_step, half_page_ratio, wheel_scroll_px, prefetch_pages, search.wrap, epub.font_size|page_width|page_height|margin",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let key = args[0].as_str();
@@ -677,12 +671,11 @@ impl AppState {
                 "dark" => pane.overrides.shader = Some(ShaderMode::Dark),
                 "sepia" => pane.overrides.shader = Some(ShaderMode::Sepia),
                 _ => {
-                    let t = self.push_toast(
+                    self.push_toast(
                         NotifySeverity::Warn,
                         "Invalid shader",
                         format!("Expected none|dark|sepia, got '{val}'"),
                     );
-                    effects.push(EngineEffect::Toast(t));
                 }
             },
             "spread" => match val {
@@ -745,12 +738,11 @@ impl AppState {
             }
             "epub.font_size" | "epub.page_width" | "epub.page_height" | "epub.margin" => {
                 let Ok(v) = val.parse::<f32>() else {
-                    let t = self.push_toast(
+                    self.push_toast(
                         NotifySeverity::Warn,
                         "Invalid number",
                         format!("Expected float for '{key}', got '{val}'"),
                     );
-                    effects.push(EngineEffect::Toast(t));
                     return;
                 };
                 match key {
@@ -761,17 +753,16 @@ impl AppState {
                     _ => {}
                 }
                 self.config.raw.sanitize();
-                self.reflow_open_epubs(effects);
+                self.reflow_open_epubs();
             }
             "scroll_step_px" | "zoom_step" | "wheel_zoom_step" | "half_page_ratio"
             | "wheel_scroll_px" => {
                 let Ok(v) = val.parse::<f32>() else {
-                    let t = self.push_toast(
+                    self.push_toast(
                         NotifySeverity::Warn,
                         "Invalid number",
                         format!("Expected float for '{key}', got '{val}'"),
                     );
-                    effects.push(EngineEffect::Toast(t));
                     return;
                 };
                 match key {
@@ -785,12 +776,11 @@ impl AppState {
             }
             "prefetch_pages" => {
                 let Ok(v) = val.parse::<usize>() else {
-                    let t = self.push_toast(
+                    self.push_toast(
                         NotifySeverity::Warn,
                         "Invalid number",
                         format!("Expected integer for '{key}', got '{val}'"),
                     );
-                    effects.push(EngineEffect::Toast(t));
                     return;
                 };
                 self.config.raw.render.prefetch_pages = v;
@@ -802,26 +792,24 @@ impl AppState {
                 }
             }
             _ => {
-                let t = self.push_toast(
+                self.push_toast(
                     NotifySeverity::Warn,
                     "Unknown option",
                     format!("Unrecognized :set key '{key}'"),
                 );
-                effects.push(EngineEffect::Toast(t));
             }
         }
         // B-POS3: view changes can move the largest visible page.
         self.refresh_active_page(self.active_slot);
     }
 
-    pub(super) fn execute_sys_pipe(&mut self, args: &[String], effects: &mut Vec<EngineEffect>) {
+    pub(super) fn execute_sys_pipe(&mut self, args: &[String]) {
         if args.is_empty() {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :pipe [--region] <name>",
                 "No pipe name supplied",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let (is_region, name) = if args[0] == "--region" {
@@ -836,19 +824,18 @@ impl AppState {
         };
 
         if self.resolve_pipe_config(&name).is_none() {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Error,
                 "Unknown pipe",
                 format!("No [pipes.{name}] configured in config.toml"),
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
 
         if is_region {
             self.enter_region_select(Some(name));
         } else {
-            self.launch_pipe(&name, None, effects);
+            self.launch_pipe(&name, None);
         }
     }
 
@@ -861,24 +848,18 @@ impl AppState {
             .or_else(|| (name == "ocr").then(crate::pipe::default_tesseract_ocr_pipe))
     }
 
-    pub(super) fn launch_pipe(
-        &mut self,
-        name: &str,
-        temp_crop: Option<PathBuf>,
-        effects: &mut Vec<EngineEffect>,
-    ) {
+    pub(super) fn launch_pipe(&mut self, name: &str, temp_crop: Option<PathBuf>) {
         let Some(cfg) = self.resolve_pipe_config(name) else {
             return;
         };
         let (source_page, file_str, selection_str, bid) = {
             let pane = self.active_pane();
             let Some(bid) = pane.buffer_id else {
-                let t = self.push_toast(
+                self.push_toast(
                     NotifySeverity::Warn,
                     "No open buffer",
                     "Open a document before running sys.pipe",
                 );
-                effects.push(EngineEffect::Toast(t));
                 return;
             };
             let file_s = self

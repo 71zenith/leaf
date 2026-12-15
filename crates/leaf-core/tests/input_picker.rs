@@ -524,13 +524,12 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     app.float = None;
 
     // 8) Local (`a`) and cross-buffer (`B`) bookmarks.
-    let mut bm_effs = Vec::new();
-    app.set_bookmark('a', &mut bm_effs);
+    app.set_bookmark('a');
     app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
     app.jump_to_page(SplitSlot::Primary, 2, 0.35, false);
-    app.set_bookmark('B', &mut bm_effs);
+    app.set_bookmark('B');
     app.open_path_in_slot(&epub, SplitSlot::Primary).unwrap();
-    app.jump_bookmark('B', &mut bm_effs);
+    app.jump_bookmark('B');
     assert_eq!(app.active_pane().active_page, 2);
     assert_eq!(
         app.buffers

@@ -252,9 +252,8 @@ fn test_sqlite_wal_persistence_and_flush_on_exit() {
         app.active_pane_mut().overrides.zoom_mode = Some(ZoomMode::Manual(1.75));
         app.persist_pane_doc_state(SplitSlot::Primary);
         app.record_yank("Persistent yank phrase".to_owned());
-        let mut bm_effs = Vec::new();
-        app.set_bookmark('m', &mut bm_effs);
-        app.set_bookmark('G', &mut bm_effs);
+        app.set_bookmark('m');
+        app.set_bookmark('G');
         app.shutdown_flush();
     }
 
@@ -280,10 +279,13 @@ fn test_sqlite_wal_persistence_and_flush_on_exit() {
     assert_eq!(p.effective_view().zoom_mode, ZoomMode::Manual(1.75));
 
     // Also confirm NotFound pipe binary error toast is clean through AppState.
-    let t = app2.push_toast(
+    app2.push_toast(
         NotifySeverity::Error,
         "pipe:err",
         "Pipe binary 'foo' not found in PATH",
     );
-    assert_eq!(t.severity, NotifySeverity::Error);
+    assert_eq!(
+        app2.toasts.items().last().expect("toast queued").severity,
+        NotifySeverity::Error
+    );
 }

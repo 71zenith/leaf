@@ -340,7 +340,8 @@ fn test_selection_dehyphenate_ligatures_yank_and_cbz_guard() {
     let pane_id = app.active_pane().id;
     let (vw, vh) = app.active_pane().last_viewport;
     let _ = app.on_pane_pointer_down(pane_id, (vw * 0.5, vh * 0.5));
-    let move_effects = app.on_pane_pointer_moved(pane_id, (vw * 0.5 + 30.0, vh * 0.5 + 10.0));
+    let mut move_effects = app.on_pane_pointer_moved(pane_id, (vw * 0.5 + 30.0, vh * 0.5 + 10.0));
+    move_effects.extend(app.drain_pending_effects());
     assert!(move_effects.iter().any(|e| matches!(
         e,
         EngineEffect::Toast(t) if t.severity == NotifySeverity::Warn && t.body.contains("OCR pipe")
@@ -382,13 +383,13 @@ fn test_streaming_search_wrap_and_clear() {
     // page 0, before hit 0, so the first `n` jumps to hit 0 itself
     // instead of skipping it via `(active + 1)`.
     let mut effects = Vec::new();
-    app.step_search(true, &mut effects);
+    app.step_search(true);
     assert_eq!(app.active_pane().active_page, 0);
     assert_eq!(app.search.status_badge().as_deref(), Some("1/2"));
     assert!(effects.is_empty());
 
     // The anchor now sits exactly on hit 0: the next `n` advances to hit 1.
-    app.step_search(true, &mut effects);
+    app.step_search(true);
     assert_eq!(app.active_pane().active_page, 2);
     assert_eq!(app.search.status_badge().as_deref(), Some("2/2"));
     assert!(effects.is_empty());
@@ -404,7 +405,8 @@ fn test_streaming_search_wrap_and_clear() {
         assert!(!app.any_pane_smooth_animating());
     }
 
-    app.step_search(true, &mut effects);
+    app.step_search(true);
+    effects.extend(app.drain_pending_effects());
     assert_eq!(app.active_pane().active_page, 0);
     assert!(effects.iter().any(|e| matches!(
         e,
@@ -550,13 +552,20 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
         page_idx: 0,
         zoom_bucket: 100,
     };
-    let evicted = app.handle_worker_event(WorkerEvent::TileRendered {
+    let effects = app.handle_worker_event(WorkerEvent::TileRendered {
         pane_id: app.active_pane().id,
         tile_id: tile_e2,
         width: 71,
         height: 100,
         rgba: Arc::from(vec![240u8; 71 * 100 * 4]),
     });
+    let evicted: Vec<TileId> = effects
+        .iter()
+        .flat_map(|e| match e {
+            EngineEffect::TileEvicted(ids) => ids.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
     assert!(evicted.contains(&tile_e1));
 }
 
@@ -592,7 +601,7 @@ fn test_search_viewport_relative_after_manual_scroll() {
     // the hit on page 2): `n` must go forward to page 2, not back to page 1.
     app.jump_to_page(SplitSlot::Primary, 2, 0.0, false);
     let mut effects = Vec::new();
-    app.step_search(true, &mut effects);
+    app.step_search(true);
     assert_eq!(app.active_pane().active_page, 2);
     assert_eq!(app.search.status_badge().as_deref(), Some("3/4"));
     assert!(effects.is_empty());
@@ -600,7 +609,7 @@ fn test_search_viewport_relative_after_manual_scroll() {
     // `N` from the top of page 1 goes to the page-0 hit strictly before it.
     app.jump_to_page(SplitSlot::Primary, 1, 0.0, false);
     effects.clear();
-    app.step_search(false, &mut effects);
+    app.step_search(false);
     assert_eq!(app.active_pane().active_page, 0);
     assert_eq!(app.search.status_badge().as_deref(), Some("1/4"));
     assert!(effects.is_empty());
@@ -608,7 +617,8 @@ fn test_search_viewport_relative_after_manual_scroll() {
     // Past the last hit, `n` wraps to the first with a Warn toast.
     app.jump_to_page(SplitSlot::Primary, 3, 0.999, false);
     effects.clear();
-    app.step_search(true, &mut effects);
+    app.step_search(true);
+    effects.extend(app.drain_pending_effects());
     assert_eq!(app.active_pane().active_page, 0);
     assert!(effects.iter().any(|e| matches!(
         e,
@@ -618,7 +628,8 @@ fn test_search_viewport_relative_after_manual_scroll() {
     // Before the first hit, `N` wraps to the last.
     app.jump_to_page(SplitSlot::Primary, 0, 0.0, false);
     effects.clear();
-    app.step_search(false, &mut effects);
+    app.step_search(false);
+    effects.extend(app.drain_pending_effects());
     assert_eq!(app.active_pane().active_page, 3);
     assert!(effects.iter().any(|e| matches!(
         e,

@@ -265,7 +265,7 @@ impl AppState {
         self.request_visible_covers_for_pane_id(pid);
     }
 
-    pub fn open_selected_library_item(&mut self, in_split: bool, effects: &mut Vec<EngineEffect>) {
+    pub fn open_selected_library_item(&mut self, in_split: bool) {
         let (target_opt, jump_origin_opt) = {
             let pane = self.active_pane();
             let Some(lib) = pane.library() else {
@@ -290,8 +290,7 @@ impl AppState {
             } else {
                 "No readable PDF/EPUB/CBZ format found for this book"
             };
-            let t = self.push_toast(NotifySeverity::Warn, "Cannot open item", msg);
-            effects.push(EngineEffect::Toast(t));
+            self.push_toast(NotifySeverity::Warn, "Cannot open item", msg);
             return;
         };
 
@@ -331,13 +330,12 @@ impl AppState {
                 }
             }
             Err(err) => {
-                let t = self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
-                effects.push(EngineEffect::Toast(t));
+                self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
             }
         }
     }
 
-    pub fn delete_selected_local_item(&mut self, effects: &mut Vec<EngineEffect>) {
+    pub fn delete_selected_local_item(&mut self) {
         let local_target = {
             let Some(lib) = self.active_pane().library() else {
                 return;
@@ -350,12 +348,11 @@ impl AppState {
         };
 
         let Some((path, title)) = local_target else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Calibre item protected",
                 "dd only removes non-Calibre entries from Leaf Library",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         };
 
@@ -382,7 +379,6 @@ impl AppState {
             self.request_visible_covers_for_pane_id(pid);
         }
         self.refresh_selection_or_search_flag();
-        let t = self.push_toast(NotifySeverity::Ok, "Removed from Leaf Library", title);
-        effects.push(EngineEffect::Toast(t));
+        self.push_toast(NotifySeverity::Ok, "Removed from Leaf Library", title);
     }
 }

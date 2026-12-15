@@ -357,12 +357,11 @@ impl AppState {
                         self.refresh_selection_or_search_flag();
                     } else {
                         self.pointer_drag_origin = None;
-                        let t = self.push_toast(
+                        self.push_toast(
                             NotifySeverity::Warn,
                             "No text layer",
                             "No text layer — use OCR pipe",
                         );
-                        effects.push(EngineEffect::Toast(t));
                     }
                 }
             }
@@ -392,7 +391,7 @@ impl AppState {
         pane_id: PaneId,
         pane_pos: (f32, f32),
     ) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+        let effects = Vec::new();
         self.last_pane_cursor_pos = Some(pane_pos);
 
         if self.mode == InputMode::RegionSelect {
@@ -571,12 +570,11 @@ impl AppState {
                 });
                 self.refresh_selection_or_search_flag();
             } else {
-                let t = self.push_toast(
+                self.push_toast(
                     NotifySeverity::Warn,
                     "No text layer",
                     "No text layer — use OCR pipe",
                 );
-                effects.push(EngineEffect::Toast(t));
             }
         } else {
             let over_link = self.link_at_pane_pos(pane_id, pane_pos).is_some();
@@ -699,8 +697,7 @@ impl AppState {
                     self.open_link_peek_float(pane_id, &link, anchor, FloatTier::Tier1Hover);
                 }
                 LinkTarget::External(url) => {
-                    let t = self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
-                    effects.push(EngineEffect::Toast(t));
+                    self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
                 }
             }
             return effects;
@@ -876,12 +873,11 @@ impl AppState {
                                 }
                             }
                             LinkTarget::External(url) => {
-                                let t = self.push_toast(
+                                self.push_toast(
                                     NotifySeverity::Info,
                                     "External link URL",
                                     url.clone(),
                                 );
-                                effects.push(EngineEffect::Toast(t));
                             }
                         }
                     }
@@ -955,29 +951,26 @@ impl AppState {
     }
 
     pub fn launch_external_url(&mut self, url: &str) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+        let effects = Vec::new();
         let trimmed = url.trim();
         let lower = trimmed.to_ascii_lowercase();
         let allowed = lower.starts_with("http://")
             || lower.starts_with("https://")
             || lower.starts_with("mailto:");
         if !allowed {
-            let t = self.push_toast(NotifySeverity::Warn, "Blocked external URL scheme", trimmed);
-            effects.push(EngineEffect::Toast(t));
+            self.push_toast(NotifySeverity::Warn, "Blocked external URL scheme", trimmed);
             return effects;
         }
         match open::that_detached(trimmed) {
             Ok(()) => {
-                let t = self.push_toast(NotifySeverity::Info, "Opened external link", trimmed);
-                effects.push(EngineEffect::Toast(t));
+                self.push_toast(NotifySeverity::Info, "Opened external link", trimmed);
             }
             Err(err) => {
-                let t = self.push_toast(
+                self.push_toast(
                     NotifySeverity::Error,
                     "Failed to open link",
                     format!("{url}: {err}"),
                 );
-                effects.push(EngineEffect::Toast(t));
             }
         }
         effects
@@ -1088,12 +1081,11 @@ impl AppState {
         if self.active_pane().buffer_id != Some(sel.version.buffer_id) {
             self.selection = None;
             self.refresh_selection_or_search_flag();
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Selection cleared",
                 "Selection belonged to another document",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let Some(yanked) = self.selection_yank_text(&sel) else {
@@ -1106,8 +1098,7 @@ impl AppState {
         effects.push(EngineEffect::CopyToClipboard(yanked));
         self.selection = None;
         self.refresh_selection_or_search_flag();
-        let t = self.push_toast(NotifySeverity::Ok, "Yanked selection", "");
-        effects.push(EngineEffect::Toast(t));
+        self.push_toast(NotifySeverity::Ok, "Yanked selection", "");
     }
 
     pub fn record_yank(&mut self, text: String) {
@@ -1192,7 +1183,7 @@ impl AppState {
         pane_id: PaneId,
         end_pos: (f32, f32),
     ) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+        let effects = Vec::new();
         if let Some(reg) = &mut self.region_select {
             reg.cur_pos = Some(end_pos);
         }
@@ -1232,12 +1223,11 @@ impl AppState {
             }
         }
         let Some((nx1, ny1)) = resolved else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Region select",
                 "Drag must start and end on the same page",
             );
-            effects.push(EngineEffect::Toast(t));
             return effects;
         };
 
@@ -1267,20 +1257,17 @@ impl AppState {
                     }
                 });
                 if let Some(pipe_name) = target_pipe {
-                    self.launch_pipe(&pipe_name, Some(crop_path), effects.as_mut());
+                    self.launch_pipe(&pipe_name, Some(crop_path));
                 } else {
-                    let t = self.push_toast(
+                    self.push_toast(
                         NotifySeverity::Ok,
                         "Region captured",
                         crop_path.display().to_string(),
                     );
-                    effects.push(EngineEffect::Toast(t));
                 }
             }
             Err(err) => {
-                let t =
-                    self.push_toast(NotifySeverity::Error, "Region crop failed", err.to_string());
-                effects.push(EngineEffect::Toast(t));
+                self.push_toast(NotifySeverity::Error, "Region crop failed", err.to_string());
             }
         }
         effects
@@ -1491,8 +1478,7 @@ impl AppState {
         {
             self.record_yank(txt.clone());
             effects.push(EngineEffect::CopyToClipboard(txt));
-            let t = self.push_toast(NotifySeverity::Ok, "Yanked float text", "");
-            effects.push(EngineEffect::Toast(t));
+            self.push_toast(NotifySeverity::Ok, "Yanked float text", "");
         }
     }
 

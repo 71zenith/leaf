@@ -203,13 +203,8 @@ impl LeafApp {
         let mut engine = AppState::new(xdg, config, tx);
         let gpu_sync = Arc::new(Mutex::new(GpuSyncQueue::default()));
 
-        let mut initial_toasts = Vec::new();
         if let Some(err) = config_error {
-            initial_toasts.push(engine.push_toast(
-                NotifySeverity::Error,
-                "Config error (using defaults)",
-                err,
-            ));
+            engine.push_toast(NotifySeverity::Error, "Config error (using defaults)", err);
         }
 
         if let Some(first) = initial_files.first() {
@@ -226,11 +221,7 @@ impl LeafApp {
             };
             if let Err(err) = res {
                 tracing::error!(path = %first.display(), %err, "failed to open initial file");
-                initial_toasts.push(engine.push_toast(
-                    NotifySeverity::Error,
-                    "Open failed",
-                    err.to_string(),
-                ));
+                engine.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
             }
         }
         if let Some(second) = initial_files.get(1) {
@@ -248,19 +239,12 @@ impl LeafApp {
             };
             if let Err(err) = res {
                 tracing::error!(path = %second.display(), %err, "failed to open second file");
-                initial_toasts.push(engine.push_toast(
-                    NotifySeverity::Error,
-                    "Open failed",
-                    err.to_string(),
-                ));
+                engine.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
             }
-            engine.active_slot = SplitSlot::Primary;
+            engine.set_active_slot(SplitSlot::Primary);
         }
 
         let mut boot_tasks = Vec::new();
-        for t in initial_toasts {
-            boot_tasks.push(spawn_toast_timer(&t));
-        }
 
         Self::run_qa_boot_harness(&mut engine, &mut boot_tasks);
 
@@ -276,7 +260,7 @@ impl LeafApp {
         let home_user_color_cached =
             Self::compute_home_username_color(&engine.config.palette, home_accent_slot);
 
-        let app = Self {
+        let mut app = Self {
             engine,
             gpu_sync,
             gpu_resident_tiles: FxHashSet::default(),
@@ -297,7 +281,10 @@ impl LeafApp {
             last_anim_instant: None,
             wheel_accum: 0.0,
         };
-        (app, Task::batch(boot_tasks))
+        // Flush boot-time queued effects (initial toasts) through the
+        // single delivery point.
+        let boot_flush = app.apply_effects(Vec::new());
+        (app, Task::batch([Task::batch(boot_tasks), boot_flush]))
     }
 
     /// QA harness (feature `qa-harness`): LEAF_BOOT_COMMANDS /
@@ -320,12 +307,11 @@ impl LeafApp {
                     let mut parts = raw_cmd.split_whitespace();
                     if let Some(name) = parts.next() {
                         if leaf_core::command::CommandRegistry::canonical_name(name).is_none() {
-                            let t = engine.push_toast(
+                            engine.push_toast(
                                 NotifySeverity::Warn,
                                 "Unknown boot command",
                                 name.to_owned(),
                             );
-                            boot_tasks.push(spawn_toast_timer(&t));
                         } else {
                             let args: Vec<String> = parts.map(str::to_owned).collect();
                             engine.enqueue_command(CommandInvocation::new(name).with_args(args));
@@ -442,29 +428,14 @@ impl LeafApp {
                     self.cover_handles.insert(item_key.clone(), handle);
                 }
                 let opened_ok = matches!(&ev, WorkerEvent::DocumentOpened { result: Ok(_), .. });
-                let before_toast_ids: std::collections::HashSet<u64> =
-                    self.engine.toasts.items().iter().map(|t| t.id).collect();
-                let evictions = self.engine.handle_worker_event(ev);
+                let effects = self.engine.handle_worker_event(ev);
                 if opened_ok {
                     self.sync_pane_viewports();
                     self.stage_missing_gpu_tiles();
                 }
                 self.cover_handles
                     .retain(|k, _| self.engine.cover_cache.contains(k));
-                self.push_gpu_evictions(evictions);
-                let new_toasts: Vec<_> = self
-                    .engine
-                    .toasts
-                    .items()
-                    .iter()
-                    .filter(|t| !before_toast_ids.contains(&t.id))
-                    .cloned()
-                    .collect();
-                if new_toasts.is_empty() {
-                    Task::none()
-                } else {
-                    Task::batch(new_toasts.iter().map(spawn_toast_timer).collect::<Vec<_>>())
-                }
+                self.apply_effects(effects)
             }
             Message::Event(ev, status) => self.handle_iced_event(ev, status),
             Message::WindowOpened(id) => {
@@ -620,12 +591,12 @@ impl LeafApp {
                         }
                         Ok(None) => {}
                         Err(err) => {
-                            let toast = self.engine.push_toast(
+                            self.engine.push_toast(
                                 NotifySeverity::Error,
                                 "Open failed",
                                 err.to_string(),
                             );
-                            return spawn_toast_timer(&toast);
+                            return self.apply_effects(Vec::new());
                         }
                     }
                 }
@@ -805,11 +776,10 @@ impl LeafApp {
                         let _ = lib.select_by_key(&key, vw, vh);
                     }
                     if is_double {
-                        let mut effs = Vec::new();
-                        self.engine.open_selected_library_item(false, &mut effs);
+                        self.engine.open_selected_library_item(false);
                         self.sync_pane_viewports();
                         self.stage_missing_gpu_tiles();
-                        return self.apply_effects(effs);
+                        return self.apply_effects(Vec::new());
                     }
                     self.engine.request_visible_covers_for_pane_id(pid);
                 }
@@ -1055,12 +1025,12 @@ impl LeafApp {
                         }
                         Ok(None) => {}
                         Err(err) => {
-                            let toast = self.engine.push_toast(
+                            self.engine.push_toast(
                                 NotifySeverity::Error,
                                 "Drop failed",
                                 err.to_string(),
                             );
-                            return spawn_toast_timer(&toast);
+                            return self.apply_effects(Vec::new());
                         }
                     }
                     Task::none()
@@ -1540,6 +1510,10 @@ impl LeafApp {
     }
 
     fn apply_effects(&mut self, effects: Vec<EngineEffect>) -> Task<Message> {
+        // Single delivery point: toasts queued by any direct engine
+        // call since the last drain ride along here.
+        let mut effects = effects;
+        effects.extend(self.engine.drain_pending_effects());
         let mut tasks = Vec::new();
         for eff in effects {
             match eff {

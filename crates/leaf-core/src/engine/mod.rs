@@ -357,16 +357,22 @@ impl AppState {
         LayoutMetrics::from(&self.config.raw.view)
     }
 
+    /// Queue a toast notification. The matching `EngineEffect::Toast`
+    /// is queued internally — callers never wrap the return value
+    /// (there is none); effects are delivered when the pending queue
+    /// drains (command processing, worker events, UI apply point).
     pub fn push_toast(
         &mut self,
         severity: NotifySeverity,
         title: impl Into<String>,
         body: impl Into<String>,
-    ) -> ToastItem {
+    ) {
         let info_ms = self.config.raw.general.toast_duration_ms;
         let err_ms = self.config.raw.general.toast_error_duration_ms;
-        self.toasts
-            .push_with_durations(severity, title, body, info_ms, err_ms)
+        let item = self
+            .toasts
+            .push_with_durations(severity, title, body, info_ms, err_ms);
+        self.pending_effects.push(EngineEffect::Toast(item));
     }
 
     pub fn active_pane(&self) -> &Pane {
@@ -474,8 +480,8 @@ impl AppState {
         }
 
         if self.config.raw.epub != old_epub {
-            let mut reflow_effects = Vec::new();
-            self.reflow_open_epubs(&mut reflow_effects);
+            let reflow_effects = Vec::new();
+            self.reflow_open_epubs();
             self.pending_effects.extend(reflow_effects);
         }
 
@@ -493,12 +499,11 @@ impl AppState {
             restart_fields.push("analytics.enabled");
         }
         if !restart_fields.is_empty() {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Info,
                 "Restart required",
                 format!("Restart needed for: {}", restart_fields.join(", ")),
             );
-            self.pending_effects.push(EngineEffect::Toast(t));
         }
 
         self.reload_discord_worker();
@@ -832,7 +837,21 @@ impl AppState {
         self.pending_open_by_pane.contains_key(&pane_id)
     }
 
-    pub fn handle_worker_event(&mut self, event: WorkerEvent) -> Vec<TileId> {
+    /// Apply one worker event; returns every effect it produced:
+    /// tile evictions (lockstep GPU drops) plus any queued toasts.
+    /// This is the single delivery channel — the UI never polls
+    /// engine state to discover worker-originated notifications.
+    pub fn handle_worker_event(&mut self, event: WorkerEvent) -> Vec<EngineEffect> {
+        let evictions = self.handle_worker_event_inner(event);
+        let mut effects: Vec<EngineEffect> = Vec::new();
+        if !evictions.is_empty() {
+            effects.push(EngineEffect::TileEvicted(evictions));
+        }
+        effects.extend(self.drain_pending_effects());
+        effects
+    }
+
+    fn handle_worker_event_inner(&mut self, event: WorkerEvent) -> Vec<TileId> {
         match event {
             WorkerEvent::TileRendered {
                 pane_id: _,
@@ -1141,7 +1160,7 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        let _ = self.push_toast(NotifySeverity::Error, "Open failed", err);
+                        self.push_toast(NotifySeverity::Error, "Open failed", err);
                     }
                 }
                 self.tiles.take_evictions()
@@ -1180,17 +1199,17 @@ impl AppState {
                     return Vec::new();
                 }
                 if let Some(err) = error_msg {
-                    let _ = self.push_toast(NotifySeverity::Error, title, err);
+                    self.push_toast(NotifySeverity::Error, title, err);
                 } else if let Some(stdout) = stdout_text {
                     match output_mode.as_str() {
                         "toast" => {
                             let summary: String =
                                 stdout.lines().take(3).collect::<Vec<_>>().join(" ");
-                            let _ = self.push_toast(NotifySeverity::Ok, title, summary);
+                            self.push_toast(NotifySeverity::Ok, title, summary);
                         }
                         "clipboard" | "replace" => {
                             self.record_yank(stdout.clone());
-                            let _ = self.push_toast(
+                            self.push_toast(
                                 NotifySeverity::Ok,
                                 title,
                                 "Output copied to Yank Ring",
@@ -1238,7 +1257,7 @@ impl AppState {
                     // Transient query failure (locked db, flaky fs):
                     // keep the previously loaded books instead of
                     // wiping every Calibre section for the session.
-                    let _ = self.push_toast(NotifySeverity::Warn, "Calibre query warning", err);
+                    self.push_toast(NotifySeverity::Warn, "Calibre query warning", err);
                     for pane in self.layout.iter_mut() {
                         if let Some(lib) = pane.library_mut() {
                             lib.loading = false;
@@ -1303,7 +1322,7 @@ impl AppState {
                 for res in results {
                     match res {
                         Ok(summary) => {
-                            let _ = self.push_toast(
+                            self.push_toast(
                                 NotifySeverity::Ok,
                                 "Dictionary imported",
                                 format!(
@@ -1313,8 +1332,7 @@ impl AppState {
                             );
                         }
                         Err(err) => {
-                            let _ =
-                                self.push_toast(NotifySeverity::Error, "Dict import failed", err);
+                            self.push_toast(NotifySeverity::Error, "Dict import failed", err);
                         }
                     }
                 }
@@ -1490,7 +1508,7 @@ impl AppState {
         self.refresh_selection_or_search_flag();
     }
 
-    pub fn reflow_open_epubs(&mut self, effects: &mut Vec<EngineEffect>) {
+    pub fn reflow_open_epubs(&mut self) {
         self.pool.update_epub_config(self.config.raw.epub.clone());
         let epub_cfg = self.config.raw.epub.clone();
         let all_ids = self.buffers.mru_ids().to_vec();
@@ -1518,12 +1536,7 @@ impl AppState {
                     }
                 }
                 Err(err) => {
-                    let t = self.push_toast(
-                        NotifySeverity::Error,
-                        "EPUB reflow failed",
-                        err.to_string(),
-                    );
-                    effects.push(EngineEffect::Toast(t));
+                    self.push_toast(NotifySeverity::Error, "EPUB reflow failed", err.to_string());
                 }
             }
         }
@@ -1894,16 +1907,15 @@ impl AppState {
             .map(|(n, _)| format!("PIPE:{}", n.to_ascii_uppercase()))
     }
 
-    fn require_open_doc(&mut self, effects: &mut Vec<EngineEffect>) -> bool {
+    fn require_open_doc(&mut self) -> bool {
         if self.active_pane().buffer_id.is_some() {
             true
         } else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "No document open",
                 "Open a document first",
             );
-            effects.push(EngineEffect::Toast(t));
             false
         }
     }

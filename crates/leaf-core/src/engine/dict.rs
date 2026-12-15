@@ -301,14 +301,13 @@ impl AppState {
         });
     }
 
-    pub(super) fn lookup_selection_dict(&mut self, effects: &mut Vec<EngineEffect>) {
+    pub(super) fn lookup_selection_dict(&mut self) {
         let Some(sel) = self.selection.clone() else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "No selection",
                 "Select text or use :dict <term>",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         };
         let pane_id = self.active_pane().id;
@@ -358,7 +357,6 @@ impl AppState {
             page_underline_rects,
             anchor_pane_rect,
             pane_id,
-            effects,
         );
     }
 
@@ -370,16 +368,14 @@ impl AppState {
         rects: Vec<(u32, [f32; 4])>,
         anchor_pane_rect: [f32; 4],
         pane_id: PaneId,
-        effects: &mut Vec<EngineEffect>,
     ) {
         let max_words = self.config.raw.dict.max_phrase_words;
         let Some(reader) = &self.dict_reader else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "No dictionaries installed",
                 "Import a Yomitan v3 .zip with :dict.import <path>",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         };
         let result = if text.split_whitespace().count() <= 1
@@ -392,12 +388,11 @@ impl AppState {
             reader.lookup_term(&text)
         };
         let Some(result) = result else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Info,
                 "No definition found",
                 text.trim().to_owned(),
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         };
         self.install_dict_float(pane_id, anchor_pane_rect, result, rects);
@@ -405,7 +400,7 @@ impl AppState {
 
     /// `K` in visual mode: dictionary lookup for the visual
     /// selection (or the word under the caret in Caret kind).
-    pub(super) fn lookup_visual_dict(&mut self, effects: &mut Vec<EngineEffect>) {
+    pub(super) fn lookup_visual_dict(&mut self) {
         self.clear_visual_pendings();
         let Some(vis) = self.visual.clone() else {
             return;
@@ -474,7 +469,7 @@ impl AppState {
                 let (vw, vh) = self.active_pane().last_viewport;
                 [vw * 0.5 - 120.0, vh * 0.35, 240.0, 20.0]
             });
-        self.dict_lookup_and_install(text, scan_win, rects, anchor_pane_rect, pane_id, effects);
+        self.dict_lookup_and_install(text, scan_win, rects, anchor_pane_rect, pane_id);
     }
 
     /// Click/keyboard activation of a dictionary entry: set the
@@ -509,33 +504,30 @@ impl AppState {
         *scroll_line = starts.get(idx).copied().unwrap_or(0).min(max_scroll);
     }
 
-    pub(super) fn lookup_manual_dict(&mut self, term: &str, effects: &mut Vec<EngineEffect>) {
+    pub(super) fn lookup_manual_dict(&mut self, term: &str) {
         let trimmed = term.trim();
         if trimmed.is_empty() {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :dict <term>",
                 "Enter a word or phrase",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let Some(reader) = &self.dict_reader else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "No dictionaries installed",
                 "Import a Yomitan v3 .zip with :dict.import <path>",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         };
         let Some(result) = reader.lookup_term(trimmed) else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Info,
                 "No definition found",
                 trimmed.to_owned(),
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         };
         let pane = self.active_pane();
@@ -560,48 +552,44 @@ impl AppState {
         );
     }
 
-    pub(super) fn import_dict_async(&mut self, raw_path: &str, effects: &mut Vec<EngineEffect>) {
+    pub(super) fn import_dict_async(&mut self, raw_path: &str) {
         let trimmed = raw_path.trim();
         if trimmed.is_empty() {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :dict.import <path>",
                 "Supply a Yomitan v3 .zip file or folder",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let path = expand_tilde(Path::new(trimmed));
         let db_path = self.xdg.dicts_db();
         let tx = self.worker_events_tx.clone();
-        let t = self.push_toast(
+        self.push_toast(
             NotifySeverity::Info,
             "Importing dictionary…",
             path.display().to_string(),
         );
-        effects.push(EngineEffect::Toast(t));
         std::thread::spawn(move || {
             let results = import_yomitan_path(&db_path, &path);
             crate::render::pool::send_event(&tx, WorkerEvent::DictImportFinished { results });
         });
     }
 
-    pub(super) fn open_dict_list_float(&mut self, effects: &mut Vec<EngineEffect>) {
+    pub(super) fn open_dict_list_float(&mut self) {
         let dicts = match list_dictionaries(&self.xdg.dicts_db()) {
             Ok(d) => d,
             Err(err) => {
-                let t = self.push_toast(NotifySeverity::Error, "Dict list failed", err);
-                effects.push(EngineEffect::Toast(t));
+                self.push_toast(NotifySeverity::Error, "Dict list failed", err);
                 return;
             }
         };
         if dicts.is_empty() {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Info,
                 "No dictionaries installed",
                 "Run :dict.import <path_to_yomitan_v3.zip>",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let lines: Vec<String> = dicts
@@ -636,69 +624,61 @@ impl AppState {
         });
     }
 
-    pub(super) fn cmd_toggle_dict(&mut self, title: &str, effects: &mut Vec<EngineEffect>) {
+    pub(super) fn cmd_toggle_dict(&mut self, title: &str) {
         let t = title.trim();
         if t.is_empty() {
-            let toast = self.push_toast(NotifySeverity::Warn, "Usage: :dict.toggle <title>", "");
-            effects.push(EngineEffect::Toast(toast));
+            self.push_toast(NotifySeverity::Warn, "Usage: :dict.toggle <title>", "");
             return;
         }
         let db = self.xdg.dicts_db();
         match toggle_dictionary(&db, t) {
             Ok(enabled) => {
                 self.dict_reader = DictReader::open_readonly(&db);
-                let toast = self.push_toast(
+                self.push_toast(
                     NotifySeverity::Ok,
                     "Dictionary updated",
                     format!("\"{t}\" {}", if enabled { "enabled" } else { "disabled" }),
                 );
-                effects.push(EngineEffect::Toast(toast));
             }
             Err(err) => {
-                let toast = self.push_toast(NotifySeverity::Error, "Toggle failed", err);
-                effects.push(EngineEffect::Toast(toast));
+                self.push_toast(NotifySeverity::Error, "Toggle failed", err);
             }
         }
     }
 
-    pub(super) fn cmd_remove_dict(&mut self, title: &str, effects: &mut Vec<EngineEffect>) {
+    pub(super) fn cmd_remove_dict(&mut self, title: &str) {
         let t = title.trim();
         if t.is_empty() {
-            let toast = self.push_toast(NotifySeverity::Warn, "Usage: :dict.remove <title>", "");
-            effects.push(EngineEffect::Toast(toast));
+            self.push_toast(NotifySeverity::Warn, "Usage: :dict.remove <title>", "");
             return;
         }
         let db = self.xdg.dicts_db();
         match remove_dictionary(&db, t) {
             Ok(()) => {
                 self.dict_reader = DictReader::open_readonly(&db);
-                let toast = self.push_toast(NotifySeverity::Ok, "Dictionary removed", t.to_owned());
-                effects.push(EngineEffect::Toast(toast));
+                self.push_toast(NotifySeverity::Ok, "Dictionary removed", t.to_owned());
             }
             Err(err) => {
-                let toast = self.push_toast(NotifySeverity::Error, "Remove failed", err);
-                effects.push(EngineEffect::Toast(toast));
+                self.push_toast(NotifySeverity::Error, "Remove failed", err);
             }
         }
     }
 
-    pub(super) fn cmd_priority_dict(&mut self, args: &[String], effects: &mut Vec<EngineEffect>) {
+    pub(super) fn cmd_priority_dict(&mut self, args: &[String]) {
         if args.len() < 2 {
-            let toast = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :dict.priority <title> <num>",
                 "",
             );
-            effects.push(EngineEffect::Toast(toast));
             return;
         }
         let Some(prio) = args.last().and_then(|s| s.parse::<i64>().ok()) else {
-            let toast = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Invalid priority",
                 "Expected integer priority after title",
             );
-            effects.push(EngineEffect::Toast(toast));
             return;
         };
         let title = args[..args.len() - 1].join(" ");
@@ -706,16 +686,14 @@ impl AppState {
         match set_dictionary_priority(&db, &title, prio) {
             Ok(()) => {
                 self.dict_reader = DictReader::open_readonly(&db);
-                let toast = self.push_toast(
+                self.push_toast(
                     NotifySeverity::Ok,
                     "Priority updated",
                     format!("\"{title}\" priority set to {prio}"),
                 );
-                effects.push(EngineEffect::Toast(toast));
             }
             Err(err) => {
-                let toast = self.push_toast(NotifySeverity::Error, "Priority update failed", err);
-                effects.push(EngineEffect::Toast(toast));
+                self.push_toast(NotifySeverity::Error, "Priority update failed", err);
             }
         }
     }

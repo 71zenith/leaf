@@ -317,12 +317,11 @@ impl AppState {
                 if let Some(buf) = self.buffers.get(bid) {
                     let path = buf.path.clone();
                     if let Err(err) = self.open_path_in_slot(&path, target_slot) {
-                        let t = self.push_toast(
+                        self.push_toast(
                             NotifySeverity::Error,
                             "Buffer switch failed",
                             err.to_string(),
                         );
-                        effects.push(EngineEffect::Toast(t));
                     }
                 }
             }
@@ -334,15 +333,14 @@ impl AppState {
             }
             PickerPayload::RecentFile(path) => {
                 if let Err(err) = self.open_path_async_in_slot(&path, target_slot) {
-                    let t = self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
-                    effects.push(EngineEffect::Toast(t));
+                    self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                 }
             }
             PickerPayload::Toc { page_idx, norm_y } => {
                 self.jump_to_page(self.active_slot, page_idx, norm_y, true);
             }
             PickerPayload::Bookmark(bm) => {
-                self.jump_to_bookmark_entry(&bm, &mut effects);
+                self.jump_to_bookmark_entry(&bm);
             }
             PickerPayload::SearchHit {
                 page_idx,
@@ -363,8 +361,7 @@ impl AppState {
             }
             PickerPayload::Yank(text) => {
                 effects.push(EngineEffect::CopyToClipboard(text));
-                let t = self.push_toast(NotifySeverity::Ok, "Copied yank item", "");
-                effects.push(EngineEffect::Toast(t));
+                self.push_toast(NotifySeverity::Ok, "Copied yank item", "");
             }
         }
         effects

@@ -623,18 +623,17 @@ impl AppState {
         }
     }
 
-    pub fn enter_link_hints(&mut self, peek_only: bool, effects: &mut Vec<EngineEffect>) {
+    pub fn enter_link_hints(&mut self, peek_only: bool) {
         let (pane_id, bid, vw, vh) = {
             let p = self.active_pane();
             (p.id, p.buffer_id, p.last_viewport.0, p.last_viewport.1)
         };
         let Some(bid) = bid else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "No open buffer",
                 "Open a document to follow links",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         };
 
@@ -704,12 +703,11 @@ impl AppState {
         }
 
         if candidates.is_empty() {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Info,
                 "No visible links or images",
                 "No hyperlinks or images found on visible pages",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
 
@@ -801,20 +799,18 @@ impl AppState {
                     let text = png.display().to_string();
                     self.record_yank(text.clone());
                     effects.push(EngineEffect::CopyToClipboard(text));
-                    let t = self.push_toast(
+                    self.push_toast(
                         NotifySeverity::Ok,
                         "Image copied",
                         "PNG path on clipboard (image bytes not copied)",
                     );
-                    effects.push(EngineEffect::Toast(t));
                 }
                 None => {
-                    let t = self.push_toast(
+                    self.push_toast(
                         NotifySeverity::Warn,
                         "Image copy failed",
                         "Could not rasterize the hinted image region",
                     );
-                    effects.push(EngineEffect::Toast(t));
                 }
             }
             return effects;
@@ -834,8 +830,7 @@ impl AppState {
                     }
                 }
                 LinkTarget::External(url) => {
-                    let t = self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
-                    effects.push(EngineEffect::Toast(t));
+                    self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
                 }
             }
         } else {
@@ -865,16 +860,16 @@ impl AppState {
     }
 
     pub fn on_mark_register_key(&mut self, reg: char) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+        let effects = Vec::new();
         let mode = self.mode;
         self.exit_submode_to_base();
         match mode {
-            InputMode::MarkSet => self.set_bookmark(reg, &mut effects),
+            InputMode::MarkSet => self.set_bookmark(reg),
             InputMode::MarkJump => {
                 if reg == '\'' || reg == '`' {
                     self.jump_back_in_active_pane();
                 } else {
-                    self.jump_bookmark(reg, &mut effects);
+                    self.jump_bookmark(reg);
                 }
             }
             _ => {}
@@ -883,14 +878,13 @@ impl AppState {
         effects
     }
 
-    pub fn set_bookmark(&mut self, reg: char, effects: &mut Vec<EngineEffect>) {
+    pub fn set_bookmark(&mut self, reg: char) {
         if !is_valid_mark_register(reg) {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Invalid mark",
                 "Use a-z (local) or A-Z / 0-9 (global bookmark)",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let (path, title, label, page, norm_y, norm_x) = {
@@ -940,22 +934,20 @@ impl AppState {
         } else {
             "Global bookmark"
         };
-        let t = self.push_toast(
+        self.push_toast(
             NotifySeverity::Ok,
             format!("{kind} '{reg}' set"),
             format!("p.{}", page + 1),
         );
-        effects.push(EngineEffect::Toast(t));
     }
 
-    pub fn jump_bookmark(&mut self, reg: char, effects: &mut Vec<EngineEffect>) {
+    pub fn jump_bookmark(&mut self, reg: char) {
         if !is_valid_mark_register(reg) {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "Invalid mark",
                 "Use a-z (local) or A-Z / 0-9 (global bookmark)",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let active_path = self
@@ -968,22 +960,17 @@ impl AppState {
             .get_for_doc(active_path.as_deref(), reg)
             .cloned()
         else {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 format!("Mark '{reg}' not set"),
                 "Press m <key> to save a bookmark",
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         };
-        self.jump_to_bookmark_entry(&entry, effects);
+        self.jump_to_bookmark_entry(&entry);
     }
 
-    pub fn jump_to_bookmark_entry(
-        &mut self,
-        entry: &BookmarkEntry,
-        effects: &mut Vec<EngineEffect>,
-    ) {
+    pub fn jump_to_bookmark_entry(&mut self, entry: &BookmarkEntry) {
         let cur_path = self
             .active_pane()
             .buffer_id
@@ -1029,17 +1016,16 @@ impl AppState {
                 );
             }
             Err(err) => {
-                let t = self.push_toast(
+                self.push_toast(
                     NotifySeverity::Error,
                     "Bookmark open failed",
                     err.to_string(),
                 );
-                effects.push(EngineEffect::Toast(t));
             }
         }
     }
 
-    pub fn delete_bookmark(&mut self, reg: char, effects: &mut Vec<EngineEffect>) {
+    pub fn delete_bookmark(&mut self, reg: char) {
         if !is_valid_mark_register(reg) {
             return;
         }
@@ -1067,11 +1053,10 @@ impl AppState {
             }
             r
         };
-        let t = if removed.is_some() {
-            self.push_toast(NotifySeverity::Ok, format!("Deleted mark '{reg}'"), "")
+        if removed.is_some() {
+            self.push_toast(NotifySeverity::Ok, format!("Deleted mark '{reg}'"), "");
         } else {
-            self.push_toast(NotifySeverity::Warn, format!("Mark '{reg}' not set"), "")
-        };
-        effects.push(EngineEffect::Toast(t));
+            self.push_toast(NotifySeverity::Warn, format!("Mark '{reg}' not set"), "");
+        }
     }
 }

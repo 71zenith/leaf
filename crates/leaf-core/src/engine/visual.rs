@@ -57,7 +57,7 @@ impl AppState {
     }
 
     /// Enter visual mode (or toggle kind when already active, like zathura).
-    pub fn enter_visual(&mut self, kind: VisualKind, effects: &mut Vec<EngineEffect>) {
+    pub fn enter_visual(&mut self, kind: VisualKind) {
         if self.visual.is_some() {
             self.toggle_visual(kind);
             return;
@@ -81,12 +81,11 @@ impl AppState {
             page += 1;
         }
         if !found {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Warn,
                 "No text found",
                 format!("No text found from page {} on.", start_page + 1),
             );
-            effects.push(EngineEffect::Toast(t));
             return;
         }
         let pos = VisualPos {
@@ -149,13 +148,12 @@ impl AppState {
         self.schedule_renders_for_slot(self.active_slot);
     }
 
-    pub fn reselect_visual(&mut self, effects: &mut Vec<EngineEffect>) {
+    pub fn reselect_visual(&mut self) {
         if self.visual.is_some() {
             return;
         }
         let Some(last) = self.visual_last.clone() else {
-            let t = self.push_toast(NotifySeverity::Warn, "No previous selection", "");
-            effects.push(EngineEffect::Toast(t));
+            self.push_toast(NotifySeverity::Warn, "No previous selection", "");
             return;
         };
         if Some(last.buffer_id) != self.visual_active_buffer() {
@@ -275,8 +273,7 @@ impl AppState {
             }
         }
         self.visual_copy_range(first, last, false, effects);
-        let t = self.push_toast(NotifySeverity::Ok, "Yanked selection", "");
-        effects.push(EngineEffect::Toast(t));
+        self.push_toast(NotifySeverity::Ok, "Yanked selection", "");
         self.exit_visual();
     }
 
@@ -1265,7 +1262,7 @@ impl AppState {
                 self.visual_ensure_visible();
                 self.schedule_renders_for_slot(self.active_slot);
             }
-            "K" => self.lookup_visual_dict(effects),
+            "K" => self.lookup_visual_dict(),
             "y" => self.visual_yank(count, effects),
             "Y" => self.visual_yank_line_end(count, effects),
             "f" | "F" | "t" | "T" => {

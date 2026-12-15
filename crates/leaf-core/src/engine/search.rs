@@ -142,7 +142,7 @@ impl AppState {
             || lib_filter_active;
     }
 
-    pub fn step_search(&mut self, forward: bool, effects: &mut Vec<EngineEffect>) {
+    pub fn step_search(&mut self, forward: bool) {
         // Ownership guard: hits belong to the buffer the search started in.
         // Focus/swap/jumplist switches can change the active buffer without
         // clearing search — never jump on another buffer's hits.
@@ -165,7 +165,7 @@ impl AppState {
                 .step_relative_with_wrap(cur_p, cur_y, cur_x, eff_forward, wrap)
         else {
             if !self.search.hits.is_empty() {
-                let t = self.push_toast(
+                self.push_toast(
                     NotifySeverity::Info,
                     "Search",
                     if eff_forward {
@@ -174,7 +174,6 @@ impl AppState {
                         "No further matches above"
                     },
                 );
-                effects.push(EngineEffect::Toast(t));
             }
             return;
         };
@@ -182,7 +181,7 @@ impl AppState {
             self.jump_to_page_xy(self.active_slot, hit.page_idx, hit.norm_x, hit.norm_y, true);
         }
         if wrapped {
-            let t = self.push_toast(
+            self.push_toast(
                 NotifySeverity::Info,
                 "Search wrapped",
                 if eff_forward {
@@ -191,7 +190,6 @@ impl AppState {
                     "Wrapped around to last match"
                 },
             );
-            effects.push(EngineEffect::Toast(t));
         }
     }
 }
