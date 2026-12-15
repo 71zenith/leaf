@@ -16,6 +16,11 @@ unsafe_code = "warn"
 
 [workspace.lints.clippy]
 all = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
 
 [profile.dev]
 debug = 1
