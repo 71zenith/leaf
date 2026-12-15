@@ -168,19 +168,27 @@ impl AppState {
         match cand.payload {
             PickerPayload::Toc { page_idx, norm_y } => {
                 picker.preview_moved = true;
-                self.jump_to_page_transient(self.active_slot, page_idx, norm_y);
+                self.jump_to_page_transient(self.active_slot, page_idx, 0.0, norm_y);
             }
             PickerPayload::SearchHit {
-                page_idx, norm_y, ..
+                page_idx,
+                norm_y,
+                hit_idx,
             } if search_matches_active => {
                 picker.preview_moved = true;
-                self.jump_to_page_transient(self.active_slot, page_idx, norm_y);
+                let hit_x = self
+                    .search
+                    .hits
+                    .get(hit_idx)
+                    .map(|h| h.norm_x)
+                    .unwrap_or(0.0);
+                self.jump_to_page_transient(self.active_slot, page_idx, hit_x, norm_y);
             }
             PickerPayload::Bookmark(bm)
                 if active_path.as_deref() == Some(bm.target_path.as_path()) =>
             {
                 picker.preview_moved = true;
-                self.jump_to_page_transient(self.active_slot, bm.page, bm.norm_y);
+                self.jump_to_page_transient(self.active_slot, bm.page, bm.norm_x, bm.norm_y);
             }
             _ => {}
         }
@@ -311,7 +319,13 @@ impl AppState {
                 if self.active_pane().buffer_id == self.search.buffer_id {
                     self.search.active_hit = Some(hit_idx);
                     self.input_router.has_search_or_selection = true;
-                    self.jump_to_page(self.active_slot, page_idx, norm_y, true);
+                    let hit_x = self
+                        .search
+                        .hits
+                        .get(hit_idx)
+                        .map(|h| h.norm_x)
+                        .unwrap_or(0.0);
+                    self.jump_to_page_xy(self.active_slot, page_idx, hit_x, norm_y, true);
                 }
             }
             PickerPayload::Yank(text) => {

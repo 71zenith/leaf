@@ -397,6 +397,7 @@ impl AppState {
         &mut self,
         slot: SplitSlot,
         page_0based: u32,
+        norm_x: f32,
         norm_y: f32,
     ) {
         let pane = self.layout.active_pane(slot);
@@ -407,7 +408,7 @@ impl AppState {
             return;
         };
         let clamped_page = page_0based.min(buf.page_count().saturating_sub(1) as u32);
-        let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, 0.0, norm_y);
+        let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, norm_x, norm_y);
         let pane_mut = self.layout.active_pane_mut(slot);
         pane_mut.anchor = ScrollAnchor {
             anchor_page: clamped_page,
@@ -789,13 +790,18 @@ impl AppState {
                 .chapter_title(pane.anchor.anchor_page)
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Page {}", pane.anchor.anchor_page + 1));
+            // Store PAGE-relative fractions (anchor is row-relative;
+            // jumps consume page-relative and convert) — storing the
+            // row-relative anchor would double-apply slot offsets in
+            // dual-spread views.
+            let (page_norm_x, page_norm_y) = self.page_norm_for_anchor(self.active_slot);
             (
                 buf.path.clone(),
                 buf.title.clone(),
                 ch_label,
                 pane.anchor.anchor_page,
-                pane.anchor.norm_y,
-                pane.anchor.norm_x,
+                page_norm_y,
+                page_norm_x,
             )
         };
         let scope_path = is_local_register(reg).then(|| path.clone());

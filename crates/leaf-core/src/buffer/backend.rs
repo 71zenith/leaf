@@ -178,7 +178,7 @@ fn script_sample(script: u32) -> Option<char> {
         45 => '\u{1940}',
         52 => '\u{2801}',
         54 => '\u{2c80}',
-        55 => '\u{1a20}',
+        55 => '\u{1980}',
         56 => '\u{2c00}',
         61 => '\u{1b00}',
         64 => '\u{a840}',
@@ -527,37 +527,39 @@ impl DocFormat {
         // its old name): sniff magic bytes first, fall back to ext.
         if let Ok(mut f) = std::fs::File::open(path) {
             use std::io::Read;
-            let mut magic = [0u8; 5];
-            if f.read_exact(&mut magic).is_ok() {
-                let sniffed = if magic[..4] == *b"%PDF" {
-                    Some(DocFormat::Pdf)
-                } else if magic[..4] == [0x50, 0x4b, 0x03, 0x04] {
-                    // ZIP container: EPUB carries mimetype/container
-                    // entries; anything else zipped is a CBZ.
-                    let is_epub = zip::ZipArchive::new(std::fs::File::open(path)?)
-                        .map(|mut a| {
-                            (0..a.len()).any(|i| {
-                                a.by_index_raw(i)
-                                    .map(|e| {
-                                        e.name().is_ok_and(|n| {
-                                            n == "mimetype" || n == "META-INF/container.xml"
-                                        })
-                                    })
-                                    .unwrap_or(false)
+            let mut head = [0u8; 1024];
+            let n = f.read(&mut head).unwrap_or(0);
+            let head = &head[..n];
+            if head.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
+                // ZIP container: EPUB has mimetype as the FIRST entry
+                // (spec) or a META-INF/container.xml near the front;
+                // anything else zipped is a CBZ. A stray root entry
+                // literally named mimetype in a comic must not flip
+                // it to EPUB, hence the first-entry requirement.
+                let is_epub = std::fs::File::open(path)
+                    .ok()
+                    .and_then(|fh| zip::ZipArchive::new(fh).ok())
+                    .is_some_and(|mut a| {
+                        let first_is_mimetype = a
+                            .by_index_raw(0)
+                            .is_ok_and(|e| e.name().is_ok_and(|nm| nm == "mimetype"));
+                        first_is_mimetype
+                            || (0..a.len().min(64)).any(|i| {
+                                a.by_index_raw(i).is_ok_and(|e| {
+                                    e.name().is_ok_and(|nm| nm == "META-INF/container.xml")
+                                })
                             })
-                        })
-                        .unwrap_or(false);
-                    Some(if is_epub {
-                        DocFormat::Epub
-                    } else {
-                        DocFormat::Cbz
-                    })
+                    });
+                return Ok(if is_epub {
+                    DocFormat::Epub
                 } else {
-                    None
-                };
-                if let Some(fmt) = sniffed {
-                    return Ok(fmt);
-                }
+                    DocFormat::Cbz
+                });
+            }
+            // MuPDF tolerates junk before %PDF-; search the sniff
+            // window for the header (covers mislabeled overwrites).
+            if head.windows(5).any(|w| w == b"%PDF-") {
+                return Ok(DocFormat::Pdf);
             }
         }
         let ext = path
@@ -791,7 +793,26 @@ pub fn open_mupdf_document(
         }
     }
 
-    let toc = extract_toc_with_format(&doc, &page_sizes, page_count, format);
+    // Outline loading recurses in MuPDF C over nesting depth before
+    // our own caps can engage. For PDFs (cheap to reopen), extract
+    // the TOC on a large-stack scoped thread with its own handle.
+    let toc = if format == DocFormat::Pdf {
+        let reopened: Option<Vec<TocEntry>> = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(64 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    open_doc_with_epub_cfg(path, format, epub_cfg)
+                        .ok()
+                        .map(|doc2| extract_toc_with_format(&doc2, &page_sizes, page_count, format))
+                })
+                .ok()
+                .and_then(|h| h.join().ok())
+                .flatten()
+        });
+        reopened.unwrap_or_else(|| extract_toc_with_format(&doc, &page_sizes, page_count, format))
+    } else {
+        extract_toc_with_format(&doc, &page_sizes, page_count, format)
+    };
 
     Ok((
         doc,
@@ -876,11 +897,21 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
         // measurement retries this page (B-CBZ7).
         return Ok(PageSizePt::default());
     };
-    // Do NOT swap dims to match bounds aspect: MuPDF bounds fold in
-    // anisotropic DPI (pHYs xres != yres) as well as EXIF rotation,
-    // so a landscape-bounds portrait PNG would be wrongly swapped.
-    // The decoded pixel dimensions are the honest aspect.
-    let (eff_w, eff_h) = (px_w, px_h);
+    // Size follows the page bounds aspect (MuPDF folds both EXIF
+    // orientation and anisotropic DPI into bounds, and the rasterizer
+    // scales x/y independently — matching bounds aspect is the only
+    // distortion-free choice), at the uniform 144-DPI virtual scale
+    // implied by the pixel area.
+    let (eff_w, eff_h) = {
+        let bw = raw_bounds.width().max(1.0);
+        let bh = raw_bounds.height().max(1.0);
+        let area = px_w as f32 * px_h as f32;
+        let w = (area * bw / bh).sqrt();
+        (
+            w.round().max(1.0) as u32,
+            (w * bh / bw).round().max(1.0) as u32,
+        )
+    };
     // Normalize all CBZ pages to uniform virtual 144 DPI (72 / 144 = 0.5).
     Ok(PageSizePt {
         width: (eff_w as f32 * 0.5).max(1.0),

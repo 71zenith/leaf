@@ -708,7 +708,7 @@ impl AppState {
             self.sync_discord_immediate();
         }
         self.prune_inactive_main_docs();
-        self.schedule_renders_for_slot(slot);
+        self.schedule_all_pane_renders();
         buffer_id
     }
 
@@ -1260,23 +1260,41 @@ impl AppState {
             self.clear_search();
         }
 
+        // Per-pane proportional reflow targets, computed in PAGE
+        // space (anchor fractions are row-relative; dual-spread
+        // anchors would otherwise double-apply slot offsets).
+        let mut reflow_targets: std::collections::HashMap<PaneId, (u32, f32, f32)> =
+            std::collections::HashMap::new();
+        if old_page_count > 0 {
+            let pane_ids: Vec<PaneId> = self
+                .layout
+                .iter()
+                .iter()
+                .filter(|p| p.buffer_id == Some(buffer_id))
+                .map(|p| p.id)
+                .collect();
+            for pid in pane_ids {
+                let Some(slot) = self.slot_for_pane_id(pid) else {
+                    continue;
+                };
+                let pane = self.layout.active_pane(slot);
+                let (page_x, page_y) = self.page_norm_for_anchor(slot);
+                let frac = (pane.anchor.anchor_page as f32 + page_y) / old_page_count as f32;
+                let f = frac.clamp(0.0, 0.9999) * page_count as f32;
+                let target_p = (f.floor() as usize).min(page_count - 1) as u32;
+                let (row_x, row_y) =
+                    self.row_norm_for_page(slot, target_p, page_x, f.fract().clamp(0.0, 1.0));
+                reflow_targets.insert(pid, (target_p, row_x, row_y));
+            }
+        }
         for pane in self.layout.iter_mut() {
             if pane.buffer_id == Some(buffer_id) {
-                if old_page_count > 0 {
-                    // Per-pane proportional progress: each pane keeps
-                    // its own chapter (a single shared fraction would
-                    // overwrite the secondary pane's position with the
-                    // primary's on every EPUB reflow).
-                    let frac = (pane.anchor.anchor_page as f32 + pane.anchor.norm_y)
-                        / old_page_count as f32;
-                    let f = frac.clamp(0.0, 0.9999) * page_count as f32;
-                    let target_p = (f.floor() as usize).min(page_count - 1) as u32;
-                    let ny = f.fract().clamp(0.0, 1.0);
+                if let Some(&(target_p, row_x, row_y)) = reflow_targets.get(&pane.id) {
                     pane.active_page = target_p;
                     pane.anchor = ScrollAnchor {
                         anchor_page: target_p,
-                        norm_y: ny,
-                        norm_x: pane.anchor.norm_x,
+                        norm_y: row_y,
+                        norm_x: row_x,
                     };
                     pane.just_jumped = true;
                 } else {

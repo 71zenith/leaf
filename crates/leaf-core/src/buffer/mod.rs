@@ -117,8 +117,20 @@ impl BufferManager {
     ) -> BufferId {
         if let Some(&existing) = self.by_path.get(&canonical_path) {
             if let Some(buf) = self.buffers.get_mut(existing) {
-                // Replacement content under the same epoch would leave
-                // epoch-keyed tile/text/link caches serving stale data.
+                // Bump the epoch only when content actually changed:
+                // a racing duplicate async open re-inserting an
+                // identical snapshot must not invalidate the sibling
+                // pane's caches. Changed content under the same epoch
+                // would leave epoch-keyed caches serving stale data.
+                let changed = buf.page_sizes != snapshot.page_sizes
+                    || buf.format != snapshot.format
+                    || buf.title != snapshot.title
+                    || buf.toc != snapshot.toc
+                    || buf.cbz_remap != snapshot.cbz_remap;
+                if !changed {
+                    self.touch_mru(existing);
+                    return existing;
+                }
                 buf.reload_epoch.0 += 1;
                 buf.format = snapshot.format;
                 buf.title = snapshot.title;

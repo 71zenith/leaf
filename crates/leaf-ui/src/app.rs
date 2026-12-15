@@ -141,7 +141,15 @@ fn random_accent_slot() -> usize {
 static SIGNAL_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 extern "C" fn leaf_signal_handler(_sig: i32) {
-    SIGNAL_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Second signal while a (possibly hung) flush is running: exit
+    // immediately instead of requiring SIGKILL. _exit is
+    // async-signal-safe.
+    if SIGNAL_QUIT.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        unsafe extern "C" {
+            fn _exit(status: i32) -> !;
+        }
+        unsafe { _exit(130) }
+    }
 }
 
 fn install_signal_watcher(tx: futures::channel::mpsc::UnboundedSender<WorkerEvent>) {

@@ -410,13 +410,15 @@ impl SearchState {
                             || ((h.norm_y - cur_norm_y).abs() <= EPS
                                 && h.norm_x > cur_norm_x + EPS)))
             });
+            // When the active hit is the current position, step
+            // purely by list index (reading order is monotonic even
+            // though the geometric predicate is not, multi-column).
             let after_active = self.active_hit.and_then(|idx| {
                 (at_anchor(idx, &self.hits) && idx + 1 < self.hits.len()).then_some(idx + 1)
             });
-            let target = match (after_active, after_viewport) {
-                (Some(a), Some(b)) => Some(a.min(b)),
-                (Some(a), None) => Some(a),
-                (None, b) => b,
+            let target = match after_active {
+                Some(a) => Some(a),
+                None => after_viewport,
             };
             match target {
                 Some(pos) => {
@@ -440,10 +442,9 @@ impl SearchState {
             let before_active = self
                 .active_hit
                 .and_then(|idx| (at_anchor(idx, &self.hits) && idx > 0).then(|| idx - 1));
-            let target = match (before_active, before_viewport) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (Some(a), None) => Some(a),
-                (None, b) => b,
+            let target = match before_active {
+                Some(a) => Some(a),
+                None => before_viewport,
             };
             match target {
                 Some(pos) => {

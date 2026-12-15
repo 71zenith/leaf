@@ -59,13 +59,23 @@ impl DocumentWatcher {
                 let mut watched_files: HashSet<PathBuf> = HashSet::new();
                 let mut dir_counts: HashMap<PathBuf, usize> = HashMap::new();
                 let mut pending_deadlines: HashMap<PathBuf, Instant> = HashMap::new();
+                // Dirs whose rewatch failed because the directory was
+                // not yet recreated when FsRemove was processed.
+                let mut pending_rewatch: Vec<PathBuf> = Vec::new();
 
                 loop {
-                    let next_timeout = pending_deadlines
+                    let mut next_timeout = pending_deadlines
                         .values()
                         .copied()
                         .min()
                         .map(|dl| dl.saturating_duration_since(Instant::now()));
+                    if !pending_rewatch.is_empty() {
+                        let retry = Duration::from_millis(500);
+                        next_timeout = Some(match next_timeout {
+                            Some(w) => w.min(retry),
+                            None => retry,
+                        });
+                    }
 
                     let msg = match next_timeout {
                         Some(wait) => rx.recv_timeout(wait),
@@ -110,18 +120,26 @@ impl DocumentWatcher {
                                     .filter(|f| f.parent() == Some(p.as_path()))
                                     .count();
                                 use std::collections::hash_map::Entry;
-                                match dir_counts.entry(p) {
+                                let mut rewatch_failed = false;
+                                match dir_counts.entry(p.clone()) {
                                     Entry::Occupied(mut e) => {
                                         let _ = watcher.unwatch(e.key());
                                         if n == 0 {
                                             e.remove();
                                         } else {
-                                            let _ =
-                                                watcher.watch(e.key(), RecursiveMode::NonRecursive);
+                                            if watcher
+                                                .watch(e.key(), RecursiveMode::NonRecursive)
+                                                .is_err()
+                                            {
+                                                rewatch_failed = true;
+                                            }
                                             *e.get_mut() = n;
                                         }
                                     }
                                     Entry::Vacant(_) => {}
+                                }
+                                if rewatch_failed && !pending_rewatch.contains(&p) {
+                                    pending_rewatch.push(p);
                                 }
                             }
                         }
@@ -134,6 +152,28 @@ impl DocumentWatcher {
                             }
                         }
                         Err(RecvTimeoutError::Timeout) => {}
+                    }
+
+                    // Retry pending rewatches (dir may have been recreated
+                    // since FsRemove was processed).
+                    if !pending_rewatch.is_empty() {
+                        pending_rewatch.retain(|dir| {
+                            let n = watched_files
+                                .iter()
+                                .filter(|f| f.parent() == Some(dir.as_path()))
+                                .count();
+                            if n == 0 {
+                                dir_counts.remove(dir);
+                                return false;
+                            }
+                            if dir.is_dir()
+                                && watcher.watch(dir, RecursiveMode::NonRecursive).is_ok()
+                            {
+                                dir_counts.insert(dir.clone(), n);
+                                return false;
+                            }
+                            true
+                        });
                     }
 
                     let now = Instant::now();

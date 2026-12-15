@@ -387,13 +387,13 @@ impl AppState {
             && let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
             && let LinkTarget::Internal {
                 page_idx: tp,
+                norm_x,
                 norm_y,
-                ..
             } = link.target
         {
             // Double-clicking an internal link jumps immediately and closes peek float.
             self.float = None;
-            self.jump_to_page(slot, tp, norm_y.unwrap_or(0.0), true);
+            self.jump_to_page_xy(slot, tp, norm_x.unwrap_or(0.0), norm_y.unwrap_or(0.0), true);
             return effects;
         }
 

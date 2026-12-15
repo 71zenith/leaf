@@ -72,6 +72,26 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
 /// without the UTF-8 gp flag, Info-ZIP `#Uxxxx` / `#Lxxxxxx` escapes are
 /// unescaped to UTF-8 and stray high bytes are re-encoded as
 /// U+0080..U+00FF; with the flag the name is taken as-is.
+/// Encode a codepoint as UTF-8 the way MuPDF's unescape does
+/// (CESU-8 for surrogates D800-DFFF: their raw 3-byte form).
+fn encode_cesu8(out: &mut Vec<u8>, uni: u32) {
+    if uni < 0x80 {
+        out.push(uni as u8);
+    } else if uni < 0x800 {
+        out.push(0xC0 | ((uni >> 6) as u8));
+        out.push(0x80 | ((uni & 0x3F) as u8));
+    } else if uni < 0x10000 {
+        out.push(0xE0 | ((uni >> 12) as u8));
+        out.push(0x80 | (((uni >> 6) & 0x3F) as u8));
+        out.push(0x80 | ((uni & 0x3F) as u8));
+    } else {
+        out.push(0xF0 | ((uni >> 18) as u8));
+        out.push(0x80 | (((uni >> 12) & 0x3F) as u8));
+        out.push(0x80 | (((uni >> 6) & 0x3F) as u8));
+        out.push(0x80 | ((uni & 0x3F) as u8));
+    }
+}
+
 fn unescape_mupdf_name(raw: &[u8]) -> Vec<u8> {
     fn unhex(c: u8) -> Option<u32> {
         match c {
@@ -96,10 +116,11 @@ fn unescape_mupdf_name(raw: &[u8]) -> Vec<u8> {
             && raw.get(i + 1) == Some(&b'U')
             && i + 6 <= raw.len()
             && let Some(uni) = hex_at(raw, i + 2, 4)
-            && let Some(ch) = char::from_u32(uni)
         {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            if uni == 0 {
+                break; // C-string truncation, as in MuPDF.
+            }
+            encode_cesu8(&mut out, uni);
             i += 6;
             continue;
         }
@@ -108,11 +129,11 @@ fn unescape_mupdf_name(raw: &[u8]) -> Vec<u8> {
             && i + 8 <= raw.len()
             && let Some(uni) = hex_at(raw, i + 2, 6)
         {
-            if uni <= 0x10FFFF
-                && let Some(ch) = char::from_u32(uni)
-            {
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            if uni == 0 {
+                break;
+            }
+            if uni <= 0x10FFFF {
+                encode_cesu8(&mut out, uni);
                 i += 8;
                 continue;
             }
@@ -179,7 +200,9 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
     let mut cd_offset = u32_at(&mut f, eocd + 16)? as u64;
     if count == 0xFFFF || cd_offset == 0xFFFF_FFFF {
         // ZIP64 locator sits 20 bytes before the EOCD.
-        let loc = eocd - 20;
+        let Some(loc) = eocd.checked_sub(20) else {
+            return Err(unsupported(path));
+        };
         if u32_at(&mut f, loc)? != 0x0706_4b50 {
             return Err(unsupported(path));
         }
@@ -224,10 +247,18 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
             let size = u16::from_le_bytes([extra[at + 2], extra[at + 3]]) as usize;
             let data_start = at + 4;
             let data_end = (data_start + size).min(extra.len());
-            if id == 0x7075 && size > 5 && extra.get(data_start) == Some(&1) {
+            if id == 0x7075
+                && size > 5
+                && extra.get(data_start) == Some(&1)
+                && data_start + 5 <= data_end
+            {
                 name = extra[data_start + 5..data_end].to_vec();
             }
             at = data_start + size;
+        }
+        // MuPDF treats names as C strings: embedded NUL truncates.
+        if let Some(nul) = name.iter().position(|&b| b == 0) {
+            name.truncate(nul);
         }
         names.push(name);
     }
