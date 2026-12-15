@@ -109,7 +109,7 @@ fn is_line_end(text: &PageTextData, pos: usize) -> bool {
 }
 
 /// Character classes as in vim: 0 blank, 1 punctuation, 2 word character.
-pub(crate) fn char_class_pub(text: &PageTextData, pos: usize, big: bool) -> i32 {
+pub(crate) fn char_class(text: &PageTextData, pos: usize, big: bool) -> i32 {
     let c = text.chars[pos].ch;
     if c.is_whitespace() {
         return 0;
@@ -138,7 +138,7 @@ fn line_first_nonblank(text: &PageTextData, pos: usize) -> usize {
     let start = line_start(text, pos);
     let last = line_last(text, pos);
     for idx in start..=last {
-        if char_class_pub(text, idx, true) != 0 {
+        if char_class(text, idx, true) != 0 {
             return idx;
         }
     }
@@ -191,18 +191,18 @@ fn line_vertical(text: &PageTextData, pos: usize, down: bool, curswant: f32) -> 
 
 fn word_forward(text: &PageTextData, pos: usize, big: bool) -> usize {
     let n = text.chars.len();
-    let kind = char_class_pub(text, pos, big);
+    let kind = char_class(text, pos, big);
     let mut idx = pos;
     if kind != 0 {
         // A line boundary acts as zathura's newline blank separator.
         while idx < n
             && line_key(text, idx) == line_key(text, pos)
-            && char_class_pub(text, idx, big) == kind
+            && char_class(text, idx, big) == kind
         {
             idx += 1;
         }
     }
-    while idx < n && char_class_pub(text, idx, big) == 0 {
+    while idx < n && char_class(text, idx, big) == 0 {
         idx += 1;
     }
     if idx < n { idx } else { text_last(text) }
@@ -211,16 +211,16 @@ fn word_forward(text: &PageTextData, pos: usize, big: bool) -> usize {
 fn word_end(text: &PageTextData, pos: usize, big: bool) -> usize {
     let n = text.chars.len();
     let mut idx = pos + 1;
-    while idx < n && char_class_pub(text, idx, big) == 0 {
+    while idx < n && char_class(text, idx, big) == 0 {
         idx += 1;
     }
     if idx >= n {
         return text_last(text);
     }
-    let kind = char_class_pub(text, idx, big);
+    let kind = char_class(text, idx, big);
     while idx + 1 < n
         && line_key(text, idx + 1) == line_key(text, idx)
-        && char_class_pub(text, idx + 1, big) == kind
+        && char_class(text, idx + 1, big) == kind
     {
         idx += 1;
     }
@@ -232,13 +232,13 @@ fn word_backward(text: &PageTextData, pos: usize, big: bool) -> usize {
         return 0;
     }
     let mut idx = pos - 1;
-    while idx > 0 && char_class_pub(text, idx, big) == 0 {
+    while idx > 0 && char_class(text, idx, big) == 0 {
         idx -= 1;
     }
-    let kind = char_class_pub(text, idx, big);
+    let kind = char_class(text, idx, big);
     while idx > 0
         && line_key(text, idx - 1) == line_key(text, idx)
-        && char_class_pub(text, idx - 1, big) == kind
+        && char_class(text, idx - 1, big) == kind
     {
         idx -= 1;
     }
@@ -378,7 +378,7 @@ pub fn visual_find(
 }
 
 fn same_word(text: &PageTextData, pos: usize, kind: i32, big: bool) -> bool {
-    char_class_pub(text, pos, big) == kind
+    char_class(text, pos, big) == kind
 }
 
 /// Vim `iw`/`aw`/`iW`/`aW` text object around `pos`.
@@ -393,7 +393,7 @@ pub fn visual_word_object(
         return (pos, pos);
     }
     let key = line_key(text, pos);
-    let kind = char_class_pub(text, pos, big);
+    let kind = char_class(text, pos, big);
     let in_line = |idx: usize| line_key(text, idx) == key;
     let mut lo = pos;
     let mut hi = pos;
@@ -409,11 +409,8 @@ pub fn visual_word_object(
             break;
         }
         let mut n = hi + 1;
-        if char_class_pub(text, n, big) == 0 {
-            while n + 1 < text.chars.len()
-                && in_line(n + 1)
-                && char_class_pub(text, n + 1, big) == 0
-            {
+        if char_class(text, n, big) == 0 {
+            while n + 1 < text.chars.len() && in_line(n + 1) && char_class(text, n + 1, big) == 0 {
                 n += 1;
             }
             hi = n;
@@ -422,7 +419,7 @@ pub fn visual_word_object(
             }
             n = hi + 1;
         }
-        let next_kind = char_class_pub(text, n, big);
+        let next_kind = char_class(text, n, big);
         while n + 1 < text.chars.len() && in_line(n + 1) && same_word(text, n + 1, next_kind, big) {
             n += 1;
         }
@@ -432,7 +429,7 @@ pub fn visual_word_object(
         if kind == 0 {
             if hi + 1 < text.chars.len() && in_line(hi + 1) {
                 hi += 1;
-                let next = char_class_pub(text, hi, big);
+                let next = char_class(text, hi, big);
                 while hi + 1 < text.chars.len()
                     && in_line(hi + 1)
                     && same_word(text, hi + 1, next, big)
@@ -525,15 +522,15 @@ pub fn visual_page_entry(
                 VisualMotion::BigWordForward | VisualMotion::BigWordEnd
             );
             let mut idx = 0;
-            while idx < n && char_class_pub(text, idx, big) == 0 {
+            while idx < n && char_class(text, idx, big) == 0 {
                 idx += 1;
             }
             if idx >= n {
                 return None;
             }
             if matches!(motion, VisualMotion::WordEnd | VisualMotion::BigWordEnd) {
-                let kind = char_class_pub(text, idx, big);
-                while idx + 1 < n && char_class_pub(text, idx + 1, big) == kind {
+                let kind = char_class(text, idx, big);
+                while idx + 1 < n && char_class(text, idx + 1, big) == kind {
                     idx += 1;
                 }
             }
@@ -542,16 +539,16 @@ pub fn visual_page_entry(
         VisualMotion::WordBackward | VisualMotion::BigWordBackward => {
             let big = motion == VisualMotion::BigWordBackward;
             let mut idx = n - 1;
-            while idx > 0 && char_class_pub(text, idx, big) == 0 {
+            while idx > 0 && char_class(text, idx, big) == 0 {
                 idx -= 1;
             }
-            if char_class_pub(text, idx, big) == 0 {
+            if char_class(text, idx, big) == 0 {
                 return None;
             }
-            let kind = char_class_pub(text, idx, big);
+            let kind = char_class(text, idx, big);
             while idx > 0
                 && line_key(text, idx - 1) == line_key(text, idx)
-                && char_class_pub(text, idx - 1, big) == kind
+                && char_class(text, idx - 1, big) == kind
             {
                 idx -= 1;
             }

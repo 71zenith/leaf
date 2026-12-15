@@ -236,7 +236,7 @@ impl LeafApp {
                     let prev_slot = self.engine.active_slot();
                     self.engine.set_active_slot(slot);
                     self.engine.after_pane_switch();
-                    match self.engine.open_path_async_in_slot(&path, slot) {
+                    match self.engine.open_path_on_worker_in_slot(&path, slot) {
                         Ok(Some(_)) => {
                             self.sync_pane_viewports();
                             self.stage_missing_gpu_tiles();

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::channel::mpsc::Sender;
 
-use crate::buffer::{DocFormat, open_doc_with_epub_cfg, rasterize_mupdf_page, save_rgba_png};
+use crate::buffer::{DocFormat, open_doc_with_epub_config, rasterize_mupdf_page, save_rgba_png};
 use crate::config::{EpubConfig, PipeConfig};
 use crate::error::Result;
 use crate::pane::PaneId;
@@ -146,7 +146,7 @@ pub fn rasterize_page_region_rgba(
     dpi: u32,
     max_edge: u32,
 ) -> Result<(Vec<u8>, u32, u32)> {
-    let doc = open_doc_with_epub_cfg(path, format, epub_cfg)?;
+    let doc = open_doc_with_epub_config(path, format, epub_cfg)?;
     let dpi_scale = dpi as f32 / 72.0_f32;
     let page = doc.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;

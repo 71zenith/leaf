@@ -437,7 +437,7 @@ fn async_epub_open_completes() {
     let (mut app, mut rx) = make_app(&tmp);
     let epub = tmp.path().join("book.epub");
     write_reflow_epub(&epub);
-    app.open_path_async_in_slot(&epub, SplitSlot::Primary)
+    app.open_path_on_worker_in_slot(&epub, SplitSlot::Primary)
         .unwrap();
     pump_until(&mut app, &mut rx, |a| a.active_pane().buffer_id.is_some());
     assert!(app.active_pane().buffer_id.is_some());

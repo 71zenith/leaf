@@ -146,7 +146,7 @@ impl LeafApp {
                 let tile_id = self
                     .engine
                     .tiles()
-                    .best_available_with_epoch_fallback_readonly(buf.id, epoch, p.page_idx, bucket);
+                    .best_available_with_epoch_fallback_cached(buf.id, epoch, p.page_idx, bucket);
                 let page_x = p.doc_x - disp_sx;
                 let page_y = p.doc_y - disp_sy;
                 pages.push(DrawPageQuad {
@@ -430,7 +430,7 @@ impl LeafApp {
         let tile_id = self
             .engine
             .tiles()
-            .best_available_with_epoch_fallback_readonly(
+            .best_available_with_epoch_fallback_cached(
                 buf.id,
                 buf.reload_epoch.0,
                 target_page.page_idx,

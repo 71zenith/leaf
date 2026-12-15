@@ -336,7 +336,7 @@ impl AppState {
         let is_epub = DocFormat::detect(&path).ok() == Some(DocFormat::Epub);
         let jump_origin = jump_origin_opt.map(|(origin, _, _)| origin);
         let open_res = if is_epub {
-            self.open_path_async_in_slot_with_jump(&path, target_slot, jump_origin)
+            self.open_path_on_worker_in_slot_with_jump(&path, target_slot, jump_origin)
                 .map(|_| ())
         } else {
             self.open_path_in_slot(&path, target_slot).map(|_| {

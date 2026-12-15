@@ -106,14 +106,14 @@ impl LeafApp {
                     if let Some(tile_id) = self
                         .engine
                         .tiles()
-                        .best_available_with_epoch_fallback_readonly(
+                        .best_available_with_epoch_fallback_cached(
                             buf.id,
                             epoch,
                             page.page_idx,
                             bucket,
                         )
                         && !self.gpu_resident_tiles.contains(&tile_id)
-                        && let Some(cached) = self.engine.tiles().get_readonly(&tile_id)
+                        && let Some(cached) = self.engine.tiles().get_cached(&tile_id)
                     {
                         self.gpu_resident_tiles.insert(tile_id);
                         uploads.push(PendingTextureUpload {
@@ -165,9 +165,12 @@ impl LeafApp {
         };
         match pane_info.as_slice() {
             [(id, is_library)] => {
-                deferred |=
-                    self.engine
-                        .set_pane_viewport_ex(*id, content.width, h, defer_if_cached);
+                deferred |= self.engine.set_pane_viewport_deferring_rerender(
+                    *id,
+                    content.width,
+                    h,
+                    defer_if_cached,
+                );
                 if *is_library {
                     self.engine.request_visible_covers_for_pane_id(*id);
                 }
@@ -180,12 +183,18 @@ impl LeafApp {
                     return deferred;
                 };
                 let (w1, w2) = Self::split_pane_widths(content.width, ratio);
-                deferred |= self
-                    .engine
-                    .set_pane_viewport_ex(*primary_id, w1, h, defer_if_cached);
-                deferred |= self
-                    .engine
-                    .set_pane_viewport_ex(*secondary_id, w2, h, defer_if_cached);
+                deferred |= self.engine.set_pane_viewport_deferring_rerender(
+                    *primary_id,
+                    w1,
+                    h,
+                    defer_if_cached,
+                );
+                deferred |= self.engine.set_pane_viewport_deferring_rerender(
+                    *secondary_id,
+                    w2,
+                    h,
+                    defer_if_cached,
+                );
                 if *primary_is_library {
                     self.engine.request_visible_covers_for_pane_id(*primary_id);
                 }

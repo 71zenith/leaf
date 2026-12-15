@@ -38,8 +38,8 @@ pub struct CachedTile {
     pub height: u32,
     pub rgba: Arc<[u8]>,
     pub byte_len: usize,
-    // `Cell` so readonly display reads (`get_readonly` /
-    // `best_available*_readonly`) can bump LRU recency through `&self`.
+    // `Cell` so shared-cache reads (`get_cached` /
+    // `best_available*_cached`) can bump LRU recency through `&self`.
     last_used_seq: Cell<u64>,
 }
 
@@ -189,13 +189,13 @@ impl TileCache {
         self.entries.contains_key(id)
     }
 
-    pub fn get_readonly(&self, id: &TileId) -> Option<&CachedTile> {
+    pub fn get_cached(&self, id: &TileId) -> Option<&CachedTile> {
         let entry = self.entries.get(id)?;
         entry.last_used_seq.set(self.next_seq());
         Some(entry)
     }
 
-    pub fn best_available_readonly(
+    pub fn best_available_cached(
         &self,
         buffer_id: BufferId,
         reload_epoch: u64,
@@ -227,7 +227,7 @@ impl TileCache {
 
     /// Prefer the best tile at `reload_epoch`; if none exists yet (during a zero-flicker
     /// disk reload or EPUB reflow), fall back to the highest previous epoch tile for this page.
-    pub fn best_available_with_epoch_fallback_readonly(
+    pub fn best_available_with_epoch_fallback_cached(
         &self,
         buffer_id: BufferId,
         reload_epoch: u64,
@@ -235,7 +235,7 @@ impl TileCache {
         target_bucket: u16,
     ) -> Option<TileId> {
         if let Some(exact_epoch) =
-            self.best_available_readonly(buffer_id, reload_epoch, page_idx, target_bucket)
+            self.best_available_cached(buffer_id, reload_epoch, page_idx, target_bucket)
         {
             return Some(exact_epoch);
         }
@@ -389,7 +389,7 @@ mod tests {
         cache.insert(t2, 10, 10, Arc::clone(&chunk));
 
         // Display read of t1 must make t2 the LRU victim, not t1 (FIFO bug).
-        assert!(cache.get_readonly(&t1).is_some());
+        assert!(cache.get_cached(&t1).is_some());
 
         cache.insert(t3, 10, 10, Arc::clone(&chunk));
         assert_eq!(cache.take_evictions(), vec![t2]);
@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn best_available_readonly_bumps_recency() {
+    fn best_available_cached_bumps_recency() {
         let mut cache = TileCache::new(32, 32);
         let chunk: Arc<[u8]> = Arc::from(vec![0u8; 11 * 1024 * 1024]);
         let bid = test_bid();
@@ -411,7 +411,7 @@ mod tests {
         cache.insert(t2, 10, 10, Arc::clone(&chunk));
 
         // Closest-bucket hit on t1 counts as a use.
-        assert_eq!(cache.best_available_readonly(bid, 1, 0, 100), Some(t1));
+        assert_eq!(cache.best_available_cached(bid, 1, 0, 100), Some(t1));
 
         cache.insert(t3, 10, 10, Arc::clone(&chunk));
         assert_eq!(cache.take_evictions(), vec![t2]);
@@ -419,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn epoch_fallback_readonly_bumps_recency() {
+    fn epoch_fallback_cached_bumps_recency() {
         let mut cache = TileCache::new(32, 32);
         let chunk: Arc<[u8]> = Arc::from(vec![0u8; 11 * 1024 * 1024]);
         let bid = test_bid();
@@ -433,7 +433,7 @@ mod tests {
 
         // Zero-flicker fallback to the previous epoch also counts as a use.
         assert_eq!(
-            cache.best_available_with_epoch_fallback_readonly(bid, 2, 0, 100),
+            cache.best_available_with_epoch_fallback_cached(bid, 2, 0, 100),
             Some(t1)
         );
 

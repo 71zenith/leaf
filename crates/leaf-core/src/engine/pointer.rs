@@ -1074,7 +1074,7 @@ impl AppState {
         } else {
             let (vw, vh) = self.active_pane().last_viewport;
             self.mode = InputMode::Magnify;
-            self.magnify = Some(MagnifyState::centered_in_with_config(
+            self.magnify = Some(MagnifyState::centered_in(
                 vw,
                 vh,
                 cursor_pos.or(self.last_pane_cursor_pos),
@@ -1122,7 +1122,7 @@ impl AppState {
     pub fn zoom_magnify(&mut self, zoom_in: bool) {
         let step = self.config.raw.magnify.zoom_step;
         if let Some(mag) = &mut self.magnify {
-            mag.step_zoom_with_step(zoom_in, step);
+            mag.step_zoom(zoom_in, step);
         }
         self.schedule_renders_for_slot(self.active_slot);
     }

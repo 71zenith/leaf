@@ -334,7 +334,7 @@ impl AppState {
                 self.show_welcome_in_slot(target_slot);
             }
             PickerPayload::RecentFile(path) => {
-                if let Err(err) = self.open_path_async_in_slot(&path, target_slot) {
+                if let Err(err) = self.open_path_on_worker_in_slot(&path, target_slot) {
                     self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                 }
             }

@@ -27,7 +27,7 @@ pub struct MagnifyState {
 }
 
 impl MagnifyState {
-    pub fn centered_in_with_config(
+    pub fn centered_in(
         pane_w: f32,
         pane_h: f32,
         initial_pos: Option<(f32, f32)>,
@@ -108,7 +108,7 @@ impl MagnifyState {
         self.box_size_px.1 = (self.box_size_px.1 + dh).clamp(self.box_min.1, self.box_max.1);
     }
 
-    pub fn step_zoom_with_step(&mut self, zoom_in: bool, step: f32) {
+    pub fn step_zoom(&mut self, zoom_in: bool, step: f32) {
         let s = step.clamp(0.1, 2.0);
         let delta = if zoom_in { s } else { -s };
         let next = self.zoom_factor + delta;
@@ -155,7 +155,7 @@ mod tests {
     fn lens_rect_centre_matches_clamped_centre_at_pane_edge() {
         // Default box 280x180 in a 1000x800 pane, source at the corner:
         // clamped centre is (8+140, 8+90) and the rect is centred on it.
-        let mag = MagnifyState::centered_in_with_config(
+        let mag = MagnifyState::centered_in(
             1000.0,
             800.0,
             Some((0.0, 0.0)),
@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(y + h * 0.5, 98.0);
 
         // Interior centre is unchanged.
-        let mag = MagnifyState::centered_in_with_config(
+        let mag = MagnifyState::centered_in(
             1000.0,
             800.0,
             Some((500.0, 400.0)),
@@ -194,7 +194,7 @@ mod tests {
         assert_eq!(y + h * 0.5, 400.0);
 
         // Tiny-pane floors are preserved (rect may overflow the pane).
-        let mag = MagnifyState::centered_in_with_config(
+        let mag = MagnifyState::centered_in(
             50.0,
             40.0,
             Some((25.0, 20.0)),
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn reticle_anchor_does_not_ratchet_on_jitter_or_nudges() {
-        let mut mag = MagnifyState::centered_in_with_config(
+        let mut mag = MagnifyState::centered_in(
             1000.0,
             800.0,
             Some((500.0, 400.0)),

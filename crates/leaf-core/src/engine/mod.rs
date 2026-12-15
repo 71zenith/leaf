@@ -439,7 +439,7 @@ impl AppState {
     /// (interactive resize) and a tile at the current zoom bucket is
     /// already cached, returns true without scheduling re-rasters for
     /// intermediate sizes.
-    pub fn set_pane_viewport_ex(
+    pub fn set_pane_viewport_deferring_rerender(
         &mut self,
         pane_id: PaneId,
         width: f32,
@@ -470,7 +470,7 @@ impl AppState {
             && let Some(buf) = self.buffers.get(bid)
             && self
                 .tiles
-                .best_available_with_epoch_fallback_readonly(
+                .best_available_with_epoch_fallback_cached(
                     buf.id,
                     buf.reload_epoch.0,
                     pane.active_page,
@@ -619,15 +619,15 @@ impl AppState {
     /// Open a document asynchronously on the worker pool (returns `Ok(Some(id))`
     /// immediately if already loaded, or `Ok(None)` when queued). EPUBs run on
     /// Worker 0 and reuse the pre-laid-out handle so only a single layout pass runs.
-    pub fn open_path_async_in_slot(
+    pub fn open_path_on_worker_in_slot(
         &mut self,
         raw_path: &Path,
         slot: SplitSlot,
     ) -> Result<Option<BufferId>> {
-        self.open_path_async_in_slot_with_jump(raw_path, slot, None)
+        self.open_path_on_worker_in_slot_with_jump(raw_path, slot, None)
     }
 
-    fn open_path_async_in_slot_with_jump(
+    fn open_path_on_worker_in_slot_with_jump(
         &mut self,
         raw_path: &Path,
         slot: SplitSlot,

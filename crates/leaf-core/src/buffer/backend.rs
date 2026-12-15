@@ -139,7 +139,7 @@ pub struct DocumentMetadataSnapshot {
 
 /// Open a raw `!Send` `mupdf::Document`, applying EPUB User CSS and fixed-page
 /// layout under `EPUB_LAYOUT_LOCK` when `format == DocFormat::Epub`.
-pub fn open_doc_with_epub_cfg(
+pub fn open_doc_with_epub_config(
     path: &Path,
     format: DocFormat,
     epub_cfg: &EpubConfig,
@@ -187,7 +187,7 @@ pub fn open_mupdf_document(
         None
     };
 
-    let doc = open_doc_with_epub_cfg(path, format, epub_cfg)?;
+    let doc = open_doc_with_epub_config(path, format, epub_cfg)?;
 
     if doc.needs_password()? {
         return Err(LeafError::PasswordProtected);
@@ -323,7 +323,7 @@ pub fn open_mupdf_document(
             std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
                 .spawn_scoped(scope, || {
-                    open_doc_with_epub_cfg(path, format, epub_cfg)
+                    open_doc_with_epub_config(path, format, epub_cfg)
                         .ok()
                         .map(|reopened_doc| {
                             extract_toc_with_format(&reopened_doc, &page_sizes, page_count, format)

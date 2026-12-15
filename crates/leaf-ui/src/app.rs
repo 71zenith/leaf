@@ -126,7 +126,7 @@ impl LeafApp {
         let is_epub = leaf_core::buffer::DocFormat::detect(path).ok()
             == Some(leaf_core::buffer::DocFormat::Epub);
         let result = if is_epub {
-            engine.open_path_async_in_slot(path, slot).map(|_| ())
+            engine.open_path_on_worker_in_slot(path, slot).map(|_| ())
         } else {
             engine.open_path_in_slot(path, slot).map(|_| ())
         };
@@ -505,7 +505,7 @@ impl LeafApp {
                 if let Some(p) = path {
                     match self
                         .engine
-                        .open_path_async_in_slot(&p, self.engine.active_slot())
+                        .open_path_on_worker_in_slot(&p, self.engine.active_slot())
                     {
                         Ok(Some(_)) => {
                             self.sync_pane_viewports();
@@ -1141,7 +1141,7 @@ impl LeafApp {
                     let bucket = quantize_zoom_bucket(scale, self.engine.scale_factor());
                     self.engine
                         .tiles()
-                        .best_available_with_epoch_fallback_readonly(
+                        .best_available_with_epoch_fallback_cached(
                             tb.id,
                             tb.reload_epoch.0,
                             *target_page,

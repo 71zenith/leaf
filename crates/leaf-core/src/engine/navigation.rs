@@ -167,7 +167,7 @@ impl AppState {
         let new_sx = (layout.scroll_x + dx).clamp(0.0, max_sx);
         let new_sy = (layout.scroll_y + dy).clamp(0.0, max_sy);
 
-        let new_anchor = anchor_from_scroll(&layout, view.scroll_mode, new_sx, new_sy, vh);
+        let new_anchor = anchor_from_scroll(&layout, view.scroll_mode, new_sx, new_sy);
         let new_layout =
             compute_layout_with_metrics(buf, &view, new_anchor, false, vw, vh, metrics);
 

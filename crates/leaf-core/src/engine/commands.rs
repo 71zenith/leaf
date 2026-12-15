@@ -76,7 +76,7 @@ impl AppState {
                 if let Some(path_str) = inv.args.first() {
                     let path = Path::new(path_str);
                     let res = if DocFormat::detect(path).ok() == Some(DocFormat::Epub) {
-                        self.open_path_async_in_slot(path, self.active_slot)
+                        self.open_path_on_worker_in_slot(path, self.active_slot)
                             .map(|_| ())
                     } else {
                         self.open_path_in_active_pane(path).map(|_| ())
@@ -622,7 +622,7 @@ impl AppState {
                     self.schedule_renders_for_slot(self.active_slot);
                 }
             }
-            "zen" => {
+            "zen" | "zen_mode" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.zen_mode = b;
                 }

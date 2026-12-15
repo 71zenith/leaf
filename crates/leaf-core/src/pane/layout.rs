@@ -665,7 +665,6 @@ pub fn anchor_from_scroll(
     scroll_mode: ScrollMode,
     scroll_x: f32,
     scroll_y: f32,
-    _viewport_h: f32,
 ) -> ScrollAnchor {
     if layout.rows.is_empty() {
         return ScrollAnchor::default();
@@ -789,13 +788,7 @@ pub fn zoom_around_cursor_with_metrics(
     let final_sx = unclamped_sx.clamp(0.0, max_sx);
     let final_sy = unclamped_sy.clamp(0.0, max_sy);
 
-    let final_anchor = anchor_from_scroll(
-        &new_layout,
-        old_view.scroll_mode,
-        final_sx,
-        final_sy,
-        viewport_h,
-    );
+    let final_anchor = anchor_from_scroll(&new_layout, old_view.scroll_mode, final_sx, final_sy);
     (new_zoom, final_anchor)
 }
 

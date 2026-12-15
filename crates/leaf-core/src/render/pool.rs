@@ -11,7 +11,7 @@ use mupdf::{DisplayList, Document};
 use crate::buffer::cbz::remap_page_index;
 use crate::buffer::{
     BufferId, BufferVersion, DocFormat, DocumentMetadataSnapshot, PageSizePt, ReloadEpoch,
-    measure_page_size, open_doc_with_epub_cfg, open_mupdf_document, rasterize_mupdf_page,
+    measure_page_size, open_doc_with_epub_config, open_mupdf_document, rasterize_mupdf_page,
 };
 use crate::config::EpubConfig;
 use crate::dict::ImportedDictSummary;
@@ -970,7 +970,7 @@ fn get_or_open_worker_doc<'a>(
             return Ok(doc_cache.get_mut(&key).expect("just inserted"));
         }
         let opened =
-            open_doc_with_epub_cfg(path, format, &epub_config).map_err(|e| e.to_string())?;
+            open_doc_with_epub_config(path, format, &epub_config).map_err(|e| e.to_string())?;
         entry.insert(WorkerDoc {
             document: opened,
             lists: HashMap::new(),

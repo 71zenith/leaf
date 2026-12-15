@@ -406,10 +406,10 @@ impl AppState {
             return OperatorRange::Exclusive;
         }
         let pos = cursor.idx;
-        let cls = crate::pane::visual::char_class_pub(&text, pos, big);
+        let cls = crate::pane::visual::char_class(&text, pos, big);
         let word_start = cls != 0
             && (pos == 0
-                || crate::pane::visual::char_class_pub(&text, pos - 1, big) != cls
+                || crate::pane::visual::char_class(&text, pos - 1, big) != cls
                 || text.chars[pos - 1].block_idx != text.chars[pos].block_idx
                 || text.chars[pos - 1].line_idx != text.chars[pos].line_idx);
         if pos == text.chars.len() - 1 && !word_start {
@@ -869,7 +869,6 @@ impl AppState {
                     view.scroll_mode,
                     layout.scroll_x,
                     target,
-                    vh,
                 ))
             } else {
                 None
