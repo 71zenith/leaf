@@ -32,7 +32,7 @@ use crate::widgets::float::floating_surface_card;
 use crate::widgets::header::{header_bar, pane_top_progress_strip};
 use crate::widgets::library::library_pane_view;
 use crate::widgets::notify::notification_stack;
-use crate::widgets::picker::{PICKER_INPUT_ID, PickerControlKey, picker_modal};
+use crate::widgets::picker::{PickerControlKey, picker_input_id, picker_modal};
 use crate::widgets::solid_fill;
 use crate::widgets::which_key::which_key_popup;
 
@@ -97,6 +97,8 @@ pub enum Message {
     TakeScreenshot(PathBuf),
     #[cfg(feature = "qa-harness")]
     ScreenshotCaptured(PathBuf, window::Screenshot),
+    #[cfg(feature = "qa-harness")]
+    QaBootSegment(String),
 }
 
 pub struct LeafApp {
@@ -170,7 +172,9 @@ impl LeafApp {
         Self::run_qa_boot_harness(&mut engine, &mut boot_tasks, &mut boot_effects);
 
         if engine.picker().is_some() {
-            boot_tasks.push(operation::focus(PICKER_INPUT_ID));
+            boot_tasks.push(operation::focus(picker_input_id(
+                engine.picker().map_or(0, |p| p.query_generation),
+            )));
         }
 
         let win_w = engine.config().raw.window.width;
@@ -214,38 +218,63 @@ impl LeafApp {
     /// LEAF_SCREENSHOT_AFTER_MS env backdoors for screenshot-driven
     /// visual QA. Not compiled into normal builds.
     #[cfg(feature = "qa-harness")]
+    fn apply_qa_segment(
+        engine: &mut leaf_core::AppState,
+        raw_cmd: &str,
+    ) -> Vec<leaf_core::EngineEffect> {
+        let mut effects = Vec::new();
+        if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
+            engine.update_picker_query_programmatic(q.to_owned());
+        } else if let Some(q) = raw_cmd.strip_prefix("search ") {
+            engine.start_search(q.to_owned());
+        } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
+            for tok in keys.split_whitespace() {
+                engine.on_visual_key(tok, &mut effects);
+            }
+        } else {
+            let mut parts = raw_cmd.split_whitespace();
+            if let Some(name) = parts.next() {
+                if leaf_core::command::CommandRegistry::canonical_name(name).is_none() {
+                    engine.push_toast(
+                        NotifySeverity::Warn,
+                        "Unknown boot command",
+                        name.to_owned(),
+                    );
+                } else {
+                    let args: Vec<String> = parts.map(str::to_owned).collect();
+                    engine.enqueue_command(CommandInvocation::new(name).with_args(args));
+                    effects.extend(engine.process_commands());
+                }
+            }
+        }
+        effects
+    }
+
+    #[cfg(feature = "qa-harness")]
     fn run_qa_boot_harness(
         engine: &mut leaf_core::AppState,
         boot_tasks: &mut Vec<Task<Message>>,
         boot_effects: &mut Vec<leaf_core::EngineEffect>,
     ) {
         if let Ok(cmds_str) = std::env::var("LEAF_BOOT_COMMANDS") {
-            for raw_cmd in cmds_str.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
-                    engine.update_picker_query(q.to_owned());
-                } else if let Some(q) = raw_cmd.strip_prefix("search ") {
-                    engine.start_search(q.to_owned());
-                } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
-                    let mut effects = Vec::new();
-                    for tok in keys.split_whitespace() {
-                        engine.on_visual_key(tok, &mut effects);
-                    }
-                    boot_effects.extend(effects);
+            // Segments are spaced 1.5s apart: file.open is async (EPUB
+            // snapshot/layout runs on the worker pool), so commands
+            // issued in the same instant would run against the welcome
+            // pane and silently no-op.
+            for (idx, raw_cmd) in cmds_str
+                .split(';')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .enumerate()
+            {
+                if idx == 0 {
+                    boot_effects.extend(Self::apply_qa_segment(engine, raw_cmd));
                 } else {
-                    let mut parts = raw_cmd.split_whitespace();
-                    if let Some(name) = parts.next() {
-                        if leaf_core::command::CommandRegistry::canonical_name(name).is_none() {
-                            engine.push_toast(
-                                NotifySeverity::Warn,
-                                "Unknown boot command",
-                                name.to_owned(),
-                            );
-                        } else {
-                            let args: Vec<String> = parts.map(str::to_owned).collect();
-                            engine.enqueue_command(CommandInvocation::new(name).with_args(args));
-                            boot_effects.extend(engine.process_commands());
-                        }
-                    }
+                    boot_tasks.push(delayed_task(
+                        Duration::from_millis((idx as u64) * 1500),
+                        raw_cmd.to_owned(),
+                        Message::QaBootSegment,
+                    ));
                 }
             }
         }
@@ -652,7 +681,7 @@ impl LeafApp {
                 let effects = self.engine.commit_picker(false);
                 let mut task = self.apply_effects(effects);
                 if self.engine.picker().is_some() {
-                    task = Task::batch([task, operation::focus(PICKER_INPUT_ID)]);
+                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
                 }
                 task
             }
@@ -697,6 +726,15 @@ impl LeafApp {
                 }
                 self.engine.shutdown_flush();
                 iced::exit()
+            }
+            #[cfg(feature = "qa-harness")]
+            Message::QaBootSegment(segment) => {
+                let effects = Self::apply_qa_segment(&mut self.engine, &segment);
+                let mut task = self.apply_effects(effects);
+                if self.engine.picker().is_some() {
+                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
+                }
+                task
             }
             #[cfg(feature = "qa-harness")]
             Message::ScreenshotCaptured(out_path, shot) => {
@@ -926,13 +964,13 @@ impl LeafApp {
             let lib_sub = active_pane.library().and_then(|l| l.status_filter_badge());
             let (title, chapter) = if let Some(buf) = active_buf {
                 (
-                    buf.title.as_str(),
+                    Some(buf.title.as_str()),
                     buf.chapter_title(active_pane.active_page),
                 )
             } else if active_pane.is_library() {
-                ("Library", lib_sub.as_deref())
+                (None, lib_sub.as_deref())
             } else {
-                ("leaf", None)
+                (None, None)
             };
             base_col = base_col.push(header_bar(
                 ui,

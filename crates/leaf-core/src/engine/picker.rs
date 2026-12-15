@@ -140,12 +140,25 @@ impl AppState {
         self.with_active_picker(|picker_ref, ctx| picker_ref.set_query(query, ctx));
     }
 
+    /// Programmatic query set (harness/tests): like
+    /// `update_picker_query`, plus a generation bump so the UI
+    /// recreates its TextInput state and displays the new text.
+    pub fn update_picker_query_programmatic(&mut self, query: String) {
+        self.update_picker_query(query);
+        if let Some(picker) = &mut self.picker {
+            picker.query_generation += 1;
+        }
+    }
+
     pub fn picker_clear_query(&mut self) {
         if self.picker.as_ref().is_some_and(|p| p.source.is_search()) {
             self.update_picker_query(String::new());
-            return;
+        } else {
+            self.with_active_picker(|picker_ref, ctx| picker_ref.clear_query(ctx));
         }
-        self.with_active_picker(|picker_ref, ctx| picker_ref.clear_query(ctx));
+        if let Some(picker) = &mut self.picker {
+            picker.query_generation += 1;
+        }
     }
 
     pub fn picker_delete_word(&mut self) {
@@ -154,9 +167,15 @@ impl AppState {
         {
             let next = crate::picker::delete_last_word(&picker.query);
             self.update_picker_query(next);
+            if let Some(picker) = &mut self.picker {
+                picker.query_generation += 1;
+            }
             return;
         }
         self.with_active_picker(|picker_ref, ctx| picker_ref.delete_word_backwards(ctx));
+        if let Some(picker) = &mut self.picker {
+            picker.query_generation += 1;
+        }
     }
 
     pub fn move_picker_selection(&mut self, delta: isize) {

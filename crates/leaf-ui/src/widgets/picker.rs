@@ -1,5 +1,7 @@
 use iced::advanced::Shell;
 use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::Renderer as _;
+use iced::advanced::text::Renderer as _;
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::{self, Key, key::Named};
@@ -15,20 +17,59 @@ use leaf_core::picker::{PickerCandidate, PickerState};
 use super::{sharp_card_style, solid_fill};
 use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color};
 
-pub const PICKER_INPUT_ID: &str = "leaf-picker-input";
+/// Two alternating TextInput ids, keyed by `PickerState::query_generation`
+/// parity. Programmatic query changes (clear-line, delete-word, boot
+/// injection) bump the generation; swapping ids recreates the widget
+/// state so iced re-syncs the displayed text — with a stable id, iced's
+/// cached layout never re-runs TextInput's value sync for externally
+/// set queries and the input keeps showing stale/empty text.
+pub const PICKER_INPUT_IDS: [&str; 2] = ["leaf-picker-input-a", "leaf-picker-input-b"];
+
+pub fn picker_input_id(generation: u64) -> &'static str {
+    PICKER_INPUT_IDS[(generation % 2) as usize]
+}
 
 struct InterceptedInput<'a, M> {
     inner: Element<'a, M>,
     ime_preedit: bool,
     on_control: fn(PickerControlKey) -> M,
     picker_bindings: &'a BTreeMap<String, BindingValue>,
+    /// Engine query snapshot: the overlay renders THIS (single
+    /// source of truth), because iced's TextInput does not
+    /// re-shape externally-set values in this rev (overwrite()
+    /// does not dirty the paragraph cache). The inner TextInput
+    /// keeps editing/IME/focus duty with transparent text.
+    query: String,
+    generation: u64,
+    placeholder: String,
+    font: iced::Font,
+    text_size: f32,
+    char_advance: f32,
+    text_color: iced::Color,
+    placeholder_color: iced::Color,
+    cursor_color: iced::Color,
 }
 
-impl<'a, M: 'a> widget::Meta for InterceptedInput<'a, M> {}
+impl<'a, M> widget::Meta for InterceptedInput<'a, M> {}
+
+#[derive(Default)]
+struct InterceptedState {
+    cursor: usize,
+    preedit: String,
+    generation: u64,
+}
 
 impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, M> {
     fn size(&self) -> Size<Length> {
         self.inner.size()
+    }
+
+    fn tag(&self) -> widget::tree::Tag {
+        widget::tree::Tag::of::<InterceptedState>()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        widget::tree::State::new(InterceptedState::default())
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
@@ -55,6 +96,7 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
             cursor,
             viewport,
         );
+        self.draw_overlay(tree, renderer, layout, viewport);
     }
 
     fn diff(&mut self, tree: &mut Tree) {
@@ -104,6 +146,7 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
             shell.capture_event();
             return;
         }
+        self.track_cursor(tree, event);
         self.inner.update(
             &mut tree.children[0],
             event,
@@ -125,6 +168,154 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
     ) -> mouse::Interaction {
         self.inner
             .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+}
+
+impl<'a, M> InterceptedInput<'a, M> {
+    /// Mirror the inner editor's cursor for overlay rendering.
+    /// Generation changes (programmatic query sets) reset it to end.
+    fn track_cursor(&self, tree: &mut Tree, event: &Event) {
+        let state = tree.state.downcast_mut::<InterceptedState>();
+        if state.generation != self.generation {
+            state.generation = self.generation;
+            state.cursor = self.query.chars().count();
+            state.preedit.clear();
+        }
+        let query_chars = self.query.chars().count();
+        match event {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                modified_key: Key::Character(text),
+                modifiers,
+                ..
+            }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
+                state.cursor =
+                    (state.cursor + text.chars().count()).min(query_chars + text.chars().count());
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                modified_key: Key::Named(named),
+                ..
+            }) => match named {
+                Named::Backspace | Named::ArrowLeft => {
+                    state.cursor = state.cursor.saturating_sub(1);
+                }
+                Named::ArrowRight => {
+                    state.cursor = (state.cursor + 1).min(query_chars);
+                }
+                Named::Home => state.cursor = 0,
+                Named::End => state.cursor = query_chars,
+                _ => {}
+            },
+            Event::InputMethod(iced::advanced::input_method::Event::Commit(text)) => {
+                state.cursor = (state.cursor + text.chars().count()).min(query_chars);
+                state.preedit.clear();
+            }
+            Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
+                state.preedit.clone_from(text);
+            }
+            Event::InputMethod(iced::advanced::input_method::Event::Closed) => {
+                state.preedit.clear();
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+                state.cursor = query_chars;
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_overlay(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        layout: Layout,
+        viewport: &Rectangle,
+    ) {
+        let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<InterceptedState>();
+        if state.generation != self.generation && !self.query.is_empty() {
+            // No event since the programmatic change: cursor at end.
+        }
+        let text_x = bounds.x + SPACING_XS;
+        let text_y = bounds.y + SPACING_XS;
+        let avail_w = (bounds.width - SPACING_XS * 2.0).max(1.0);
+        let clip = bounds.intersection(viewport).unwrap_or(bounds);
+        let mk_text = |content: String| iced::advanced::text::Text {
+            content,
+            bounds: Size {
+                width: avail_w,
+                height: bounds.height,
+            },
+            size: iced::Pixels(self.text_size),
+            line_height: iced::advanced::text::LineHeight::default(),
+            font: self.font,
+            align_x: Horizontal::Left.into(),
+            align_y: Vertical::Top,
+            shaping: iced::advanced::text::Shaping::Advanced,
+            wrapping: iced::advanced::text::Wrapping::None,
+            ellipsis: iced::advanced::text::Ellipsis::None,
+            hint_factor: None,
+        };
+        let draw_cursor = |renderer: &mut iced::Renderer, x: f32| {
+            renderer.fill_quad(
+                iced::advanced::renderer::Quad {
+                    bounds: Rectangle {
+                        x,
+                        y: text_y,
+                        width: 1.0,
+                        height: (bounds.height - SPACING_XS * 2.0).max(1.0),
+                    },
+                    border: iced::Border::default(),
+                    shadow: iced::Shadow::default(),
+                    snap: true,
+                },
+                self.cursor_color,
+            );
+        };
+        if self.query.is_empty() && state.preedit.is_empty() {
+            renderer.fill_text(
+                mk_text(self.placeholder.clone()),
+                iced::Point::new(text_x, text_y),
+                self.placeholder_color,
+                clip,
+            );
+            draw_cursor(renderer, text_x);
+            return;
+        }
+        let query_chars = self.query.chars().count();
+        let cursor = if state.generation == self.generation {
+            state.cursor.min(query_chars)
+        } else {
+            query_chars
+        };
+        let before: String = self.query.chars().take(cursor).collect();
+        let after: String = self.query.chars().skip(cursor).collect();
+        let mut x = text_x;
+        if !before.is_empty() {
+            renderer.fill_text(
+                mk_text(before),
+                iced::Point::new(x, text_y),
+                self.text_color,
+                clip,
+            );
+            x += cursor as f32 * self.char_advance;
+        }
+        draw_cursor(renderer, x);
+        if !state.preedit.is_empty() {
+            renderer.fill_text(
+                mk_text(state.preedit.clone()),
+                iced::Point::new(x, text_y),
+                self.placeholder_color,
+                clip,
+            );
+            x += state.preedit.chars().count() as f32 * self.char_advance;
+        }
+        if !after.is_empty() {
+            renderer.fill_text(
+                mk_text(after),
+                iced::Point::new(x, text_y),
+                self.text_color,
+                clip,
+            );
+        }
     }
 }
 
@@ -275,7 +466,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .align_y(Vertical::Center);
 
     let input = text_input(picker.source.query_placeholder(), &picker.query)
-        .id(PICKER_INPUT_ID)
+        .id(picker_input_id(picker.query_generation))
         .on_input(on_query)
         .font(font)
         .size(theme.sizes.picker_prompt)
@@ -284,18 +475,40 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         .style(move |_, _| text_input::Style {
             background: Background::Color(bg),
             border: sharp_border(bg, 0.0),
-            placeholder: marginalia_col,
-            value: prompt_col,
+            // Transparent: the wrapper overlay renders the engine
+            // query (see InterceptedInput::draw_overlay).
+            placeholder: iced::Color::TRANSPARENT,
+            value: iced::Color::TRANSPARENT,
             selection: active_bg,
         });
 
-    let intercepted_input: Element<'a, M> = InterceptedInput {
+    let intercepted = InterceptedInput {
         inner: input._boxed(),
         ime_preedit,
         on_control,
         picker_bindings,
-    }
-    ._boxed();
+        query: picker.query.clone(),
+        generation: picker.query_generation,
+        placeholder: picker.source.query_placeholder().to_owned(),
+        font,
+        text_size: theme.sizes.picker_prompt,
+        char_advance: theme.char_advance(theme.sizes.picker_prompt),
+        text_color: prompt_col,
+        placeholder_color: marginalia_col,
+        cursor_color: prompt_col,
+    };
+    // Type-swap on programmatic query changes (generation parity):
+    // iced matches tree nodes by type, so alternating plain/container
+    // wrappers recreates the TextInput state and forces the layout
+    // value-sync that external query sets otherwise never trigger.
+    let intercepted_input: Element<'a, M> = if picker.query_generation.is_multiple_of(2) {
+        intercepted._boxed()
+    } else {
+        container(intercepted)
+            .width(Length::Fill)
+            .style(|_| container::Style::default())
+            ._boxed()
+    };
 
     let prompt_row = row![
         text(picker.source.prompt_prefix())

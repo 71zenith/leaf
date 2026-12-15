@@ -12,7 +12,7 @@ use leaf_core::pane::{SplitLayout, SplitSlot};
 use leaf_core::{InputMode, NotifySeverity};
 
 use crate::input::{physical_key_to_code, to_raw_key_input};
-use crate::widgets::picker::{PICKER_INPUT_ID, PickerControlKey, match_picker_control_key};
+use crate::widgets::picker::{PickerControlKey, match_picker_control_key};
 
 use super::timers::delayed_task;
 use super::{LeafApp, Message};
@@ -58,7 +58,7 @@ impl LeafApp {
                 // Commit may have opened a fresh picker (e.g. M-x ->
                 // picker.ex): focus its input like the dispatch path.
                 if self.engine.picker().is_some() {
-                    task = Task::batch([task, operation::focus(PICKER_INPUT_ID)]);
+                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
                 }
                 task
             }
@@ -73,12 +73,20 @@ impl LeafApp {
             PickerControlKey::ClearLine => {
                 self.engine.picker_clear_query();
                 let effects = self.engine.drain_pending_effects();
-                self.apply_effects(effects)
+                let mut task = self.apply_effects(effects);
+                if self.engine.picker().is_some() {
+                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
+                }
+                task
             }
             PickerControlKey::DeleteWord => {
                 self.engine.picker_delete_word();
                 let effects = self.engine.drain_pending_effects();
-                self.apply_effects(effects)
+                let mut task = self.apply_effects(effects);
+                if self.engine.picker().is_some() {
+                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
+                }
+                task
             }
         }
     }

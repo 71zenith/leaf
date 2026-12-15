@@ -264,6 +264,12 @@ pub struct PickerContext<'a> {
 pub struct PickerState {
     pub source: PickerSource,
     pub query: String,
+    /// Bumped on every programmatic query change (clear-line,
+    /// delete-word, harness injection). The UI keys its TextInput
+    /// id by this generation so externally-set queries actually
+    /// re-sync the displayed text (iced otherwise never re-runs
+    /// TextInput's layout value-sync for external changes).
+    pub query_generation: u64,
     pub header_note: Option<String>,
     pub selected: usize,
     pub scroll_offset: usize,
@@ -290,6 +296,7 @@ impl PickerState {
         let mut state = Self {
             source,
             query: String::new(),
+            query_generation: 0,
             header_note: None,
             selected: 0,
             scroll_offset: 0,
