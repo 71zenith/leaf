@@ -493,7 +493,7 @@ impl Pipeline for ViewportPipeline {
             mapped_at_creation: false,
         });
 
-        let dummy_page_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        let dummy_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("leaf.viewport.dummy_page"),
             size: std::mem::size_of::<PageUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -629,7 +629,7 @@ impl Pipeline for ViewportPipeline {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: dummy_page_buf.as_entire_binding(),
+                    resource: dummy_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -688,7 +688,7 @@ impl ViewportPipeline {
     ) -> PreparedPageCall {
         let pool_idx = self.page_pool_cursor;
         if pool_idx == self.page_pool.len() {
-            let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
+            let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("leaf.viewport.page_u"),
                 size: std::mem::size_of::<PageUniform>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -708,11 +708,11 @@ impl ViewportPipeline {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: ubuf.as_entire_binding(),
+                        resource: uniform_buffer.as_entire_binding(),
                     },
                 ],
             });
-            self.page_pool.push((ubuf, group0_bg));
+            self.page_pool.push((uniform_buffer, group0_bg));
         }
         queue.write_buffer(&self.page_pool[pool_idx].0, 0, bytemuck::bytes_of(&uniform));
         self.page_pool_cursor += 1;

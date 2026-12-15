@@ -192,8 +192,9 @@ impl AppState {
         if !self.config.raw.picker.live_preview {
             return;
         }
-        let active_bid = self.active_pane().buffer_id;
-        let search_matches_active = active_bid.is_some() && active_bid == self.search.buffer_id;
+        let active_buffer_id = self.active_pane().buffer_id;
+        let search_matches_active =
+            active_buffer_id.is_some() && active_buffer_id == self.search.buffer_id;
         let active_path = self.active_buffer().map(|b| b.path.clone());
         let Some(picker) = &mut self.picker else {
             return;

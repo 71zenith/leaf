@@ -878,15 +878,15 @@ impl LeafApp {
     pub fn view(&self) -> Element<'_, Message> {
         let ui = &self.ui_theme;
         let active_pane = self.engine.active_pane();
-        let active_buf = active_pane
+        let active_buffer = active_pane
             .buffer_id
             .and_then(|buffer_id| self.engine.buffers().get(buffer_id));
 
-        let mut base_col = column![].width(Length::Fill).height(Length::Fill);
+        let mut base_column = column![].width(Length::Fill).height(Length::Fill);
 
         if self.header_visible() {
             let lib_sub = active_pane.library().and_then(|l| l.status_filter_badge());
-            let (title, chapter) = if let Some(buffer) = active_buf {
+            let (title, chapter) = if let Some(buffer) = active_buffer {
                 (
                     Some(buffer.title.as_str()),
                     buffer.chapter_title(active_pane.active_page),
@@ -896,7 +896,7 @@ impl LeafApp {
             } else {
                 (None, None)
             };
-            base_col = base_col.push(header_bar(
+            base_column = base_column.push(header_bar(
                 ui,
                 title,
                 chapter,
@@ -907,7 +907,7 @@ impl LeafApp {
         }
 
         let viewport_area = self.view_split_area(ui);
-        base_col = base_col.push(
+        base_column = base_column.push(
             container(viewport_area)
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -915,11 +915,11 @@ impl LeafApp {
         );
 
         if self.statusline_visible() {
-            let status_el = self.view_statusline(ui, active_pane, active_buf);
-            base_col = base_col.push(status_el);
+            let status_el = self.view_statusline(ui, active_pane, active_buffer);
+            base_column = base_column.push(status_el);
         }
 
-        let mut layers: Vec<Element<'_, Message>> = vec![base_col._boxed()];
+        let mut layers: Vec<Element<'_, Message>> = vec![base_column._boxed()];
 
         // Tier 1: Passive `which-key` (never shown when modal picker is open).
         if self.engine.picker().is_none()
@@ -1070,12 +1070,12 @@ impl LeafApp {
                 // While an async open is in flight for this pane,
                 // show void instead of flashing the welcome screen.
                 _ if self.engine.pane_has_pending_open(pane.id) => {
-                    let void_col = to_iced_color(ui.palette.base00);
+                    let void_color = to_iced_color(ui.palette.base00);
                     vec![
                         container(space::vertical().height(Length::Fill))
                             .width(Length::Fill)
                             .height(Length::Fill)
-                            .style(move |_| solid_fill(void_col))
+                            .style(move |_| solid_fill(void_color))
                             ._boxed(),
                     ]
                 }

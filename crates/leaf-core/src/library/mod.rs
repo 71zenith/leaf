@@ -655,12 +655,12 @@ impl LibraryState {
             return false;
         };
         let section = &self.visible_sections[c.section_idx];
-        let next_col = c.col_in_section + 1;
-        if next_col < cols {
-            let target_pos = c.row_in_section * cols + next_col;
+        let next_column = c.col_in_section + 1;
+        if next_column < cols {
+            let target_pos = c.row_in_section * cols + next_column;
             if let Some(&idx) = section.items.get(target_pos) {
                 self.select_item_index(idx);
-                self.preferred_col = next_col;
+                self.preferred_col = next_column;
                 self.ensure_cursor_visible(pane_w, pane_h);
             }
         }
@@ -686,8 +686,8 @@ impl LibraryState {
         };
         let target_flat_row = (cur_flat_row + count.max(1)).min(rows.len() - 1);
         let target_row = &rows[target_flat_row];
-        let target_col = self.preferred_col.min(target_row.items.len() - 1);
-        self.select_item_index(target_row.items[target_col]);
+        let target_column = self.preferred_col.min(target_row.items.len() - 1);
+        self.select_item_index(target_row.items[target_column]);
         self.ensure_cursor_visible(pane_w, pane_h);
     }
 
@@ -710,8 +710,8 @@ impl LibraryState {
         };
         let target_flat_row = cur_flat_row.saturating_sub(count.max(1));
         let target_row = &rows[target_flat_row];
-        let target_col = self.preferred_col.min(target_row.items.len() - 1);
-        self.select_item_index(target_row.items[target_col]);
+        let target_column = self.preferred_col.min(target_row.items.len() - 1);
+        self.select_item_index(target_row.items[target_column]);
         self.ensure_cursor_visible(pane_w, pane_h);
     }
 

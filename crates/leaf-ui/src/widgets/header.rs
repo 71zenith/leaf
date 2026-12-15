@@ -48,7 +48,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
     // Small vertical three-dot quick-settings button (top-right).
     // Squared 3px dots: guaranteed to render in any font and to fit
     // the header height (text glyphs clip at the container edge).
-    let dot_col = to_iced_color(palette.base05);
+    let dot_color = to_iced_color(palette.base05);
     let dot = move |c| {
         container(
             space::horizontal()
@@ -60,7 +60,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
     };
     let menu_button = mouse_area(
         container(
-            column![dot(dot_col), dot(dot_col), dot(dot_col)]
+            column![dot(dot_color), dot(dot_color), dot(dot_color)]
                 .spacing(3.0)
                 .align_x(Alignment::Center),
         )
@@ -96,14 +96,14 @@ pub fn header_bar<'a, M: Clone + 'a>(
     bar = bar.push(menu_button);
 
     let background = to_iced_color(palette.base01);
-    let border_col = to_iced_color(palette.base03);
+    let border_color = to_iced_color(palette.base03);
     container(bar)
         .width(Length::Fill)
         .height(Length::Fixed(header_h))
         .clip(true)
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
-        .style(move |_| sharp_card_style(background, border_col, 0.0))
+        .style(move |_| sharp_card_style(background, border_color, 0.0))
         ._boxed()
 }
 

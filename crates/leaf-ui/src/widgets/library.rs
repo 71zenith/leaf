@@ -168,7 +168,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     let void_background = to_iced_color(palette.base00);
     let surface = to_iced_color(palette.base01);
     let selected_background = to_iced_color(palette.base02);
-    let divider_col = to_iced_color(palette.base03);
+    let divider_color = to_iced_color(palette.base03);
     let accent = to_iced_color(palette.base0d);
     let primary_foreground = to_iced_color(palette.base05);
     let active_foreground = to_iced_color(palette.base06);
@@ -246,7 +246,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     inner_w,
                     primary_foreground,
                     secondary_foreground,
-                    divider_col,
+                    divider_color,
                     hairline,
                 ));
                 if library.view_mode == LibraryViewMode::Grid {
@@ -320,7 +320,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 label_advance,
                                 selected_background,
                                 accent,
-                                divider_col,
+                                divider_color,
                                 primary_foreground,
                                 active_foreground,
                                 secondary_foreground,
@@ -361,7 +361,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         )
     };
 
-    let mut root_col = column![body].width(Length::Fill).height(Length::Fill);
+    let mut root_column = column![body].width(Length::Fill).height(Length::Fill);
 
     if library.filter_editing {
         let match_count = format!("{} matches", library.total_visible_items());
@@ -399,11 +399,11 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         .align_y(Vertical::Center)
         .clip(true)
         .style(move |_| sharp_card_style(surface, accent, hairline));
-        root_col = root_col.push(filter_bar._boxed());
+        root_column = root_column.push(filter_bar._boxed());
     }
 
     mouse_area(
-        container(root_col)
+        container(root_column)
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| solid_fill(void_background)),
@@ -418,7 +418,7 @@ fn section_header<'a, M: 'a>(
     inner_w: f32,
     primary_foreground: iced::Color,
     secondary_foreground: iced::Color,
-    divider_col: iced::Color,
+    divider_color: iced::Color,
     hairline: f32,
 ) -> Element<'a, M> {
     let bold_font = ui.bold_font();
@@ -453,7 +453,7 @@ fn section_header<'a, M: 'a>(
     .height(Length::Fixed(LIBRARY_SECTION_HEADER_H - hairline))
     .align_y(Vertical::Center);
 
-    let rule = super::hairline_h(divider_col, hairline);
+    let rule = super::hairline_h(divider_color, hairline);
 
     column![header_row, rule]
         .width(Length::Fill)
@@ -477,7 +477,7 @@ fn grid_card<'a, M: Clone + 'a>(
     let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
-    let border_col = to_iced_color(if selected {
+    let border_color = to_iced_color(if selected {
         palette.base0d
     } else {
         palette.base03
@@ -492,14 +492,14 @@ fn grid_card<'a, M: Clone + 'a>(
     let accent = to_iced_color(palette.base0d);
     let track_background = to_iced_color(palette.base02);
 
-    let title_col = to_iced_color(if item.is_missing() {
+    let title_color = to_iced_color(if item.is_missing() {
         palette.base0f
     } else if selected {
         palette.base06
     } else {
         palette.base05
     });
-    let sub_col = to_iced_color(if item.is_missing() {
+    let sub_color = to_iced_color(if item.is_missing() {
         palette.base0f
     } else if selected {
         palette.base0d
@@ -576,17 +576,17 @@ fn grid_card<'a, M: Clone + 'a>(
             text(line1)
                 .font(font)
                 .size(title_sz)
-                .color(title_col)
+                .color(title_color)
                 .wrapping(text::Wrapping::None),
             text(line2)
                 .font(font)
                 .size(title_sz)
-                .color(title_col)
+                .color(title_color)
                 .wrapping(text::Wrapping::None),
             text(sub)
                 .font(font)
                 .size(sub_sz)
-                .color(sub_col)
+                .color(sub_color)
                 .wrapping(text::Wrapping::None),
         ]
         .spacing(1.0),
@@ -602,7 +602,7 @@ fn grid_card<'a, M: Clone + 'a>(
         .height(Length::Fixed(cover_h + LIBRARY_CARD_META_H))
         .clip(true)
         .style(move |_| container::Style {
-            border: sharp_border(border_col, hairline),
+            border: sharp_border(border_color, hairline),
             ..Default::default()
         });
 
@@ -624,7 +624,7 @@ fn list_row<'a, M: Clone + 'a>(
     label_advance: f32,
     selected_background: iced::Color,
     accent: iced::Color,
-    divider_col: iced::Color,
+    divider_color: iced::Color,
     primary_foreground: iced::Color,
     active_foreground: iced::Color,
     secondary_foreground: iced::Color,
@@ -634,7 +634,7 @@ fn list_row<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let font = ui.font();
     let placeholder_background = to_iced_color(ui.palette.base01);
-    let strip_col = if selected {
+    let strip_color = if selected {
         accent
     } else {
         iced::Color::TRANSPARENT
@@ -642,7 +642,7 @@ fn list_row<'a, M: Clone + 'a>(
     let strip = container(space::vertical().width(Length::Fixed(3.0)))
         .width(Length::Fixed(3.0))
         .height(Length::Fill)
-        .style(move |_| solid_fill(strip_col));
+        .style(move |_| solid_fill(strip_color));
 
     let mini_cover: Element<'a, M> = if let Some(handle) = cover_handle {
         container(
@@ -667,14 +667,14 @@ fn list_row<'a, M: Clone + 'a>(
     let show_vol = inner_w >= 320.0;
     let reserved_w = if show_vol { 230.0 } else { 145.0 };
     let title_budget = ((inner_w - reserved_w) / label_advance).floor().max(8.0) as usize;
-    let title_col = if item.is_missing() {
+    let title_color = if item.is_missing() {
         muted_foreground
     } else if selected {
         active_foreground
     } else {
         primary_foreground
     };
-    let auth_col = if item.is_missing() {
+    let auth_color = if item.is_missing() {
         muted_foreground
     } else {
         secondary_foreground
@@ -685,7 +685,7 @@ fn list_row<'a, M: Clone + 'a>(
             text(super::truncate_ellipsis(item.title(), title_budget))
                 .font(font)
                 .size(ui.sizes.picker_label)
-                .color(title_col)
+                .color(title_color)
                 .wrapping(text::Wrapping::None),
             text(super::truncate_ellipsis(
                 &item.authors_display(),
@@ -693,7 +693,7 @@ fn list_row<'a, M: Clone + 'a>(
             ))
             .font(font)
             .size(ui.sizes.statusline)
-            .color(auth_col)
+            .color(auth_color)
             .wrapping(text::Wrapping::None),
         ]
         .width(Length::Fill)
@@ -763,7 +763,7 @@ fn list_row<'a, M: Clone + 'a>(
             ..Default::default()
         });
 
-    let divider = super::hairline_h(divider_col, hairline);
+    let divider = super::hairline_h(divider_color, hairline);
 
     mouse_area(
         column![row_bg, divider]

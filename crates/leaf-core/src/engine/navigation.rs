@@ -55,57 +55,59 @@ impl AppState {
         // most-recently-used document (or the welcome screen).
         if self.active_pane().library().is_some() {
             self.park_pane_library(self.active_slot);
-            if let Some(next_bid) = self.buffers.mru_ids().first().copied()
-                && let Some(path) = self.buffers.get(next_bid).map(|b| b.path.clone())
+            if let Some(next_buffer_id) = self.buffers.mru_ids().first().copied()
+                && let Some(path) = self.buffers.get(next_buffer_id).map(|b| b.path.clone())
             {
-                self.attach_existing_buffer_in_slot(&path, next_bid, self.active_slot);
+                self.attach_existing_buffer_in_slot(&path, next_buffer_id, self.active_slot);
             } else {
                 self.show_welcome_in_slot(self.active_slot);
             }
             return;
         }
-        let Some(victim_bid) = self.active_pane().buffer_id else {
+        let Some(closed_buffer_id) = self.active_pane().buffer_id else {
             return;
         };
-        if let Some(removed) = self.buffers.remove(victim_bid)
+        if let Some(removed) = self.buffers.remove(closed_buffer_id)
             && let Some(w) = &self.watcher
         {
             w.unwatch(&removed.path);
         }
-        self.failed_tiles.retain(|t, _| t.buffer_id != victim_bid);
+        self.failed_tiles
+            .retain(|t, _| t.buffer_id != closed_buffer_id);
         self.failed_measures
-            .retain(|key, _| key.version.buffer_id != victim_bid);
+            .retain(|key, _| key.version.buffer_id != closed_buffer_id);
         self.measure_requested_set()
-            .retain(|key| key.version.buffer_id != victim_bid);
+            .retain(|key| key.version.buffer_id != closed_buffer_id);
         self.text_cache
-            .retain(|key, _| key.version.buffer_id != victim_bid);
+            .retain(|key, _| key.version.buffer_id != closed_buffer_id);
         self.image_cache
-            .retain(|key, _| key.version.buffer_id != victim_bid);
+            .retain(|key, _| key.version.buffer_id != closed_buffer_id);
         self.link_cache
-            .retain(|key, _| key.version.buffer_id != victim_bid);
-        self.main_docs.retain(|v, _| v.buffer_id != victim_bid);
+            .retain(|key, _| key.version.buffer_id != closed_buffer_id);
+        self.main_docs
+            .retain(|v, _| v.buffer_id != closed_buffer_id);
         if self
             .selection
             .as_ref()
-            .is_some_and(|s| s.version.buffer_id == victim_bid)
+            .is_some_and(|s| s.version.buffer_id == closed_buffer_id)
         {
             self.selection = None;
         }
-        if self.active_pane().buffer_id == Some(victim_bid) {
+        if self.active_pane().buffer_id == Some(closed_buffer_id) {
             // search hits belong to the closed buffer.
             self.clear_search();
         }
-        self.tiles.evict_buffer(victim_bid);
-        self.pool.mailbox().remove_buffer(victim_bid);
+        self.tiles.evict_buffer(closed_buffer_id);
+        self.pool.mailbox().remove_buffer(closed_buffer_id);
 
-        let next_bid = self.buffers.mru_ids().first().copied();
+        let next_buffer_id = self.buffers.mru_ids().first().copied();
         let mut cleared_panes: SmallVec<[PaneId; 2]> = SmallVec::new();
         for pane in self.layout.iter_mut() {
-            pane.jumplist.remove_buffer(victim_bid);
-            if pane.buffer_id == Some(victim_bid) {
-                if let Some(nbid) = next_bid {
-                    pane.set_document(nbid);
-                    if let Some(buffer) = self.buffers.get(nbid) {
+            pane.jumplist.remove_buffer(closed_buffer_id);
+            if pane.buffer_id == Some(closed_buffer_id) {
+                if let Some(replacement_buffer_id) = next_buffer_id {
+                    pane.set_document(replacement_buffer_id);
+                    if let Some(buffer) = self.buffers.get(replacement_buffer_id) {
                         pane.base_view = self.config.view_settings_for_path(Some(&buffer.path));
                     }
                 } else {

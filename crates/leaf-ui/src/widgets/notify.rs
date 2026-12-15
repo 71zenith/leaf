@@ -32,9 +32,9 @@ pub fn notification_stack<'a, M: Clone + 'a>(
     let font = theme.font();
     let bold_font = theme.bold_font();
     let background = to_iced_color(palette.base01);
-    let border_col = to_iced_color(palette.border_strong);
-    let title_col = to_iced_color(palette.base05);
-    let body_col = to_iced_color(palette.base04);
+    let border_color = to_iced_color(palette.border_strong);
+    let title_color = to_iced_color(palette.base05);
+    let body_color = to_iced_color(palette.base04);
 
     let (horizontal, vertical, at_bottom) = match position {
         ToastPosition::TopRight => (Horizontal::Right, Vertical::Top, false),
@@ -43,32 +43,32 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         ToastPosition::BottomLeft => (Horizontal::Left, Vertical::Bottom, true),
     };
 
-    let mut stack_col = column![].spacing(SPACING_SM).align_x(horizontal);
+    let mut stack_column = column![].spacing(SPACING_SM).align_x(horizontal);
 
     for item in toasts {
-        let strip_col = match item.severity {
+        let strip_color = match item.severity {
             NotifySeverity::Info => to_iced_color(palette.base0d),
             NotifySeverity::Ok => to_iced_color(palette.base0b),
             NotifySeverity::Warn => to_iced_color(palette.base0a),
             NotifySeverity::Error => to_iced_color(palette.base08),
         };
 
-        let mut text_col = column![
+        let mut text_column = column![
             text(item.title.clone())
                 .font(bold_font)
                 .size(theme.sizes.notify_title)
-                .color(title_col)
+                .color(title_color)
                 .wrapping(text::Wrapping::WordOrGlyph)
                 ._boxed()
         ]
         .spacing(2.0);
 
         if !item.body.is_empty() {
-            text_col = text_col.push(
+            text_column = text_column.push(
                 text(item.body.clone())
                     .font(font)
                     .size(theme.sizes.notify_body)
-                    .color(body_col)
+                    .color(body_color)
                     .wrapping(text::Wrapping::WordOrGlyph)
                     ._boxed(),
             );
@@ -77,9 +77,9 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         let strip = container(space::horizontal().width(Length::Fixed(3.0)))
             .width(Length::Fixed(3.0))
             .height(Length::Fill)
-            .style(move |_| solid_fill(strip_col));
+            .style(move |_| solid_fill(strip_color));
 
-        let body_box = container(text_col)
+        let body_box = container(text_column)
             .width(Length::Fixed(340.0))
             .clip(true)
             .padding(Padding {
@@ -92,10 +92,10 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         let card = container(stack![body_box, strip])
             .width(Length::Fixed(340.0))
             .clip(true)
-            .style(move |_| sharp_card_style(background, border_col, hairline));
+            .style(move |_| sharp_card_style(background, border_color, hairline));
 
         let id = item.id;
-        stack_col = stack_col.push(mouse_area(card).on_press(on_dismiss(id)));
+        stack_column = stack_column.push(mouse_area(card).on_press(on_dismiss(id)));
     }
 
     // Bottom corners need a Fill-height container for `align_y` to anchor
@@ -103,7 +103,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
     // the newest toast nearest the corner; top corners keep the original
     // Shrink height. The anchored edge clears the header/statusline;
     // the other edges keep the original 12px inset.
-    container(stack_col)
+    container(stack_column)
         .width(Length::Fill)
         .height(if at_bottom {
             Length::Fill

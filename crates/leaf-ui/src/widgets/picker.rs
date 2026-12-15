@@ -443,14 +443,14 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 
     let background = to_iced_color(palette.base01);
     let active_background = to_iced_color(palette.base02);
-    let border_col = to_iced_color(palette.border_strong);
-    let divider_col = to_iced_color(palette.base03);
-    let prompt_col = to_iced_color(palette.base06);
-    let prefix_col = to_iced_color(palette.base0d);
-    let label_col = to_iced_color(palette.base05);
-    let match_col = to_iced_color(palette.base0d);
-    let marginalia_col = to_iced_color(palette.base0f);
-    let meta_col = to_iced_color(palette.base04);
+    let border_color = to_iced_color(palette.border_strong);
+    let divider_color = to_iced_color(palette.base03);
+    let prompt_color = to_iced_color(palette.base06);
+    let prefix_color = to_iced_color(palette.base0d);
+    let label_color = to_iced_color(palette.base05);
+    let match_color = to_iced_color(palette.base0d);
+    let marginalia_color = to_iced_color(palette.base0f);
+    let meta_color = to_iced_color(palette.base04);
 
     let candidate_count_label = if let Some(note) = &picker.header_note {
         format!("{note} · {}", picker.candidates.len())
@@ -461,14 +461,14 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         text(picker.source.title())
             .font(bold_font)
             .size(theme.sizes.picker_marginalia)
-            .color(meta_col)
+            .color(meta_color)
             .wrapping(text::Wrapping::None),
         space::horizontal().width(Length::Fill),
         container(
             text(candidate_count_label)
                 .font(font)
                 .size(theme.sizes.picker_marginalia)
-                .color(marginalia_col)
+                .color(marginalia_color)
                 .wrapping(text::Wrapping::None)
         )
         .align_x(Horizontal::Right),
@@ -504,9 +504,9 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         font,
         text_size: theme.sizes.picker_prompt,
         char_advance: theme.char_advance(theme.sizes.picker_prompt),
-        text_color: prompt_col,
-        placeholder_color: marginalia_col,
-        cursor_color: prompt_col,
+        text_color: prompt_color,
+        placeholder_color: marginalia_color,
+        cursor_color: prompt_color,
     };
     // Type-swap on programmatic query changes (generation parity):
     // iced matches tree nodes by type, so alternating plain/container
@@ -525,25 +525,25 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         text(picker.source.prompt_prefix())
             .font(bold_font)
             .size(theme.sizes.picker_prompt)
-            .color(prefix_col),
+            .color(prefix_color),
         intercepted_input,
     ]
     .spacing(SPACING_XS)
     .padding([SPACING_XS, SPACING_MD])
     .align_y(Vertical::Center);
 
-    let prompt_divider = super::hairline_h(divider_col, hairline);
+    let prompt_divider = super::hairline_h(divider_color, hairline);
 
     let (start_idx, visible) = picker.visible_slice();
-    let mut list_col = column![].width(Length::Fill);
+    let mut list_column = column![].width(Length::Fill);
 
     if visible.is_empty() {
-        list_col = list_col.push(
+        list_column = list_column.push(
             container(
                 text(picker.source.empty_text(!picker.query.is_empty()))
                     .font(font)
                     .size(theme.sizes.picker_label)
-                    .color(marginalia_col)
+                    .color(marginalia_color)
                     .wrapping(text::Wrapping::None),
             )
             .width(Length::Fill)
@@ -581,8 +581,13 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             let primary_avail_px = (row_inner_w - marginalia_width - gap).max(40.0);
             let max_primary_chars = (primary_avail_px / label_advance).floor().max(6.0) as usize;
 
-            let primary_el =
-                render_highlighted_label(theme, candidate, max_primary_chars, label_col, match_col);
+            let primary_el = render_highlighted_label(
+                theme,
+                candidate,
+                max_primary_chars,
+                label_color,
+                match_color,
+            );
             let primary_box = container(primary_el)
                 .width(Length::Fill)
                 .clip(true)
@@ -592,9 +597,9 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 
             if !candidate.marginalia.is_empty() {
                 let m_color = if is_selected {
-                    meta_col
+                    meta_color
                 } else {
-                    marginalia_col
+                    marginalia_color
                 };
                 let max_marginalia_chars = ((marginalia_width - 4.0).max(20.0) / marginalia_advance)
                     .floor()
@@ -626,7 +631,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 .align_y(Vertical::Center)
                 .style(move |_| solid_fill(row_background));
 
-            list_col = list_col.push(
+            list_column = list_column.push(
                 mouse_area(row_container)
                     .on_enter(on_hover_row(abs_idx))
                     .on_press(on_select_row(abs_idx))
@@ -636,12 +641,12 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     }
 
     let card_body =
-        column![header_row, prompt_row, prompt_divider, list_col].width(Length::Fixed(card_w));
+        column![header_row, prompt_row, prompt_divider, list_column].width(Length::Fixed(card_w));
 
     let card = mouse_area(
         container(card_body)
             .width(Length::Fixed(card_w))
-            .style(move |_| sharp_card_style(background, border_col, hairline)),
+            .style(move |_| sharp_card_style(background, border_color, hairline)),
     )
     .on_press(on_card_click);
 
@@ -690,7 +695,7 @@ fn render_highlighted_label<'a, M: 'a>(
     };
 
     let mut spans: Vec<iced::advanced::text::Span<'_, ()>> = Vec::new();
-    let mut cur_buf = String::new();
+    let mut current_text = String::new();
     let mut cur_hit = false;
     let mut m_pos = 0usize;
     let matches = &candidate.match_indices;
@@ -700,18 +705,18 @@ fn render_highlighted_label<'a, M: 'a>(
             m_pos += 1;
         }
         let is_hit = idx < max_hit_idx && m_pos < matches.len() && (matches[m_pos] as usize) == idx;
-        if idx > 0 && is_hit != cur_hit && !cur_buf.is_empty() {
+        if idx > 0 && is_hit != cur_hit && !current_text.is_empty() {
             let color = if cur_hit { hit_color } else { base_color };
             let f = if cur_hit { bold_font } else { font };
-            spans.push(span(std::mem::take(&mut cur_buf)).color(color).font(f));
+            spans.push(span(std::mem::take(&mut current_text)).color(color).font(f));
         }
         cur_hit = is_hit;
-        cur_buf.push(ch);
+        current_text.push(ch);
     }
-    if !cur_buf.is_empty() {
+    if !current_text.is_empty() {
         let color = if cur_hit { hit_color } else { base_color };
         let f = if cur_hit { bold_font } else { font };
-        spans.push(span(cur_buf).color(color).font(f));
+        spans.push(span(current_text).color(color).font(f));
     }
 
     rich_text(spans)

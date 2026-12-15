@@ -78,7 +78,7 @@ impl AppState {
         if self
             .last_dict_scan
             .as_ref()
-            .is_some_and(|(bid, _, _)| *bid == buffer_id)
+            .is_some_and(|(entry_buffer_id, _, _)| *entry_buffer_id == buffer_id)
         {
             self.last_dict_scan = None;
         }

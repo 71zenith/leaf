@@ -251,11 +251,11 @@ impl AppState {
         if let Some(f) = &self.float
             && f.pane_id == pane.id
             && let FloatPayload::PdfLinkPeek {
-                buffer_id: target_bid,
+                buffer_id: target_buffer_id,
                 target_page,
                 ..
             } = &f.payload
-            && let Some(target_buffer) = self.buffers.get(*target_bid)
+            && let Some(target_buffer) = self.buffers.get(*target_buffer_id)
             && (*target_page as usize) < target_buffer.page_count()
         {
             let peek_tile_id = Self::tile_id_for(target_buffer, *target_page, bucket);

@@ -635,13 +635,14 @@ impl AppState {
         };
         // Same-buffer dual: both panes persist to the same store key, so
         // persist only the active slot to preserve whichever pane was last read.
-        let (primary_buf, secondary_buf) = match &self.layout {
+        let (primary_buffer_id, secondary_buffer_id) = match &self.layout {
             SplitLayout::Single(p) => (p.buffer_id, None),
             SplitLayout::Dual {
                 primary, secondary, ..
             } => (primary.buffer_id, secondary.buffer_id),
         };
-        let same_buffer_dual = primary_buf.is_some() && primary_buf == secondary_buf;
+        let same_buffer_dual =
+            primary_buffer_id.is_some() && primary_buffer_id == secondary_buffer_id;
         for slot in slots {
             if same_buffer_dual && slot != self.active_slot {
                 continue;

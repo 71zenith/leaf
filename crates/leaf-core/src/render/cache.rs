@@ -365,7 +365,7 @@ mod tests {
     use super::*;
     use slotmap::SlotMap;
 
-    fn test_bid() -> BufferId {
+    fn test_buffer_id() -> BufferId {
         let mut map: SlotMap<BufferId, ()> = SlotMap::with_key();
         map.insert(())
     }
@@ -384,7 +384,7 @@ mod tests {
         // 32 MiB is the budget floor; three shared 11 MiB tiles exceed it.
         let mut cache = TileCache::new(32, 32);
         let chunk: Arc<[u8]> = Arc::from(vec![0u8; 11 * 1024 * 1024]);
-        let buffer_id = test_bid();
+        let buffer_id = test_buffer_id();
         let (t1, t2, t3) = (
             tile(buffer_id, 0, ReloadEpoch(1), 100),
             tile(buffer_id, 1, ReloadEpoch(1), 100),
@@ -406,7 +406,7 @@ mod tests {
     fn best_available_cached_bumps_recency() {
         let mut cache = TileCache::new(32, 32);
         let chunk: Arc<[u8]> = Arc::from(vec![0u8; 11 * 1024 * 1024]);
-        let buffer_id = test_bid();
+        let buffer_id = test_buffer_id();
         let (t1, t2, t3) = (
             tile(buffer_id, 0, ReloadEpoch(1), 90),
             tile(buffer_id, 1, ReloadEpoch(1), 100),
@@ -430,7 +430,7 @@ mod tests {
     fn epoch_fallback_cached_bumps_recency() {
         let mut cache = TileCache::new(32, 32);
         let chunk: Arc<[u8]> = Arc::from(vec![0u8; 11 * 1024 * 1024]);
-        let buffer_id = test_bid();
+        let buffer_id = test_buffer_id();
         let (t1, t2, t3) = (
             tile(buffer_id, 0, ReloadEpoch(1), 100),
             tile(buffer_id, 1, ReloadEpoch(1), 100),

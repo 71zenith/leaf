@@ -17,11 +17,11 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     let palette = &theme.palette;
     let hairline = theme.hairline();
     let background = to_iced_color(palette.base01);
-    let border_col = to_iced_color(palette.border_strong);
-    let key_col = to_iced_color(palette.base05);
+    let border_color = to_iced_color(palette.border_strong);
+    let key_color = to_iced_color(palette.base05);
     let label_col = to_iced_color(palette.base04);
-    let group_col = to_iced_color(palette.base0d);
-    let prefix_col = to_iced_color(palette.base06);
+    let group_color = to_iced_color(palette.base0d);
+    let prefix_color = to_iced_color(palette.base06);
     let size = theme.sizes.which_key;
     let font = theme.font();
     let bold_font = theme.bold_font();
@@ -61,28 +61,32 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         .div_ceil(MAX_ROWS_PER_COL)
         .clamp(1, 5)
         .min(max_fit_cols);
-    let rows_per_col = entries.len().div_ceil(num_cols).max(1);
+    let rows_per_column = entries.len().div_ceil(num_cols).max(1);
     let max_label_fit_chars = ((col_w - key_col_w - SPACING_SM - 4.0).max(40.0) / char_advance)
         .floor()
         .max(6.0) as usize;
 
     let mut cols_row = row![].spacing(SPACING_MD).align_y(Vertical::Top);
     for col_idx in 0..num_cols {
-        let start = col_idx * rows_per_col;
+        let start = col_idx * rows_per_column;
         if start >= entries.len() {
             break;
         }
-        let end = (start + rows_per_col).min(entries.len());
+        let end = (start + rows_per_column).min(entries.len());
         let mut col_stack = column![].spacing(SPACING_XS).width(Length::Fixed(col_w));
         for entry in &entries[start..end] {
-            let label_color = if entry.is_group { group_col } else { label_col };
+            let label_color = if entry.is_group {
+                group_color
+            } else {
+                label_col
+            };
             let label_text = super::truncate_ellipsis(&entry.label, max_label_fit_chars);
             let item_row = row![
                 container(
                     text(entry.key.clone())
                         .font(bold_font)
                         .size(size)
-                        .color(key_col)
+                        .color(key_color)
                         .wrapping(text::Wrapping::None)
                 )
                 .width(Length::Fixed(key_col_w)),
@@ -103,7 +107,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     let prefix_header = text(prefix.join(" "))
         .font(bold_font)
         .size(size)
-        .color(prefix_col)
+        .color(prefix_color)
         .wrapping(text::Wrapping::None);
 
     let card_content = column![prefix_header, cols_row]
@@ -112,7 +116,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
 
     let card = container(card_content)
         .clip(true)
-        .style(move |_| sharp_card_style(background, border_col, hairline));
+        .style(move |_| sharp_card_style(background, border_color, hairline));
 
     container(
         column![

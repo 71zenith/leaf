@@ -51,7 +51,7 @@ pub fn statusline<'a, M: Clone + 'a>(
     let bold_font = theme.bold_font();
     let char_advance = theme.char_advance(size);
     let background = to_iced_color(palette.base01);
-    let border_col = to_iced_color(palette.base03);
+    let border_color = to_iced_color(palette.base03);
 
     // 1. Build and measure non-truncatable right-aligned numeric section first.
     // Enforce a narrow-window budget so lower-priority right tokens (search_counter,
@@ -290,7 +290,7 @@ pub fn statusline<'a, M: Clone + 'a>(
         ));
     }
 
-    let top_rule = super::hairline_h(border_col, hairline);
+    let top_rule = super::hairline_h(border_color, hairline);
 
     let bar_row = row![
         container(left_row).width(Length::Fill).clip(true),

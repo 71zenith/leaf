@@ -393,9 +393,9 @@ pub fn spawn_pipe_command(
                                 Err(e) => break Err(e),
                             }
                         };
-                        let (stdout_buf, stdout_trunc) =
+                        let (stdout_bytes, stdout_trunc) =
                             out_thread.map(join_reader_bounded).unwrap_or_default();
-                        let (stderr_buf, stderr_trunc) =
+                        let (stderr_bytes, stderr_trunc) =
                             err_thread.map(join_reader_bounded).unwrap_or_default();
                         if timed_out {
                             (
@@ -407,7 +407,7 @@ pub fn spawn_pipe_command(
                         } else {
                             match status {
                                 Ok(status) if status.success() => {
-                                    let stdout = String::from_utf8_lossy(&stdout_buf).into_owned();
+                                    let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
                                     if stdout_trunc {
                                         (
                                             None,
@@ -426,7 +426,7 @@ pub fn spawn_pipe_command(
                                     }
                                 }
                                 Ok(status) => {
-                                    let stderr = String::from_utf8_lossy(&stderr_buf).into_owned();
+                                    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
                                     let suffix = if stderr_trunc {
                                         " (stderr truncated)"
                                     } else {
