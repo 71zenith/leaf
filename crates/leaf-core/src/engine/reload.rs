@@ -4,7 +4,7 @@ impl AppState {
     pub(super) fn finish_buffer_reload(
         &mut self,
         buffer_id: BufferId,
-        new_epoch: u64,
+        new_epoch: crate::buffer::ReloadEpoch,
         old_page_count: usize,
     ) {
         let Some(buf) = self.buffers.get(buffer_id) else {
@@ -43,7 +43,7 @@ impl AppState {
         if self
             .selection
             .as_ref()
-            .is_some_and(|s| s.version.buffer_id == buffer_id && s.version.epoch.0 != new_epoch)
+            .is_some_and(|s| s.version.buffer_id == buffer_id && s.version.epoch != new_epoch)
         {
             self.selection = None;
         }
@@ -62,7 +62,7 @@ impl AppState {
         if self.link_hints.as_ref().is_some_and(|h| {
             h.items
                 .first()
-                .is_some_and(|i| i.version.buffer_id == buffer_id && i.version.epoch.0 != new_epoch)
+                .is_some_and(|i| i.version.buffer_id == buffer_id && i.version.epoch != new_epoch)
         }) {
             self.link_hints = None;
             if self.mode == InputMode::LinkHints {
@@ -181,10 +181,8 @@ impl AppState {
                 Ok((doc, snapshot)) => {
                     if let Some(new_epoch) = self.buffers.apply_reload_snapshot(buffer_id, snapshot)
                     {
-                        self.main_docs.insert(
-                            BufferVersion::new(buffer_id, crate::buffer::ReloadEpoch(new_epoch)),
-                            doc,
-                        );
+                        self.main_docs
+                            .insert(BufferVersion::new(buffer_id, new_epoch), doc);
                         self.finish_buffer_reload(buffer_id, new_epoch, old_count);
                     }
                 }

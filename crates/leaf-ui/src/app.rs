@@ -12,7 +12,7 @@ use iced::window;
 use iced::{Element, Length, Point, Rectangle, Size, Subscription, Task};
 use rustc_hash::FxHashSet;
 
-use leaf_core::buffer::BufferId;
+use leaf_core::buffer::{BufferId, ReloadEpoch};
 #[cfg(feature = "qa-harness")]
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
@@ -103,7 +103,7 @@ pub struct LeafApp {
     engine: AppState,
     gpu_sync: SharedGpuSync,
     gpu_resident_tiles: FxHashSet<TileId>,
-    last_staged_pages: HashMap<PaneId, (BufferId, u64, u32, u32, u16)>,
+    last_staged_pages: HashMap<PaneId, (BufferId, ReloadEpoch, u32, u32, u16)>,
     cover_handles: HashMap<String, iced_image::Handle>,
     last_library_click: Option<(Instant, PaneId, String)>,
     worker_rx_handle: WorkerStreamHandle,
@@ -332,7 +332,7 @@ impl LeafApp {
                         .engine
                         .buffers()
                         .get(tile_id.buffer_id)
-                        .is_some_and(|b| b.reload_epoch.0 == tile_id.reload_epoch);
+                        .is_some_and(|b| b.reload_epoch == tile_id.reload_epoch);
                     if valid {
                         self.gpu_resident_tiles.insert(*tile_id);
                         let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
@@ -1143,7 +1143,7 @@ impl LeafApp {
                         .tiles()
                         .best_available_with_epoch_fallback_cached(
                             tb.id,
-                            tb.reload_epoch.0,
+                            tb.reload_epoch,
                             *target_page,
                             bucket,
                         )

@@ -113,7 +113,7 @@ impl LeafApp {
         let (disp_sx, disp_sy) = effective_display_scroll(pane, layout, vw, vh);
 
         let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
-        let epoch = buf.reload_epoch.0;
+        let epoch = buf.reload_epoch;
         let frame_rgba = ui.palette.page_frame.to_array();
         let is_dark = view.shader == leaf_core::pane::ShaderMode::Dark;
         let sel_rgb = ui.palette.base0d;
@@ -432,7 +432,7 @@ impl LeafApp {
             .tiles()
             .best_available_with_epoch_fallback_cached(
                 buf.id,
-                buf.reload_epoch.0,
+                buf.reload_epoch,
                 target_page.page_idx,
                 mag_bucket,
             );

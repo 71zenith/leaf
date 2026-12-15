@@ -1330,7 +1330,7 @@ impl AppState {
             let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
             let tile_id = TileId {
                 buffer_id: buf.id,
-                reload_epoch: buf.reload_epoch.0,
+                reload_epoch: buf.reload_epoch,
                 page_idx: clamped_page,
                 zoom_bucket: bucket,
             };

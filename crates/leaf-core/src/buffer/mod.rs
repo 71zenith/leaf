@@ -42,6 +42,13 @@ impl Default for ReloadEpoch {
     }
 }
 
+impl ReloadEpoch {
+    /// Next revision of the same buffer (reload/reflow completion).
+    pub fn bump(&mut self) {
+        self.0 += 1;
+    }
+}
+
 /// Identity of one buffer revision: the slotmap id (which already
 /// encodes the slot generation) plus the reload epoch. Every cache
 /// keyed by "this buffer at this epoch" uses this — never a bare
@@ -219,7 +226,7 @@ impl BufferManager {
                     self.touch_mru(existing);
                     return existing;
                 }
-                buf.reload_epoch.0 += 1;
+                buf.reload_epoch.bump();
                 let snapshot_sizes = apply_snapshot_metadata(buf, snapshot);
                 // Keep lazy-measured sizes where the snapshot only
                 // has seeds for the same page — but only when the
@@ -263,11 +270,11 @@ impl BufferManager {
         &mut self,
         id: BufferId,
         snapshot: DocumentMetadataSnapshot,
-    ) -> Option<u64> {
+    ) -> Option<ReloadEpoch> {
         let buf = self.buffers.get_mut(id)?;
-        buf.reload_epoch.0 += 1;
+        buf.reload_epoch.bump();
         buf.page_sizes = apply_snapshot_metadata(buf, snapshot);
-        Some(buf.reload_epoch.0)
+        Some(buf.reload_epoch)
     }
 
     pub fn get(&self, id: BufferId) -> Option<&Buffer> {

@@ -49,7 +49,7 @@ impl AppState {
         let job = SearchDocumentJob {
             buffer_id: bid,
             generation: buffer_generation(bid),
-            reload_epoch: buf.reload_epoch.0,
+            reload_epoch: buf.reload_epoch,
             search_gen: generation,
             active_search_gen: Arc::clone(&self.search.active_gen),
             path: buf.path.clone(),

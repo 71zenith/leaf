@@ -84,9 +84,9 @@ impl WorkerTextCache {
         }
     }
 
-    fn prune_old_epochs(&mut self, buffer_id: BufferId, current_epoch: u64) {
+    fn prune_old_epochs(&mut self, buffer_id: BufferId, current_epoch: ReloadEpoch) {
         self.inner.retain(|(version, _), _| {
-            !(version.buffer_id == buffer_id && version.epoch.0 < current_epoch)
+            !(version.buffer_id == buffer_id && version.epoch < current_epoch)
         });
     }
 }
@@ -103,7 +103,7 @@ pub enum WorkerEvent {
     PageMeasured {
         buffer_id: BufferId,
         generation: u32,
-        reload_epoch: u64,
+        reload_epoch: ReloadEpoch,
         page_idx: usize,
         size: PageSizePt,
     },
@@ -115,7 +115,7 @@ pub enum WorkerEvent {
     SearchProgress {
         buffer_id: BufferId,
         search_gen: u64,
-        reload_epoch: u64,
+        reload_epoch: ReloadEpoch,
         scanned_pages: u32,
         total_pages: u32,
         new_hits: Vec<SearchHit>,
@@ -136,7 +136,7 @@ pub enum WorkerEvent {
     ReloadVerified {
         buffer_id: BufferId,
         generation: u32,
-        expected_epoch: u64,
+        expected_epoch: ReloadEpoch,
         seq: u64,
         snapshot: DocumentMetadataSnapshot,
     },
@@ -327,7 +327,7 @@ fn worker_loop(
             Search {
                 buffer_id: BufferId,
                 search_gen: u64,
-                reload_epoch: u64,
+                reload_epoch: ReloadEpoch,
                 total_pages: u32,
             },
             Open {
@@ -340,7 +340,7 @@ fn worker_loop(
             Measure {
                 buffer_id: BufferId,
                 generation: u32,
-                reload_epoch: u64,
+                reload_epoch: ReloadEpoch,
                 page_idx: usize,
             },
         }
@@ -424,10 +424,7 @@ fn worker_loop(
                     }
                 }
                 WorkerJob::MeasurePage(measure_job) => {
-                    let key = BufferVersion::new(
-                        measure_job.buffer_id,
-                        ReloadEpoch(measure_job.reload_epoch),
-                    );
+                    let key = BufferVersion::new(measure_job.buffer_id, measure_job.reload_epoch);
                     let measured = (|| {
                         let entry = get_or_open_worker_doc(
                             limits,
@@ -647,7 +644,7 @@ fn handle_search_job(
         return;
     }
 
-    let version = BufferVersion::new(job.buffer_id, ReloadEpoch(job.reload_epoch));
+    let version = BufferVersion::new(job.buffer_id, job.reload_epoch);
     let Ok(entry) = get_or_open_worker_doc(
         limits,
         doc_cache,
@@ -872,7 +869,7 @@ fn handle_render_job(
     preopened_docs: &mut PreopenedDocs,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
-    let key = BufferVersion::new(job.tile_id.buffer_id, ReloadEpoch(job.tile_id.reload_epoch));
+    let key = BufferVersion::new(job.tile_id.buffer_id, job.tile_id.reload_epoch);
     // Drop display lists from older epochs of this buffer.
     for (version, entry) in doc_cache.iter_mut() {
         if version.buffer_id == key.buffer_id && version.epoch < key.epoch {

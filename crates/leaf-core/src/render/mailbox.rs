@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::buffer::{BufferId, DocFormat};
+use crate::buffer::{BufferId, DocFormat, ReloadEpoch};
 use crate::pane::{PaneId, SplitSlot};
 use crate::render::TileId;
 
@@ -29,7 +29,7 @@ pub struct RenderPageJob {
 pub struct MeasurePageJob {
     pub buffer_id: BufferId,
     pub generation: u32,
-    pub reload_epoch: u64,
+    pub reload_epoch: ReloadEpoch,
     pub path: PathBuf,
     pub format: DocFormat,
     pub logical_page: usize,
@@ -40,7 +40,7 @@ pub struct MeasurePageJob {
 pub struct SearchDocumentJob {
     pub buffer_id: BufferId,
     pub generation: u32,
-    pub reload_epoch: u64,
+    pub reload_epoch: ReloadEpoch,
     pub search_gen: u64,
     pub active_search_gen: Arc<AtomicU64>,
     pub path: PathBuf,
@@ -56,7 +56,7 @@ pub struct SearchDocumentJob {
 pub struct VerifyReloadJob {
     pub buffer_id: BufferId,
     pub generation: u32,
-    pub expected_epoch: u64,
+    pub expected_epoch: ReloadEpoch,
     /// Monotonic enqueue sequence assigned by the mailbox: in-flight
     /// entries are distinguishable even for same buffer+epoch races.
     pub seq: u64,
@@ -98,7 +98,7 @@ pub enum WorkerJob {
 #[derive(Debug, Default)]
 struct MailboxState {
     shutdown: bool,
-    buffer_epoch: HashMap<BufferId, u64>,
+    buffer_epoch: HashMap<BufferId, ReloadEpoch>,
     wanted_by_pane: HashMap<PaneId, HashSet<TileId>>,
     visible_by_pane: HashMap<PaneId, VecDeque<RenderPageJob>>,
     prefetch_by_pane: HashMap<PaneId, VecDeque<RenderPageJob>>,
@@ -120,7 +120,7 @@ struct MailboxState {
     cancel_requeues: HashMap<TileId, u32>,
     /// Verify-reload jobs popped by workers but not yet applied by the
     /// engine, in pop order: (buffer_id, expected_epoch).
-    reload_in_flight: Vec<(BufferId, u64, u64)>,
+    reload_in_flight: Vec<(BufferId, ReloadEpoch, u64)>,
     next_reload_seq: u64,
     removed_seq: u64,
     removed_buffers: VecDeque<(u64, BufferId)>,
@@ -152,7 +152,7 @@ impl RenderMailbox {
         }
     }
 
-    pub fn set_buffer_epoch(&self, buffer_id: BufferId, epoch: u64) {
+    pub fn set_buffer_epoch(&self, buffer_id: BufferId, epoch: ReloadEpoch) {
         let mut state = self.lock_state();
         state.buffer_epoch.insert(buffer_id, epoch);
     }
@@ -324,7 +324,7 @@ impl RenderMailbox {
         // P-L4: build the queued-key set once (O(N)) instead of scanning the
         // whole queue per job (O(N^2) under the mailbox lock). Accepted jobs
         // are inserted into the set too, deduping within the batch itself.
-        let mut queued: HashSet<(BufferId, u32, u64, usize)> = state
+        let mut queued: HashSet<(BufferId, u32, ReloadEpoch, usize)> = state
             .background_measure
             .iter()
             .map(|existing| {

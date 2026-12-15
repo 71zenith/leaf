@@ -146,8 +146,12 @@ fn clamp_page(page: u32, buf: &Buffer) -> u32 {
 
 /// Whether a cached `version` entry survives a reload of `buffer_id`
 /// to `new_epoch` (entries of other buffers always survive).
-fn version_survives_reload(version: &BufferVersion, buffer_id: BufferId, new_epoch: u64) -> bool {
-    version.buffer_id != buffer_id || version.epoch.0 == new_epoch
+fn version_survives_reload(
+    version: &BufferVersion,
+    buffer_id: BufferId,
+    new_epoch: crate::buffer::ReloadEpoch,
+) -> bool {
+    version.buffer_id != buffer_id || version.epoch == new_epoch
 }
 
 pub struct AppState {
@@ -472,7 +476,7 @@ impl AppState {
                 .tiles
                 .best_available_with_epoch_fallback_cached(
                     buf.id,
-                    buf.reload_epoch.0,
+                    buf.reload_epoch,
                     pane.active_page,
                     quantize_zoom_bucket(1.0, self.scale_factor),
                 )
@@ -686,7 +690,7 @@ impl AppState {
     ) -> BufferId {
         let id = self.buffers.insert_or_replace(canonical.clone(), snapshot);
         if let Some(buf) = self.buffers.get(id) {
-            let epoch = buf.reload_epoch.0;
+            let epoch = buf.reload_epoch;
             let version = buf.version();
             if let Some(doc) = main_doc {
                 self.main_docs.insert(version, doc);

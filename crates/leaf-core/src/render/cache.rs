@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::buffer::BufferId;
+use crate::buffer::{BufferId, ReloadEpoch};
 use crate::pane::PaneId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -10,7 +10,7 @@ pub struct TileId {
     // No generation field: BufferId's slotmap generation already
     // distinguishes stale occupants of a reused slot.
     pub buffer_id: BufferId,
-    pub reload_epoch: u64,
+    pub reload_epoch: ReloadEpoch,
     pub page_idx: u32,
     pub zoom_bucket: u16,
 }
@@ -18,7 +18,7 @@ pub struct TileId {
 impl TileId {
     pub(crate) fn new(
         buffer_id: BufferId,
-        reload_epoch: u64,
+        reload_epoch: ReloadEpoch,
         page_idx: u32,
         zoom_bucket: u16,
     ) -> Self {
@@ -198,7 +198,7 @@ impl TileCache {
     pub fn best_available_cached(
         &self,
         buffer_id: BufferId,
-        reload_epoch: u64,
+        reload_epoch: ReloadEpoch,
         page_idx: u32,
         target_bucket: u16,
     ) -> Option<TileId> {
@@ -230,7 +230,7 @@ impl TileCache {
     pub fn best_available_with_epoch_fallback_cached(
         &self,
         buffer_id: BufferId,
-        reload_epoch: u64,
+        reload_epoch: ReloadEpoch,
         page_idx: u32,
         target_bucket: u16,
     ) -> Option<TileId> {
@@ -239,7 +239,7 @@ impl TileCache {
         {
             return Some(exact_epoch);
         }
-        let mut best: Option<(u64, u16, TileId)> = None;
+        let mut best: Option<(ReloadEpoch, u16, TileId)> = None;
         for &id in self.entries.keys() {
             if id.buffer_id == buffer_id
                 && id.reload_epoch < reload_epoch
@@ -337,7 +337,7 @@ impl TileCache {
         &mut self,
         buffer_id: BufferId,
         page_idx: u32,
-        keep_epoch: u64,
+        keep_epoch: ReloadEpoch,
     ) {
         self.evict_where(|id| {
             id.buffer_id == buffer_id && id.page_idx == page_idx && id.reload_epoch < keep_epoch
@@ -370,7 +370,12 @@ mod tests {
         map.insert(())
     }
 
-    fn tile(buffer_id: BufferId, page_idx: u32, reload_epoch: u64, zoom_bucket: u16) -> TileId {
+    fn tile(
+        buffer_id: BufferId,
+        page_idx: u32,
+        reload_epoch: ReloadEpoch,
+        zoom_bucket: u16,
+    ) -> TileId {
         TileId::new(buffer_id, reload_epoch, page_idx, zoom_bucket)
     }
 
@@ -381,9 +386,9 @@ mod tests {
         let chunk: Arc<[u8]> = Arc::from(vec![0u8; 11 * 1024 * 1024]);
         let bid = test_bid();
         let (t1, t2, t3) = (
-            tile(bid, 0, 1, 100),
-            tile(bid, 1, 1, 100),
-            tile(bid, 2, 1, 100),
+            tile(bid, 0, ReloadEpoch(1), 100),
+            tile(bid, 1, ReloadEpoch(1), 100),
+            tile(bid, 2, ReloadEpoch(1), 100),
         );
         cache.insert(t1, 10, 10, Arc::clone(&chunk));
         cache.insert(t2, 10, 10, Arc::clone(&chunk));
@@ -403,15 +408,18 @@ mod tests {
         let chunk: Arc<[u8]> = Arc::from(vec![0u8; 11 * 1024 * 1024]);
         let bid = test_bid();
         let (t1, t2, t3) = (
-            tile(bid, 0, 1, 90),
-            tile(bid, 1, 1, 100),
-            tile(bid, 2, 1, 100),
+            tile(bid, 0, ReloadEpoch(1), 90),
+            tile(bid, 1, ReloadEpoch(1), 100),
+            tile(bid, 2, ReloadEpoch(1), 100),
         );
         cache.insert(t1, 10, 10, Arc::clone(&chunk));
         cache.insert(t2, 10, 10, Arc::clone(&chunk));
 
         // Closest-bucket hit on t1 counts as a use.
-        assert_eq!(cache.best_available_cached(bid, 1, 0, 100), Some(t1));
+        assert_eq!(
+            cache.best_available_cached(bid, ReloadEpoch(1), 0, 100),
+            Some(t1)
+        );
 
         cache.insert(t3, 10, 10, Arc::clone(&chunk));
         assert_eq!(cache.take_evictions(), vec![t2]);
@@ -424,16 +432,16 @@ mod tests {
         let chunk: Arc<[u8]> = Arc::from(vec![0u8; 11 * 1024 * 1024]);
         let bid = test_bid();
         let (t1, t2, t3) = (
-            tile(bid, 0, 1, 100),
-            tile(bid, 1, 1, 100),
-            tile(bid, 2, 2, 100),
+            tile(bid, 0, ReloadEpoch(1), 100),
+            tile(bid, 1, ReloadEpoch(1), 100),
+            tile(bid, 2, ReloadEpoch(2), 100),
         );
         cache.insert(t1, 10, 10, Arc::clone(&chunk));
         cache.insert(t2, 10, 10, Arc::clone(&chunk));
 
         // Zero-flicker fallback to the previous epoch also counts as a use.
         assert_eq!(
-            cache.best_available_with_epoch_fallback_cached(bid, 2, 0, 100),
+            cache.best_available_with_epoch_fallback_cached(bid, ReloadEpoch(2), 0, 100),
             Some(t1)
         );
 

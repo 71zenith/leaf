@@ -29,7 +29,7 @@ impl AppState {
                 let valid = self
                     .buffers
                     .get(tile_id.buffer_id)
-                    .is_some_and(|b| b.reload_epoch.0 == tile_id.reload_epoch);
+                    .is_some_and(|b| b.reload_epoch == tile_id.reload_epoch);
                 if !valid {
                     return Vec::new();
                 }
@@ -97,10 +97,7 @@ impl AppState {
                 // overwrite the seed with it, but do clear the
                 // requested key so a later render pass retries.
                 let page_key = crate::buffer::PageKey::new(
-                    crate::buffer::BufferVersion::new(
-                        buffer_id,
-                        crate::buffer::ReloadEpoch(reload_epoch),
-                    ),
+                    crate::buffer::BufferVersion::new(buffer_id, reload_epoch),
                     page_idx as u32,
                 );
                 self.measure_requested_set().remove(&page_key);
@@ -118,7 +115,7 @@ impl AppState {
                 let mut aspect_changed = false;
                 if let Some(buf) = self.buffers.get_mut(buffer_id)
                     && buffer_generation(buf.id) == generation
-                    && buf.reload_epoch.0 == reload_epoch
+                    && buf.reload_epoch == reload_epoch
                     && let Some(slot) = buf.page_sizes.get_mut(page_idx)
                 {
                     size_changed = slot.width != size.width || slot.height != size.height;
@@ -176,7 +173,7 @@ impl AppState {
                 if self
                     .buffers
                     .get(buffer_id)
-                    .is_some_and(|b| b.reload_epoch.0 != reload_epoch)
+                    .is_some_and(|b| b.reload_epoch != reload_epoch)
                 {
                     return Vec::new();
                 }
@@ -265,7 +262,7 @@ impl AppState {
                     self.pool.mailbox().enqueue_verify_reload(VerifyReloadJob {
                         buffer_id: bid,
                         generation: buffer_generation(bid),
-                        expected_epoch: buf.reload_epoch.0,
+                        expected_epoch: buf.reload_epoch,
                         seq: 0, // assigned by the mailbox at enqueue
                         path: buf.path.clone(),
                         format: buf.format,
@@ -290,7 +287,7 @@ impl AppState {
                     return Vec::new();
                 }
                 let matches = self.buffers.get(buffer_id).is_some_and(|b| {
-                    buffer_generation(b.id) == generation && b.reload_epoch.0 == expected_epoch
+                    buffer_generation(b.id) == generation && b.reload_epoch == expected_epoch
                 });
                 if !matches {
                     return Vec::new();

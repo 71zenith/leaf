@@ -11,7 +11,7 @@ impl AppState {
 
     pub(super) fn make_measure_job(
         buf: &Buffer,
-        reload_epoch: u64,
+        reload_epoch: crate::buffer::ReloadEpoch,
         logical_page: usize,
     ) -> MeasurePageJob {
         MeasurePageJob {
@@ -32,10 +32,7 @@ impl AppState {
             let mut requested = self.measure_requested_set();
             for job in &jobs {
                 requested.insert(crate::buffer::PageKey::new(
-                    crate::buffer::BufferVersion::new(
-                        job.buffer_id,
-                        crate::buffer::ReloadEpoch(job.reload_epoch),
-                    ),
+                    crate::buffer::BufferVersion::new(job.buffer_id, job.reload_epoch),
                     job.logical_page as u32,
                 ));
             }
@@ -46,7 +43,7 @@ impl AppState {
     fn tile_id_for(buf: &Buffer, page_idx: u32, zoom_bucket: u16) -> TileId {
         TileId {
             buffer_id: buf.id,
-            reload_epoch: buf.reload_epoch.0,
+            reload_epoch: buf.reload_epoch,
             page_idx,
             zoom_bucket,
         }
@@ -82,7 +79,7 @@ impl AppState {
             .mailbox()
             .enqueue_measure_jobs(vec![Self::make_measure_job(
                 buf,
-                buf.reload_epoch.0,
+                buf.reload_epoch,
                 page_idx as usize,
             )]);
     }
