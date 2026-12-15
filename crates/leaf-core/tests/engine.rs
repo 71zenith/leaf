@@ -306,7 +306,7 @@ fn cursor_anchored_zoom_and_overscroll() {
     let pdf_path = tmp.path().join("zoom.pdf");
     write_test_pdf(&pdf_path);
 
-    let xdg = XdgDirs::for_temp_root(tmp.path());
+    let xdg = XdgDirs::from_root(tmp.path());
     let (tx, _rx) = unbounded();
     let mut state = AppState::new(xdg, Config::default(), tx);
     let bid = state.open_path_in_active_pane(&pdf_path).unwrap();
@@ -389,7 +389,6 @@ fn coalescing_mailbox_and_tile_lru_eviction() {
     let mb = RenderMailbox::new();
     let mk_job = |page_idx| RenderPageJob {
         pane_id: p1,
-        pane_seq: 0,
         tile_id: TileId {
             buffer_id: bid,
             generation,
@@ -445,7 +444,7 @@ fn dual_split_clones_live_pane_state_and_command_cap() {
     let tmp = TempDir::new().unwrap();
     let pdf_path = tmp.path().join("split.pdf");
     write_test_pdf(&pdf_path);
-    let xdg = XdgDirs::for_temp_root(tmp.path());
+    let xdg = XdgDirs::from_root(tmp.path());
     let (tx, _rx) = unbounded();
     let mut state = AppState::new(xdg, Config::default(), tx);
     state.open_path_in_active_pane(&pdf_path).unwrap();

@@ -20,7 +20,7 @@ impl AppState {
         // (scroll/filter/cursor preserved; the reload below refreshes
         // the data asynchronously). Fresh panes build from scratch.
         let mut state = if let Some(mut parked) = self.parked_libraries.remove(&pane_id) {
-            parked.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
+            parked.card_width = self.config.raw.calibre.card_width;
             parked
         } else {
             let mut state = LibraryState::from_config(&self.config.raw.calibre);
@@ -50,9 +50,7 @@ impl AppState {
         self.pending_open_by_pane.remove(&pane_id);
         self.tiles.clear_pane_protected(pane_id);
         if slot == self.active_slot {
-            self.sync_mode_for_active_pane();
-            self.sync_analytics_for_active_pane(false);
-            self.sync_discord_immediate();
+            self.after_pane_switch();
         }
         self.request_visible_covers_for_pane_id(pane_id);
         self.reload_library_in_pane(pane_id);
@@ -323,9 +321,7 @@ impl AppState {
             Ok(()) => {
                 if in_split {
                     self.active_slot = target_slot;
-                    self.sync_mode_for_active_pane();
-                    self.sync_analytics_for_active_pane(false);
-                    self.sync_discord_immediate();
+                    self.after_pane_switch();
                 }
             }
             Err(err) => {

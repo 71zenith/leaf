@@ -97,7 +97,7 @@ fn write_multipage_pdf(path: &Path, count: usize) {
 }
 
 fn make_xdg(tmp: &TempDir) -> XdgDirs {
-    let xdg = XdgDirs::for_temp_root(tmp.path());
+    let xdg = XdgDirs::from_root(tmp.path());
     std::fs::create_dir_all(&xdg.config_dir).unwrap();
     std::fs::create_dir_all(&xdg.data_dir).unwrap();
     std::fs::create_dir_all(&xdg.state_dir).unwrap();

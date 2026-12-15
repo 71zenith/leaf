@@ -25,8 +25,11 @@ use crate::text::{PageTextData, extract_page_text_from_doc};
 
 const WORKER_TEXT_CACHE_CAP: usize = 512;
 
+/// Display-list cache key: one buffer revision + MuPDF page index.
+type DlKey = (crate::buffer::BufferVersion, usize);
+
 struct WorkerTextCache {
-    inner: crate::render::LruCache<(BufferId, u64, usize), Arc<PageTextData>>,
+    inner: crate::render::LruCache<(crate::buffer::BufferVersion, usize), Arc<PageTextData>>,
 }
 
 impl Default for WorkerTextCache {
@@ -38,23 +41,25 @@ impl Default for WorkerTextCache {
 }
 
 impl WorkerTextCache {
-    fn get(&mut self, key: (BufferId, u64, usize)) -> Option<&Arc<PageTextData>> {
+    fn get(&mut self, key: (crate::buffer::BufferVersion, usize)) -> Option<&Arc<PageTextData>> {
         self.inner.get(&key)
     }
 
-    fn insert(&mut self, key: (BufferId, u64, usize), val: Arc<PageTextData>) {
+    fn insert(&mut self, key: (crate::buffer::BufferVersion, usize), val: Arc<PageTextData>) {
         self.inner.insert(key, val);
     }
 
     fn prune_removed(&mut self, removed: &[BufferId]) {
         if !removed.is_empty() {
-            self.inner.retain(|&(bid, _, _), _| !removed.contains(&bid));
+            self.inner
+                .retain(|(version, _), _| !removed.contains(&version.buffer_id));
         }
     }
 
     fn prune_old_epochs(&mut self, buffer_id: BufferId, current_epoch: u64) {
-        self.inner
-            .retain(|&(bid, ep, _), _| !(bid == buffer_id && ep < current_epoch));
+        self.inner.retain(|(version, _), _| {
+            !(version.buffer_id == buffer_id && version.epoch.0 < current_epoch)
+        });
     }
 }
 
@@ -138,18 +143,6 @@ pub enum WorkerEvent {
     },
 }
 
-struct WorkerDocKey {
-    buffer_id: BufferId,
-    generation: u32,
-    reload_epoch: u64,
-}
-
-impl WorkerDocKey {
-    fn as_tuple(&self) -> (BufferId, u32, u64) {
-        (self.buffer_id, self.generation, self.reload_epoch)
-    }
-}
-
 pub struct WorkerPool {
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
@@ -222,20 +215,20 @@ fn worker_loop(
     tx: UnboundedSender<WorkerEvent>,
 ) {
     // Thread-local cache of `!Send` `mupdf::Document` handles and extracted text pages.
-    let mut doc_cache: HashMap<(BufferId, u32, u64), Document> = HashMap::new();
-    let mut dl_cache: HashMap<(BufferId, u32, u64, usize), Option<DisplayList>> = HashMap::new();
-    let mut dl_order: VecDeque<(BufferId, u32, u64, usize)> = VecDeque::new();
+    let mut doc_cache: HashMap<crate::buffer::BufferVersion, Document> = HashMap::new();
+    let mut dl_cache: HashMap<DlKey, Option<DisplayList>> = HashMap::new();
+    let mut dl_order: VecDeque<DlKey> = VecDeque::new();
     let mut preopened_docs: HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)> =
         HashMap::new();
     let mut text_cache = WorkerTextCache::default();
     let mut seen_removed_seq = 0u64;
 
-    while let Some(job) = mailbox.pop_blocking_for_worker(worker_idx) {
+    while let Some(job) = mailbox.pop_blocking_for_worker() {
         let removed = mailbox.removed_buffers_since(&mut seen_removed_seq);
         if !removed.is_empty() {
-            doc_cache.retain(|&(bid, _, _), _| !removed.contains(&bid));
-            dl_cache.retain(|&(bid, _, _, _), _| !removed.contains(&bid));
-            dl_order.retain(|&(bid, _, _, _)| !removed.contains(&bid));
+            doc_cache.retain(|v, _| !removed.contains(&v.buffer_id));
+            dl_cache.retain(|(v, _), _| !removed.contains(&v.buffer_id));
+            dl_order.retain(|(v, _)| !removed.contains(&v.buffer_id));
             text_cache.prune_removed(&removed);
         }
         enum PanicCtx {
@@ -338,16 +331,15 @@ fn worker_loop(
                     }
                 }
                 WorkerJob::MeasurePage(mjob) => {
-                    let key = WorkerDocKey {
-                        buffer_id: mjob.buffer_id,
-                        generation: mjob.generation,
-                        reload_epoch: mjob.reload_epoch,
-                    };
+                    let key = crate::buffer::BufferVersion::new(
+                        mjob.buffer_id,
+                        crate::buffer::ReloadEpoch(mjob.reload_epoch),
+                    );
                     let measured = (|| {
                         let doc = get_or_open_worker_doc(
                             &mut doc_cache,
                             &mut preopened_docs,
-                            key.as_tuple(),
+                            key,
                             &mjob.path,
                             mjob.format,
                             &epub_config,
@@ -497,7 +489,7 @@ fn worker_loop(
 
 fn handle_search_job(
     epub_config: &Arc<RwLock<EpubConfig>>,
-    doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
+    doc_cache: &mut HashMap<crate::buffer::BufferVersion, Document>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     text_cache: &mut WorkerTextCache,
     job: &SearchDocumentJob,
@@ -520,7 +512,11 @@ fn handle_search_job(
         return;
     }
 
-    let key = (job.buffer_id, job.generation, job.reload_epoch);
+    let version = crate::buffer::BufferVersion::new(
+        job.buffer_id,
+        crate::buffer::ReloadEpoch(job.reload_epoch),
+    );
+    let key = version;
     let Ok(doc) = get_or_open_worker_doc(
         doc_cache,
         preopened_docs,
@@ -554,7 +550,7 @@ fn handle_search_job(
             .and_then(|r| r.get(page_idx).copied())
             .unwrap_or(page_idx);
         let mut capped = false;
-        let tkey = (job.buffer_id, job.reload_epoch, mu_idx);
+        let tkey = (version, mu_idx);
         let page_text_opt: Option<Arc<PageTextData>> = if let Some(cached) = text_cache.get(tkey) {
             Some(Arc::clone(cached))
         } else if let Ok(pt) = extract_page_text_from_doc(doc, mu_idx) {
@@ -731,7 +727,14 @@ fn handle_verify_reload(
     } else {
         // No event will ever arrive for this job: unregister it from
         // the mailbox's in-flight reload list so later verifies are
-        // not mistaken for "newer" than a ghost entry.
+        // not mistaken for "newer" than a ghost entry. Logged: a
+        // transient partial write would otherwise leave the buffer
+        // silently stale until the next filesystem event.
+        tracing::warn!(
+            buffer_id = ?job.buffer_id,
+            path = %job.path.display(),
+            "reload verify failed to open document; keeping stale buffer"
+        );
         mailbox.finish_reload(job.buffer_id, job.seq);
     }
 }
@@ -744,24 +747,19 @@ const DISPLAY_LIST_CACHE_CAP: usize = 8;
 fn handle_render_job(
     mailbox: &RenderMailbox,
     epub_config: &Arc<RwLock<EpubConfig>>,
-    doc_cache: &mut HashMap<(BufferId, u32, u64), Document>,
-    dl_cache: &mut HashMap<(BufferId, u32, u64, usize), Option<DisplayList>>,
-    dl_order: &mut VecDeque<(BufferId, u32, u64, usize)>,
+    doc_cache: &mut HashMap<crate::buffer::BufferVersion, Document>,
+    dl_cache: &mut HashMap<DlKey, Option<DisplayList>>,
+    dl_order: &mut VecDeque<DlKey>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
-    let key = (
+    let key = crate::buffer::BufferVersion::new(
         job.tile_id.buffer_id,
-        job.tile_id.generation,
-        job.tile_id.reload_epoch,
+        crate::buffer::ReloadEpoch(job.tile_id.reload_epoch),
     );
     // Drop display lists from older epochs of this buffer.
-    dl_cache.retain(|&(bid, generation, epoch, _), _| {
-        !(bid == key.0 && generation == key.1 && epoch < key.2)
-    });
-    dl_order.retain(|&(bid, generation, epoch, _)| {
-        !(bid == key.0 && generation == key.1 && epoch < key.2)
-    });
+    dl_cache.retain(|(v, _), _| !(v.buffer_id == key.buffer_id && v.epoch < key.epoch));
+    dl_order.retain(|(v, _)| !(v.buffer_id == key.buffer_id && v.epoch < key.epoch));
     let doc = get_or_open_worker_doc(
         doc_cache,
         preopened_docs,
@@ -770,7 +768,7 @@ fn handle_render_job(
         job.format,
         epub_config,
     )?;
-    let dl_key = (key.0, key.1, key.2, job.mupdf_page_idx);
+    let dl_key = (key, job.mupdf_page_idx);
     // True LRU: touch on every use, evict least-recently-used over cap
     // (arbitrary-key eviction could drop the visible page's list).
     if let Some(pos) = dl_order.iter().position(|k| *k == dl_key) {
@@ -816,17 +814,15 @@ fn handle_render_job(
 }
 
 fn get_or_open_worker_doc<'a>(
-    doc_cache: &'a mut HashMap<(BufferId, u32, u64), Document>,
+    doc_cache: &'a mut HashMap<crate::buffer::BufferVersion, Document>,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
-    key: (BufferId, u32, u64),
+    key: crate::buffer::BufferVersion,
     path: &Path,
     format: DocFormat,
     epub_config: &Arc<RwLock<EpubConfig>>,
 ) -> std::result::Result<&'a Document, String> {
     // Drop any older reload_epoch handle for this same buffer so worker RAM stays bounded.
-    doc_cache.retain(|&(bid, generation, epoch), _| {
-        !(bid == key.0 && generation == key.1 && epoch < key.2)
-    });
+    doc_cache.retain(|v, _| !(v.buffer_id == key.buffer_id && v.epoch < key.epoch));
     // Bound worker handle count (every opened file otherwise keeps a
     // Document alive in every worker for the process lifetime).
     while doc_cache.len() >= 24 && !doc_cache.contains_key(&key) {

@@ -289,13 +289,11 @@ impl TileCache {
         }
     }
 
-    pub fn evict_buffer(&mut self, buffer_id: BufferId) {
-        let victims: Vec<TileId> = self
-            .entries
-            .keys()
-            .copied()
-            .filter(|id| id.buffer_id == buffer_id)
-            .collect();
+    /// Remove every entry matching `keep`'s negation and queue each
+    /// as a pending GPU eviction. All bulk-eviction entry points
+    /// funnel through here so byte accounting can't drift.
+    fn evict_where(&mut self, mut drop: impl FnMut(&TileId) -> bool) {
+        let victims: Vec<TileId> = self.entries.keys().copied().filter(|id| drop(id)).collect();
         for victim in victims {
             if let Some(removed) = self.entries.remove(&victim) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
@@ -304,22 +302,15 @@ impl TileCache {
         }
     }
 
+    pub fn evict_buffer(&mut self, buffer_id: BufferId) {
+        self.evict_where(|id| id.buffer_id == buffer_id);
+    }
+
     /// Drop every cached raster of one page (any bucket/epoch): used
     /// when a late measurement changes the page aspect, making the
     /// anisotropically-resampled texture permanently distorted.
     pub fn evict_page(&mut self, buffer_id: BufferId, page_idx: u32) {
-        let victims: Vec<TileId> = self
-            .entries
-            .keys()
-            .copied()
-            .filter(|id| id.buffer_id == buffer_id && id.page_idx == page_idx)
-            .collect();
-        for victim in victims {
-            if let Some(removed) = self.entries.remove(&victim) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
-                self.pending_evictions.push(victim);
-            }
-        }
+        self.evict_where(|id| id.buffer_id == buffer_id && id.page_idx == page_idx);
     }
 
     pub fn evict_older_epochs_for_page(
@@ -328,43 +319,17 @@ impl TileCache {
         page_idx: u32,
         keep_epoch: u64,
     ) {
-        let victims: Vec<TileId> = self
-            .entries
-            .keys()
-            .copied()
-            .filter(|id| {
-                id.buffer_id == buffer_id && id.page_idx == page_idx && id.reload_epoch < keep_epoch
-            })
-            .collect();
-        for victim in victims {
-            if let Some(removed) = self.entries.remove(&victim) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
-                self.pending_evictions.push(victim);
-            }
-        }
+        self.evict_where(|id| {
+            id.buffer_id == buffer_id && id.page_idx == page_idx && id.reload_epoch < keep_epoch
+        });
     }
 
     pub fn evict_older_epochs(&mut self, buffer_id: BufferId, keep_epoch: u64) {
-        let victims: Vec<TileId> = self
-            .entries
-            .keys()
-            .copied()
-            .filter(|id| id.buffer_id == buffer_id && id.reload_epoch < keep_epoch)
-            .collect();
-        for victim in victims {
-            if let Some(removed) = self.entries.remove(&victim) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
-                self.pending_evictions.push(victim);
-            }
-        }
+        self.evict_where(|id| id.buffer_id == buffer_id && id.reload_epoch < keep_epoch);
     }
 
     pub fn evict_all(&mut self) {
-        for id in self.entries.keys().copied() {
-            self.pending_evictions.push(id);
-        }
-        self.entries.clear();
-        self.total_bytes = 0;
+        self.evict_where(|_| true);
     }
 
     pub fn take_evictions(&mut self) -> Vec<TileId> {

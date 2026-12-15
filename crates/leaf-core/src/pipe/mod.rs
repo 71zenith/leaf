@@ -282,7 +282,9 @@ pub fn spawn_pipe_command(
                         if std::thread::Builder::new()
                             .name(format!("leaf-pipe-{name}-stdin"))
                             .spawn(move || {
-                                let _ = child_in.write_all(input.as_bytes());
+                                if let Err(e) = child_in.write_all(input.as_bytes()) {
+                                    tracing::warn!(%e, "pipe stdin write failed; pipe input truncated");
+                                }
                             })
                             .is_err()
                         {

@@ -155,7 +155,7 @@ fn write_cbz(path: &Path, dir: &Path) {
 }
 
 fn make_test_app(tmp: &TempDir) -> (AppState, UnboundedReceiver<WorkerEvent>) {
-    let xdg = XdgDirs::for_temp_root(tmp.path());
+    let xdg = XdgDirs::from_root(tmp.path());
     std::fs::create_dir_all(&xdg.config_dir).unwrap();
     std::fs::create_dir_all(&xdg.data_dir).unwrap();
     std::fs::create_dir_all(&xdg.state_dir).unwrap();
@@ -306,20 +306,22 @@ fn test_selection_dehyphenate_ligatures_yank_and_cbz_guard() {
     let pdf = tmp.path().join("sel.pdf");
     write_text_pdf(&pdf, &["Architectural Leaf Alpha"]);
     let bid = app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
-    let epoch = app.buffers.get(bid).unwrap().reload_epoch.0;
+    let epoch = app.buffers.get(bid).unwrap().reload_epoch;
     let text = app.ensure_page_text(bid, 0).unwrap();
     assert!(!text.chars.is_empty());
 
     app.selection = Some(SelectionState {
-        buffer_id: bid,
-        reload_epoch: epoch,
+        version: leaf_core::buffer::BufferVersion::new(bid, epoch),
         anchor_page: 0,
         anchor_idx: 0,
         head_page: 0,
         head_idx: text.chars.len() - 1,
         is_dragging: false,
     });
-    let line_rects = app.selection_line_rects(bid, epoch, 0);
+    let line_rects = app.selection_line_rects(&leaf_core::buffer::PageKey::new(
+        leaf_core::buffer::BufferVersion::new(bid, epoch),
+        0,
+    ));
     assert_eq!(line_rects.len(), 1); // Merged into single line-union rect!
 
     app.enqueue_command(CommandInvocation::new("selection.yank"));

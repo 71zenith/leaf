@@ -379,19 +379,6 @@ impl AnalyticsEngine {
         }
     }
 
-    pub fn true_coverage_pages(&self, path: &Path, format: DocFormat) -> usize {
-        let min_dwell = FormatDwellPolicy::for_format(format).min_dwell;
-        self.page_dwell
-            .get(path)
-            .map(|pages| {
-                pages
-                    .values()
-                    .filter(|rec| rec.total_secs >= min_dwell)
-                    .count()
-            })
-            .unwrap_or(0)
-    }
-
     /// Single-pass O(D) index returning covered page counts `[pdf, epub, cbz]` per canonical path.
     pub fn covered_pages_by_path(&self) -> HashMap<PathBuf, [usize; 3]> {
         let pdf_min = FormatDwellPolicy::for_format(DocFormat::Pdf).min_dwell;

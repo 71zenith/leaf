@@ -17,7 +17,6 @@ pub enum RenderPriority {
 #[derive(Debug, Clone)]
 pub struct RenderPageJob {
     pub pane_id: PaneId,
-    pub pane_seq: u64,
     pub tile_id: TileId,
     pub path: PathBuf,
     pub format: DocFormat,
@@ -99,7 +98,6 @@ pub enum WorkerJob {
 #[derive(Debug, Default)]
 struct MailboxState {
     shutdown: bool,
-    pane_seq: HashMap<PaneId, u64>,
     buffer_epoch: HashMap<BufferId, u64>,
     wanted_by_pane: HashMap<PaneId, HashSet<TileId>>,
     visible_by_pane: HashMap<PaneId, VecDeque<RenderPageJob>>,
@@ -227,20 +225,15 @@ impl RenderMailbox {
         if st.shutdown {
             return;
         }
-        let next_seq = st.pane_seq.get(&pane_id).copied().unwrap_or(0) + 1;
-        st.pane_seq.insert(pane_id, next_seq);
-
         let mut wanted = HashSet::with_capacity(visible.len() + prefetch.len());
-        for job in &mut visible {
-            job.pane_seq = next_seq;
+        for job in &visible {
             wanted.insert(job.tile_id);
         }
-        for job in &mut prefetch {
-            job.pane_seq = next_seq;
+        for job in &prefetch {
             wanted.insert(job.tile_id);
         }
-        // U13: only wake workers when the wanted/queued sets actually changed.
-        // `pane_seq` bumps on every call, so compare TileIds (and the wanted
+        // U13: only wake workers when the wanted/queued sets actually changed,
+        // so compare TileIds (and the wanted
         let wanted_changed = match st.wanted_by_pane.get(&pane_id) {
             Some(old) => *old != wanted,
             None => !wanted.is_empty(),
@@ -282,8 +275,6 @@ impl RenderMailbox {
 
     pub fn clear_pane(&self, pane_id: PaneId) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
-        let next_seq = st.pane_seq.get(&pane_id).copied().unwrap_or(0) + 1;
-        st.pane_seq.insert(pane_id, next_seq);
         st.wanted_by_pane.remove(&pane_id);
         st.visible_by_pane.remove(&pane_id);
         st.prefetch_by_pane.remove(&pane_id);
@@ -291,7 +282,7 @@ impl RenderMailbox {
         abort_unwanted_cookies(&mut st);
     }
 
-    pub fn enqueue_single_visible(&self, mut job: RenderPageJob) {
+    pub fn enqueue_single_visible(&self, job: RenderPageJob) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         if st.shutdown {
             return;
@@ -303,7 +294,6 @@ impl RenderMailbox {
         if st.in_flight_tiles.contains(&job.tile_id) {
             return;
         }
-        job.pane_seq = st.pane_seq.get(&job.pane_id).copied().unwrap_or(0);
         let q = st.visible_by_pane.entry(job.pane_id).or_default();
         if !q.iter().any(|existing| existing.tile_id == job.tile_id) {
             q.push_back(job);
@@ -423,10 +413,10 @@ impl RenderMailbox {
     }
 
     pub fn pop_blocking(&self) -> Option<WorkerJob> {
-        self.pop_blocking_for_worker(0)
+        self.pop_blocking_for_worker()
     }
 
-    pub fn pop_blocking_for_worker(&self, _worker_idx: usize) -> Option<WorkerJob> {
+    pub fn pop_blocking_for_worker(&self) -> Option<WorkerJob> {
         // No EPUB taboo worker: pinning EPUB to worker 0 let one long
         // search starve every visible EPUB tile while other workers
         // idled. Any worker may open the document into its own cache.

@@ -1088,6 +1088,13 @@ pub fn rasterize_mupdf_page(
     if should_abort() {
         return Ok(None);
     }
+    // Layout pins for the cross-thread abort write (mailbox.rs):
+    // mupdf 0.8's Cookie is a single-field (*mut fz_cookie) wrapper
+    // and fz_cookie.abort is its first field. If upstream changes
+    // either layout, these asserts fail to compile instead of
+    // corrupting memory at runtime.
+    const _: () = assert!(std::mem::size_of::<Cookie>() == std::mem::size_of::<usize>());
+    const _: () = assert!(std::mem::align_of::<Cookie>() == std::mem::align_of::<usize>());
     let cookie = Cookie::new()?;
     cookie_hook(&cookie as *const Cookie as usize);
     // Declared after `cookie` so it drops (and unregisters) first:
@@ -1305,12 +1312,16 @@ pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resul
     let stride = pixmap.stride().max(0) as usize;
     let row_bytes = (width as usize) * 4;
     let dst = pixmap.samples_mut();
-    if rgba.len() >= expected {
-        for row in 0..(height as usize) {
-            let src_off = row * row_bytes;
-            let dst_off = row * stride;
-            dst[dst_off..dst_off + row_bytes].copy_from_slice(&rgba[src_off..src_off + row_bytes]);
-        }
+    if rgba.len() < expected {
+        return Err(LeafError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("rgba buffer too short: {} < {expected}", rgba.len()),
+        )));
+    }
+    for row in 0..(height as usize) {
+        let src_off = row * row_bytes;
+        let dst_off = row * stride;
+        dst[dst_off..dst_off + row_bytes].copy_from_slice(&rgba[src_off..src_off + row_bytes]);
     }
     let path_str = path.to_string_lossy();
     pixmap.save_as(path_str.as_ref(), ImageFormat::PNG)?;

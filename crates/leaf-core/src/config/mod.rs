@@ -19,7 +19,6 @@ pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.
 #[serde(default)]
 pub struct GeneralConfig {
     pub which_key_delay_ms: u64,
-    pub search_debounce_ms: u64,
     pub reload_debounce_ms: u64,
     pub hover_grace_ms: u64,
     pub toast_duration_ms: u64,
@@ -31,7 +30,6 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             which_key_delay_ms: 250,
-            search_debounce_ms: 50,
             reload_debounce_ms: 200,
             hover_grace_ms: 250,
             toast_duration_ms: 3500,
@@ -503,8 +501,7 @@ impl ConfigFile {
     /// so untrusted/typo values cannot poison scroll anchors, MuPDF layout, or sleep timers.
     pub fn sanitize(&mut self) {
         self.general.which_key_delay_ms = self.general.which_key_delay_ms.min(10_000);
-        self.general.search_debounce_ms = self.general.search_debounce_ms.min(10_000);
-        self.general.reload_debounce_ms = self.general.reload_debounce_ms.min(10_000);
+        self.general.reload_debounce_ms = self.general.reload_debounce_ms.clamp(50, 2000);
         self.general.hover_grace_ms = self.general.hover_grace_ms.min(10_000);
         self.general.toast_duration_ms = self.general.toast_duration_ms.clamp(250, 30_000);
         self.general.toast_error_duration_ms =
@@ -555,7 +552,7 @@ impl ConfigFile {
         self.render.vram_budget_mb = self.render.vram_budget_mb.clamp(32, 8192);
         self.render.ram_budget_mb = self.render.ram_budget_mb.clamp(32, 8192);
 
-        self.calibre.card_width = clamp_finite(self.calibre.card_width, 160.0, 100.0, 320.0);
+        self.calibre.card_width = clamp_finite(self.calibre.card_width, 160.0, 110.0, 280.0);
         self.discord.debounce_secs = self.discord.debounce_secs.clamp(1, 300);
         self.dict.max_phrase_words = self.dict.max_phrase_words.clamp(1, 8);
         self.dict.float_max_width = clamp_finite(self.dict.float_max_width, 460.0, 220.0, 1000.0);
@@ -649,12 +646,10 @@ impl Config {
     pub fn from_toml_str(user_toml: Option<&str>, config_dir: Option<&Path>) -> Result<Self> {
         let mut base_val: toml::Value = toml::from_str(DEFAULT_CONFIG_TOML)?;
         let mut raw_user_palette: Option<toml::map::Map<String, toml::Value>> = None;
-        let mut user_set_general_debounce = false;
-        let mut user_set_search_debounce = false;
         if let Some(user_str) = user_toml
             && !user_str.trim().is_empty()
         {
-            let mut user_val: toml::Value = toml::from_str(user_str)?;
+            let user_val: toml::Value = toml::from_str(user_str)?;
             if let Some(tbl) = user_val.as_table() {
                 raw_user_palette = tbl
                     .get("theme")
@@ -662,33 +657,11 @@ impl Config {
                     .and_then(|t| t.get("palette"))
                     .and_then(|p| p.as_table())
                     .cloned();
-                user_set_general_debounce = tbl
-                    .get("general")
-                    .and_then(|v| v.as_table())
-                    .is_some_and(|g| g.contains_key("search_debounce_ms"));
-                user_set_search_debounce = tbl
-                    .get("search")
-                    .and_then(|v| v.as_table())
-                    .is_some_and(|s| s.contains_key("debounce_ms"));
-            }
-            // Support both `[keys.*]` and `[keymap.*]` table names.
-            if let toml::Value::Table(ref mut user_tbl) = user_val
-                && let Some(keys_val) = user_tbl.remove("keys")
-            {
-                let keymap_slot = user_tbl
-                    .entry("keymap".to_owned())
-                    .or_insert_with(|| toml::Value::Table(toml::map::Map::new()));
-                deep_merge_toml(keymap_slot, keys_val);
             }
             deep_merge_toml(&mut base_val, user_val);
         }
 
         let mut raw: ConfigFile = base_val.try_into()?;
-        if user_set_general_debounce && !user_set_search_debounce {
-            raw.search.debounce_ms = raw.general.search_debounce_ms;
-        } else if user_set_search_debounce && !user_set_general_debounce {
-            raw.general.search_debounce_ms = raw.search.debounce_ms;
-        }
         raw.sanitize();
         // Resolve palette: user overrides on top of defaults/themes/base16_mono.toml (or custom theme file).
         let mut palette_val: toml::Value = toml::from_str(theme::DEFAULT_BASE16_MONO_TOML)?;

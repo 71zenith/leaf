@@ -737,83 +737,93 @@ impl Primitive for ViewportPrimitive {
         // 1. Replay GPU sync ops in enqueue order (lockstep with CPU LRU):
         // an eviction enqueued after an upload must remove that texture,
         // and a clear must not be undone by an earlier-queued upload.
-        {
+        // The lock is released before any wgpu calls so main-thread
+        // pushes never block on this frame's uploads; ops pushed during
+        // processing simply apply next frame.
+        let ops: Vec<GpuSyncOp> = {
             let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-            let ops = std::mem::take(&mut sync.ops);
+            let drained = std::mem::take(&mut sync.ops);
             // Dedupe uploads keeping the last per tile (preserving the
             // position of that last occurrence for correct ordering).
             let mut last_upload_at: FxHashMap<TileId, usize> = FxHashMap::default();
-            for (i, op) in ops.iter().enumerate() {
+            for (i, op) in drained.iter().enumerate() {
                 if let GpuSyncOp::Upload(u) = op {
                     last_upload_at.insert(u.tile_id, i);
                 }
             }
-            for (i, op) in ops.into_iter().enumerate() {
-                let upload = match op {
-                    GpuSyncOp::ClearAll => {
-                        pipeline.textures.clear();
-                        continue;
+            drained
+                .into_iter()
+                .enumerate()
+                .filter(|(i, op)| match op {
+                    GpuSyncOp::Upload(u) => {
+                        u.width != 0
+                            && u.height != 0
+                            && last_upload_at.get(&u.tile_id).copied() == Some(*i)
                     }
-                    GpuSyncOp::Evict(tid) => {
-                        pipeline.textures.remove(&tid);
-                        continue;
-                    }
-                    GpuSyncOp::Upload(u) => u,
-                };
-                if upload.width == 0
-                    || upload.height == 0
-                    || last_upload_at.get(&upload.tile_id).copied() != Some(i)
-                {
+                    _ => true,
+                })
+                .map(|(_, op)| op)
+                .collect()
+        };
+        for op in ops {
+            let upload = match op {
+                GpuSyncOp::ClearAll => {
+                    pipeline.textures.clear();
                     continue;
                 }
-                let size = wgpu::Extent3d {
-                    width: upload.width,
-                    height: upload.height,
-                    depth_or_array_layers: 1,
-                };
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("leaf.page_tex"),
-                    size,
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                    view_formats: &[],
-                });
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &upload.rgba,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(upload.width * 4),
-                        rows_per_image: Some(upload.height),
-                    },
-                    size,
-                );
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("leaf.page_tex_bg"),
-                    layout: &pipeline.tex_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    }],
-                });
-                pipeline.textures.insert(
-                    upload.tile_id,
-                    GpuTile {
-                        _texture: texture,
-                        _view: view,
-                        bind_group,
-                    },
-                );
-            }
+                GpuSyncOp::Evict(tid) => {
+                    pipeline.textures.remove(&tid);
+                    continue;
+                }
+                GpuSyncOp::Upload(u) => u,
+            };
+            let size = wgpu::Extent3d {
+                width: upload.width,
+                height: upload.height,
+                depth_or_array_layers: 1,
+            };
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("leaf.page_tex"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &upload.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(upload.width * 4),
+                    rows_per_image: Some(upload.height),
+                },
+                size,
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("leaf.page_tex_bg"),
+                layout: &pipeline.tex_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            pipeline.textures.insert(
+                upload.tile_id,
+                GpuTile {
+                    _texture: texture,
+                    _view: view,
+                    bind_group,
+                },
+            );
         }
 
         // 2. Clamp scissor strictly to (0, 0, target_w, target_h).

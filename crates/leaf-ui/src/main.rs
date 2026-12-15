@@ -32,8 +32,15 @@ fn main() -> iced::Result {
         .theme
         .font_path
         .as_deref()
+        .filter(|p| !p.trim().is_empty())
         .map(|p| expand_tilde(Path::new(p)))
-        .and_then(|p| std::fs::read(p).ok());
+        .and_then(|p| match std::fs::read(&p) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                tracing::warn!(%e, path = %p.display(), "theme.font_path unreadable; using bundled font");
+                None
+            }
+        });
 
     let (win_w, win_h) = (config.raw.window.width, config.raw.window.height);
 

@@ -5,7 +5,16 @@ impl AppState {
     /// the unmeasured seed (lazy measurement on approach; the
     /// attach-time cap only covers the first pages + anchor window).
     fn enqueue_lazy_measure(&self, buf: &Buffer, page_idx: u32) {
-        let key = (buf.id, buf.reload_epoch.0, page_idx as usize);
+        let key = buf.page_key(page_idx);
+        // Backoff after a failed probe (mirrors the failed-tile
+        // negative cache): a corrupt page must not churn workers.
+        if self
+            .failed_measures
+            .get(&key)
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5))
+        {
+            return;
+        }
         let newly = {
             let mut req = self
                 .measure_requested
@@ -62,7 +71,6 @@ impl AppState {
             tile_id,
             RenderPageJob {
                 pane_id,
-                pane_seq: 0,
                 tile_id,
                 path: buf.path.clone(),
                 format: buf.format,
@@ -123,6 +131,11 @@ impl AppState {
             self.layout_metrics(),
         );
         if layout.rows.is_empty() {
+            // No visible rows: drop stale wanted/protected state so
+            // workers don't keep rendering for a layout that no
+            // longer exists.
+            self.tiles.clear_pane_protected(pane.id);
+            self.pool.mailbox().clear_pane(pane.id);
             return;
         }
 

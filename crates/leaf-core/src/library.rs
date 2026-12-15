@@ -673,7 +673,7 @@ impl LibraryState {
             all_sections: Vec::new(),
             visible_sections: Vec::new(),
             view_mode: cfg.default_mode,
-            card_width: cfg.card_width.clamp(110.0, 280.0),
+            card_width: cfg.card_width,
             selected_key: None,
             preferred_col: 0,
             scroll_y: 0.0,
@@ -1098,18 +1098,6 @@ impl LibraryState {
         }
     }
 
-    fn all_visible_flat_items(&self) -> Vec<(usize, usize)> {
-        let cols = 1usize; // Flat linear index helper
-        let _ = cols;
-        let mut out = Vec::new();
-        for sec in &self.visible_sections {
-            for &idx in &sec.items {
-                out.push((idx, sec.items.len()));
-            }
-        }
-        out
-    }
-
     pub fn goto_first(&mut self, count: Option<u32>, pane_w: f32, pane_h: f32) {
         let cols = self.cols_for_width(pane_w);
         if let Some(n) = count {
@@ -1164,7 +1152,6 @@ impl LibraryState {
     }
 
     fn scroll_band_step(&mut self, delta: f32, down: bool, pane_w: f32, pane_h: f32) {
-        let _ = self.all_visible_flat_items();
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
         if rows.is_empty() {
@@ -1482,10 +1469,15 @@ pub fn load_or_generate_cover(
     {
         let (width, height, rgba) = resize_dyn_image_rgba(img);
         if let Some(rgba_img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
-            let _ = std::fs::create_dir_all(covers_dir);
+            if let Err(e) = std::fs::create_dir_all(covers_dir) {
+                tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
+            }
             let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
-            let _ =
-                rgb.save_with_format(&leaf_cover_cache_path(covers_dir, cpath), ImageFormat::Jpeg);
+            if let Err(e) =
+                rgb.save_with_format(&leaf_cover_cache_path(covers_dir, cpath), ImageFormat::Jpeg)
+            {
+                tracing::warn!(%e, "cover cache save failed");
+            }
         }
         return Ok(Some(CachedCover {
             width,
@@ -1540,9 +1532,13 @@ pub fn load_or_generate_cover(
     };
 
     if let Some(rgba_img) = image::RgbaImage::from_raw(tw, th, rgba.clone()) {
-        let _ = std::fs::create_dir_all(covers_dir);
+        if let Err(e) = std::fs::create_dir_all(covers_dir) {
+            tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
+        }
         let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
-        let _ = rgb.save_with_format(&cache_path, ImageFormat::Jpeg);
+        if let Err(e) = rgb.save_with_format(&cache_path, ImageFormat::Jpeg) {
+            tracing::warn!(%e, "cover cache save failed");
+        }
     }
 
     Ok(Some(CachedCover {

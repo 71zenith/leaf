@@ -18,7 +18,8 @@ use iced::window;
 use iced::{Background, Element, Length, Padding, Point, Rectangle, Size, Subscription, Task};
 use rustc_hash::FxHashSet;
 
-use leaf_core::buffer::{Buffer, BufferId, PageLink, buffer_generation, save_rgba_png};
+use leaf_core::buffer::{Buffer, BufferId, PageLink, buffer_generation};
+#[cfg(feature = "qa-harness")]
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
 use leaf_core::float::{FloatPayload, FloatTier};
@@ -91,7 +92,9 @@ pub enum Message {
     PickerCardNoop,
     LibraryFocusPane(PaneId),
     LibraryClickItem(PaneId, String),
+    #[cfg(feature = "qa-harness")]
     TakeScreenshot(PathBuf),
+    #[cfg(feature = "qa-harness")]
     ScreenshotCaptured(PathBuf, window::Screenshot),
 }
 
@@ -259,6 +262,49 @@ impl LeafApp {
             boot_tasks.push(spawn_toast_timer(&t));
         }
 
+        Self::run_qa_boot_harness(&mut engine, &mut boot_tasks);
+
+        if engine.picker.is_some() {
+            boot_tasks.push(operation::focus(PICKER_INPUT_ID));
+        }
+
+        let win_w = engine.config.raw.window.width;
+        let win_h = engine.config.raw.window.height;
+        let home_accent_slot = random_accent_slot();
+        let ui_theme_cached = Self::build_ui_theme(&engine);
+        let iced_theme_cached = build_iced_theme(&engine.config.palette);
+        let home_user_color_cached =
+            Self::compute_home_username_color(&engine.config.palette, home_accent_slot);
+
+        let app = Self {
+            engine,
+            gpu_sync,
+            gpu_resident_tiles: FxHashSet::default(),
+            last_staged_pages: HashMap::new(),
+            cover_handles: HashMap::new(),
+            last_library_click: None,
+            worker_rx_handle: WorkerStreamHandle(1, Arc::new(Mutex::new(Some(rx)))),
+            modifiers: Modifiers::empty(),
+            window_id: None,
+            window_size: Size::new(win_w, win_h),
+            cursor_pos: Point::ORIGIN,
+            username: resolve_username(),
+            home_accent_slot,
+            ui_theme_cached,
+            iced_theme_cached,
+            home_user_color_cached,
+            resize_seq: 0,
+            last_anim_instant: None,
+            wheel_accum: 0.0,
+        };
+        (app, Task::batch(boot_tasks))
+    }
+
+    /// QA harness (feature `qa-harness`): LEAF_BOOT_COMMANDS /
+    /// LEAF_SCREENSHOT_AFTER_MS env backdoors for screenshot-driven
+    /// visual QA. Not compiled into normal builds.
+    #[cfg(feature = "qa-harness")]
+    fn run_qa_boot_harness(engine: &mut leaf_core::AppState, boot_tasks: &mut Vec<Task<Message>>) {
         if let Ok(cmds_str) = std::env::var("LEAF_BOOT_COMMANDS") {
             for raw_cmd in cmds_str.split(';').map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
@@ -303,41 +349,13 @@ impl LeafApp {
                 Message::TakeScreenshot,
             ));
         }
+    }
 
-        if engine.picker.is_some() {
-            boot_tasks.push(operation::focus(PICKER_INPUT_ID));
-        }
-
-        let win_w = engine.config.raw.window.width;
-        let win_h = engine.config.raw.window.height;
-        let home_accent_slot = random_accent_slot();
-        let ui_theme_cached = Self::build_ui_theme(&engine);
-        let iced_theme_cached = build_iced_theme(&engine.config.palette);
-        let home_user_color_cached =
-            Self::compute_home_username_color(&engine.config.palette, home_accent_slot);
-
-        let app = Self {
-            engine,
-            gpu_sync,
-            gpu_resident_tiles: FxHashSet::default(),
-            last_staged_pages: HashMap::new(),
-            cover_handles: HashMap::new(),
-            last_library_click: None,
-            worker_rx_handle: WorkerStreamHandle(1, Arc::new(Mutex::new(Some(rx)))),
-            modifiers: Modifiers::empty(),
-            window_id: None,
-            window_size: Size::new(win_w, win_h),
-            cursor_pos: Point::ORIGIN,
-            username: resolve_username(),
-            home_accent_slot,
-            ui_theme_cached,
-            iced_theme_cached,
-            home_user_color_cached,
-            resize_seq: 0,
-            last_anim_instant: None,
-            wheel_accum: 0.0,
-        };
-        (app, Task::batch(boot_tasks))
+    #[cfg(not(feature = "qa-harness"))]
+    fn run_qa_boot_harness(
+        _engine: &mut leaf_core::AppState,
+        _boot_tasks: &mut Vec<Task<Message>>,
+    ) {
     }
 
     pub fn title(&self) -> String {
@@ -423,7 +441,8 @@ impl LeafApp {
                     self.cover_handles.insert(item_key.clone(), handle);
                 }
                 let opened_ok = matches!(&ev, WorkerEvent::DocumentOpened { result: Ok(_), .. });
-                let before_last_toast = self.engine.toasts.items().last().map(|t| t.id);
+                let before_toast_ids: std::collections::HashSet<u64> =
+                    self.engine.toasts.items().iter().map(|t| t.id).collect();
                 let evictions = self.engine.handle_worker_event(ev);
                 if opened_ok {
                     self.sync_pane_viewports();
@@ -432,16 +451,19 @@ impl LeafApp {
                 self.cover_handles
                     .retain(|k, _| self.engine.cover_cache.contains(k));
                 self.push_gpu_evictions(evictions);
-                if let Some(new_toast) = self
+                let new_toasts: Vec<_> = self
                     .engine
                     .toasts
                     .items()
-                    .last()
-                    .filter(|t| Some(t.id) != before_last_toast)
-                {
-                    return spawn_toast_timer(new_toast);
+                    .iter()
+                    .filter(|t| !before_toast_ids.contains(&t.id))
+                    .cloned()
+                    .collect();
+                if new_toasts.is_empty() {
+                    Task::none()
+                } else {
+                    Task::batch(new_toasts.iter().map(spawn_toast_timer).collect::<Vec<_>>())
                 }
-                Task::none()
             }
             Message::Event(ev, status) => self.handle_iced_event(ev, status),
             Message::WindowOpened(id) => {
@@ -639,8 +661,11 @@ impl LeafApp {
                 }
             }
             Message::HeaderMenuToggle => {
-                self.engine.toggle_settings_menu();
-                Task::none()
+                self.engine
+                    .enqueue_command(leaf_core::command::CommandInvocation::new(
+                        "view.settings_menu",
+                    ));
+                self.process_engine_commands()
             }
             Message::SettingsAction(action) => self.handle_settings_action(action),
             Message::DictEntryClick(idx) => {
@@ -674,11 +699,7 @@ impl LeafApp {
                     ));
                 self.process_engine_commands()
             }
-            Message::StatuslineZoomClick => {
-                self.engine.cycle_zoom_mode();
-                self.engine.refresh_settings_menu();
-                Task::none()
-            }
+            Message::StatuslineZoomClick => self.handle_settings_action("zoom_cycle"),
             Message::SelectionEdgeTick(pane_id) => {
                 if self.engine.selection_edge_step(pane_id) || self.engine.visual_edge_step(pane_id)
                 {
@@ -750,10 +771,9 @@ impl LeafApp {
             }
             Message::PickerControl(ctrl) => self.handle_picker_control(ctrl),
             Message::PickerSelectRow(idx) => {
-                if let Some(picker) = &mut self.engine.picker {
-                    let cur = picker.selected as isize;
-                    picker.move_selection(idx as isize - cur);
-                }
+                let cur = self.engine.picker.as_ref().map(|p| p.selected).unwrap_or(0);
+                self.engine
+                    .move_picker_selection(idx as isize - cur as isize);
                 let effects = self.engine.commit_picker(false);
                 let mut task = self.apply_effects(effects);
                 if self.engine.picker.is_some() {
@@ -794,6 +814,7 @@ impl LeafApp {
                 }
                 Task::none()
             }
+            #[cfg(feature = "qa-harness")]
             Message::TakeScreenshot(out_path) => {
                 if let Some(wid) = self.window_id {
                     return window::screenshot(wid)
@@ -802,13 +823,17 @@ impl LeafApp {
                 self.engine.shutdown_flush();
                 iced::exit()
             }
+            #[cfg(feature = "qa-harness")]
             Message::ScreenshotCaptured(out_path, shot) => {
                 if let Some(parent) = out_path.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                if let Err(err) =
-                    save_rgba_png(&out_path, shot.size.width, shot.size.height, &shot.rgba)
-                {
+                if let Err(err) = leaf_core::buffer::save_rgba_png(
+                    &out_path,
+                    shot.size.width,
+                    shot.size.height,
+                    &shot.rgba,
+                ) {
                     tracing::error!(path = %out_path.display(), %err, "failed to save screenshot");
                 }
                 self.engine.shutdown_flush();
@@ -825,7 +850,7 @@ impl LeafApp {
                 return Task::none();
             }
             "toc" | "commands" | "recent" => {
-                self.engine.float = None;
+                self.engine.close_float();
             }
             _ => {}
         }
@@ -928,7 +953,7 @@ impl LeafApp {
     /// start the Tier-1 hover grace timer, mirroring the engine's
     /// move-off-link path (`on_pane_pointer_moved` with no link).
     fn clear_hover_on_pointer_left(&mut self) -> Task<Message> {
-        self.engine.hovered_link = None;
+        self.engine.clear_hovered_link();
         if let Some(f) = &mut self.engine.float
             && f.tier == FloatTier::Tier1Hover
         {
@@ -1021,7 +1046,7 @@ impl LeafApp {
                 }
                 window::Event::FileDropped(path) => {
                     let slot = self.slot_at_cursor();
-                    self.engine.active_slot = slot;
+                    self.engine.set_active_slot(slot);
                     match self.engine.open_path_async_in_slot(&path, slot) {
                         Ok(Some(_)) => {
                             self.sync_pane_viewports();
@@ -1184,7 +1209,7 @@ impl LeafApp {
                         &self.engine.trie,
                     );
                     if matches!(outcome, RouteOutcome::DismissFloatAndRepass) {
-                        self.engine.float = None;
+                        self.engine.close_float();
                         let next_outcome = self.engine.input_router.route_key_press(
                             &raw,
                             OverlayTier::None,
@@ -1218,7 +1243,7 @@ impl LeafApp {
                     .selection
                     .as_ref()
                     .filter(|s| s.is_dragging)
-                    .map(|s| s.buffer_id);
+                    .map(|s| s.version.buffer_id);
                 let visual_drag =
                     self.engine.mode == InputMode::Visual && self.engine.has_pointer_drag_origin();
                 if !in_region && sel_buffer.is_none() && !visual_drag {
@@ -1358,7 +1383,7 @@ impl LeafApp {
                         Task::none()
                     }
                     EscAction::CloseFocusedFloat => {
-                        self.engine.float = None;
+                        self.engine.close_float();
                         Task::none()
                     }
                     EscAction::ExitSubmodeToNormal => {
@@ -1367,7 +1392,7 @@ impl LeafApp {
                     }
                     EscAction::ClearSearchOrSelection => {
                         if self.engine.float.is_some() {
-                            self.engine.float = None;
+                            self.engine.close_float();
                         } else {
                             self.engine.clear_search_and_selection();
                         }
@@ -1375,7 +1400,7 @@ impl LeafApp {
                     }
                     EscAction::NoOp => {
                         if self.engine.float.is_some() {
-                            self.engine.float = None;
+                            self.engine.close_float();
                         }
                         Task::none()
                     }
@@ -1409,7 +1434,7 @@ impl LeafApp {
                         Some(leaf_core::float::FloatPayload::PdfLinkPeek { .. })
                     )
                 {
-                    self.engine.float = None;
+                    self.engine.close_float();
                     let step = self.engine.active_pane().effective_view().scroll_step_px
                         * delta_lines as f32;
                     self.engine
@@ -1489,10 +1514,23 @@ impl LeafApp {
         self.stage_missing_gpu_tiles();
         let mut task = self.apply_effects(effects);
         if self.engine.config.raw.theme.font_path != prev_font_path
-            && let Some(p) = self.engine.config.raw.theme.font_path.as_deref()
-            && let Ok(bytes) = std::fs::read(expand_tilde(Path::new(p)))
+            && let Some(p) = self
+                .engine
+                .config
+                .raw
+                .theme
+                .font_path
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
         {
-            task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
+            match std::fs::read(expand_tilde(Path::new(p))) {
+                Ok(bytes) => {
+                    task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
+                }
+                Err(e) => {
+                    tracing::warn!(%e, path = %p, "theme.font_path unreadable after reload");
+                }
+            }
         }
         if !was_picker_open && self.engine.picker.is_some() {
             task = Task::batch([task, operation::focus(PICKER_INPUT_ID)]);
@@ -1832,7 +1870,7 @@ impl LeafApp {
     fn focus_pane_by_id(&mut self, id: PaneId) {
         if let Some(slot) = self.slot_for_pane(id) {
             let changed = self.engine.active_slot != slot;
-            self.engine.active_slot = slot;
+            self.engine.set_active_slot(slot);
             if let Some(bid) = self.engine.active_pane().buffer_id {
                 self.engine.buffers.touch_mru(bid);
             }
@@ -2431,7 +2469,7 @@ impl LeafApp {
                 }
 
                 // Post-shader line-merged text selection overlays.
-                for r in self.engine.selection_line_rects(buf.id, epoch, p.page_idx) {
+                for r in self.engine.selection_line_rects(&buf.page_key(p.page_idx)) {
                     overlay_rects.push(DrawSolidRect {
                         rect: Rectangle {
                             x: page_x + r[0] * p.width_px,
@@ -2821,7 +2859,7 @@ impl LeafApp {
                 .engine
                 .selection
                 .as_ref()
-                .is_some_and(|s| Some(s.buffer_id) == pane.buffer_id);
+                .is_some_and(|s| Some(s.version.buffer_id) == pane.buffer_id);
 
             let eta_label = if self.engine.config.raw.analytics.enabled
                 && self.engine.config.raw.analytics.statusline_eta

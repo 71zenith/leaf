@@ -128,7 +128,8 @@ pub enum EngineEffect {
 }
 
 /// Per-page image rects (normalized) for `f`-hint image targeting.
-type ImageRectCache = crate::render::LruCache<(BufferId, u64, u32), std::sync::Arc<Vec<[f32; 4]>>>;
+type ImageRectCache =
+    crate::render::LruCache<crate::buffer::PageKey, std::sync::Arc<Vec<[f32; 4]>>>;
 
 pub struct AppState {
     pub xdg: XdgDirs,
@@ -164,10 +165,10 @@ pub struct AppState {
     /// Monotonic seq for debounced search starts; stale timers are ignored.
     pub search_debounce_seq: u64,
     pub yank_ring: Vec<String>,
-    pub text_cache: crate::render::LruCache<(BufferId, u64, u32), PageTextData>,
+    pub text_cache: crate::render::LruCache<crate::buffer::PageKey, PageTextData>,
     image_cache: ImageRectCache,
-    pub link_cache: crate::render::LruCache<(BufferId, u64, u32), Vec<PageLink>>,
-    main_docs: HashMap<(BufferId, u64), mupdf::Document>,
+    pub link_cache: crate::render::LruCache<crate::buffer::PageKey, Vec<PageLink>>,
+    main_docs: HashMap<crate::buffer::BufferVersion, mupdf::Document>,
     pub hovered_link: Option<(PaneId, PageLink)>,
     pub store: Option<StoreHandle>,
     pub saved_docs: HashMap<PathBuf, SavedDocState>,
@@ -196,7 +197,10 @@ pub struct AppState {
     failed_tiles: HashMap<TileId, Instant>,
     /// Pages with a measure job already enqueued (lazy measurement on
     /// approach): (buffer, epoch, logical page).
-    measure_requested: std::sync::Mutex<std::collections::HashSet<(BufferId, u64, usize)>>,
+    measure_requested: std::sync::Mutex<std::collections::HashSet<crate::buffer::PageKey>>,
+    /// Last failed lazy-measure probe per page: suppresses immediate
+    /// re-probes (a permanently corrupt page must not churn workers).
+    failed_measures: HashMap<crate::buffer::PageKey, Instant>,
     library_reload_seq: u64,
     library_applied_seq: u64,
     pipe_seq: u64,
@@ -206,7 +210,7 @@ pub struct AppState {
     /// Char hit at press time when the press landed on a link (no
     /// selection is created then); a subsequent drag anchors there,
     /// not at the threshold-crossing point.
-    selection_press_anchor: Option<(BufferId, u64, u32, usize)>,
+    selection_press_anchor: Option<(crate::buffer::PageKey, usize)>,
     pending_open_seq: u64,
     pending_open_by_pane: HashMap<PaneId, (u64, PathBuf, Option<JumpTarget>)>,
     pub dict_reader: Option<DictReader>,
@@ -338,6 +342,7 @@ impl AppState {
             click_state: None,
             failed_tiles: HashMap::new(),
             measure_requested: std::sync::Mutex::new(std::collections::HashSet::new()),
+            failed_measures: HashMap::new(),
             library_reload_seq: 0,
             library_applied_seq: 0,
             pipe_seq: 0,
@@ -465,12 +470,12 @@ impl AppState {
                 // Library card width is captured at state creation;
                 // refresh it so :config.reload takes effect live.
                 if let Some(lib) = pane.library_mut() {
-                    lib.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
+                    lib.card_width = self.config.raw.calibre.card_width;
                 }
             }
         }
         for state in self.parked_libraries.values_mut() {
-            state.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
+            state.card_width = self.config.raw.calibre.card_width;
         }
 
         if self.config.raw.epub != old_epub {
@@ -635,11 +640,12 @@ impl AppState {
         let id = self.buffers.insert_or_replace(canonical.clone(), snapshot);
         if let Some(buf) = self.buffers.get(id) {
             let epoch = buf.reload_epoch.0;
+            let version = buf.version();
             if let Some(doc) = main_doc {
-                self.main_docs.insert((id, epoch), doc);
+                self.main_docs.insert(version, doc);
             }
             self.main_docs
-                .retain(|&(bid, ep), _| bid != id || ep == epoch);
+                .retain(|v, _| v.buffer_id != id || v.epoch.0 == epoch);
             self.pool.mailbox().set_buffer_epoch(id, epoch);
             let generation = buffer_generation(id);
             let format = buf.format;
@@ -667,7 +673,13 @@ impl AppState {
             // following render scheduling doesn't duplicate jobs.
             if let Ok(mut req) = self.measure_requested.lock() {
                 for job in &measure_jobs {
-                    req.insert((job.buffer_id, job.reload_epoch, job.logical_page));
+                    req.insert(crate::buffer::PageKey::new(
+                        crate::buffer::BufferVersion::new(
+                            job.buffer_id,
+                            crate::buffer::ReloadEpoch(job.reload_epoch),
+                        ),
+                        job.logical_page as u32,
+                    ));
                 }
             }
             self.pool.mailbox().enqueue_measure_jobs(measure_jobs);
@@ -735,7 +747,7 @@ impl AppState {
                     ScrollAnchor {
                         anchor_page: pg,
                         norm_y: saved.norm_y.clamp(0.0, 1.0),
-                        norm_x: 0.0,
+                        norm_x: saved.norm_x.clamp(0.0, 1.0),
                     },
                     pg,
                     overrides,
@@ -798,9 +810,7 @@ impl AppState {
 
         self.persist_pane_doc_state(slot);
         if slot == self.active_slot {
-            self.sync_mode_for_active_pane();
-            self.sync_analytics_for_active_pane(false);
-            self.sync_discord_immediate();
+            self.after_pane_switch();
         }
         self.prune_inactive_main_docs();
         self.schedule_all_pane_renders();
@@ -896,14 +906,26 @@ impl AppState {
                 // A failed probe reports the unmeasured default: never
                 // overwrite the seed with it, but do clear the
                 // requested key so a later render pass retries.
+                let page_key = crate::buffer::PageKey::new(
+                    crate::buffer::BufferVersion::new(
+                        buffer_id,
+                        crate::buffer::ReloadEpoch(reload_epoch),
+                    ),
+                    page_idx as u32,
+                );
                 if !size.measured {
                     if let Ok(mut req) = self.measure_requested.lock() {
-                        req.remove(&(buffer_id, reload_epoch, page_idx));
+                        req.remove(&page_key);
                     }
+                    if self.failed_measures.len() > 8192 {
+                        self.failed_measures.clear();
+                    }
+                    self.failed_measures.insert(page_key, Instant::now());
                     return Vec::new();
                 }
+                self.failed_measures.remove(&page_key);
                 if let Ok(mut req) = self.measure_requested.lock() {
-                    req.remove(&(buffer_id, reload_epoch, page_idx));
+                    req.remove(&page_key);
                 }
                 self.failed_tiles
                     .retain(|t, _| !(t.buffer_id == buffer_id && t.page_idx == page_idx as u32));
@@ -1350,23 +1372,31 @@ impl AppState {
 
         self.pool.mailbox().set_buffer_epoch(buffer_id, new_epoch);
         if let Ok(mut req) = self.measure_requested.lock() {
-            req.retain(|(bid, ep, _)| *bid != buffer_id || *ep == new_epoch);
+            req.retain(|key| {
+                key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
+            });
         }
+        self.failed_measures.retain(|key, _| {
+            key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
+        });
         // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
         // they are the zero-flicker fallback until their new-epoch
-        self.text_cache
-            .retain(|&(bid, ep, _), _| bid != buffer_id || ep == new_epoch);
-        self.image_cache
-            .retain(|&(bid, ep, _), _| bid != buffer_id || ep == new_epoch);
-        self.link_cache
-            .retain(|&(bid, ep, _), _| bid != buffer_id || ep == new_epoch);
+        self.text_cache.retain(|key, _| {
+            key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
+        });
+        self.image_cache.retain(|key, _| {
+            key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
+        });
+        self.link_cache.retain(|key, _| {
+            key.version.buffer_id != buffer_id || key.version.epoch.0 == new_epoch
+        });
         self.main_docs
-            .retain(|&(bid, ep), _| bid != buffer_id || ep == new_epoch);
+            .retain(|v, _| v.buffer_id != buffer_id || v.epoch.0 == new_epoch);
         self.prune_inactive_main_docs();
         if self
             .selection
             .as_ref()
-            .is_some_and(|s| s.buffer_id == buffer_id && s.reload_epoch != new_epoch)
+            .is_some_and(|s| s.version.buffer_id == buffer_id && s.version.epoch.0 != new_epoch)
         {
             self.selection = None;
         }
@@ -1448,7 +1478,13 @@ impl AppState {
                 .collect();
             if let Ok(mut req) = self.measure_requested.lock() {
                 for job in &jobs {
-                    req.insert((job.buffer_id, job.reload_epoch, job.logical_page));
+                    req.insert(crate::buffer::PageKey::new(
+                        crate::buffer::BufferVersion::new(
+                            job.buffer_id,
+                            crate::buffer::ReloadEpoch(job.reload_epoch),
+                        ),
+                        job.logical_page as u32,
+                    ));
                 }
             }
             self.pool.mailbox().enqueue_measure_jobs(jobs);
@@ -1474,7 +1510,13 @@ impl AppState {
             match open_mupdf_document(&path, &epub_cfg) {
                 Ok((doc, snapshot)) => {
                     if let Some(new_epoch) = self.buffers.apply_reload_snapshot(bid, snapshot) {
-                        self.main_docs.insert((bid, new_epoch), doc);
+                        self.main_docs.insert(
+                            crate::buffer::BufferVersion::new(
+                                bid,
+                                crate::buffer::ReloadEpoch(new_epoch),
+                            ),
+                            doc,
+                        );
                         self.finish_buffer_reload(bid, new_epoch, old_count);
                     }
                 }
@@ -1505,6 +1547,7 @@ impl AppState {
             format: buf.format.as_str().to_owned(),
             page: pane.anchor.anchor_page,
             norm_y: pane.anchor.norm_y,
+            norm_x: pane.anchor.norm_x,
             zoom_mode: eff.zoom_mode,
             overrides: pane.overrides,
             last_opened: now_unix_secs(),
@@ -1912,6 +1955,31 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// Dismiss any open float card (UI seam; tier rules live in core).
+    pub fn close_float(&mut self) {
+        self.float = None;
+    }
+
+    /// Switch the active pane slot without other focus side-effects
+    /// (callers that need mode/analytics/Discord sync use
+    /// `after_pane_switch`).
+    pub fn set_active_slot(&mut self, slot: SplitSlot) {
+        self.active_slot = slot;
+    }
+
+    /// Clear the hovered-link peek state (UI seam).
+    pub fn clear_hovered_link(&mut self) {
+        self.hovered_link = None;
+    }
+
+    /// The pane-switch tail every focus path must run: mode derives
+    /// from the new active pane, analytics/Discord follow it.
+    pub fn after_pane_switch(&mut self) {
+        self.sync_mode_for_active_pane();
+        self.sync_analytics_for_active_pane(false);
+        self.sync_discord_immediate();
     }
 
     pub fn sync_mode_for_active_pane(&mut self) {

@@ -7,7 +7,7 @@ impl AppState {
         buffer_id: BufferId,
         page_idx: u32,
     ) -> Option<&PageTextData> {
-        let (path, format, epoch, mu_idx) = {
+        let (path, format, version, mu_idx) = {
             let buf = self.buffers.get(buffer_id)?;
             if page_idx as usize >= buf.page_count() {
                 return None;
@@ -15,25 +15,30 @@ impl AppState {
             (
                 buf.path.clone(),
                 buf.format,
-                buf.reload_epoch.0,
+                buf.version(),
                 buf.mupdf_page_index(page_idx as usize),
             )
         };
-        let key = (buffer_id, epoch, page_idx);
+        let key = crate::buffer::PageKey::new(version, page_idx);
         if !self.text_cache.contains_key(&key) {
-            let doc_key = (buffer_id, epoch);
-            let data = if let Some(doc) = self.main_docs.get(&doc_key) {
-                extract_page_text_from_doc(doc, mu_idx).unwrap_or_default()
+            let doc_key = version;
+            // Only Ok results are cached: an extraction failure must
+            // not poison the page until reload (empty-but-Ok pages
+            // are cached as before).
+            let extracted = if let Some(doc) = self.main_docs.get(&doc_key) {
+                extract_page_text_from_doc(doc, mu_idx).ok()
             } else if let Ok(doc) =
                 crate::buffer::open_doc_with_epub_cfg(&path, format, &self.config.raw.epub)
             {
-                let res = extract_page_text_from_doc(&doc, mu_idx).unwrap_or_default();
+                let res = extract_page_text_from_doc(&doc, mu_idx).ok();
                 self.main_docs.insert(doc_key, doc);
                 res
             } else {
-                PageTextData::default()
+                None
             };
-            self.text_cache.insert(key, data);
+            if let Some(data) = extracted {
+                self.text_cache.insert(key, data);
+            }
         }
         self.text_cache.get(&key)
     }
@@ -44,29 +49,31 @@ impl AppState {
                 (
                     buf.path.clone(),
                     buf.format,
-                    buf.reload_epoch.0,
+                    buf.version(),
                     buf.mupdf_page_index(page_idx as usize),
                 )
             })
         });
-        let Some((path, format, epoch, mu_idx)) = maybe_meta else {
+        let Some((path, format, version, mu_idx)) = maybe_meta else {
             return &[];
         };
-        let key = (buffer_id, epoch, page_idx);
+        let key = crate::buffer::PageKey::new(version, page_idx);
         if !self.link_cache.contains_key(&key) {
-            let doc_key = (buffer_id, epoch);
-            let links = if let Some(doc) = self.main_docs.get(&doc_key) {
-                extract_page_links_from_doc(doc, page_idx, mu_idx).unwrap_or_default()
+            let doc_key = version;
+            let extracted = if let Some(doc) = self.main_docs.get(&doc_key) {
+                extract_page_links_from_doc(doc, page_idx, mu_idx).ok()
             } else if let Ok(doc) =
                 crate::buffer::open_doc_with_epub_cfg(&path, format, &self.config.raw.epub)
             {
-                let res = extract_page_links_from_doc(&doc, page_idx, mu_idx).unwrap_or_default();
+                let res = extract_page_links_from_doc(&doc, page_idx, mu_idx).ok();
                 self.main_docs.insert(doc_key, doc);
                 res
             } else {
-                Vec::new()
+                None
             };
-            self.link_cache.insert(key, links);
+            if let Some(links) = extracted {
+                self.link_cache.insert(key, links);
+            }
         }
         self.link_cache
             .get(&key)
@@ -82,18 +89,18 @@ impl AppState {
         buffer_id: BufferId,
         page_idx: u32,
     ) -> Option<std::sync::Arc<Vec<[f32; 4]>>> {
-        let (epoch, mu_idx) = {
+        let (version, mu_idx) = {
             let buf = self.buffers.get(buffer_id)?;
             if page_idx as usize >= buf.page_count() {
                 return None;
             }
-            (buf.reload_epoch.0, buf.mupdf_page_index(page_idx as usize))
+            (buf.version(), buf.mupdf_page_index(page_idx as usize))
         };
-        let key = (buffer_id, epoch, page_idx);
+        let key = crate::buffer::PageKey::new(version, page_idx);
         if let Some(hit) = self.image_cache.get(&key) {
             return Some(std::sync::Arc::clone(hit));
         }
-        let doc = self.main_docs.get(&(buffer_id, epoch))?.clone();
+        let doc = self.main_docs.get(&version)?.clone();
         let rects = crate::text::extract_page_images_from_doc(&doc, mu_idx).ok()?;
         let arc = std::sync::Arc::new(rects);
         self.image_cache.insert(key, std::sync::Arc::clone(&arc));
@@ -101,12 +108,12 @@ impl AppState {
     }
 
     pub(super) fn prune_inactive_main_docs(&mut self) {
-        let mut active: SmallVec<[(BufferId, u64); 2]> = SmallVec::new();
+        let mut active: SmallVec<[crate::buffer::BufferVersion; 2]> = SmallVec::new();
         for pane in self.layout.iter() {
             if let Some(bid) = pane.buffer_id
                 && let Some(buf) = self.buffers.get(bid)
             {
-                let key = (bid, buf.reload_epoch.0);
+                let key = buf.version();
                 if !active.contains(&key) {
                     active.push(key);
                 }
@@ -119,7 +126,7 @@ impl AppState {
         &self,
         slot: SplitSlot,
         pane_pos: (f32, f32),
-    ) -> Option<(BufferId, u64, u32, f32, f32)> {
+    ) -> Option<(crate::buffer::PageKey, f32, f32)> {
         let pane = self.layout.active_pane(slot);
         let bid = pane.buffer_id?;
         let buf = self.buffers.get(bid)?;
@@ -142,7 +149,7 @@ impl AppState {
                 if px >= left && px <= left + p.width_px && py >= top && py <= top + p.height_px {
                     let nx = ((px - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
                     let ny = ((py - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
-                    return Some((bid, buf.reload_epoch.0, p.page_idx, nx, ny));
+                    return Some((buf.page_key(p.page_idx), nx, ny));
                 }
             }
         }
@@ -151,8 +158,8 @@ impl AppState {
 
     pub fn link_at_pane_pos(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> Option<PageLink> {
         let slot = self.slot_for_pane_id(pane_id)?;
-        let (bid, _epoch, page_idx, nx, ny) = self.page_point_at_pane_pos(slot, pane_pos)?;
-        let links = self.ensure_page_links(bid, page_idx);
+        let (page_key, nx, ny) = self.page_point_at_pane_pos(slot, pane_pos)?;
+        let links = self.ensure_page_links(page_key.version.buffer_id, page_key.page);
         links
             .iter()
             .find(|l| {
@@ -223,15 +230,18 @@ impl AppState {
                     .is_some_and(|v| v.kind == VisualKind::Caret);
                 if (beyond || is_caret)
                     && let Some(slot) = self.slot_for_pane_id(pane_id)
-                    && let Some((bid, _epoch, page_idx, nx, ny)) =
-                        self.page_point_at_pane_pos(slot, pane_pos)
-                    && self.visual.as_ref().is_some_and(|v| v.buffer_id == bid)
-                    && let Some(text) = self.ensure_page_text(bid, page_idx)
+                    && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+                    && self
+                        .visual
+                        .as_ref()
+                        .is_some_and(|v| v.buffer_id == page_key.version.buffer_id)
+                    && let Some(text) =
+                        self.ensure_page_text(page_key.version.buffer_id, page_key.page)
                     && let Some(idx) = hit_test_char(text, nx, ny)
                 {
                     if let Some(v) = &mut self.visual {
                         v.cursor = VisualPos {
-                            page: page_idx,
+                            page: page_key.page,
                             idx,
                         };
                         if v.kind == VisualKind::Caret {
@@ -322,26 +332,25 @@ impl AppState {
                 // Trigger selection guard if user starts dragging on an image/scanned page!
                 if self.selection.as_ref().is_none_or(|s| !s.is_dragging)
                     && let Some(slot) = self.slot_for_pane_id(pane_id)
-                    && let Some((bid, epoch, page_idx, nx, ny)) =
-                        self.page_point_at_pane_pos(slot, pane_pos)
+                    && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
                 {
-                    if let Some(text) = self.ensure_page_text(bid, page_idx)
+                    if let Some(text) =
+                        self.ensure_page_text(page_key.version.buffer_id, page_key.page)
                         && let Some(idx) = hit_test_char(text, nx, ny)
                     {
                         // Anchor at the press char when the drag
                         // started on a link (recorded at pointer-down).
                         let (anchor_page, anchor_idx) = match self.selection_press_anchor {
-                            Some((pbid, pepoch, ppage, pidx)) if pbid == bid && pepoch == epoch => {
-                                (ppage, pidx)
+                            Some((press_key, pidx)) if press_key.version == page_key.version => {
+                                (press_key.page, pidx)
                             }
-                            _ => (page_idx, idx),
+                            _ => (page_key.page, idx),
                         };
                         self.selection = Some(SelectionState {
-                            buffer_id: bid,
-                            reload_epoch: epoch,
+                            version: page_key.version,
                             anchor_page,
                             anchor_idx,
-                            head_page: page_idx,
+                            head_page: page_key.page,
                             head_idx: idx,
                             is_dragging: true,
                         });
@@ -363,17 +372,16 @@ impl AppState {
             .selection
             .as_ref()
             .filter(|s| s.is_dragging)
-            .map(|s| (s.buffer_id, s.reload_epoch))
+            .map(|s| (s.version.buffer_id, s.version.epoch))
             && let Some(slot) = self.slot_for_pane_id(pane_id)
-            && let Some((bid, epoch, page_idx, nx, ny)) =
-                self.page_point_at_pane_pos(slot, pane_pos)
-            && bid == sel_bid
-            && epoch == sel_epoch
-            && let Some(text) = self.ensure_page_text(sel_bid, page_idx)
+            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+            && page_key.version.buffer_id == sel_bid
+            && page_key.version.epoch == sel_epoch
+            && let Some(text) = self.ensure_page_text(sel_bid, page_key.page)
             && let Some(idx) = hit_test_char(text, nx, ny)
             && let Some(s) = &mut self.selection
         {
-            s.head_page = page_idx;
+            s.head_page = page_key.page;
             s.head_idx = idx;
         }
         effects
@@ -430,10 +438,12 @@ impl AppState {
                 _ => 1,
             };
             if let Some(slot) = self.slot_for_pane_id(pane_id)
-                && let Some((bid, _epoch, page_idx, nx, ny)) =
-                    self.page_point_at_pane_pos(slot, pane_pos)
-                && self.visual.as_ref().is_some_and(|v| v.buffer_id == bid)
-                && let Some(text) = self.ensure_page_text(bid, page_idx)
+                && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+                && self
+                    .visual
+                    .as_ref()
+                    .is_some_and(|v| v.buffer_id == page_key.version.buffer_id)
+                && let Some(text) = self.ensure_page_text(page_key.version.buffer_id, page_key.page)
                 && let Some(idx) = hit_test_char(text, nx, ny)
             {
                 if click_count >= 2 {
@@ -441,18 +451,18 @@ impl AppState {
                     if let Some(v) = &mut self.visual {
                         v.kind = VisualKind::Char;
                         v.anchor = VisualPos {
-                            page: page_idx,
+                            page: page_key.page,
                             idx: wa,
                         };
                         v.cursor = VisualPos {
-                            page: page_idx,
+                            page: page_key.page,
                             idx: wb,
                         };
                         v.curswant = -1.0;
                     }
                 } else if let Some(v) = &mut self.visual {
                     v.cursor = VisualPos {
-                        page: page_idx,
+                        page: page_key.page,
                         idx,
                     };
                     // Single click restarts the selection anchor at
@@ -518,12 +528,13 @@ impl AppState {
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
             return effects;
         };
-        let Some((bid, epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
-        else {
+        let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos) else {
             self.selection = None;
             self.refresh_selection_or_search_flag();
             return effects;
         };
+        let bid = page_key.version.buffer_id;
+        let page_idx = page_key.page;
 
         if click_count == 2
             && let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
@@ -551,8 +562,7 @@ impl AppState {
                     line_bounds_around(text, idx)
                 };
                 self.selection = Some(SelectionState {
-                    buffer_id: bid,
-                    reload_epoch: epoch,
+                    version: page_key.version,
                     anchor_page: page_idx,
                     anchor_idx,
                     head_page: page_idx,
@@ -576,14 +586,13 @@ impl AppState {
                 self.selection_press_anchor = self
                     .ensure_page_text(bid, page_idx)
                     .and_then(|text| hit_test_char(text, nx, ny))
-                    .map(|idx| (bid, epoch, page_idx, idx));
+                    .map(|idx| (page_key, idx));
             } else if let Some(text) = self.ensure_page_text(bid, page_idx)
                 && !text.chars.is_empty()
                 && let Some(idx) = hit_test_char(text, nx, ny)
             {
                 self.selection = Some(SelectionState {
-                    buffer_id: bid,
-                    reload_epoch: epoch,
+                    version: page_key.version,
                     anchor_page: page_idx,
                     anchor_idx: idx,
                     head_page: page_idx,
@@ -622,12 +631,11 @@ impl AppState {
         // Yank only when the click lands inside the selection itself.
         if let Some(sel) = self.selection.clone()
             && let Some(slot) = self.slot_for_pane_id(pane_id)
-            && let Some((bid, epoch, page_idx, nx, ny)) =
-                self.page_point_at_pane_pos(slot, pane_pos)
-            && bid == sel.buffer_id
-            && epoch == sel.reload_epoch
-            && let Some((lo, hi)) = sel.segment_range(page_idx)
-            && let Some(text) = self.text_cache.peek(&(bid, epoch, page_idx))
+            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+            && page_key.version.buffer_id == sel.version.buffer_id
+            && page_key.version.epoch == sel.version.epoch
+            && let Some((lo, hi)) = sel.segment_range(page_key.page)
+            && let Some(text) = self.text_cache.peek(&page_key)
             && let Some(idx) = hit_test_char(text, nx, ny)
             && (lo..=hi.min(text.chars.len().saturating_sub(1))).contains(&idx)
         {
@@ -699,9 +707,8 @@ impl AppState {
         }
         // Image under the cursor: peek it like a link target.
         if let Some(slot) = self.slot_for_pane_id(pane_id)
-            && let Some((bid, _epoch, page_idx, nx, ny)) =
-                self.page_point_at_pane_pos(slot, pane_pos)
-            && let Some(images) = self.ensure_page_images(bid, page_idx)
+            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+            && let Some(images) = self.ensure_page_images(page_key.version.buffer_id, page_key.page)
             && let Some(rect) = images
                 .iter()
                 .find(|r| nx >= r[0] && nx <= r[2] && ny >= r[1] && ny <= r[3])
@@ -709,9 +716,9 @@ impl AppState {
         {
             let synthetic = PageLink {
                 rect_norm: rect,
-                source_page: page_idx,
+                source_page: page_key.page,
                 target: LinkTarget::Internal {
-                    page_idx,
+                    page_idx: page_key.page,
                     norm_x: Some((rect[0] + rect[2]) * 0.5),
                     norm_y: Some((rect[1] + rect[3]) * 0.5),
                 },
@@ -725,12 +732,11 @@ impl AppState {
         }
         if let Some(sel) = self.selection.clone()
             && let Some(slot) = self.slot_for_pane_id(pane_id)
-            && let Some((bid, epoch, page_idx, nx, ny)) =
-                self.page_point_at_pane_pos(slot, pane_pos)
-            && bid == sel.buffer_id
-            && epoch == sel.reload_epoch
-            && let Some((lo, hi)) = sel.segment_range(page_idx)
-            && let Some(text) = self.text_cache.peek(&(bid, epoch, page_idx))
+            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+            && page_key.version.buffer_id == sel.version.buffer_id
+            && page_key.version.epoch == sel.version.epoch
+            && let Some((lo, hi)) = sel.segment_range(page_key.page)
+            && let Some(text) = self.text_cache.peek(&page_key)
             && let Some(idx) = hit_test_char(text, nx, ny)
             && (lo..=hi.min(text.chars.len().saturating_sub(1))).contains(&idx)
         {
@@ -797,14 +803,17 @@ impl AppState {
         }
         self.schedule_renders_for_slot(slot);
         if let Some(pos) = self.last_pane_cursor_pos
-            && let Some((bid, _epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
-            && self.visual.as_ref().is_some_and(|v| v.buffer_id == bid)
-            && let Some(text) = self.ensure_page_text(bid, page_idx)
+            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
+            && self
+                .visual
+                .as_ref()
+                .is_some_and(|v| v.buffer_id == page_key.version.buffer_id)
+            && let Some(text) = self.ensure_page_text(page_key.version.buffer_id, page_key.page)
             && let Some(idx) = hit_test_char(text, nx, ny)
             && let Some(v) = &mut self.visual
         {
             v.cursor = VisualPos {
-                page: page_idx,
+                page: page_key.page,
                 idx,
             };
             if v.kind == VisualKind::Caret {
@@ -982,7 +991,7 @@ impl AppState {
         for page in p0..=p1 {
             // A page whose text lookup fails (e.g. selection outlived
             // a page-count shrink) is skipped, not fatal to the yank.
-            let Some(text) = self.ensure_page_text(sel.buffer_id, page) else {
+            let Some(text) = self.ensure_page_text(sel.version.buffer_id, page) else {
                 continue;
             };
             if text.chars.is_empty() {
@@ -1059,14 +1068,13 @@ impl AppState {
         // Extend/retract the head to whatever text is now under the
         // stationary pointer after the scroll.
         if let Some(pos) = self.last_pane_cursor_pos
-            && let Some((bid, epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
-            && bid == sel.buffer_id
-            && epoch == sel.reload_epoch
-            && let Some(text) = self.ensure_page_text(sel.buffer_id, page_idx)
+            && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
+            && page_key.version == sel.version
+            && let Some(text) = self.ensure_page_text(sel.version.buffer_id, page_key.page)
             && let Some(idx) = hit_test_char(text, nx, ny)
             && let Some(s) = &mut self.selection
         {
-            s.head_page = page_idx;
+            s.head_page = page_key.page;
             s.head_idx = idx;
         }
         self.refresh_selection_or_search_flag();
@@ -1077,7 +1085,7 @@ impl AppState {
         let Some(sel) = self.selection.clone() else {
             return;
         };
-        if self.active_pane().buffer_id != Some(sel.buffer_id) {
+        if self.active_pane().buffer_id != Some(sel.version.buffer_id) {
             self.selection = None;
             self.refresh_selection_or_search_flag();
             let t = self.push_toast(
@@ -1203,17 +1211,18 @@ impl AppState {
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
             return effects;
         };
-        let Some((bid, _epoch, page_idx, nx0, ny0)) = self.page_point_at_pane_pos(slot, (x0, y0))
-        else {
+        let Some((page_key, nx0, ny0)) = self.page_point_at_pane_pos(slot, (x0, y0)) else {
             return effects;
         };
+        let bid = page_key.version.buffer_id;
+        let page_idx = page_key.page;
         // The far corner may land in the page margin (or on the next page)
         // when the drag overshoots the page edge by a few px. Shrink the
         let mut end = (x0 + w, y0 + h);
         let mut resolved: Option<(f32, f32)> = None;
         for _ in 0..64 {
             match self.page_point_at_pane_pos(slot, end) {
-                Some((bid2, _ep2, page2, nx, ny)) if bid2 == bid && page2 == page_idx => {
+                Some((key2, nx, ny)) if key2.version.buffer_id == bid && key2.page == page_idx => {
                     resolved = Some((nx, ny));
                     break;
                 }
@@ -1386,7 +1395,6 @@ impl AppState {
                 );
                 let job = RenderPageJob {
                     pane_id,
-                    pane_seq: 0,
                     tile_id,
                     path: buf.path.clone(),
                     format: buf.format,
@@ -1489,41 +1497,21 @@ impl AppState {
         }
     }
 
-    pub fn selection_line_rects(
-        &self,
-        buffer_id: BufferId,
-        epoch: u64,
-        page_idx: u32,
-    ) -> Vec<[f32; 4]> {
+    pub fn selection_line_rects(&self, page_key: &crate::buffer::PageKey) -> Vec<[f32; 4]> {
+        let page_idx = page_key.page;
         let Some(sel) = &self.selection else {
             return Vec::new();
         };
-        if sel.buffer_id != buffer_id
-            || sel.reload_epoch != epoch
-            || sel.segment_range(page_idx).is_none()
-        {
+        if sel.version != page_key.version || sel.segment_range(page_idx).is_none() {
             return Vec::new();
         }
         if !sel.is_dragging && sel.anchor_idx == sel.head_idx {
             // Single click candidate before any drag movement; double-click/word could still be 1 char if 1-letter word.
         }
         self.text_cache
-            .peek(&(buffer_id, epoch, page_idx))
+            .peek(page_key)
             .map(|text| sel.line_rects(page_idx, text))
             .unwrap_or_default()
-    }
-
-    pub fn set_hovered_link_by_index(
-        &mut self,
-        page_idx: u32,
-        link_idx: usize,
-    ) -> Option<PageLink> {
-        let pane_id = self.active_pane().id;
-        let bid = self.active_pane().buffer_id?;
-        let links = self.ensure_page_links(bid, page_idx).to_vec();
-        let link = links.into_iter().nth(link_idx)?;
-        self.hovered_link = Some((pane_id, link.clone()));
-        Some(link)
     }
 
     pub fn link_rect_in_pane(&self, pane_id: PaneId, link: &PageLink) -> Option<[f32; 4]> {

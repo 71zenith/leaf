@@ -1,3 +1,8 @@
+[features]
+# Screenshot/boot-command QA harness (LEAF_BOOT_COMMANDS,
+# LEAF_SCREENSHOT_AFTER_MS). Off by default; never in release builds.
+qa-harness = []
+
 [package]
 name = "leaf-ui"
 version.workspace = true

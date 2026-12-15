@@ -729,7 +729,8 @@ pub fn anchor_from_scroll(
     }
 }
 
-/// Cursor-anchored progressive zoom (`SPEC.md` §8):
+/// Cursor-anchored progressive zoom (keeps the page point under the
+/// cursor stationary while zooming):
 /// Project `(cursor_x, cursor_y)` in unclamped document coordinates, apply `new_scale`,
 /// keep that exact point pinned under `(cursor_x, cursor_y)`, and clamp last.
 #[allow(clippy::too_many_arguments)]

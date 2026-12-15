@@ -40,6 +40,54 @@ impl Default for ReloadEpoch {
     }
 }
 
+/// Identity of one buffer revision: the slotmap id (which already
+/// encodes the slot generation) plus the reload epoch. Every cache
+/// keyed by "this buffer at this epoch" uses this — never a bare
+/// `(BufferId, u64)` tuple whose component order is convention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BufferVersion {
+    pub buffer_id: BufferId,
+    pub epoch: ReloadEpoch,
+}
+
+impl BufferVersion {
+    pub fn new(buffer_id: BufferId, epoch: ReloadEpoch) -> Self {
+        Self { buffer_id, epoch }
+    }
+}
+
+/// One page of one buffer revision — the canonical cache key for
+/// per-page data (text, links, images, measure state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PageKey {
+    pub version: BufferVersion,
+    pub page: u32,
+}
+
+impl PageKey {
+    pub fn new(version: BufferVersion, page: u32) -> Self {
+        Self { version, page }
+    }
+}
+
+impl Buffer {
+    /// This buffer's current revision identity.
+    pub fn version(&self) -> BufferVersion {
+        BufferVersion {
+            buffer_id: self.id,
+            epoch: self.reload_epoch,
+        }
+    }
+
+    /// Cache key for one page of this revision.
+    pub fn page_key(&self, page: u32) -> PageKey {
+        PageKey {
+            version: self.version(),
+            page,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Buffer {
     pub id: BufferId,

@@ -38,11 +38,17 @@ UI direction and structural rules below; there is no other spec.
 - **Crate isolation:** `leaf-core` has zero dependencies on `iced`,
   `wgpu`, or windowing crates. UI lives in `leaf-ui`.
 - **Threading:** main thread owns engine/UI state with no idle polling
-  (one-shot tasks keyed by sequence id only). A 2-thread MuPDF worker
-  pool owns `!Send` documents behind a coalescing mailbox with
-  `mupdf::Cookie` cancellation. I/O, file watching, and the SQLite
+  (one-shot tasks keyed by sequence id only). A MuPDF worker pool
+  (2 threads by default, `[render] worker_threads` 1..4) owns
+  rendering `!Send` documents behind a coalescing mailbox with
+  `mupdf::Cookie` cancellation. The one sanctioned main-thread
+  exception is `main_docs`: text/link/image extraction for
+  selection, visual mode, and dict lookup (synchronous by design;
+  failures are never cached). I/O, file watching, and the SQLite
   writer run in the background; flush on every exit path.
-- **MuPDF only:** safe Rust `mupdf` crate, no custom C, no tesseract.
+- **MuPDF only:** safe Rust `mupdf` crate, no custom C. No bundled
+  OCR engine — `pipe.ocr` shells out to a user-configured external
+  argv pipe (whole tokens only, never a shell string).
   `.cbz` images decode exclusively through MuPDF (`zip` reads only
   the central directory for natural-sort page remap).
 - **EPUB fixed pages:** `Document::layout(w, h, em)` at fixed virtual

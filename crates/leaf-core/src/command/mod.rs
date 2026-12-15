@@ -234,6 +234,11 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         aliases: &["zen"],
     },
     CommandSpec {
+        name: "view.settings_menu",
+        description: "Toggle the header quick-settings menu",
+        aliases: &["settings"],
+    },
+    CommandSpec {
         name: "view.toggle_smooth_scroll",
         description: "Toggle smooth scrolling in continuous mode",
         aliases: &["smooth"],

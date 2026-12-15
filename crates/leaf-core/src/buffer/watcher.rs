@@ -52,7 +52,7 @@ impl DocumentWatcher {
             })
             .ok()?;
 
-        let debounce = Duration::from_millis(debounce_ms.clamp(50, 2000));
+        let debounce = Duration::from_millis(debounce_ms);
         let handle = thread::Builder::new()
             .name("leaf-doc-watcher".to_owned())
             .spawn(move || {

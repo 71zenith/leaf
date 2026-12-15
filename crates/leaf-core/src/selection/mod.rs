@@ -1,10 +1,8 @@
-use crate::buffer::BufferId;
 use crate::text::{PageTextData, merge_line_union_rects};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SelectionState {
-    pub buffer_id: BufferId,
-    pub reload_epoch: u64,
+    pub version: crate::buffer::BufferVersion,
     pub anchor_page: u32,
     pub anchor_idx: usize,
     pub head_page: u32,

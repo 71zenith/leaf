@@ -36,7 +36,7 @@ impl Drop for TempDir {
 }
 
 fn new_xdg(root: &Path) -> XdgDirs {
-    let xdg = XdgDirs::for_temp_root(root);
+    let xdg = XdgDirs::from_root(root);
     let _ = std::fs::create_dir_all(&xdg.config_dir);
     let _ = std::fs::create_dir_all(&xdg.data_dir);
     let _ = std::fs::create_dir_all(&xdg.state_dir);

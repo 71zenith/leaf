@@ -11,8 +11,6 @@ use crate::config::Config;
 use crate::pane::ScrollAnchor;
 use crate::search::SearchHit;
 
-pub const PICKER_VISIBLE_ROWS: usize = 18;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerSource {
     Commands,
@@ -151,7 +149,7 @@ impl PickerState {
         ctx: &PickerContext<'_>,
         origin_state: (Option<BufferId>, ScrollAnchor, u32),
     ) -> Self {
-        let visible_rows = ctx.config.raw.picker.visible_rows.clamp(4, 48);
+        let visible_rows = ctx.config.raw.picker.visible_rows;
         let raw_items = if source.is_search() {
             Vec::new()
         } else {

@@ -11,6 +11,7 @@ use crate::pane::PaneId;
 
 pub const FLOAT_VISIBLE_PIPE_LINES: usize = 24;
 pub const FLOAT_VISIBLE_DICT_LINES: usize = 18;
+pub const FLOAT_VISIBLE_FOOTNOTE_LINES: usize = 14;
 pub const EPUB_FOOTNOTE_MAX_CHARS: usize = 1500;
 
 /// Cap for the per-thread EPUB footnote memo (Q16).
@@ -239,7 +240,7 @@ impl FloatSurfaceState {
                 ..
             } => {
                 let total = plain_text.lines().count();
-                let max_scroll = total.saturating_sub(14);
+                let max_scroll = total.saturating_sub(FLOAT_VISIBLE_FOOTNOTE_LINES);
                 let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
                 *scroll_line = next;
             }
@@ -266,9 +267,9 @@ impl FloatSurfaceState {
     }
 
     pub fn step_entry(&mut self, delta: isize, wrap_cols: usize) {
-        if let FloatPayload::SettingsMenu { selected, .. } = &mut self.payload {
-            let max = SETTINGS_MENU_ACTIONS.len() as isize - 1;
-            *selected = (*selected as isize + delta).clamp(0, max.max(0)) as usize;
+        if matches!(self.payload, FloatPayload::SettingsMenu { .. }) {
+            // Menu rows step exactly like scrolling (clamped selection).
+            self.scroll_by(delta, wrap_cols);
             return;
         }
         if let FloatPayload::Dictionary {

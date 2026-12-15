@@ -5,8 +5,8 @@ use iced::widget::{column, container, mouse_area, row, shader, space, text};
 use iced::{Background, Element, Length, Padding, Rectangle};
 
 use leaf_core::float::{
-    DictRenderLine, FLOAT_VISIBLE_DICT_LINES, FLOAT_VISIBLE_PIPE_LINES, FloatPayload,
-    FloatSurfaceState, build_dict_render_lines,
+    DictRenderLine, FLOAT_VISIBLE_DICT_LINES, FLOAT_VISIBLE_FOOTNOTE_LINES,
+    FLOAT_VISIBLE_PIPE_LINES, FloatPayload, FloatSurfaceState, build_dict_render_lines,
 };
 use leaf_core::pane::ShaderMode;
 use leaf_core::render::TileId;
@@ -134,7 +134,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         } => {
             let lines: Vec<&str> = plain_text.lines().collect();
             let start = (*scroll_line).min(lines.len());
-            let end = (start + 14).min(lines.len());
+            let end = (start + FLOAT_VISIBLE_FOOTNOTE_LINES).min(lines.len());
             let visible = if lines.is_empty() {
                 plain_text.clone()
             } else {

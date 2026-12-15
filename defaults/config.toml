@@ -1,6 +1,5 @@
 [general]
 which_key_delay_ms = 250           # ms before passive which-key opens
-search_debounce_ms = 50            # legacy alias for [search].debounce_ms
 reload_debounce_ms = 200           # file watcher reload debounce (ms)
 hover_grace_ms = 250               # Tier-1 hover card linger grace (ms)
 toast_duration_ms = 3500           # Info/Ok notification lifetime (ms)

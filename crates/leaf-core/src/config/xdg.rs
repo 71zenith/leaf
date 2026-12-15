@@ -51,7 +51,7 @@ impl XdgDirs {
         Ok(dirs)
     }
 
-    pub fn for_temp_root(root: &Path) -> Self {
+    pub fn from_root(root: &Path) -> Self {
         Self {
             config_dir: root.join("cfg"),
             data_dir: root.join("data"),

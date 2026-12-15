@@ -14,7 +14,7 @@ use leaf_core::keymap::{
     OverlayTier, PressedKeyGuard, RawKeyInput, canonicalize_key,
 };
 use leaf_core::pane::{ReadingDirection, ScrollMode, SplitSlot, SpreadMode, ZoomMode};
-use leaf_core::picker::{PICKER_VISIBLE_ROWS, PickerPayload, PickerSource};
+use leaf_core::picker::{PickerPayload, PickerSource};
 use leaf_core::{AppState, InputMode};
 
 fn write_labeled_pdf(path: &Path) {
@@ -119,7 +119,7 @@ fn write_linked_epub(path: &Path, title: &str) {
 }
 
 fn make_test_app(tmp: &TempDir) -> (AppState, XdgDirs) {
-    let xdg = XdgDirs::for_temp_root(tmp.path());
+    let xdg = XdgDirs::from_root(tmp.path());
     std::fs::create_dir_all(&xdg.config_dir).unwrap();
     std::fs::create_dir_all(&xdg.data_dir).unwrap();
     std::fs::create_dir_all(&xdg.state_dir).unwrap();
@@ -455,7 +455,10 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     app.update_picker_query("pane split".to_owned());
     let cmds_top = app.picker.as_ref().unwrap().candidates[0].primary.clone();
     assert!(cmds_top.starts_with("pane.split_"));
-    assert!(app.picker.as_ref().unwrap().visible_slice().1.len() <= PICKER_VISIBLE_ROWS);
+    assert!(
+        app.picker.as_ref().unwrap().visible_slice().1.len()
+            <= leaf_core::config::PickerConfig::default().visible_rows
+    );
     app.close_picker_and_restore();
 
     // 4) Open Buffers puts alternate buffer (#) at index 0 for single-RET MRU swap!

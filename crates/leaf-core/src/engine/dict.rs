@@ -165,11 +165,12 @@ impl AppState {
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
             return;
         };
-        let Some((bid, _epoch, page_idx, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
-        else {
+        let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos) else {
             dismiss_dict_hover(self, effects);
             return;
         };
+        let bid = page_key.version.buffer_id;
+        let page_idx = page_key.page;
 
         // Ensure text layer is cached, then release `&mut self` borrow cleanly.
         let hit_data = {
@@ -220,11 +221,7 @@ impl AppState {
             return;
         };
 
-        let underline_rects = if let Some(pt) = self.text_cache.get(&(
-            bid,
-            self.buffers.get(bid).map(|b| b.reload_epoch.0).unwrap_or(0),
-            page_idx,
-        )) {
+        let underline_rects = if let Some(pt) = self.text_cache.get(&page_key) {
             let chars_iter = result
                 .matched_char_ranges
                 .iter()
@@ -326,13 +323,17 @@ impl AppState {
                 } else {
                     (sel.head_page, sel.head_idx)
                 };
-            let Some(pt) = self.ensure_page_text(sel.buffer_id, start_page).cloned() else {
+            let Some(pt) = self
+                .ensure_page_text(sel.version.buffer_id, start_page)
+                .cloned()
+            else {
                 return;
             };
             let mut page_underline_rects: Vec<(u32, [f32; 4])> = Vec::new();
             let ((lo_p, _), (hi_p, _)) = sel.ordered();
             for page in lo_p..=hi_p {
-                let Some(ptext) = self.ensure_page_text(sel.buffer_id, page).cloned() else {
+                let Some(ptext) = self.ensure_page_text(sel.version.buffer_id, page).cloned()
+                else {
                     continue;
                 };
                 for r in sel.line_rects(page, &ptext) {

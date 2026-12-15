@@ -316,6 +316,9 @@ impl AppState {
             "view.toggle_zen" => {
                 self.zen_mode = !self.zen_mode;
             }
+            "view.settings_menu" => {
+                self.toggle_settings_menu();
+            }
             "view.toggle_smooth_scroll" => {
                 let pane = self.active_pane_mut();
                 let next = !pane.effective_view().smooth_scroll;
@@ -599,9 +602,7 @@ impl AppState {
             }
             "pane.split_vertical" => {
                 self.split_active();
-                self.sync_mode_for_active_pane();
-                self.sync_analytics_for_active_pane(false);
-                self.sync_discord_immediate();
+                self.after_pane_switch();
             }
             "pane.focus_next" => {
                 if self.layout.is_dual() {
@@ -609,32 +610,24 @@ impl AppState {
                         SplitSlot::Primary => SplitSlot::Secondary,
                         SplitSlot::Secondary => SplitSlot::Primary,
                     };
-                    self.sync_mode_for_active_pane();
-                    self.sync_analytics_for_active_pane(false);
-                    self.sync_discord_immediate();
+                    self.after_pane_switch();
                 }
             }
             "pane.focus_left" => {
                 if self.layout.is_dual() {
                     self.active_slot = SplitSlot::Primary;
-                    self.sync_mode_for_active_pane();
-                    self.sync_analytics_for_active_pane(false);
-                    self.sync_discord_immediate();
+                    self.after_pane_switch();
                 }
             }
             "pane.focus_right" => {
                 if self.layout.is_dual() {
                     self.active_slot = SplitSlot::Secondary;
-                    self.sync_mode_for_active_pane();
-                    self.sync_analytics_for_active_pane(false);
-                    self.sync_discord_immediate();
+                    self.after_pane_switch();
                 }
             }
             "pane.swap" => {
                 self.layout.swap_panes();
-                self.sync_mode_for_active_pane();
-                self.sync_analytics_for_active_pane(false);
-                self.sync_discord_immediate();
+                self.after_pane_switch();
                 self.schedule_all_pane_renders();
             }
             "pane.shrink" => {
@@ -647,24 +640,20 @@ impl AppState {
             }
             "pane.close" => {
                 self.close_active_pane(effects);
-                self.sync_mode_for_active_pane();
-                self.sync_analytics_for_active_pane(false);
-                self.sync_discord_immediate();
+                self.after_pane_switch();
             }
             "buffer.close" => {
                 self.close_active_buffer();
-                self.sync_mode_for_active_pane();
-                self.sync_analytics_for_active_pane(false);
-                self.sync_discord_immediate();
+                self.after_pane_switch();
             }
             "buffer.welcome" => {
                 self.show_welcome_in_slot(self.active_slot);
-                self.sync_mode_for_active_pane();
-                self.sync_analytics_for_active_pane(false);
-                self.sync_discord_immediate();
+                self.after_pane_switch();
             }
             _ => {
                 tracing::warn!(cmd = %inv.name, "unknown command dispatched");
+                let t = self.push_toast(NotifySeverity::Error, "Unknown command", inv.name.clone());
+                effects.push(EngineEffect::Toast(t));
             }
         }
     }

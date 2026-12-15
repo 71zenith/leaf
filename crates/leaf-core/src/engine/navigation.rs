@@ -73,17 +73,22 @@ impl AppState {
             w.unwatch(&removed.path);
         }
         self.failed_tiles.retain(|t, _| t.buffer_id != victim_bid);
+        self.failed_measures
+            .retain(|key, _| key.version.buffer_id != victim_bid);
         if let Ok(mut req) = self.measure_requested.lock() {
-            req.retain(|(bid, _, _)| *bid != victim_bid);
+            req.retain(|key| key.version.buffer_id != victim_bid);
         }
-        self.text_cache.retain(|&(bid, _, _), _| bid != victim_bid);
-        self.image_cache.retain(|&(bid, _, _), _| bid != victim_bid);
-        self.link_cache.retain(|&(bid, _, _), _| bid != victim_bid);
-        self.main_docs.retain(|&(bid, _), _| bid != victim_bid);
+        self.text_cache
+            .retain(|key, _| key.version.buffer_id != victim_bid);
+        self.image_cache
+            .retain(|key, _| key.version.buffer_id != victim_bid);
+        self.link_cache
+            .retain(|key, _| key.version.buffer_id != victim_bid);
+        self.main_docs.retain(|v, _| v.buffer_id != victim_bid);
         if self
             .selection
             .as_ref()
-            .is_some_and(|s| s.buffer_id == victim_bid)
+            .is_some_and(|s| s.version.buffer_id == victim_bid)
         {
             self.selection = None;
         }
@@ -587,7 +592,7 @@ impl AppState {
                 let (vw, vh) = self.active_pane().last_viewport;
                 let mut state = match self.parked_libraries.remove(&pane_id) {
                     Some(mut parked) => {
-                        parked.card_width = self.config.raw.calibre.card_width.clamp(110.0, 280.0);
+                        parked.card_width = self.config.raw.calibre.card_width;
                         parked
                     }
                     None => {
@@ -612,9 +617,7 @@ impl AppState {
                 }
                 self.active_pane_mut().set_library(state);
                 self.tiles.clear_pane_protected(pane_id);
-                self.sync_mode_for_active_pane();
-                self.sync_analytics_for_active_pane(false);
-                self.sync_discord_immediate();
+                self.after_pane_switch();
                 self.reload_library_in_pane(pane_id);
             }
         }

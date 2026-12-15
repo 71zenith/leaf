@@ -905,12 +905,11 @@ impl AppState {
         if vis.buffer_id != buffer_id {
             return (Vec::new(), None);
         }
-        let epoch = self
-            .buffers
-            .get(buffer_id)
-            .map(|b| b.reload_epoch.0)
-            .unwrap_or(0);
-        let Some(text) = self.text_cache.peek(&(buffer_id, epoch, page_idx)) else {
+        let Some(buf) = self.buffers.get(buffer_id) else {
+            return (Vec::new(), None);
+        };
+        let page_key = buf.page_key(page_idx);
+        let Some(text) = self.text_cache.peek(&page_key) else {
             return (Vec::new(), None);
         };
         if text.chars.is_empty() {
