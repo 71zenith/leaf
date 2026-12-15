@@ -82,51 +82,31 @@ pub struct KeyTrie {
 
 impl KeyTrie {
     pub fn from_config(cfg: &ConfigFile) -> Self {
-        let mut normal = TrieNode::default();
-        for (seq, val) in &cfg.keymap.normal {
-            if let Some((invocations, label)) = resolve_binding(val, &cfg.chains) {
-                let tokens: Vec<&str> = seq.split_whitespace().collect();
-                if !tokens.is_empty() {
-                    normal.insert_sequence(&tokens, invocations, label);
+        fn build(
+            global: &BTreeMap<String, BindingValue>,
+            mode: &BTreeMap<String, BindingValue>,
+            chains: &BTreeMap<String, Vec<String>>,
+        ) -> TrieNode {
+            let mut root = TrieNode::default();
+            // Global layer first: mode bindings overwrite on collision.
+            for (seq, val) in global.iter().chain(mode.iter()) {
+                if let Some((invocations, label)) = resolve_binding(val, chains) {
+                    let tokens: Vec<&str> = seq.split_whitespace().collect();
+                    if !tokens.is_empty() {
+                        root.insert_sequence(&tokens, invocations, label);
+                    }
                 }
             }
+            root
         }
-
-        let mut welcome = TrieNode::default();
-        for (seq, val) in &cfg.keymap.welcome {
-            if let Some((invocations, label)) = resolve_binding(val, &cfg.chains) {
-                let tokens: Vec<&str> = seq.split_whitespace().collect();
-                if !tokens.is_empty() {
-                    welcome.insert_sequence(&tokens, invocations, label);
-                }
-            }
-        }
-
-        let mut magnify = TrieNode::default();
-        for (seq, val) in &cfg.keymap.magnify {
-            if let Some((invocations, label)) = resolve_binding(val, &cfg.chains) {
-                let tokens: Vec<&str> = seq.split_whitespace().collect();
-                if !tokens.is_empty() {
-                    magnify.insert_sequence(&tokens, invocations, label);
-                }
-            }
-        }
-
-        let mut library = TrieNode::default();
-        for (seq, val) in &cfg.keymap.library {
-            if let Some((invocations, label)) = resolve_binding(val, &cfg.chains) {
-                let tokens: Vec<&str> = seq.split_whitespace().collect();
-                if !tokens.is_empty() {
-                    library.insert_sequence(&tokens, invocations, label);
-                }
-            }
-        }
-
+        let g = &cfg.keymap.global;
         let trie = Self {
-            normal,
-            welcome,
-            magnify,
-            library,
+            normal: build(g, &cfg.keymap.normal, &cfg.chains),
+            welcome: build(g, &cfg.keymap.welcome, &cfg.chains),
+            // Magnify is a lens tool with its own minimal map; the
+            // global leader layer deliberately does not leak into it.
+            magnify: build(&BTreeMap::new(), &cfg.keymap.magnify, &cfg.chains),
+            library: build(g, &cfg.keymap.library, &cfg.chains),
         };
         trie.warn_shadowed_bindings();
         trie

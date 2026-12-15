@@ -108,6 +108,24 @@ max_phrase_words = 4
 float_max_width = 460.0
 float_max_height = 360.0
 
+# Shared leader bindings, merged under normal/welcome/library
+# (mode-specific bindings win on the same chord). Magnify excluded.
+[keymap.global]
+"SPC SPC" = "picker.commands"
+"SPC ," = "picker.buffers"
+"SPC b" = "picker.bookmarks"
+"SPC f f" = "file.open_dialog"
+"SPC f r" = "picker.recent"
+"SPC f l" = { cmd = "library.open", desc = "library" }
+"SPC s y" = "picker.yanks"
+"SPC t z" = "view.toggle_zen"
+"SPC t q" = "view.settings_menu"
+"SPC w v" = "pane.split_vertical"
+"SPC w w" = "pane.focus_next"
+"SPC w x" = "pane.swap"
+"SPC w q" = "pane.close"
+"SPC q q" = "app.quit"
+
 [keymap.normal]
 "j" = "nav.scroll_down"
 "k" = "nav.scroll_up"
@@ -143,14 +161,6 @@ float_max_height = 360.0
 "m" = "mark.set_prompt"
 "'" = "mark.jump_prompt"
 ":" = "picker.ex"
-"SPC SPC" = "picker.commands"
-"SPC ," = "picker.buffers"
-"SPC b" = "picker.bookmarks"
-"SPC f f" = "file.open_dialog"
-"SPC f r" = "picker.recent"
-"SPC f l" = { cmd = "library.open", desc = "library" }
-"SPC t z" = "view.toggle_zen"
-"SPC t q" = "view.settings_menu"
 "SPC t d" = "view.toggle_shader"
 "SPC t m" = "view.toggle_smooth_scroll"
 "SPC t s" = "view.toggle_spread"
@@ -158,16 +168,10 @@ float_max_height = 360.0
 "SPC t p" = "view.toggle_scroll_mode"
 "SPC t r" = "view.toggle_direction"
 "SPC t t" = "picker.toc"
-"SPC s y" = "picker.yanks"
 "K" = { cmd = "dict.lookup_selection", desc = "dictionary lookup" }
 "SPC m" = "mode.magnify"
 "SPC r" = "mode.region_select"
 "SPC o" = { cmd = "pipe.ocr", desc = "ocr region" }
-"SPC w v" = "pane.split_vertical"
-"SPC w w" = "pane.focus_next"
-"SPC w x" = "pane.swap"
-"SPC w q" = "pane.close"
-"SPC q q" = "app.quit"
 
 [keymap.welcome]
 "o" = { cmd = "file.open_dialog", desc = "open file" }
@@ -177,20 +181,6 @@ float_max_height = 360.0
 "'" = { cmd = "mark.jump_prompt", desc = "jump mark" }
 "q" = "pane.close"
 ":" = "picker.ex"
-"SPC SPC" = "picker.commands"
-"SPC ," = "picker.buffers"
-"SPC b" = "picker.bookmarks"
-"SPC f f" = "file.open_dialog"
-"SPC f r" = "picker.recent"
-"SPC f l" = { cmd = "library.open", desc = "library" }
-"SPC s y" = "picker.yanks"
-"SPC t z" = "view.toggle_zen"
-"SPC t q" = "view.settings_menu"
-"SPC w v" = "pane.split_vertical"
-"SPC w w" = "pane.focus_next"
-"SPC w x" = "pane.swap"
-"SPC w q" = "pane.close"
-"SPC q q" = "app.quit"
 
 [keymap.magnify]
 "h" = "magnify.left"
@@ -228,17 +218,6 @@ float_max_height = 360.0
 "C-i" = "nav.jump_forward"
 "q" = "pane.close"
 ":" = "picker.ex"
-"SPC SPC" = "picker.commands"
-"SPC t q" = "view.settings_menu"
-"SPC ," = "picker.buffers"
-"SPC b" = "picker.bookmarks"
-"SPC f f" = "file.open_dialog"
-"SPC f r" = "picker.recent"
-"SPC w v" = "pane.split_vertical"
-"SPC w w" = "pane.focus_next"
-"SPC w x" = "pane.swap"
-"SPC w q" = "pane.close"
-"SPC q q" = "app.quit"
 
 [[rules]]
 pattern = "*.cbz"

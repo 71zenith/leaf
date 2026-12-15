@@ -306,6 +306,11 @@ pub enum BindingValue {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct KeymapConfig {
+    /// Bindings merged under every mode trie (normal/welcome/library;
+    /// not magnify). Mode-specific bindings with the same sequence
+    /// override these. This is where the shared `SPC` leader block
+    /// lives, defined once instead of per mode.
+    pub global: BTreeMap<String, BindingValue>,
     pub normal: BTreeMap<String, BindingValue>,
     pub welcome: BTreeMap<String, BindingValue>,
     pub magnify: BTreeMap<String, BindingValue>,
