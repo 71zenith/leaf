@@ -830,12 +830,20 @@ impl AppState {
             let format = buf.format;
             let epub_cfg = self.config.raw.epub.clone();
             let mu_idx = buf.mupdf_page_index(page as usize);
+            let region_copy_dpi = self.config.raw.render.region_copy_dpi;
+            let region_copy_max_edge = self.config.raw.render.region_copy_max_edge;
             let tx = self.worker_events_tx.clone();
             let spawn_result = std::thread::Builder::new()
                 .name("leaf-image-copy".to_owned())
                 .spawn(move || {
                     let result = crate::pipe::rasterize_page_region_rgba(
-                        &path, format, &epub_cfg, mu_idx, rect,
+                        &path,
+                        format,
+                        &epub_cfg,
+                        mu_idx,
+                        rect,
+                        region_copy_dpi,
+                        region_copy_max_edge,
                     )
                     .map(|(rgba, w, h)| (std::sync::Arc::from(rgba), w, h))
                     .map_err(|e| e.to_string());

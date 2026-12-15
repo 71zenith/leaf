@@ -18,11 +18,12 @@ pub struct PageTextData {
 
 /// Extract normalized image rects from a page via a native-device
 /// probe: every painted image contributes its page-space rect,
-/// deduped and normalized to 0..=1. Images under 16pt on both axes
-/// are skipped (the hint-label threshold).
+/// deduped and normalized to 0..=1. Images under `min_size_pt` on
+/// both axes are skipped (the hint-label threshold).
 pub fn extract_page_images_from_doc(
     doc: &Document,
     mupdf_page_idx: usize,
+    min_size_pt: f32,
 ) -> Result<Vec<[f32; 4]>> {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -70,7 +71,7 @@ pub fn extract_page_images_from_doc(
     drop(dev);
     let mut out: Vec<[f32; 4]> = Vec::new();
     for r in probe.borrow().rects.iter() {
-        if (r.x1 - r.x0).abs() < 16.0 && (r.y1 - r.y0).abs() < 16.0 {
+        if (r.x1 - r.x0).abs() < min_size_pt && (r.y1 - r.y0).abs() < min_size_pt {
             continue;
         }
         let norm = [

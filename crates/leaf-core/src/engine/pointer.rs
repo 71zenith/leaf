@@ -114,7 +114,12 @@ impl AppState {
                 doc
             }
         };
-        let rects = crate::text::extract_page_images_from_doc(&doc, mu_idx).ok()?;
+        let rects = crate::text::extract_page_images_from_doc(
+            &doc,
+            mu_idx,
+            self.config.raw.general.min_hint_image_pt,
+        )
+        .ok()?;
         let arc = std::sync::Arc::new(rects);
         self.image_cache.insert(key, std::sync::Arc::clone(&arc));
         Some(arc)
@@ -1227,6 +1232,14 @@ impl AppState {
                     min_zoom: self.config.raw.magnify.min_zoom,
                     max_zoom: self.config.raw.magnify.max_zoom,
                     jitter_px: self.config.raw.magnify.jitter_px,
+                    box_min: (
+                        self.config.raw.magnify.box_min_width,
+                        self.config.raw.magnify.box_min_height,
+                    ),
+                    box_max: (
+                        self.config.raw.magnify.box_max_width,
+                        self.config.raw.magnify.box_max_height,
+                    ),
                 },
             ));
             self.schedule_renders_for_slot(self.active_slot);
@@ -1337,6 +1350,8 @@ impl AppState {
             &epub_cfg,
             mu_idx,
             [nx0.min(nx1), ny0.min(ny1), nx0.max(nx1), ny0.max(ny1)],
+            self.config.raw.render.region_copy_dpi,
+            self.config.raw.render.region_copy_max_edge,
         ) {
             Ok(crop_path) => {
                 let target_pipe = reg.pipe_name.or_else(|| {

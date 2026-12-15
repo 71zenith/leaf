@@ -1258,7 +1258,7 @@ impl AppState {
                                 pane_id: pane.id,
                                 tier: FloatTier::Tier3Focused,
                                 anchor_pane_rect: [vw * 0.5 - 240.0, vh * 0.2, 480.0, 20.0],
-                                preferred_w: 520.0,
+                                preferred_w: self.config.raw.floats.pipe_width,
                                 preferred_h: 360.0,
                                 hover_seq: self.hover_grace_seq,
                                 pointer_over_link: false,
@@ -1961,15 +1961,16 @@ impl AppState {
         }
         let pane = self.active_pane().clone();
         let (vw, _vh) = pane.last_viewport;
+        let settings_w = self.config.raw.floats.settings_width;
         self.float = Some(FloatSurfaceState {
             pane_id: pane.id,
             tier: FloatTier::Tier3Focused,
             // Card top lands at pane-local y=14 (anchor -12 + height 20
             // + gap 6): tucked just under the header button, above the
             // command-palette card line.
-            anchor_pane_rect: [(vw - 296.0).max(8.0), -12.0, 280.0, 20.0],
-            preferred_w: 280.0,
-            preferred_h: 420.0,
+            anchor_pane_rect: [(vw - settings_w - 16.0).max(8.0), -12.0, settings_w, 20.0],
+            preferred_w: settings_w,
+            preferred_h: self.config.raw.floats.settings_height,
             hover_seq: self.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,

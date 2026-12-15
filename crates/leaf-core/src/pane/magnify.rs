@@ -4,6 +4,8 @@ pub struct MagnifyLimits {
     pub min_zoom: f32,
     pub max_zoom: f32,
     pub jitter_px: f32,
+    pub box_min: (f32, f32),
+    pub box_max: (f32, f32),
 }
 
 #[derive(Debug, Clone)]
@@ -12,6 +14,8 @@ pub struct MagnifyState {
     pub zoom_min: f32,
     pub zoom_max: f32,
     pub jitter_px: f32,
+    pub box_min: (f32, f32),
+    pub box_max: (f32, f32),
     pub center_pane_pos: (f32, f32),
     pub box_size_px: (f32, f32),
     pub keyboard_reticle: bool,
@@ -34,11 +38,22 @@ impl MagnifyState {
             if pane_h < 10.0 { 600.0 } else { pane_h },
         );
         let pos = initial_pos.unwrap_or((eff_w * 0.5, eff_h * 0.5));
+        // Normalize so an inverted min/max pair cannot panic `clamp`.
+        let box_min = (
+            limits.box_min.0.min(limits.box_max.0),
+            limits.box_min.1.min(limits.box_max.1),
+        );
+        let box_max = (
+            limits.box_min.0.max(limits.box_max.0),
+            limits.box_min.1.max(limits.box_max.1),
+        );
         Self {
             zoom_factor: default_zoom.clamp(limits.min_zoom, limits.max_zoom),
             zoom_min: limits.min_zoom,
             zoom_max: limits.max_zoom,
             jitter_px: limits.jitter_px,
+            box_min,
+            box_max,
             center_pane_pos: (
                 pos.0.clamp(0.0, eff_w.max(1.0)),
                 pos.1.clamp(0.0, eff_h.max(1.0)),
@@ -91,8 +106,8 @@ impl MagnifyState {
     }
 
     pub fn resize_box(&mut self, dw: f32, dh: f32) {
-        self.box_size_px.0 = (self.box_size_px.0 + dw).clamp(140.0, 720.0);
-        self.box_size_px.1 = (self.box_size_px.1 + dh).clamp(90.0, 540.0);
+        self.box_size_px.0 = (self.box_size_px.0 + dw).clamp(self.box_min.0, self.box_max.0);
+        self.box_size_px.1 = (self.box_size_px.1 + dh).clamp(self.box_min.1, self.box_max.1);
     }
 
     pub fn step_zoom_with_step(&mut self, zoom_in: bool, step: f32) {
@@ -152,6 +167,8 @@ mod tests {
                 min_zoom: 1.5,
                 max_zoom: 6.0,
                 jitter_px: 8.0,
+                box_min: (140.0, 90.0),
+                box_max: (720.0, 540.0),
             },
         );
         let [x, y, w, h] = mag.lens_rect_in_pane(1000.0, 800.0);
@@ -170,6 +187,8 @@ mod tests {
                 min_zoom: 1.5,
                 max_zoom: 6.0,
                 jitter_px: 8.0,
+                box_min: (140.0, 90.0),
+                box_max: (720.0, 540.0),
             },
         );
         let [x, y, w, h] = mag.lens_rect_in_pane(1000.0, 800.0);
@@ -187,6 +206,8 @@ mod tests {
                 min_zoom: 1.5,
                 max_zoom: 6.0,
                 jitter_px: 8.0,
+                box_min: (140.0, 90.0),
+                box_max: (720.0, 540.0),
             },
         );
         let [x, y, w, h] = mag.lens_rect_in_pane(50.0, 40.0);
@@ -205,6 +226,8 @@ mod tests {
                 min_zoom: 1.5,
                 max_zoom: 6.0,
                 jitter_px: 8.0,
+                box_min: (140.0, 90.0),
+                box_max: (720.0, 540.0),
             },
         );
         mag.move_reticle(24.0, 0.0, 1000.0, 800.0, (500.0, 400.0));

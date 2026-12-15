@@ -7,6 +7,7 @@ hover_grace_ms = 250               # Tier-1 hover card linger grace (ms)
 toast_duration_ms = 3500           # Info/Ok notification lifetime (ms)
 toast_error_duration_ms = 5000     # Warn/Error notification lifetime (ms)
 hint_chars = "asdfghjklweruiop"    # on-canvas link hint alphabet
+min_hint_image_pt = 16.0           # minimum image size (pt, both axes) for hint labels
 
 [window]
 width = 1280.0                     # initial window width (px)
@@ -54,6 +55,10 @@ nudge_px = 24.0                    # keyboard h/j/k/l reticle step (px)
 min_zoom = 1.5                     # magnifier zoom floor
 max_zoom = 6.0                     # magnifier zoom ceiling
 jitter_px = 8.0                    # mouse jitter ignored after keyboard reticle moves (px)
+box_min_width = 140.0              # lens resize floor width (px)
+box_min_height = 90.0              # lens resize floor height (px)
+box_max_width = 720.0              # lens resize ceiling width (px)
+box_max_height = 540.0             # lens resize ceiling height (px)
 
 [picker]
 live_preview = true                # transient viewport jump while browsing TOC/search/bookmarks
@@ -83,6 +88,8 @@ vram_budget_mb = 384               # texture budget (MB)
 ram_budget_mb = 512                # decoded page cache budget (MB)
 max_texture_edge = 2816            # max raster dimension (2560..3072 px)
 prefetch_pages = 12                # adjacent pages prefetched ahead/behind
+region_copy_dpi = 300              # raster DPI for region/image clipboard copies
+region_copy_max_edge = 1600        # max edge (px) of a region/image copy raster
 
 [theme]
 name = "base16_mono"               # theme name under $XDG_CONFIG_HOME/leaf/themes/
@@ -127,6 +134,13 @@ max_phrase_words = 4
 scan_context_lines = 1             # context lines around a dictionary hit (each side)
 float_max_width = 560.0
 float_max_height = 360.0
+
+[floats]
+version_width = 420.0              # app.version float preferred width (px)
+version_height = 140.0             # app.version float preferred height (px)
+pipe_width = 520.0                 # pipe output float preferred width (px)
+settings_width = 280.0             # settings menu float preferred width (px)
+settings_height = 420.0            # settings menu float preferred height (px)
 
 # Shared leader bindings, merged under normal/welcome/library
 # (mode-specific bindings win on the same chord). Magnify excluded.

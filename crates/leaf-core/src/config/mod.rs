@@ -66,6 +66,7 @@ fn backfill_section_defaults(base: &mut toml::Value) {
         &["discord"],
         &["analytics"],
         &["dict"],
+        &["floats"],
         &["theme", "font_sizes"],
     ];
     for path in sections {
@@ -98,6 +99,7 @@ pub struct GeneralConfig {
     pub toast_duration_ms: u64,
     pub toast_error_duration_ms: u64,
     pub hint_chars: String,
+    pub min_hint_image_pt: f32,
 }
 
 impl Default for GeneralConfig {
@@ -174,6 +176,10 @@ pub struct MagnifyConfig {
     pub min_zoom: f32,
     pub max_zoom: f32,
     pub jitter_px: f32,
+    pub box_min_width: f32,
+    pub box_min_height: f32,
+    pub box_max_width: f32,
+    pub box_max_height: f32,
 }
 
 impl Default for MagnifyConfig {
@@ -192,6 +198,21 @@ pub struct PickerConfig {
 impl Default for PickerConfig {
     fn default() -> Self {
         section_default(&["picker"])
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FloatsConfig {
+    pub version_width: f32,
+    pub version_height: f32,
+    pub pipe_width: f32,
+    pub settings_width: f32,
+    pub settings_height: f32,
+}
+
+impl Default for FloatsConfig {
+    fn default() -> Self {
+        section_default(&["floats"])
     }
 }
 
@@ -270,6 +291,8 @@ pub struct RenderConfig {
     pub ram_budget_mb: usize,
     pub max_texture_edge: u32,
     pub prefetch_pages: usize,
+    pub region_copy_dpi: u32,
+    pub region_copy_max_edge: u32,
 }
 
 impl Default for RenderConfig {
@@ -537,6 +560,7 @@ pub struct ConfigFile {
     pub discord: DiscordConfig,
     pub analytics: AnalyticsConfig,
     pub dict: DictConfig,
+    pub floats: FloatsConfig,
     pub welcome: WelcomeConfig,
     pub keymap: KeymapConfig,
     pub chains: BTreeMap<String, Vec<String>>,
@@ -566,6 +590,8 @@ impl ConfigFile {
         if self.general.hint_chars.trim().chars().count() < 4 {
             self.general.hint_chars = "asdfghjklweruiop".to_owned();
         }
+        self.general.min_hint_image_pt =
+            clamp_finite(self.general.min_hint_image_pt, 16.0, 0.0, 200.0);
 
         self.window.width = clamp_finite(self.window.width, 1280.0, 320.0, 7680.0);
         self.window.height = clamp_finite(self.window.height, 820.0, 240.0, 4320.0);
@@ -610,6 +636,20 @@ impl ConfigFile {
         self.magnify.width = clamp_finite(self.magnify.width, 280.0, 120.0, 900.0);
         self.magnify.height = clamp_finite(self.magnify.height, 180.0, 80.0, 700.0);
         self.magnify.nudge_px = clamp_finite(self.magnify.nudge_px, 24.0, 1.0, 200.0);
+        self.magnify.box_min_width = clamp_finite(self.magnify.box_min_width, 140.0, 40.0, 400.0);
+        self.magnify.box_min_height = clamp_finite(self.magnify.box_min_height, 90.0, 30.0, 300.0);
+        self.magnify.box_max_width = clamp_finite(
+            self.magnify.box_max_width,
+            720.0,
+            self.magnify.box_min_width,
+            1600.0,
+        );
+        self.magnify.box_max_height = clamp_finite(
+            self.magnify.box_max_height,
+            540.0,
+            self.magnify.box_min_height,
+            1200.0,
+        );
 
         self.picker.visible_rows = self.picker.visible_rows.clamp(4, 48);
         self.picker.max_width = clamp_finite(self.picker.max_width, 680.0, 320.0, 1600.0);
@@ -635,6 +675,8 @@ impl ConfigFile {
         self.render.prefetch_pages = self.render.prefetch_pages.min(64);
         self.render.vram_budget_mb = self.render.vram_budget_mb.clamp(32, 8192);
         self.render.ram_budget_mb = self.render.ram_budget_mb.clamp(32, 8192);
+        self.render.region_copy_dpi = self.render.region_copy_dpi.clamp(72, 600);
+        self.render.region_copy_max_edge = self.render.region_copy_max_edge.clamp(200, 4096);
 
         self.calibre.card_width = clamp_finite(self.calibre.card_width, 160.0, 110.0, 280.0);
         self.discord.debounce_secs = self.discord.debounce_secs.clamp(1, 300);
@@ -642,6 +684,12 @@ impl ConfigFile {
         self.dict.scan_context_lines = self.dict.scan_context_lines.min(8);
         self.dict.float_max_width = clamp_finite(self.dict.float_max_width, 460.0, 220.0, 1000.0);
         self.dict.float_max_height = clamp_finite(self.dict.float_max_height, 360.0, 160.0, 900.0);
+
+        self.floats.version_width = clamp_finite(self.floats.version_width, 420.0, 120.0, 1200.0);
+        self.floats.version_height = clamp_finite(self.floats.version_height, 140.0, 80.0, 900.0);
+        self.floats.pipe_width = clamp_finite(self.floats.pipe_width, 520.0, 120.0, 1200.0);
+        self.floats.settings_width = clamp_finite(self.floats.settings_width, 280.0, 120.0, 1200.0);
+        self.floats.settings_height = clamp_finite(self.floats.settings_height, 420.0, 80.0, 900.0);
 
         let fs = &mut self.theme.font_sizes;
         fs.header_title = clamp_finite(fs.header_title, 18.0, 6.0, 64.0);
@@ -1003,6 +1051,7 @@ mod defaults_tests {
         assert_matches(&["discord"], &DiscordConfig::default());
         assert_matches(&["analytics"], &AnalyticsConfig::default());
         assert_matches(&["dict"], &DictConfig::default());
+        assert_matches(&["floats"], &FloatsConfig::default());
         assert_matches(&["theme", "font_sizes"], &FontSizes::default());
         assert_matches(&["welcome"], &WelcomeConfig::default());
     }

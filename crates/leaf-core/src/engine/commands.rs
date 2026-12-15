@@ -43,18 +43,19 @@ impl AppState {
                 );
                 let pane = self.active_pane();
                 let (vw, vh) = pane.last_viewport;
+                let version_w = self.config.raw.floats.version_width;
                 let lines: Vec<String> = text.lines().map(str::to_owned).collect();
                 self.float = Some(FloatSurfaceState {
                     pane_id: pane.id,
                     tier: FloatTier::Tier3Focused,
                     anchor_pane_rect: [
-                        ((vw - 420.0).max(16.0)) * 0.5,
+                        ((vw - version_w).max(16.0)) * 0.5,
                         (vh * 0.35).max(16.0),
-                        420.0,
+                        version_w,
                         0.0,
                     ],
-                    preferred_w: 420.0,
-                    preferred_h: 140.0,
+                    preferred_w: version_w,
+                    preferred_h: self.config.raw.floats.version_height,
                     hover_seq: self.hover_grace_seq,
                     pointer_over_link: false,
                     pointer_over_card: false,

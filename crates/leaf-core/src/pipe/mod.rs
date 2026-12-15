@@ -131,30 +131,36 @@ pub fn sweep_pid_temp_dir() {
     }
 }
 
-/// Rasterize normalized page region `[nx0, ny0, nx1, ny1]` at `300 DPI` to `<temp>/leaf-<pid>/crop-<seq>.png`.
+/// Rasterize normalized page region `[nx0, ny0, nx1, ny1]` at `dpi`
+/// to `<temp>/leaf-<pid>/crop-<seq>.png`.
 /// Rasterize one normalized page region to packed RGBA bytes
-/// (300 DPI, clamped to 4096px per axis) for clipboard image copy.
+/// (at `dpi`, clamped to 4096px per axis) for clipboard image copy.
+/// `max_edge` caps the cropped region's longest edge (px) by
+/// shrinking the render dimensions before rasterization.
 pub fn rasterize_page_region_rgba(
     path: &Path,
     format: DocFormat,
     epub_cfg: &EpubConfig,
     mupdf_page_idx: usize,
     norm_rect: [f32; 4],
+    dpi: u32,
+    max_edge: u32,
 ) -> Result<(Vec<u8>, u32, u32)> {
     let doc = open_doc_with_epub_cfg(path, format, epub_cfg)?;
-    let dpi_scale = 300.0_f32 / 72.0_f32;
+    let dpi_scale = dpi as f32 / 72.0_f32;
     let page = doc.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
     let pw = ((bounds.width() * dpi_scale).round() as u32).clamp(1, 4096);
     let ph = ((bounds.height() * dpi_scale).round() as u32).clamp(1, 4096);
     // Work cap: shrink the render so the cropped region lands near
-    // 1600px max edge instead of rasterizing a full 300-DPI page
+    // `max_edge`px max edge instead of rasterizing a full-DPI page
     // just to crop a stamp-sized image out of it.
     let region_w = (norm_rect[2] - norm_rect[0]).clamp(0.0, 1.0) * pw as f32;
     let region_h = (norm_rect[3] - norm_rect[1]).clamp(0.0, 1.0) * ph as f32;
     let longest = region_w.max(region_h);
-    let (pw, ph) = if longest > 1600.0 {
-        let scale = 1600.0 / longest;
+    let max_edge = max_edge as f32;
+    let (pw, ph) = if longest > max_edge {
+        let scale = max_edge / longest;
         (
             ((pw as f32 * scale).round() as u32).clamp(1, 4096),
             ((ph as f32 * scale).round() as u32).clamp(1, 4096),
@@ -196,9 +202,18 @@ pub fn rasterize_page_region_png(
     epub_cfg: &EpubConfig,
     mupdf_page_idx: usize,
     norm_rect: [f32; 4],
+    dpi: u32,
+    max_edge: u32,
 ) -> Result<PathBuf> {
-    let (crop_rgba, crop_w, crop_h) =
-        rasterize_page_region_rgba(path, format, epub_cfg, mupdf_page_idx, norm_rect)?;
+    let (crop_rgba, crop_w, crop_h) = rasterize_page_region_rgba(
+        path,
+        format,
+        epub_cfg,
+        mupdf_page_idx,
+        norm_rect,
+        dpi,
+        max_edge,
+    )?;
     save_crop_png(&crop_rgba, crop_w, crop_h)
 }
 
