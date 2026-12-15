@@ -10,18 +10,18 @@ impl AppState {
     }
 
     pub(super) fn make_measure_job(
-        buf: &Buffer,
+        buffer: &Buffer,
         reload_epoch: crate::buffer::ReloadEpoch,
         logical_page: usize,
     ) -> MeasurePageJob {
         MeasurePageJob {
-            buffer_id: buf.id,
-            generation: buffer_generation(buf.id),
+            buffer_id: buffer.id,
+            generation: buffer_generation(buffer.id),
             reload_epoch,
-            path: buf.path.clone(),
-            format: buf.format,
+            path: buffer.path.clone(),
+            format: buffer.format,
             logical_page,
-            mupdf_page_idx: buf.mupdf_page_index(logical_page),
+            mupdf_page_idx: buffer.mupdf_page_index(logical_page),
         }
     }
 
@@ -40,10 +40,10 @@ impl AppState {
         self.pool.mailbox().enqueue_measure_jobs(jobs);
     }
 
-    fn tile_id_for(buf: &Buffer, page_idx: u32, zoom_bucket: u16) -> TileId {
+    fn tile_id_for(buffer: &Buffer, page_idx: u32, zoom_bucket: u16) -> TileId {
         TileId {
-            buffer_id: buf.id,
-            reload_epoch: buf.reload_epoch,
+            buffer_id: buffer.id,
+            reload_epoch: buffer.reload_epoch,
             page_idx,
             zoom_bucket,
         }
@@ -57,8 +57,8 @@ impl AppState {
     /// Enqueue a measure job for a visible page whose size is still
     /// the unmeasured seed (lazy measurement on approach; the
     /// attach-time cap only covers the first pages + anchor window).
-    fn enqueue_lazy_measure(&self, buf: &Buffer, page_idx: u32) {
-        let key = buf.page_key(page_idx);
+    fn enqueue_lazy_measure(&self, buffer: &Buffer, page_idx: u32) {
+        let key = buffer.page_key(page_idx);
         // Backoff after a failed probe (mirrors the failed-tile
         // negative cache): a corrupt page must not churn workers.
         if self
@@ -78,8 +78,8 @@ impl AppState {
         self.pool
             .mailbox()
             .enqueue_measure_jobs(vec![Self::make_measure_job(
-                buf,
-                buf.reload_epoch,
+                buffer,
+                buffer.reload_epoch,
                 page_idx as usize,
             )]);
     }
@@ -93,13 +93,13 @@ impl AppState {
     fn make_tile_job(
         &self,
         pane_id: PaneId,
-        buf: &Buffer,
+        buffer: &Buffer,
         page_idx: u32,
         bucket: u16,
         scale: f32,
     ) -> (TileId, RenderPageJob) {
-        let tile_id = Self::tile_id_for(buf, page_idx, bucket);
-        let page_size = buf.page_sizes[page_idx as usize];
+        let tile_id = Self::tile_id_for(buffer, page_idx, bucket);
+        let page_size = buffer.page_sizes[page_idx as usize];
         let (tw, th) = clamp_raster_dimensions(
             page_size.width,
             page_size.height,
@@ -112,9 +112,9 @@ impl AppState {
             RenderPageJob {
                 pane_id,
                 tile_id,
-                path: buf.path.clone(),
-                format: buf.format,
-                mupdf_page_idx: buf.mupdf_page_index(page_idx as usize),
+                path: buffer.path.clone(),
+                format: buffer.format,
+                mupdf_page_idx: buffer.mupdf_page_index(page_idx as usize),
                 target_w: tw,
                 target_h: th,
             },
@@ -152,7 +152,7 @@ impl AppState {
             self.clear_pane_render_state(pane.id);
             return;
         };
-        let Some(buf) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffers.get(buffer_id) else {
             self.clear_pane_render_state(pane.id);
             return;
         };
@@ -160,7 +160,7 @@ impl AppState {
         let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
         let layout = compute_layout_with_metrics(
-            buf,
+            buffer,
             &view,
             pane.anchor,
             pane.just_jumped,
@@ -181,10 +181,12 @@ impl AppState {
         let mut visible_jobs = Vec::new();
         let mut visible_rows = Vec::new();
         let mut protected_tiles: HashSet<TileId> = HashSet::new();
-        let max_sy = (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
-        let disp_sy = (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy);
-        let vis_top = layout.scroll_y.min(disp_sy) - ROW_GAP_PX;
-        let vis_bot = layout.scroll_y.max(disp_sy) + viewport_h + ROW_GAP_PX;
+        let max_display_scroll_y =
+            (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
+        let display_scroll_y =
+            (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_display_scroll_y);
+        let vis_top = layout.scroll_y.min(display_scroll_y) - ROW_GAP_PX;
+        let vis_bot = layout.scroll_y.max(display_scroll_y) + viewport_h + ROW_GAP_PX;
 
         for row in &layout.rows {
             let is_visible = match view.scroll_mode {
@@ -197,10 +199,10 @@ impl AppState {
                 visible_rows.push(row.row_idx);
                 for page in &row.pages {
                     let (tile_id, job) =
-                        self.make_tile_job(pane.id, buf, page.page_idx, bucket, layout.scale);
+                        self.make_tile_job(pane.id, buffer, page.page_idx, bucket, layout.scale);
                     protected_tiles.insert(tile_id);
-                    if !buf.page_sizes[page.page_idx as usize].measured {
-                        self.enqueue_lazy_measure(buf, page.page_idx);
+                    if !buffer.page_sizes[page.page_idx as usize].measured {
+                        self.enqueue_lazy_measure(buffer, page.page_idx);
                     }
                     if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
                         visible_jobs.push(job);
@@ -219,24 +221,29 @@ impl AppState {
             // Mirror the view (app.rs view_magnify_lens): clamped lens
             // centre against effective (smooth-scroll) display scroll,
             // not the raw reticle against the settled scroll.
-            let (disp_sx, disp_sy) = {
-                let max_sx = (layout.total_width_px - viewport_w).max(0.0);
-                let max_sy = (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
+            let (display_scroll_x, display_scroll_y) = {
+                let max_display_scroll_x = (layout.total_width_px - viewport_w).max(0.0);
+                let max_display_scroll_y =
+                    (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
                 (
-                    (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_sx),
-                    (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy),
+                    (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_display_scroll_x),
+                    (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_display_scroll_y),
                 )
             };
             let [lx, ly, lw, lh] = mag.lens_rect_in_pane(viewport_w, viewport_h);
-            let (cx, cy) = (lx + lw * 0.5, ly + lh * 0.5);
+            let (center_x, center_y) = (lx + lw * 0.5, ly + lh * 0.5);
             for row in &layout.rows {
                 for p in &row.pages {
-                    let px = p.doc_x - disp_sx;
-                    let py = p.doc_y - disp_sy;
-                    if cx >= px && cx <= px + p.width_px && cy >= py && cy <= py + p.height_px {
+                    let px = p.doc_x - display_scroll_x;
+                    let py = p.doc_y - display_scroll_y;
+                    if center_x >= px
+                        && center_x <= px + p.width_px
+                        && center_y >= py
+                        && center_y <= py + p.height_px
+                    {
                         let (mag_tid, job) = self.make_tile_job(
                             pane.id,
-                            buf,
+                            buffer,
                             p.page_idx,
                             mag_bucket,
                             layout.scale * mag.zoom_factor,
@@ -277,9 +284,9 @@ impl AppState {
         let mut prefetch_jobs = Vec::new();
         if include_prefetch {
             let all_rows = build_spread_rows_cached(
-                buf.id,
-                buf.sizes_version,
-                &buf.page_sizes,
+                buffer.id,
+                buffer.sizes_version,
+                &buffer.page_sizes,
                 view.spread,
                 view.spread_offset,
                 view.direction,
@@ -308,13 +315,18 @@ impl AppState {
                     continue;
                 }
                 for slot in &row.slots {
-                    let tile_id = Self::tile_id_for(buf, slot.page_idx, bucket);
-                    if !buf.page_sizes[slot.page_idx as usize].measured {
-                        self.enqueue_lazy_measure(buf, slot.page_idx);
+                    let tile_id = Self::tile_id_for(buffer, slot.page_idx, bucket);
+                    if !buffer.page_sizes[slot.page_idx as usize].measured {
+                        self.enqueue_lazy_measure(buffer, slot.page_idx);
                     }
                     if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
-                        let (_, job) =
-                            self.make_tile_job(pane.id, buf, slot.page_idx, bucket, layout.scale);
+                        let (_, job) = self.make_tile_job(
+                            pane.id,
+                            buffer,
+                            slot.page_idx,
+                            bucket,
+                            layout.scale,
+                        );
                         prefetch_jobs.push(job);
                     }
                 }

@@ -327,6 +327,12 @@ impl AppState {
         });
     }
 
+    /// Fallback anchor for a dict float with no page rect to attach
+    /// to: 240-wide, centred horizontally, at 35% of pane height.
+    fn dict_float_anchor(viewport_w: f32, viewport_h: f32) -> [f32; 4] {
+        [viewport_w * 0.5 - 120.0, viewport_h * 0.35, 240.0, 20.0]
+    }
+
     pub(super) fn lookup_selection_dict(&mut self) {
         let Some(sel) = self.selection.clone() else {
             self.push_toast(
@@ -378,7 +384,7 @@ impl AppState {
             .and_then(|&(pg, r)| self.page_norm_rect_to_pane(pane_id, pg, r))
             .unwrap_or_else(|| {
                 let (viewport_w, viewport_h) = self.active_pane().last_viewport;
-                [viewport_w * 0.5 - 120.0, viewport_h * 0.35, 240.0, 20.0]
+                Self::dict_float_anchor(viewport_w, viewport_h)
             });
         self.dict_lookup_and_install(
             sel_text,
@@ -501,7 +507,7 @@ impl AppState {
             .and_then(|&(pg, r)| self.page_norm_rect_to_pane(pane_id, pg, r))
             .unwrap_or_else(|| {
                 let (viewport_w, viewport_h) = self.active_pane().last_viewport;
-                [viewport_w * 0.5 - 120.0, viewport_h * 0.35, 240.0, 20.0]
+                Self::dict_float_anchor(viewport_w, viewport_h)
             });
         self.dict_lookup_and_install(text, scan_win, rects, anchor_pane_rect, pane_id);
     }
