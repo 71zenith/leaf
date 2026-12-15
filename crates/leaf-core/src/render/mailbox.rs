@@ -58,12 +58,16 @@ pub struct VerifyReloadJob {
     pub buffer_id: BufferId,
     pub generation: u32,
     pub expected_epoch: u64,
+    /// Monotonic enqueue sequence assigned by the mailbox: in-flight
+    /// entries are distinguishable even for same buffer+epoch races.
+    pub seq: u64,
     pub path: PathBuf,
     pub format: DocFormat,
 }
 
 #[derive(Debug, Clone)]
 pub struct RenderCoverJob {
+    pub generation: u64,
     pub item_key: String,
     pub calibre_cover: Option<PathBuf>,
     pub doc_fallback: Option<(DocFormat, PathBuf)>,
@@ -111,10 +115,15 @@ struct MailboxState {
     /// registered by the owning worker so unwanted renders can be
     /// aborted mid-run from any thread.
     cookie_ptrs: HashMap<TileId, usize>,
+    /// Tiles whose cookie was aborted mid-run: MuPDF abort breaks the
+    /// run loop WITHOUT setting `incomplete`, so partial results must
+    /// be detected via this mark (cleared on register/finish).
+    cookie_aborted: HashSet<TileId>,
     cancel_requeues: HashMap<TileId, u32>,
     /// Verify-reload jobs popped by workers but not yet applied by the
     /// engine, in pop order: (buffer_id, expected_epoch).
-    reload_in_flight: Vec<(BufferId, u64)>,
+    reload_in_flight: Vec<(BufferId, u64, u64)>,
+    next_reload_seq: u64,
     removed_seq: u64,
     removed_buffers: VecDeque<(u64, BufferId)>,
 }
@@ -148,6 +157,20 @@ impl RenderMailbox {
 
     pub fn remove_buffer(&self, buffer_id: BufferId) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
+        // Abort this buffer's in-flight renders, then purge registry
+        // state so closed buffers cannot leak entries.
+        let doomed: Vec<TileId> = st
+            .cookie_ptrs
+            .keys()
+            .copied()
+            .filter(|t| t.buffer_id == buffer_id)
+            .collect();
+        for tid in doomed {
+            abort_cookie_ptr(&mut st, tid);
+        }
+        st.cookie_ptrs.retain(|t, _| t.buffer_id != buffer_id);
+        st.cookie_aborted.retain(|t| t.buffer_id != buffer_id);
+        st.cancel_requeues.retain(|t, _| t.buffer_id != buffer_id);
         st.buffer_epoch.remove(&buffer_id);
         st.background_measure
             .retain(|job| job.buffer_id != buffer_id);
@@ -157,6 +180,7 @@ impl RenderMailbox {
             .retain(|job| job.buffer_id != buffer_id);
         st.background_reload
             .retain(|job| job.buffer_id != buffer_id);
+        st.reload_in_flight.retain(|(b, _, _)| *b != buffer_id);
         for set in st.wanted_by_pane.values_mut() {
             set.retain(|t| t.buffer_id != buffer_id);
         }
@@ -227,15 +251,7 @@ impl RenderMailbox {
             st.wanted_by_pane.insert(pane_id, wanted);
         }
         // Abort in-flight renders nobody wants anymore, mid-run.
-        let unwanted_cookies: Vec<usize> = st
-            .cookie_ptrs
-            .iter()
-            .filter(|(tid, _)| !st.wanted_by_pane.values().any(|w| w.contains(tid)))
-            .map(|(_, ptr)| *ptr)
-            .collect();
-        for ptr in unwanted_cookies {
-            abort_cookie_ptr(ptr);
-        }
+        abort_unwanted_cookies(&mut st);
 
         visible.retain(|j| !st.in_flight_tiles.contains(&j.tile_id));
         prefetch.retain(|j| !st.in_flight_tiles.contains(&j.tile_id));
@@ -272,6 +288,7 @@ impl RenderMailbox {
         st.visible_by_pane.remove(&pane_id);
         st.prefetch_by_pane.remove(&pane_id);
         st.pane_order.retain(|&p| p != pane_id);
+        abort_unwanted_cookies(&mut st);
     }
 
     pub fn enqueue_single_visible(&self, mut job: RenderPageJob) {
@@ -345,11 +362,13 @@ impl RenderMailbox {
         self.cv.notify_all();
     }
 
-    pub fn enqueue_verify_reload(&self, job: VerifyReloadJob) {
+    pub fn enqueue_verify_reload(&self, mut job: VerifyReloadJob) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         if st.shutdown {
             return;
         }
+        st.next_reload_seq += 1;
+        job.seq = st.next_reload_seq;
         st.background_reload
             .retain(|existing| existing.buffer_id != job.buffer_id);
         st.background_reload.push_back(job);
@@ -407,12 +426,10 @@ impl RenderMailbox {
         self.pop_blocking_for_worker(0)
     }
 
-    pub fn pop_blocking_for_worker(&self, worker_idx: usize) -> Option<WorkerJob> {
-        let _ = worker_idx;
+    pub fn pop_blocking_for_worker(&self, _worker_idx: usize) -> Option<WorkerJob> {
         // No EPUB taboo worker: pinning EPUB to worker 0 let one long
         // search starve every visible EPUB tile while other workers
         // idled. Any worker may open the document into its own cache.
-        let allow_epub = true;
         let mut guard = self.inner.lock().expect("mailbox lock poisoned");
         loop {
             let st = &mut *guard;
@@ -425,7 +442,6 @@ impl RenderMailbox {
                 &st.pane_order,
                 &st.in_flight_tiles,
                 &st.wanted_by_pane,
-                allow_epub,
             ) {
                 st.in_flight_tiles.insert(job.tile_id);
                 return Some(WorkerJob::RenderPage {
@@ -434,32 +450,23 @@ impl RenderMailbox {
                 });
             }
 
-            if let Some(pos) = st
-                .background_open
-                .iter()
-                .position(|job| allow_epub || job.format != DocFormat::Epub)
+            if let Some(pos) = st.background_open.iter().position(|_| true)
                 && let Some(job) = st.background_open.remove(pos)
             {
                 return Some(WorkerJob::OpenDocument(job));
             }
 
-            if let Some(pos) = st
-                .background_reload
-                .iter()
-                .position(|job| allow_epub || job.format != DocFormat::Epub)
+            if let Some(pos) = st.background_reload.iter().position(|_| true)
                 && let Some(job) = st.background_reload.remove(pos)
             {
                 st.reload_in_flight
-                    .push((job.buffer_id, job.expected_epoch));
+                    .push((job.buffer_id, job.expected_epoch, job.seq));
                 return Some(WorkerJob::VerifyReload(job));
             }
 
             st.background_search
                 .retain(|job| job.active_search_gen.load(Ordering::Relaxed) == job.search_gen);
-            if let Some(pos) = st
-                .background_search
-                .iter()
-                .position(|job| allow_epub || job.format != DocFormat::Epub)
+            if let Some(pos) = st.background_search.iter().position(|_| true)
                 && let Some(job) = st.background_search.remove(pos)
             {
                 return Some(WorkerJob::SearchDocument(job));
@@ -470,7 +477,6 @@ impl RenderMailbox {
                 &st.pane_order,
                 &st.in_flight_tiles,
                 &st.wanted_by_pane,
-                allow_epub,
             ) {
                 st.in_flight_tiles.insert(job.tile_id);
                 return Some(WorkerJob::RenderPage {
@@ -479,22 +485,14 @@ impl RenderMailbox {
                 });
             }
 
-            if let Some(pos) = st
-                .background_measure
-                .iter()
-                .position(|job| allow_epub || job.format != DocFormat::Epub)
+            if let Some(pos) = st.background_measure.iter().position(|_| true)
                 && let Some(job) = st.background_measure.remove(pos)
             {
                 return Some(WorkerJob::MeasurePage(job));
             }
 
-            if let Some(pos) = st.background_covers.iter().position(|job| {
-                allow_epub
-                    || job
-                        .doc_fallback
-                        .as_ref()
-                        .is_none_or(|(fmt, _)| *fmt != DocFormat::Epub)
-            }) && let Some(job) = st.background_covers.remove(pos)
+            if let Some(pos) = st.background_covers.iter().position(|_| true)
+                && let Some(job) = st.background_covers.remove(pos)
             {
                 return Some(WorkerJob::RenderCover(job));
             }
@@ -506,6 +504,12 @@ impl RenderMailbox {
     pub fn register_cookie(&self, tile_id: TileId, ptr: usize) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         st.cookie_ptrs.insert(tile_id, ptr);
+        st.cookie_aborted.remove(&tile_id);
+    }
+
+    pub fn cookie_was_aborted(&self, tile_id: TileId) -> bool {
+        let st = self.inner.lock().expect("mailbox lock poisoned");
+        st.cookie_aborted.contains(&tile_id)
     }
 
     pub fn unregister_cookie(&self, tile_id: TileId) {
@@ -517,40 +521,53 @@ impl RenderMailbox {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         st.in_flight_tiles.remove(tile_id);
         st.cancel_requeues.remove(tile_id);
+        // Belt-and-braces registry cleanup (panic path never reaches
+        // the worker's unregister hook).
+        st.cookie_ptrs.remove(tile_id);
+        st.cookie_aborted.remove(tile_id);
     }
 
     pub fn finish_in_flight_cancelled(&self, job: RenderPageJob) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         st.in_flight_tiles.remove(&job.tile_id);
-        // Epoch-stale jobs must never requeue (the busy-spin loop: old
-        // epoch -> popped -> stale -> requeued forever). Cap total
-        // cancel-requeues per tile as well so a persistently aborting
-        // run cannot spin the mailbox either.
+        st.cookie_ptrs.remove(&job.tile_id);
+        // Epoch-stale jobs must never requeue (the busy-spin loop).
         if let Some(&min_epoch) = st.buffer_epoch.get(&job.tile_id.buffer_id)
             && job.tile_id.reload_epoch < min_epoch
         {
             st.cancel_requeues.remove(&job.tile_id);
+            st.cookie_aborted.remove(&job.tile_id);
             return;
         }
-        let attempts = st.cancel_requeues.entry(job.tile_id).or_insert(0);
-        *attempts += 1;
-        if *attempts > 3 {
-            return;
-        }
-        if !st.shutdown
-            && st
+        // Count only aborts that actually requeue — scroll-away
+        // cancellations nobody wants must not burn the budget.
+        if st.shutdown
+            || !st
                 .wanted_by_pane
                 .values()
                 .any(|wanted| wanted.contains(&job.tile_id))
         {
-            let q = st.visible_by_pane.entry(job.pane_id).or_default();
-            if !q.iter().any(|existing| existing.tile_id == job.tile_id) {
-                // Back of the visible queue: a cancelled job must not be
-                // promoted ahead of never-started visible work.
-                q.push_back(job);
-                self.cv.notify_all();
-            }
+            return;
         }
+        let already_queued = st
+            .visible_by_pane
+            .get(&job.pane_id)
+            .is_some_and(|q| q.iter().any(|existing| existing.tile_id == job.tile_id));
+        if already_queued {
+            return;
+        }
+        let attempts = st.cancel_requeues.entry(job.tile_id).or_insert(0);
+        if *attempts >= 3 {
+            return;
+        }
+        *attempts += 1;
+        // Back of the visible queue: a cancelled job must not be
+        // promoted ahead of never-started visible work.
+        st.visible_by_pane
+            .entry(job.pane_id)
+            .or_default()
+            .push_back(job);
+        self.cv.notify_all();
     }
 
     pub fn is_render_stale(&self, job: &RenderPageJob) -> bool {
@@ -575,33 +592,25 @@ impl RenderMailbox {
     /// flight behind the one being applied: the older snapshot must be
     /// dropped or the newer one (same expected epoch) is then rejected
     /// as stale and the buffer sticks on the older content forever.
-    pub fn has_newer_reload(&self, buffer_id: BufferId, expected_epoch: u64) -> bool {
+    pub fn has_newer_reload(&self, buffer_id: BufferId, my_seq: u64) -> bool {
         let st = self.inner.lock().expect("mailbox lock poisoned");
         let queued_newer = st
             .background_reload
             .iter()
-            .any(|j| j.buffer_id == buffer_id);
-        if queued_newer {
-            return true;
-        }
-        match st
-            .reload_in_flight
-            .iter()
-            .position(|&(b, e)| b == buffer_id && e == expected_epoch)
-        {
-            Some(pos) => st.reload_in_flight[pos + 1..]
+            .any(|j| j.buffer_id == buffer_id && j.seq > my_seq);
+        queued_newer
+            || st
+                .reload_in_flight
                 .iter()
-                .any(|&(b, _)| b == buffer_id),
-            None => false,
-        }
+                .any(|&(b, _, seq)| b == buffer_id && seq > my_seq)
     }
 
-    pub fn finish_reload(&self, buffer_id: BufferId, expected_epoch: u64) {
+    pub fn finish_reload(&self, buffer_id: BufferId, seq: u64) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         if let Some(pos) = st
             .reload_in_flight
             .iter()
-            .position(|&(b, e)| b == buffer_id && e == expected_epoch)
+            .position(|&(b, _, s)| b == buffer_id && s == seq)
         {
             st.reload_in_flight.remove(pos);
         }
@@ -610,8 +619,9 @@ impl RenderMailbox {
     pub fn shutdown(&self) {
         let mut st = self.inner.lock().expect("mailbox lock poisoned");
         // Abort live renders so worker joins in Drop are prompt.
-        for ptr in st.cookie_ptrs.values().copied().collect::<Vec<_>>() {
-            abort_cookie_ptr(ptr);
+        let live: Vec<TileId> = st.cookie_ptrs.keys().copied().collect();
+        for tid in live {
+            abort_cookie_ptr(&mut st, tid);
         }
         st.shutdown = true;
         st.wanted_by_pane.clear();
@@ -643,10 +653,8 @@ fn pop_from_pane_queues(
     order: &VecDeque<PaneId>,
     in_flight: &HashSet<TileId>,
     wanted_by_pane: &HashMap<PaneId, HashSet<TileId>>,
-    allow_epub: bool,
 ) -> Option<RenderPageJob> {
     let pop_valid = |q: &mut VecDeque<RenderPageJob>| -> Option<RenderPageJob> {
-        let mut skipped_epub = VecDeque::new();
         let mut found = None;
         while let Some(job) = q.pop_front() {
             if in_flight.contains(&job.tile_id)
@@ -654,15 +662,8 @@ fn pop_from_pane_queues(
             {
                 continue;
             }
-            if !allow_epub && job.format == DocFormat::Epub {
-                skipped_epub.push_back(job);
-                continue;
-            }
             found = Some(job);
             break;
-        }
-        while let Some(skipped) = skipped_epub.pop_back() {
-            q.push_front(skipped);
         }
         found
     };
@@ -693,18 +694,38 @@ fn pop_from_pane_queues(
     None
 }
 
-/// Abort a MuPDF cookie owned by a worker thread. mupdf-rs documents
-/// cookies as explicitly designed for cross-thread abort ("another
-/// thread wants to read progress feedback or abort a job... The
-/// communication is unsynchronized without locking"). The owning
-/// worker unregisters the pointer before the cookie is dropped, so
-/// the pointer stays valid for the cookie's whole registered life.
-fn abort_cookie_ptr(ptr: usize) {
-    if ptr != 0 {
-        // SAFETY: see above; `ptr` is `&Cookie` at a live, registered site.
+/// Abort a MuPDF cookie owned by a worker thread and mark the tile
+/// aborted. `fz_cookie.abort` is the first field (offset 0, verified
+/// against mupdf-sys device.h), so a volatile write through the raw
+/// pointer avoids materializing `&mut Cookie` across threads; the
+/// owning worker unregisters the pointer (under this same lock)
+/// before the cookie is dropped, so the pointer stays valid.
+fn abort_cookie_ptr(st: &mut MailboxState, tile_id: TileId) {
+    if let Some(&ptr) = st.cookie_ptrs.get(&tile_id)
+        && ptr != 0
+    {
+        st.cookie_aborted.insert(tile_id);
+        // SAFETY: `ptr` is `&mupdf::Cookie` (single-field wrapper:
+        // offset 0 holds the `*mut fz_cookie`); dereference once to
+        // the C struct, whose offset 0 is `int abort`.
         unsafe {
-            let cookie = &mut *(ptr as *mut mupdf::Cookie);
-            cookie.abort();
+            let inner = *(ptr as *const *mut i32);
+            if !inner.is_null() {
+                std::ptr::write_volatile(inner, 1);
+            }
         }
+    }
+}
+
+/// Abort every registered cookie whose tile no pane wants anymore.
+fn abort_unwanted_cookies(st: &mut MailboxState) {
+    let unwanted: Vec<TileId> = st
+        .cookie_ptrs
+        .keys()
+        .copied()
+        .filter(|tid| !st.wanted_by_pane.values().any(|w| w.contains(tid)))
+        .collect();
+    for tid in unwanted {
+        abort_cookie_ptr(st, tid);
     }
 }

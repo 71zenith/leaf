@@ -105,6 +105,7 @@ pub enum WorkerEvent {
         buffer_id: BufferId,
         generation: u32,
         expected_epoch: u64,
+        seq: u64,
         snapshot: DocumentMetadataSnapshot,
     },
     DocumentOpened {
@@ -131,12 +132,14 @@ pub enum WorkerEvent {
         error: Option<String>,
     },
     CoverReady {
+        generation: u64,
         item_key: String,
         width: u32,
         height: u32,
         rgba: Arc<[u8]>,
     },
     CoverFailed {
+        generation: u64,
         item_key: String,
     },
     DictImportFinished {
@@ -179,6 +182,10 @@ impl WorkerPool {
             let tx = events_tx.clone();
             let handle = thread::Builder::new()
                 .name(format!("mupdf-worker-{idx}"))
+                // MuPDF outline loading recurses in C over hostile
+                // nesting depth; default 2MiB stacks overflow far
+                // earlier than leaf's own depth cap can engage.
+                .stack_size(32 * 1024 * 1024)
                 .spawn(move || worker_loop(idx, mb, cfg, tx))
                 .expect("failed to spawn mupdf worker thread");
             handles.push(handle);
@@ -240,9 +247,50 @@ fn worker_loop(
             dl_order.retain(|&(bid, _, _, _)| !removed.contains(&bid));
             text_cache.prune_removed(&removed);
         }
-        let render_ctx = match &job {
-            WorkerJob::RenderPage { job, .. } => Some((job.tile_id, job.pane_id)),
-            _ => None,
+        #[derive(Clone)]
+        enum PanicCtx {
+            Render(TileId, PaneId),
+            Verify {
+                buffer_id: BufferId,
+                expected_epoch: u64,
+                seq: u64,
+            },
+            Search {
+                buffer_id: BufferId,
+                search_gen: u64,
+                reload_epoch: u64,
+                total_pages: u32,
+            },
+            Open {
+                slot: SplitSlot,
+                pane_id: PaneId,
+                path: PathBuf,
+                request_seq: u64,
+            },
+            Cover(String, u64),
+            Measure,
+        }
+        let panic_ctx = match &job {
+            WorkerJob::RenderPage { job, .. } => PanicCtx::Render(job.tile_id, job.pane_id),
+            WorkerJob::VerifyReload(job) => PanicCtx::Verify {
+                buffer_id: job.buffer_id,
+                expected_epoch: job.expected_epoch,
+                seq: job.seq,
+            },
+            WorkerJob::SearchDocument(job) => PanicCtx::Search {
+                buffer_id: job.buffer_id,
+                search_gen: job.search_gen,
+                reload_epoch: job.reload_epoch,
+                total_pages: job.total_pages as u32,
+            },
+            WorkerJob::OpenDocument(job) => PanicCtx::Open {
+                slot: job.slot,
+                pane_id: job.pane_id,
+                path: job.path.clone(),
+                request_seq: job.request_seq,
+            },
+            WorkerJob::RenderCover(job) => PanicCtx::Cover(job.item_key.clone(), job.generation),
+            WorkerJob::MeasurePage(_) => PanicCtx::Measure,
         };
         // A panic inside MuPDF glue must not kill the thread: a dead
         // worker wedges its in-flight tile forever (and, with EPUB
@@ -350,6 +398,7 @@ fn worker_loop(
                     ) {
                         Ok(Some(cov)) => {
                             let _ = tx.unbounded_send(WorkerEvent::CoverReady {
+                                generation: cjob.generation,
                                 item_key: cjob.item_key,
                                 width: cov.width,
                                 height: cov.height,
@@ -358,6 +407,7 @@ fn worker_loop(
                         }
                         _ => {
                             let _ = tx.unbounded_send(WorkerEvent::CoverFailed {
+                                generation: cjob.generation,
                                 item_key: cjob.item_key,
                             });
                         }
@@ -367,13 +417,59 @@ fn worker_loop(
         }));
         if outcome.is_err() {
             tracing::error!(worker = worker_idx, "worker panicked; dropping job");
-            if let Some((tile_id, pane_id)) = render_ctx {
-                mailbox.finish_in_flight(&tile_id);
-                let _ = tx.unbounded_send(WorkerEvent::RenderFailed {
+            // Every job kind gets its completion cleanup/event so no
+            // subsystem wedges (stale cookie registry, ghost reload,
+            // stuck search/open/cover) on a MuPDF panic.
+            match panic_ctx {
+                PanicCtx::Render(tile_id, pane_id) => {
+                    mailbox.unregister_cookie(tile_id);
+                    mailbox.finish_in_flight(&tile_id);
+                    let _ = tx.unbounded_send(WorkerEvent::RenderFailed {
+                        pane_id,
+                        tile_id,
+                        error: "worker panicked during render".to_owned(),
+                    });
+                }
+                PanicCtx::Verify { buffer_id, seq, .. } => {
+                    mailbox.finish_reload(buffer_id, seq);
+                }
+                PanicCtx::Search {
+                    buffer_id,
+                    search_gen,
+                    reload_epoch,
+                    total_pages,
+                } => {
+                    let _ = tx.unbounded_send(WorkerEvent::SearchProgress {
+                        buffer_id,
+                        search_gen,
+                        reload_epoch,
+                        scanned_pages: 0,
+                        total_pages,
+                        new_hits: Vec::new(),
+                        done: true,
+                    });
+                }
+                PanicCtx::Open {
+                    slot,
                     pane_id,
-                    tile_id,
-                    error: "worker panicked during render".to_owned(),
-                });
+                    path,
+                    request_seq,
+                } => {
+                    let _ = tx.unbounded_send(WorkerEvent::DocumentOpened {
+                        slot,
+                        pane_id,
+                        path,
+                        request_seq,
+                        result: Err("worker panicked during open".to_owned()),
+                    });
+                }
+                PanicCtx::Cover(item_key, generation) => {
+                    let _ = tx.unbounded_send(WorkerEvent::CoverFailed {
+                        generation,
+                        item_key,
+                    });
+                }
+                PanicCtx::Measure => {}
             }
         }
     }
@@ -603,13 +699,14 @@ fn handle_verify_reload(
             buffer_id: job.buffer_id,
             generation: job.generation,
             expected_epoch: job.expected_epoch,
+            seq: job.seq,
             snapshot,
         });
     } else {
         // No event will ever arrive for this job: unregister it from
         // the mailbox's in-flight reload list so later verifies are
         // not mistaken for "newer" than a ghost entry.
-        mailbox.finish_reload(job.buffer_id, job.expected_epoch);
+        mailbox.finish_reload(job.buffer_id, job.seq);
     }
 }
 
@@ -664,7 +761,11 @@ fn handle_render_job(
         }
     }
     let slot = dl_cache.entry(dl_key).or_insert(None);
-    let abort_check = || mailbox.is_render_stale(job);
+    let abort_check = || {
+        // MuPDF abort breaks runs without setting `incomplete`, so the
+        // mailbox's aborted-mark is part of the stale predicate.
+        mailbox.is_render_stale(job) || mailbox.cookie_was_aborted(job.tile_id)
+    };
     let tile_id = job.tile_id;
     let cookie_hook = |ptr: usize| {
         if ptr == 0 {
