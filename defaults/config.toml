@@ -19,6 +19,8 @@ spread_offset = false              # isolate cover page on first row in dual mod
 shader = "none"                    # "none" | "dark" | "sepia"
 zen_mode = false                   # hide header, progress bar, and statusline
 scroll_step_px = 64.0              # h/j/k/l scroll distance (px)
+edge_scroll_px = 28.0              # drag edge auto-scroll zone (px)
+edge_scroll_ms = 50                # drag edge auto-scroll tick (ms)
 smooth_scroll = true               # damped smooth scrolling in continuous mode
 wheel_scroll_px = 48.0             # mouse wheel scroll distance per line (px)
 smooth_scroll_speed = 22.0         # smooth scroll damping coefficient
@@ -47,6 +49,9 @@ zoom_step = 0.5                    # +/- and Ctrl+Wheel step in magnify mode
 width = 280.0                      # lens width (px)
 height = 180.0                     # lens height (px)
 nudge_px = 24.0                    # keyboard h/j/k/l reticle step (px)
+min_zoom = 1.5                     # magnifier zoom floor
+max_zoom = 6.0                     # magnifier zoom ceiling
+jitter_px = 8.0                    # mouse jitter ignored after keyboard reticle moves (px)
 
 [picker]
 visible_rows = 18                  # visible candidate rows in Unified Picker
@@ -60,6 +65,9 @@ font_size = 11.5                   # base font size (pt)
 
 [render]
 worker_threads = 2                 # MuPDF worker threads (1..4)
+text_cache_pages = 64              # main-thread page-text cache (pages)
+link_cache_pages = 128             # main-thread page-link cache (pages)
+display_list_cache = 8             # display lists kept per worker
 vram_budget_mb = 384               # texture budget (MB)
 ram_budget_mb = 512                # decoded page cache budget (MB)
 max_texture_edge = 2816            # max raster dimension (2560..3072 px)
@@ -218,6 +226,17 @@ float_max_height = 360.0
 "C-i" = "nav.jump_forward"
 "q" = "pane.close"
 ":" = "picker.ex"
+
+# Visual-mode key remaps: token -> replacement token fed through the
+# built-in visual handler (find-target chars are taken literally).
+# Example: swap j/k motions with "Up"/"Down" by uncommenting:
+# [keymap.visual_remap]
+# "j" = "Down"
+# "k" = "Up"
+
+[pipes.echo]
+program = "echo"
+args = ["{selection}"]
 
 [[rules]]
 pattern = "*.cbz"

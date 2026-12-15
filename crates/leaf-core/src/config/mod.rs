@@ -114,6 +114,8 @@ pub struct ViewConfig {
     pub shader: ShaderMode,
     pub zen_mode: bool,
     pub scroll_step_px: f32,
+    pub edge_scroll_px: f32,
+    pub edge_scroll_ms: u64,
     pub smooth_scroll: bool,
     pub wheel_scroll_px: f32,
     pub smooth_scroll_speed: f32,
@@ -167,6 +169,9 @@ pub struct MagnifyConfig {
     pub width: f32,
     pub height: f32,
     pub nudge_px: f32,
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+    pub jitter_px: f32,
 }
 
 impl Default for MagnifyConfig {
@@ -232,6 +237,9 @@ impl EpubConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderConfig {
     pub worker_threads: usize,
+    pub text_cache_pages: usize,
+    pub link_cache_pages: usize,
+    pub display_list_cache: usize,
     pub vram_budget_mb: usize,
     pub ram_budget_mb: usize,
     pub max_texture_edge: u32,
@@ -311,6 +319,10 @@ pub struct KeymapConfig {
     /// override these. This is where the shared `SPC` leader block
     /// lives, defined once instead of per mode.
     pub global: BTreeMap<String, BindingValue>,
+    /// Visual-mode token remaps: key token -> replacement token fed
+    /// through the built-in visual key handler (find-target chars are
+    /// taken literally, before remapping).
+    pub visual_remap: BTreeMap<String, String>,
     pub normal: BTreeMap<String, BindingValue>,
     pub welcome: BTreeMap<String, BindingValue>,
     pub magnify: BTreeMap<String, BindingValue>,
@@ -469,6 +481,8 @@ impl ConfigFile {
         self.window.height = clamp_finite(self.window.height, 820.0, 240.0, 4320.0);
 
         self.view.scroll_step_px = clamp_finite(self.view.scroll_step_px, 64.0, 1.0, 2000.0);
+        self.view.edge_scroll_px = clamp_finite(self.view.edge_scroll_px, 28.0, 0.0, 200.0);
+        self.view.edge_scroll_ms = self.view.edge_scroll_ms.clamp(10, 500);
         self.view.wheel_scroll_px = clamp_finite(self.view.wheel_scroll_px, 48.0, 1.0, 2000.0);
         self.view.smooth_scroll_speed =
             clamp_finite(self.view.smooth_scroll_speed, 22.0, 4.0, 120.0);
@@ -488,6 +502,20 @@ impl ConfigFile {
         self.search.max_hits = self.search.max_hits.clamp(50, 20_000);
 
         self.magnify.default_zoom = clamp_finite(self.magnify.default_zoom, 3.0, 1.5, 6.0);
+        self.magnify.min_zoom = clamp_finite(self.magnify.min_zoom, 1.5, 1.0, 4.0);
+        self.magnify.max_zoom = clamp_finite(
+            self.magnify.max_zoom,
+            6.0,
+            self.magnify.min_zoom.max(1.0),
+            12.0,
+        );
+        self.magnify.jitter_px = clamp_finite(self.magnify.jitter_px, 8.0, 0.0, 64.0);
+        self.magnify.default_zoom = clamp_finite(
+            self.magnify.default_zoom,
+            3.0,
+            self.magnify.min_zoom,
+            self.magnify.max_zoom,
+        );
         self.magnify.zoom_step = clamp_finite(self.magnify.zoom_step, 0.5, 0.1, 2.0);
         self.magnify.width = clamp_finite(self.magnify.width, 280.0, 120.0, 900.0);
         self.magnify.height = clamp_finite(self.magnify.height, 180.0, 80.0, 700.0);
@@ -502,6 +530,9 @@ impl ConfigFile {
         self.epub.font_size = clamp_finite(self.epub.font_size, 11.5, 4.0, 128.0);
 
         self.render.worker_threads = self.render.worker_threads.clamp(1, 4);
+        self.render.text_cache_pages = self.render.text_cache_pages.clamp(16, 4096);
+        self.render.link_cache_pages = self.render.link_cache_pages.clamp(16, 4096);
+        self.render.display_list_cache = self.render.display_list_cache.clamp(1, 64);
         self.render.max_texture_edge = self.render.max_texture_edge.clamp(2560, 3072);
         self.render.prefetch_pages = self.render.prefetch_pages.min(64);
         self.render.vram_budget_mb = self.render.vram_budget_mb.clamp(32, 8192);

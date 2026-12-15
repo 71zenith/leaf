@@ -477,11 +477,12 @@ impl LeafApp {
                         if self.engine.selection_edge_dir(pane_id).is_some()
                             || self.engine.visual_edge_dir(pane_id).is_some()
                         {
+                            let edge_ms = self.engine.config().raw.view.edge_scroll_ms;
                             task = Task::batch([
                                 task,
                                 Task::perform(
                                     async move {
-                                        async_sleep(Duration::from_millis(50)).await;
+                                        async_sleep(Duration::from_millis(edge_ms)).await;
                                         pane_id
                                     },
                                     Message::SelectionEdgeTick,
@@ -687,11 +688,12 @@ impl LeafApp {
                     || self.engine.visual_edge_step(pane_id);
                 let drain = self.apply_effects(Vec::new());
                 if stepped {
+                    let edge_ms = self.engine.config().raw.view.edge_scroll_ms;
                     Task::batch([
                         drain,
                         Task::perform(
                             async move {
-                                async_sleep(Duration::from_millis(50)).await;
+                                async_sleep(Duration::from_millis(edge_ms)).await;
                                 pane_id
                             },
                             Message::SelectionEdgeTick,

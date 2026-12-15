@@ -18,7 +18,7 @@ pub use layout::{
     effective_display_scroll, quantize_zoom_bucket, row_index_for_page,
     zoom_around_cursor_with_metrics,
 };
-pub use magnify::MagnifyState;
+pub use magnify::{MagnifyLimits, MagnifyState};
 pub use split::{SplitLayout, SplitSlot};
 
 slotmap::new_key_type! {

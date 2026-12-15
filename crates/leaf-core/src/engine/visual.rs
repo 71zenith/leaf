@@ -1161,6 +1161,11 @@ impl AppState {
                 v.count = None;
             }
         }
+        // Configured visual remaps (token -> token) apply to motion /
+        // operator keys only; a pending find target above was already
+        // consumed literally.
+        let remapped = self.config.raw.keymap.visual_remap.get(token).cloned();
+        let token: &str = remapped.as_deref().unwrap_or(token);
         // Pending text-object prefix (i/a).
         if let Some(around) = self.visual.as_ref().and_then(|v| v.pending_obj_around) {
             match token {

@@ -1,10 +1,17 @@
-pub const MAGNIFY_MIN_ZOOM: f32 = 1.5;
-pub const MAGNIFY_MAX_ZOOM: f32 = 6.0;
-pub const MAGNIFY_MOUSE_JITTER_THRESHOLD_PX: f32 = 8.0;
+/// Zoom/jitter limits for a magnifier lens (from `[magnify]` config).
+#[derive(Debug, Clone, Copy)]
+pub struct MagnifyLimits {
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+    pub jitter_px: f32,
+}
 
 #[derive(Debug, Clone)]
 pub struct MagnifyState {
     pub zoom_factor: f32,
+    pub zoom_min: f32,
+    pub zoom_max: f32,
+    pub jitter_px: f32,
     pub center_pane_pos: (f32, f32),
     pub box_size_px: (f32, f32),
     pub keyboard_reticle: bool,
@@ -18,6 +25,7 @@ impl MagnifyState {
         initial_pos: Option<(f32, f32)>,
         default_zoom: f32,
         box_size: (f32, f32),
+        limits: MagnifyLimits,
     ) -> Self {
         // Entering magnify before the first layout report (viewport still
         // 0x0) must not pin the lens centre to the origin corner.
@@ -27,7 +35,10 @@ impl MagnifyState {
         );
         let pos = initial_pos.unwrap_or((eff_w * 0.5, eff_h * 0.5));
         Self {
-            zoom_factor: default_zoom.clamp(MAGNIFY_MIN_ZOOM, MAGNIFY_MAX_ZOOM),
+            zoom_factor: default_zoom.clamp(limits.min_zoom, limits.max_zoom),
+            zoom_min: limits.min_zoom,
+            zoom_max: limits.max_zoom,
+            jitter_px: limits.jitter_px,
             center_pane_pos: (
                 pos.0.clamp(0.0, eff_w.max(1.0)),
                 pos.1.clamp(0.0, eff_h.max(1.0)),
@@ -66,7 +77,7 @@ impl MagnifyState {
             && let Some((ax, ay)) = self.reticle_anchor_mouse
         {
             let dist = (pos.0 - ax).hypot(pos.1 - ay);
-            if dist < MAGNIFY_MOUSE_JITTER_THRESHOLD_PX {
+            if dist < self.jitter_px {
                 // Ignored jitter must not re-anchor the threshold.
                 return;
             }
@@ -90,7 +101,7 @@ impl MagnifyState {
         let next = self.zoom_factor + delta;
         let inv = (1.0 / s).round().max(1.0);
         let snapped = (next * inv).round() / inv;
-        self.zoom_factor = snapped.clamp(MAGNIFY_MIN_ZOOM, MAGNIFY_MAX_ZOOM);
+        self.zoom_factor = snapped.clamp(self.zoom_min, self.zoom_max);
     }
 
     /// Clamped `[x, y, w, h]` rect inside the active pane bounds.
@@ -137,6 +148,11 @@ mod tests {
             Some((0.0, 0.0)),
             3.0,
             (280.0, 180.0),
+            MagnifyLimits {
+                min_zoom: 1.5,
+                max_zoom: 6.0,
+                jitter_px: 8.0,
+            },
         );
         let [x, y, w, h] = mag.lens_rect_in_pane(1000.0, 800.0);
         assert_eq!((x, y, w, h), (8.0, 8.0, 280.0, 180.0));
@@ -150,6 +166,11 @@ mod tests {
             Some((500.0, 400.0)),
             3.0,
             (280.0, 180.0),
+            MagnifyLimits {
+                min_zoom: 1.5,
+                max_zoom: 6.0,
+                jitter_px: 8.0,
+            },
         );
         let [x, y, w, h] = mag.lens_rect_in_pane(1000.0, 800.0);
         assert_eq!(x + w * 0.5, 500.0);
@@ -162,6 +183,11 @@ mod tests {
             Some((25.0, 20.0)),
             3.0,
             (280.0, 180.0),
+            MagnifyLimits {
+                min_zoom: 1.5,
+                max_zoom: 6.0,
+                jitter_px: 8.0,
+            },
         );
         let [x, y, w, h] = mag.lens_rect_in_pane(50.0, 40.0);
         assert_eq!((x, y, w, h), (8.0, 8.0, 80.0, 60.0));
@@ -175,6 +201,11 @@ mod tests {
             Some((500.0, 400.0)),
             3.0,
             (280.0, 180.0),
+            MagnifyLimits {
+                min_zoom: 1.5,
+                max_zoom: 6.0,
+                jitter_px: 8.0,
+            },
         );
         mag.move_reticle(24.0, 0.0, 1000.0, 800.0, (500.0, 400.0));
         mag.on_mouse_move((504.0, 400.0), 1000.0, 800.0);

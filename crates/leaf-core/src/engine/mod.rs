@@ -64,9 +64,6 @@ use crate::selection::{SelectionState, hit_test_char, line_bounds_around, word_b
 use crate::store::{SavedDocState, StoreHandle, now_unix_secs};
 use crate::text::{PageTextData, extract_page_text_from_doc, merge_line_union_rects};
 
-pub const MAX_TEXT_CACHE_PAGES: usize = 64;
-pub const MAX_LINK_CACHE_PAGES: usize = 128;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     Welcome,
@@ -275,6 +272,7 @@ impl AppState {
             config.raw.render.worker_threads,
             config.raw.epub.clone(),
             worker_events_tx.clone(),
+            config.raw.render.display_list_cache,
         );
         let discord = if config.raw.discord.enabled {
             DiscordWorker::spawn(&config.raw.discord.client_id)
@@ -282,6 +280,8 @@ impl AppState {
             None
         };
         let dict_reader = DictReader::open_readonly(&xdg.dicts_db());
+        let text_cache_pages = config.raw.render.text_cache_pages;
+        let link_cache_pages = config.raw.render.link_cache_pages;
 
         Self {
             xdg,
@@ -316,9 +316,9 @@ impl AppState {
             search: SearchState::default(),
             search_debounce_seq: 0,
             yank_ring: initial_data.yank_ring,
-            text_cache: crate::render::LruCache::new(MAX_TEXT_CACHE_PAGES),
+            text_cache: crate::render::LruCache::new(text_cache_pages),
             image_cache: crate::render::LruCache::new(64),
-            link_cache: crate::render::LruCache::new(MAX_LINK_CACHE_PAGES),
+            link_cache: crate::render::LruCache::new(link_cache_pages),
             main_docs: HashMap::new(),
             hovered_link: None,
             store,

@@ -208,6 +208,7 @@ impl WorkerPool {
         worker_count: usize,
         epub_config: EpubConfig,
         events_tx: Sender<WorkerEvent>,
+        display_list_cache_cap: usize,
     ) -> Self {
         let count = worker_count.clamp(1, 4);
         let mailbox = Arc::new(RenderMailbox::new());
@@ -224,7 +225,7 @@ impl WorkerPool {
                 // nesting depth; default 2MiB stacks overflow far
                 // earlier than leaf's own depth cap can engage.
                 .stack_size(32 * 1024 * 1024)
-                .spawn(move || worker_loop(idx, mb, cfg, tx))
+                .spawn(move || worker_loop(idx, mb, cfg, tx, display_list_cache_cap))
                 .expect("failed to spawn mupdf worker thread");
             handles.push(handle);
         }
@@ -267,6 +268,7 @@ fn worker_loop(
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
     tx: Sender<WorkerEvent>,
+    display_list_cache_cap: usize,
 ) {
     // Thread-local cache of `!Send` `mupdf::Document` handles and extracted text pages.
     let mut doc_cache: HashMap<crate::buffer::BufferVersion, WorkerDoc> = HashMap::new();
@@ -353,6 +355,7 @@ fn worker_loop(
                         &epub_config,
                         &mut doc_cache,
                         &mut dl_order,
+                        display_list_cache_cap,
                         &mut preopened_docs,
                         &job,
                     );
@@ -866,14 +869,13 @@ fn handle_verify_reload(
 
 type RenderedTileBytes = (u32, u32, Arc<[u8]>);
 
-const DISPLAY_LIST_CACHE_CAP: usize = 8;
-
 #[allow(clippy::too_many_arguments)]
 fn handle_render_job(
     mailbox: &RenderMailbox,
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut HashMap<crate::buffer::BufferVersion, WorkerDoc>,
     dl_order: &mut VecDeque<DlKey>,
+    display_list_cache_cap: usize,
     preopened_docs: &mut HashMap<PathBuf, (EpubConfig, Document, Instant, u64, u128)>,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
@@ -895,7 +897,7 @@ fn handle_render_job(
         dl_order.push_back(k);
     } else {
         dl_order.push_back(dl_key);
-        while dl_order.len() > DISPLAY_LIST_CACHE_CAP {
+        while dl_order.len() > display_list_cache_cap.max(1) {
             if let Some(old) = dl_order.pop_front() {
                 if let Some(doc_entry) = doc_cache.get_mut(&old.0) {
                     doc_entry.lists.remove(&old.1);

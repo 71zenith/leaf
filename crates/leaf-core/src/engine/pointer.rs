@@ -786,9 +786,10 @@ impl AppState {
             return None;
         }
         let vh = pane.last_viewport.1;
-        if pos.1 < 28.0 {
+        let edge_px = self.config.raw.view.edge_scroll_px;
+        if pos.1 < edge_px {
             Some(-1)
-        } else if pos.1 > vh - 28.0 {
+        } else if pos.1 > vh - edge_px {
             Some(1)
         } else {
             None
@@ -1038,9 +1039,10 @@ impl AppState {
             return None;
         }
         let vh = pane.last_viewport.1;
-        if pos.1 < 28.0 {
+        let edge_px = self.config.raw.view.edge_scroll_px;
+        if pos.1 < edge_px {
             Some(-1)
-        } else if pos.1 > vh - 28.0 {
+        } else if pos.1 > vh - edge_px {
             Some(1)
         } else {
             None
@@ -1156,6 +1158,11 @@ impl AppState {
                     self.config.raw.magnify.width,
                     self.config.raw.magnify.height,
                 ),
+                crate::pane::MagnifyLimits {
+                    min_zoom: self.config.raw.magnify.min_zoom,
+                    max_zoom: self.config.raw.magnify.max_zoom,
+                    jitter_px: self.config.raw.magnify.jitter_px,
+                },
             ));
             self.schedule_renders_for_slot(self.active_slot);
         }
