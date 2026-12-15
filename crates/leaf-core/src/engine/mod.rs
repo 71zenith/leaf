@@ -111,6 +111,14 @@ pub enum EngineEffect {
     TileEvicted(Vec<TileId>),
     Toast(ToastItem),
     CopyToClipboard(String),
+    /// Copy raw RGBA pixels to the clipboard as an image (image
+    /// hints in follow mode); the yank ring records a file:// URI
+    /// for the same capture.
+    CopyImageToClipboard {
+        rgba: std::sync::Arc<[u8]>,
+        width: u32,
+        height: u32,
+    },
     OpenExternalUrl(String),
     StartHoverGraceTimer(u64),
     ScheduleDiscordDebounce {

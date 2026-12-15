@@ -132,17 +132,19 @@ pub fn sweep_pid_temp_dir() {
 }
 
 /// Rasterize normalized page region `[nx0, ny0, nx1, ny1]` at `300 DPI` to `<temp>/leaf-<pid>/crop-<seq>.png`.
-pub fn rasterize_page_region_png(
+/// Rasterize one normalized page region to packed RGBA bytes
+/// (300 DPI, clamped to 4096px per axis) for clipboard image copy.
+pub fn rasterize_page_region_rgba(
     path: &Path,
     format: DocFormat,
     epub_cfg: &EpubConfig,
     mupdf_page_idx: usize,
     norm_rect: [f32; 4],
-) -> Result<PathBuf> {
+) -> Result<(Vec<u8>, u32, u32)> {
     let doc = open_doc_with_epub_cfg(path, format, epub_cfg)?;
+    let dpi_scale = 300.0_f32 / 72.0_f32;
     let page = doc.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
-    let dpi_scale = 300.0_f32 / 72.0_f32;
     let pw = ((bounds.width() * dpi_scale).round() as u32).clamp(1, 4096);
     let ph = ((bounds.height() * dpi_scale).round() as u32).clamp(1, 4096);
     let Some(samples) =
@@ -156,7 +158,6 @@ pub fn rasterize_page_region_png(
     let pw = pw as usize;
     let ph = ph as usize;
     let stride = pw * 4;
-
     let x0 = ((norm_rect[0].clamp(0.0, 1.0) * pw as f32).floor() as usize).min(pw - 1);
     let y0 = ((norm_rect[1].clamp(0.0, 1.0) * ph as f32).floor() as usize).min(ph - 1);
     let x1 = ((norm_rect[2].clamp(0.0, 1.0) * pw as f32).ceil() as usize).clamp(x0 + 1, pw);
@@ -170,12 +171,29 @@ pub fn rasterize_page_region_png(
         let row_end = row_start + (x1 - x0) * 4;
         crop_rgba.extend_from_slice(&samples[row_start..row_end]);
     }
+    Ok((crop_rgba, crop_w, crop_h))
+}
 
+/// Same rasterization, saved as a PNG file in the private temp dir.
+pub fn rasterize_page_region_png(
+    path: &Path,
+    format: DocFormat,
+    epub_cfg: &EpubConfig,
+    mupdf_page_idx: usize,
+    norm_rect: [f32; 4],
+) -> Result<PathBuf> {
+    let (crop_rgba, crop_w, crop_h) =
+        rasterize_page_region_rgba(path, format, epub_cfg, mupdf_page_idx, norm_rect)?;
+    save_crop_png(&crop_rgba, crop_w, crop_h)
+}
+
+/// Save already-rasterized RGBA as a PNG in the private temp dir.
+pub fn save_crop_png(rgba: &[u8], width: u32, height: u32) -> Result<PathBuf> {
     let dir = pid_temp_dir();
     ensure_private_temp_dir(&dir)?;
     let seq = CROP_SEQ.fetch_add(1, Ordering::Relaxed);
     let out_path = dir.join(format!("crop-{seq}.png"));
-    save_rgba_png(&out_path, crop_w, crop_h, &crop_rgba)?;
+    save_rgba_png(&out_path, width, height, rgba)?;
     Ok(out_path)
 }
 

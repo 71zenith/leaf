@@ -1536,6 +1536,20 @@ impl LeafApp {
                 EngineEffect::CopyToClipboard(text) => {
                     tasks.push(iced::clipboard::write(text).map(|_| Message::PickerCardNoop));
                 }
+                EngineEffect::CopyImageToClipboard {
+                    rgba,
+                    width,
+                    height,
+                } => {
+                    let image = iced::clipboard::Image {
+                        rgba: rgba.to_vec().into(),
+                        size: iced::Size { width, height },
+                    };
+                    tasks.push(
+                        iced::clipboard::write(iced::clipboard::Content::Image(image))
+                            .map(|_| Message::PickerCardNoop),
+                    );
+                }
                 EngineEffect::OpenExternalUrl(url) => {
                     let effs = self.engine.launch_external_url(&url);
                     for sub in effs {
