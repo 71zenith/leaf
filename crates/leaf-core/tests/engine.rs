@@ -11,11 +11,84 @@ use zip::write::SimpleFileOptions;
 use leaf_core::AppState;
 use leaf_core::buffer::{DocFormat, PageSizePt, open_mupdf_document, rasterize_mupdf_page};
 use leaf_core::command::CommandInvocation;
+use leaf_core::config::PaneViewSettings;
 use leaf_core::config::{Config, EpubConfig, XdgDirs};
 use leaf_core::pane::{
-    ReadingDirection, ScrollAnchor, ScrollMode, SplitSlot, SpreadMode, ZoomMode, build_spread_rows,
-    compute_layout, zoom_around_cursor,
+    LayoutMetrics, ReadingDirection, ScrollAnchor, ScrollMode, ShaderMode, SplitSlot, SpreadMode,
+    ZoomMode, build_spread_rows, compute_layout_with_metrics, zoom_around_cursor_with_metrics,
 };
+
+/// Test-local wrappers over the `_with_metrics` layout entry points
+/// (the production wrappers were deleted with the migration).
+#[allow(clippy::too_many_arguments)]
+fn compute_layout(
+    buffer: &leaf_core::buffer::Buffer,
+    scroll_mode: ScrollMode,
+    zoom_mode: ZoomMode,
+    spread: SpreadMode,
+    direction: ReadingDirection,
+    spread_offset: bool,
+    anchor: ScrollAnchor,
+    just_jumped: bool,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> std::sync::Arc<leaf_core::pane::ComputedLayout> {
+    let view = PaneViewSettings {
+        scroll_mode,
+        zoom_mode,
+        spread,
+        direction,
+        spread_offset,
+        shader: ShaderMode::None,
+        smooth_scroll: false,
+        scroll_step_px: 64.0,
+    };
+    compute_layout_with_metrics(
+        buffer,
+        &view,
+        anchor,
+        just_jumped,
+        viewport_w,
+        viewport_h,
+        LayoutMetrics::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn zoom_around_cursor(
+    buffer: &leaf_core::buffer::Buffer,
+    scroll_mode: ScrollMode,
+    old_zoom: ZoomMode,
+    new_scale: f32,
+    spread: SpreadMode,
+    direction: ReadingDirection,
+    spread_offset: bool,
+    old_anchor: ScrollAnchor,
+    viewport_w: f32,
+    viewport_h: f32,
+    cursor_x: f32,
+    cursor_y: f32,
+) -> (ZoomMode, ScrollAnchor) {
+    let old_view = PaneViewSettings {
+        scroll_mode,
+        zoom_mode: old_zoom,
+        spread,
+        direction,
+        spread_offset,
+        shader: ShaderMode::None,
+        smooth_scroll: false,
+        scroll_step_px: 64.0,
+    };
+    zoom_around_cursor_with_metrics(
+        buffer,
+        &old_view,
+        new_scale,
+        old_anchor,
+        (viewport_w, viewport_h),
+        (cursor_x, cursor_y),
+        LayoutMetrics::default(),
+    )
+}
 use leaf_core::render::{
     RenderMailbox, RenderPageJob, RenderPriority, TileCache, TileId, WorkerJob,
 };

@@ -144,10 +144,6 @@ impl TileCache {
         self.total_bytes
     }
 
-    pub fn budget_bytes(&self) -> usize {
-        self.budget_bytes
-    }
-
     pub fn contains(&self, id: &TileId) -> bool {
         self.entries.contains_key(id)
     }
@@ -316,10 +312,6 @@ impl TileCache {
         });
     }
 
-    pub fn evict_older_epochs(&mut self, buffer_id: BufferId, keep_epoch: u64) {
-        self.evict_where(|id| id.buffer_id == buffer_id && id.reload_epoch < keep_epoch);
-    }
-
     pub fn evict_all(&mut self) {
         self.evict_where(|_| true);
     }
@@ -421,28 +413,6 @@ mod tests {
         cache.insert(t3, 10, 10, Arc::clone(&chunk));
         assert_eq!(cache.take_evictions(), vec![t2]);
         assert!(cache.contains(&t1));
-    }
-
-    #[test]
-    fn evict_older_epochs_bulk_evicts_stale_epoch_only() {
-        let mut cache = TileCache::new(32, 32);
-        let chunk: Arc<[u8]> = Arc::from(vec![0u8; 1024 * 1024]);
-        let bid = test_bid();
-        let (t1, t2, t3) = (
-            tile(bid, 0, 1, 100),
-            tile(bid, 1, 1, 100),
-            tile(bid, 0, 2, 100),
-        );
-        cache.insert(t1, 10, 10, Arc::clone(&chunk));
-        cache.insert(t2, 10, 10, Arc::clone(&chunk));
-        cache.insert(t3, 10, 10, Arc::clone(&chunk));
-
-        cache.evict_older_epochs(bid, 2);
-        let mut evicted = cache.take_evictions();
-        evicted.sort_by_key(|id| id.page_idx);
-        assert_eq!(evicted, vec![t1, t2]);
-        assert!(cache.contains(&t3));
-        assert_eq!(cache.total_bytes(), chunk.len());
     }
 
     #[test]

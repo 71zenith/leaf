@@ -334,9 +334,7 @@ fn test_trie_counts_chords_which_key_and_escape_unwind() {
     assert!(resolver.active_which_key().is_some());
 
     match resolver.feed("z", &trie, InputMode::Normal) {
-        KeyResolution::Unbound { redraw_dirty } => {
-            assert!(redraw_dirty);
-        }
+        KeyResolution::Unbound => {}
         other => panic!("expected Unbound after SPC z, got {other:?}"),
     }
     assert!(resolver.active_which_key().is_none());

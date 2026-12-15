@@ -419,7 +419,7 @@ impl AppState {
         if !changed {
             return false;
         }
-        // B-POS3: `active_page` is derived from layout; refresh it after
+        // `active_page` is derived from layout; refresh it after
         // the viewport change instead of leaving the pre-resize value.
         if let Some(slot) = self.slot_for_pane_id(pane_id) {
             self.refresh_active_page(slot);
@@ -782,7 +782,7 @@ impl AppState {
         pane.stop_smooth_scroll();
         let recorded_page = pane.active_page;
         if slot == self.active_slot && prev_bid != Some(buffer_id) {
-            // B-S2: hits belong to the previous buffer; invalidate the
+            // hits belong to the previous buffer; invalidate the
             // search (generation bump drops in-flight batches). The
             // mouse selection does too (it would yank invisible text).
             self.clear_search();
@@ -1656,7 +1656,7 @@ impl AppState {
     }
 
     pub fn shutdown_flush(&mut self) {
-        // Q8/B-POS2: persist every pane's position (paged turns in a
+        // Q8/persist every pane's position (paged turns in a
         // non-active pane included) before flushing the store.
         let slots: Vec<SplitSlot> = match &self.layout {
             SplitLayout::Single(_) => vec![SplitSlot::Primary],
@@ -2274,16 +2274,4 @@ impl AppState {
     }
 }
 
-pub fn expand_tilde(path: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if let Some(rest) = s.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    } else if s == "~"
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return PathBuf::from(home);
-    }
-    path.to_path_buf()
-}
+pub use crate::config::expand_tilde;

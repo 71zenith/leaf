@@ -128,13 +128,6 @@ impl LibraryItem {
         }
     }
 
-    pub fn series_name(&self) -> Option<&str> {
-        match &self.kind {
-            LibraryItemKind::Calibre { series_name, .. } => series_name.as_deref(),
-            LibraryItemKind::Local { .. } => None,
-        }
-    }
-
     pub fn series_index(&self) -> Option<f64> {
         match &self.kind {
             LibraryItemKind::Calibre { series_index, .. } => *series_index,

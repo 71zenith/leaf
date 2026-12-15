@@ -31,6 +31,13 @@ fn embedded_defaults_value() -> &'static toml::Value {
 /// `{unbind = true}` merge (or otherwise missing) from the embedded
 /// defaults, so deserialization stays total. Sections are exactly
 /// the ones whose `Default` delegates to `section_default`.
+/// True when any glob in `set` matches the file name or full path.
+fn glob_matches(set: &GlobSet, path: &Path) -> bool {
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let full_str = path.to_string_lossy();
+    set.is_match(file_name) || set.is_match(full_str.as_ref())
+}
+
 fn backfill_section_defaults(base: &mut toml::Value) {
     fn fill(dst: &mut toml::Value, src: &toml::Value, path: &[&str]) {
         if path.is_empty() {
@@ -289,8 +296,6 @@ pub enum BindingValue {
         cmd: Option<String>,
         #[serde(default)]
         args: Vec<String>,
-        #[serde(default)]
-        chain: Vec<String>,
         #[serde(default)]
         desc: Option<String>,
         #[serde(default)]
@@ -685,10 +690,7 @@ impl Config {
         if let Some(v) = self.first_rule_field(path, |r| r.discord_private) {
             return v;
         }
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let full_str = path.to_string_lossy();
-        self.discord_ignore_set.is_match(file_name)
-            || self.discord_ignore_set.is_match(full_str.as_ref())
+        glob_matches(&self.discord_ignore_set, path)
     }
 
     pub fn is_analytics_ignored(&self, path: &Path) -> bool {
@@ -698,10 +700,7 @@ impl Config {
         if let Some(v) = self.first_rule_field(path, |r| r.analytics_ignore) {
             return v;
         }
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let full_str = path.to_string_lossy();
-        self.analytics_ignore_set.is_match(file_name)
-            || self.analytics_ignore_set.is_match(full_str.as_ref())
+        glob_matches(&self.analytics_ignore_set, path)
     }
 
     pub fn view_settings_for_path(&self, path: Option<&Path>) -> PaneViewSettings {
@@ -789,20 +788,27 @@ pub fn deep_merge_toml(base: &mut toml::Value, overlay: toml::Value) {
 fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for pat in patterns {
-        let expanded = expand_glob_tilde(pat);
+        let expanded = expand_tilde(Path::new(pat)).to_string_lossy().into_owned();
         let glob = GlobBuilder::new(&expanded).case_insensitive(true).build()?;
         builder.add(glob);
     }
     Ok(builder.build()?)
 }
 
-fn expand_glob_tilde(pat: &str) -> String {
-    if let Some(rest) = pat.strip_prefix("~/")
+/// Expand a leading `~` or `~/` against `$HOME` (the one tilde rule
+/// used by paths, globs, and font paths alike).
+pub fn expand_tilde(path: &Path) -> std::path::PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return Path::new(&home).join(rest);
+        }
+    } else if s == "~"
         && let Some(home) = std::env::var_os("HOME")
     {
-        return Path::new(&home).join(rest).to_string_lossy().into_owned();
+        return Path::new(&home).to_path_buf();
     }
-    pat.to_owned()
+    path.to_path_buf()
 }
 
 fn is_unbind(val: &toml::Value) -> bool {

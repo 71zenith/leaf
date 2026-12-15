@@ -2,6 +2,7 @@
 name = "leaf-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
@@ -26,7 +27,6 @@ tracing-appender = "0.2.5"
 futures = "0.3"
 thiserror = "2"
 nucleo-matcher = "0.3.1"
-# M3-M4 dependencies (enabled as each milestone lands):
 notify = "9.0.0"
 open = "5.4.5"
 roxmltree = "0.21.3"
@@ -36,7 +36,6 @@ discord-rich-presence = "1.1"
 unicode-normalization = "0.1"
 blake3 = "1.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
-# rustc-hash = "2.0"
 
 [dev-dependencies]
 tempfile = "3"

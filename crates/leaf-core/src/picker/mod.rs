@@ -305,7 +305,7 @@ impl PickerState {
         }
         let vis = self.visible_rows.max(1);
         // Backfill the window after shrink: clamp to `len - ROWS`, not
-        // `len - 1`, so the tail does not render as a single row (B-PK4).
+        // `len - 1`, so the tail does not render as a single row .
         let start = self
             .scroll_offset
             .min(self.candidates.len().saturating_sub(vis));
@@ -397,7 +397,7 @@ impl PickerState {
 
         if q_raw.is_empty() {
             // Empty `:` sorts MRU Ex commands to the top. Synthesize entries
-            // for recorded MRU strings carrying args/goto tokens (B-PK2),
+            // for recorded MRU strings carrying args/goto tokens ,
             // which plain spec candidates cannot represent.
             let mut synthesized: Vec<PickerCandidate> = Vec::new();
             let mut synthesized_cmds: Vec<String> = Vec::new();
@@ -509,7 +509,7 @@ impl PickerState {
                 score += (500i64 - mru as i64).max(0);
             }
 
-            // Only the exact command receives the args tail (B-PK3); fuzzy
+            // Only the exact command receives the args tail ; fuzzy
             // matches keep their own args/labels so Enter on a non-exact row
             // cannot execute it with another command's args.
             let is_exact = item.primary == cmd_token
@@ -634,7 +634,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
 
             // Recorded MRU entries may carry args (`set spread dual`) or be a
             // bare goto token (`46`); rank by first token so they resurface
-            // on empty `:` (B-PK2). Keep the earliest rank per token.
+            // on empty `:` . Keep the earliest rank per token.
             let mut mru_map: HashMap<&str, usize> = HashMap::new();
             for (i, s) in ctx.mru_ex_commands.iter().enumerate() {
                 if let Some(token) = s.split_whitespace().next() {
@@ -805,7 +805,7 @@ mod tests {
         assert_eq!(delete_last_word("foobar"), "");
         assert_eq!(delete_last_word(""), "");
         assert_eq!(delete_last_word("   "), "");
-        // Multibyte whitespace: `..=idx` panicked here (Q1/B-PAN1).
+        // Multibyte whitespace: `..=idx` panicked here (Q1/).
         assert_eq!(delete_last_word("foo\u{00A0}bar"), "foo\u{00A0}");
         assert_eq!(delete_last_word("foo\u{2003}bar"), "foo\u{2003}");
         assert_eq!(delete_last_word("foo\u{2003}bar\u{00A0}"), "foo\u{2003}");

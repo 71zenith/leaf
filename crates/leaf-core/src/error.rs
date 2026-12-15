@@ -32,9 +32,6 @@ pub enum LeafError {
 
     #[error("File not found: {0}")]
     FileNotFound(PathBuf),
-
-    #[error("Invalid page index {page} (page count {count})")]
-    PageOutOfRange { page: usize, count: usize },
 }
 
 pub type Result<T> = std::result::Result<T, LeafError>;

@@ -620,7 +620,6 @@ pub struct TocEntry {
     pub depth: usize,
     pub page_idx: u32,
     pub norm_y: f32,
-    pub raw_uri: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -800,7 +799,7 @@ pub fn open_mupdf_document(
             let first = measure_cbz_page_size(&doc, remap[0])?;
             // On probe failure `first` is PageSizePt::default() (measured:false),
             // so page 0 is also retried by lazy measurement instead of being
-            // pinned at a bogus size (B-CBZ7).
+            // pinned at a bogus size .
             let seed = PageSizePt {
                 measured: false,
                 ..first
@@ -902,7 +901,7 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
     let page = doc.load_page(mupdf_page_idx as i32)?;
     let raw_bounds = page.bounds()?;
     if raw_bounds.width() <= 0.0 || raw_bounds.height() <= 0.0 {
-        // Empty bounds: no trustworthy size; leave unmeasured for lazy retry (B-CBZ7).
+        // Empty bounds: no trustworthy size; leave unmeasured for lazy retry .
         return Ok(PageSizePt::default());
     }
     let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
@@ -913,7 +912,7 @@ fn measure_cbz_page_size(doc: &Document, mupdf_page_idx: usize) -> Result<PageSi
     let Some((px_w, px_h)) = probe.borrow().dims else {
         // Probe found no image (corrupt page / run failed): return the
         // unmeasured default instead of a bogus 1x1 measured size, so lazy
-        // measurement retries this page (B-CBZ7).
+        // measurement retries this page .
         return Ok(PageSizePt::default());
     };
     // Size follows the page bounds aspect (MuPDF folds both EXIF
@@ -966,7 +965,7 @@ pub fn extract_toc_with_format(
     );
     // `chapter_for_page` binary-searches by page_idx (partition_point), so the
     // flattened TOC must be sorted by page; stable sort keeps same-page
-    // outline (DFS) order (B-CBZ9).
+    // outline (DFS) order .
     flat.sort_by_key(|entry| entry.page_idx);
     flat
 }
@@ -1034,7 +1033,6 @@ fn flatten_outlines(
                     depth,
                     page_idx: page_idx as u32,
                     norm_y,
-                    raw_uri: item.uri.clone(),
                 });
             }
         }

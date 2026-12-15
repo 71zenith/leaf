@@ -20,5 +20,6 @@ pub mod selection;
 pub mod store;
 pub mod text;
 
-pub use engine::{AppState, EngineEffect, InputMode, NotifySeverity, expand_tilde};
+pub use config::expand_tilde;
+pub use engine::{AppState, EngineEffect, InputMode, NotifySeverity};
 pub use error::{LeafError, Result};

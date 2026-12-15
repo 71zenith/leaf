@@ -119,7 +119,7 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
                         || hay.ends_with('\u{2010}'))
                 {
                     // `String::pop` removes the whole char (2 bytes for
-                    // U+00AD) but the map is per-byte: pop per byte (B-S3).
+                    // U+00AD) but the map is per-byte: pop per byte .
                     if let Some(removed) = hay.pop() {
                         for _ in 0..removed.len_utf8() {
                             byte_to_char_idx.pop();
@@ -209,7 +209,7 @@ pub fn search_page_with_case(
                     snip.trim(),
                     if snip_hi + 1 < chars.len() { "…" } else { "" },
                 );
-                // B-S4: ligature expansion maps several hay bytes onto the
+                // ligature expansion maps several hay bytes onto the
                 // same source char. A later match starting at that same
                 if last_span.is_none_or(|(last_lo, _)| lo != last_lo) {
                     last_span = Some((lo, hi));

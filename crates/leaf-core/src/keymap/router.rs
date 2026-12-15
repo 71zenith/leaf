@@ -36,7 +36,6 @@ pub enum RouteOutcome {
         count: Option<u32>,
     },
     Esc(EscAction),
-    ForwardToModalPicker,
     FloatScroll {
         delta_lines: i32,
     },
@@ -51,9 +50,7 @@ pub enum RouteOutcome {
     LinkHintBackspace,
     VisualKey(String),
     MarkRegisterKey(char),
-    Unbound {
-        redraw_dirty: bool,
-    },
+    Unbound,
 }
 
 #[derive(Debug, Default)]
@@ -71,7 +68,7 @@ impl InputRouter {
         self.resolver.clear();
     }
 
-    /// Deterministic 5-step `Esc` unwind (`SPEC.md` §7.1):
+    /// Deterministic 5-step `Esc` unwind:
     /// 1. Close Unified Picker (restore pre-preview scroll)
     pub fn resolve_escape(&mut self, tier: OverlayTier, mode: InputMode) -> EscAction {
         if self.ime_preedit_active {
@@ -150,7 +147,9 @@ impl InputRouter {
         }
 
         match tier {
-            OverlayTier::ModalPicker => RouteOutcome::ForwardToModalPicker,
+            // Picker text keys are captured by the input widget before
+            // routing; anything reaching here is not ours to handle.
+            OverlayTier::ModalPicker => RouteOutcome::Ignored,
             OverlayTier::ModalRegionSelect => RouteOutcome::Ignored,
             OverlayTier::FocusedFloat {
                 dismiss_on_unhandled,
@@ -230,9 +229,7 @@ impl InputRouter {
                     KeyResolution::Matched { commands, count } => {
                         RouteOutcome::DispatchCommands { commands, count }
                     }
-                    KeyResolution::Unbound { redraw_dirty } => {
-                        RouteOutcome::Unbound { redraw_dirty }
-                    }
+                    KeyResolution::Unbound => RouteOutcome::Unbound,
                 },
             },
         }

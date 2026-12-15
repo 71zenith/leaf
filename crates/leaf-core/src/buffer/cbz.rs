@@ -15,8 +15,6 @@ const MUPDF_CBZ_EXTS: &[&str] = &[
 pub struct CbzIndex {
     /// Maps logical page index -> MuPDF internal page index.
     pub page_remap: Vec<usize>,
-    /// Logical filenames for diagnostics/display.
-    pub logical_names: Vec<String>,
 }
 
 /// Read only the ZIP central directory of a `.cbz` archive (zero image decoding),
@@ -61,11 +59,7 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
     }
 
     let page_remap: Vec<usize> = clean.iter().map(|(mu_idx, _, _)| *mu_idx).collect();
-    let logical_names: Vec<String> = clean.into_iter().map(|(_, _, name)| name).collect();
-    Ok(CbzIndex {
-        page_remap,
-        logical_names,
-    })
+    Ok(CbzIndex { page_remap })
 }
 
 /// Decode one raw CD entry name the way MuPDF's `unzip.c` does:
@@ -308,7 +302,7 @@ fn mupdf_cbz_strnatcmp_bytes(ab: &[u8], bb: &[u8]) -> Ordering {
 
         let (x, y): (i32, i32) = if ca.is_ascii_digit() && cb.is_ascii_digit() {
             // MuPDF accumulates digit runs in C `int`; wrapping mirrors the
-            // compiled overflow semantics (B-CBZ5).
+            // compiled overflow semantics .
             let mut vx: i32 = (ca - b'0') as i32;
             i += 1;
             while i < ab.len() && ab[i].is_ascii_digit() {
@@ -326,7 +320,7 @@ fn mupdf_cbz_strnatcmp_bytes(ab: &[u8], bb: &[u8]) -> Ordering {
             i += usize::from(i < ab.len());
             j += usize::from(j < bb.len());
             // MuPDF compares `toupper` of signed `char`: bytes >= 0x80 are
-            // negative, so e.g. "é.png" (0xC3...) sorts before "z.png" (B-CBZ1).
+            // negative, so e.g. "é.png" (0xC3...) sorts before "z.png" .
             (
                 ca.to_ascii_uppercase() as i8 as i32,
                 cb.to_ascii_uppercase() as i8 as i32,

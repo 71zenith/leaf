@@ -34,7 +34,6 @@ pub struct DictMetadata {
     pub priority: i64,
     pub enabled: bool,
     pub entry_count: usize,
-    pub imported_at: i64,
 }
 
 pub fn normalize_expression(raw: &str) -> String {
@@ -540,7 +539,7 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
     .map_err(|e| format!("failed opening dicts.db: {e}"))?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, title, revision, format, priority, enabled, entry_count, imported_at
+            "SELECT id, title, revision, format, priority, enabled, entry_count
              FROM dictionaries
              ORDER BY priority ASC, id ASC",
         )
@@ -555,7 +554,6 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
                 priority: row.get(4)?,
                 enabled: row.get::<_, i64>(5)? != 0,
                 entry_count: row.get::<_, i64>(6)?.max(0) as usize,
-                imported_at: row.get(7)?,
             })
         })
         .map_err(|e| format!("map dictionaries failed: {e}"))?;

@@ -172,7 +172,7 @@ impl RenderMailbox {
         st.buffer_epoch.remove(&buffer_id);
         st.background_measure
             .retain(|job| job.buffer_id != buffer_id);
-        // B-R10: closed buffers must not leave search/reload work queued
+        // closed buffers must not leave search/reload work queued
         // (workers would scan/verify a document that no longer exists).
         st.background_search
             .retain(|job| job.buffer_id != buffer_id);

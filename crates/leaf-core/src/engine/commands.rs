@@ -122,120 +122,36 @@ impl AppState {
             "library.open" => {
                 self.open_library_in_active_pane();
             }
-            "library.left" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.move_left(vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
-            }
+            "library.left" => self.with_active_library(|lib, vw, vh| lib.move_left(vw, vh)),
             "library.right" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                let should_open = self
-                    .active_pane_mut()
-                    .library_mut()
-                    .is_some_and(|lib| lib.move_right(vw, vh));
-                if should_open {
+                if self.with_active_library_bool(|lib, vw, vh| lib.move_right(vw, vh)) {
                     self.open_selected_library_item(false);
-                } else {
-                    self.request_visible_covers_for_pane_id(pid);
                 }
             }
-            "library.down" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.move_down(count.unwrap_or(1) as usize, vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
-            }
-            "library.up" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.move_up(count.unwrap_or(1) as usize, vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
-            }
-            "library.prev_section" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.prev_section(count.unwrap_or(1) as usize, vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
-            }
-            "library.next_section" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.next_section(count.unwrap_or(1) as usize, vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
-            }
+            "library.down" => self.with_active_library(|lib, vw, vh| {
+                lib.move_down(count.unwrap_or(1) as usize, vw, vh)
+            }),
+            "library.up" => self.with_active_library(|lib, vw, vh| {
+                lib.move_up(count.unwrap_or(1) as usize, vw, vh)
+            }),
+            "library.prev_section" => self.with_active_library(|lib, vw, vh| {
+                lib.prev_section(count.unwrap_or(1) as usize, vw, vh)
+            }),
+            "library.next_section" => self.with_active_library(|lib, vw, vh| {
+                lib.next_section(count.unwrap_or(1) as usize, vw, vh)
+            }),
             "library.first" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.goto_first(count, vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
+                self.with_active_library(|lib, vw, vh| lib.goto_first(count, vw, vh))
             }
-            "library.last" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.goto_last(count, vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
-            }
+            "library.last" => self.with_active_library(|lib, vw, vh| lib.goto_last(count, vw, vh)),
             "library.half_page_down" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.half_page_down(vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
+                self.with_active_library(|lib, vw, vh| lib.half_page_down(vw, vh))
             }
             "library.half_page_up" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.half_page_up(vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
+                self.with_active_library(|lib, vw, vh| lib.half_page_up(vw, vh))
             }
             "library.toggle_view" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.toggle_view_mode(vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
+                self.with_active_library(|lib, vw, vh| lib.toggle_view_mode(vw, vh))
             }
             "library.filter" => {
                 if let Some(lib) = self.active_pane_mut().library_mut() {
@@ -248,24 +164,10 @@ impl AppState {
                 self.refresh_selection_or_search_flag();
             }
             "library.filter_next" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.step_item(true, vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
+                self.with_active_library(|lib, vw, vh| lib.step_item(true, vw, vh))
             }
             "library.filter_prev" => {
-                let (pid, vw, vh) = {
-                    let p = self.active_pane();
-                    (p.id, p.last_viewport.0, p.last_viewport.1)
-                };
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.step_item(false, vw, vh);
-                }
-                self.request_visible_covers_for_pane_id(pid);
+                self.with_active_library(|lib, vw, vh| lib.step_item(false, vw, vh))
             }
             "library.open_selected" => {
                 self.open_selected_library_item(false);
@@ -527,15 +429,6 @@ impl AppState {
             }
             "visual.reselect" => {
                 self.reselect_visual();
-            }
-            "visual.exit" => {
-                if self.mode == InputMode::Visual {
-                    self.exit_visual();
-                }
-            }
-            "visual.yank" => {
-                let count = inv.count.unwrap_or(1);
-                self.visual_yank(count, effects);
             }
             "mode.magnify" => {
                 if self.mode == InputMode::Magnify || self.require_open_doc() {
@@ -812,7 +705,7 @@ impl AppState {
                 );
             }
         }
-        // B-POS3: view changes can move the largest visible page.
+        // view changes can move the largest visible page.
         self.refresh_active_page(self.active_slot);
     }
 

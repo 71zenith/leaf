@@ -1,6 +1,40 @@
 use super::*;
 
 impl AppState {
+    /// Run `f` against the active pane's library (if any), then
+    /// refresh visible covers — the shared tail of every `library.*`
+    /// movement command arm.
+    pub(super) fn with_active_library(&mut self, f: impl FnOnce(&mut LibraryState, f32, f32)) {
+        let (pid, vw, vh) = {
+            let p = self.active_pane();
+            (p.id, p.last_viewport.0, p.last_viewport.1)
+        };
+        if let Some(lib) = self.active_pane_mut().library_mut() {
+            f(lib, vw, vh);
+        }
+        self.request_visible_covers_for_pane_id(pid);
+    }
+
+    /// Bool variant for `library.right`: `true` means "open the
+    /// selected item" (covers refresh skipped, caller opens).
+    pub(super) fn with_active_library_bool(
+        &mut self,
+        f: impl FnOnce(&mut LibraryState, f32, f32) -> bool,
+    ) -> bool {
+        let (pid, vw, vh) = {
+            let p = self.active_pane();
+            (p.id, p.last_viewport.0, p.last_viewport.1)
+        };
+        let opened = self
+            .active_pane_mut()
+            .library_mut()
+            .is_some_and(|lib| f(lib, vw, vh));
+        if !opened {
+            self.request_visible_covers_for_pane_id(pid);
+        }
+        opened
+    }
+
     pub fn open_library_in_active_pane(&mut self) {
         self.open_library_in_slot(self.active_slot);
     }

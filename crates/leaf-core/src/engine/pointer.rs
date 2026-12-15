@@ -100,7 +100,20 @@ impl AppState {
         if let Some(hit) = self.image_cache.get(&key) {
             return Some(std::sync::Arc::clone(hit));
         }
-        let doc = self.main_docs.get(&version)?.clone();
+        let doc = match self.main_docs.get(&version) {
+            Some(doc) => doc.clone(),
+            None => {
+                let buf = self.buffers.get(version.buffer_id)?;
+                let doc = crate::buffer::open_doc_with_epub_cfg(
+                    &buf.path.clone(),
+                    buf.format,
+                    &self.config.raw.epub,
+                )
+                .ok()?;
+                self.main_docs.insert(version, doc.clone());
+                doc
+            }
+        };
         let rects = crate::text::extract_page_images_from_doc(&doc, mu_idx).ok()?;
         let arc = std::sync::Arc::new(rects);
         self.image_cache.insert(key, std::sync::Arc::clone(&arc));

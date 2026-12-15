@@ -54,30 +54,30 @@ pub fn default_tesseract_ocr_pipe() -> PipeConfig {
 }
 
 /// Strictly substitute complete `argv` tokens (never shell-string interpolation).
-pub fn build_pipe_argv(cfg: &PipeConfig, tokens: &PipeTokens) -> Vec<String> {
-    cfg.args
-        .iter()
-        .map(|arg| match arg.as_str() {
-            "{selection}" => tokens.selection.clone(),
-            "{page_text}" => tokens.page_text.clone(),
-            "{region_png}" => tokens.region_png.clone(),
-            "{file}" => tokens.file.clone(),
-            "{page}" => tokens.page_1based.clone(),
-            other => other.to_owned(),
-        })
-        .collect()
-}
-
-pub fn build_pipe_stdin(cfg: &PipeConfig, tokens: &PipeTokens) -> Option<String> {
-    let tpl = cfg.stdin.as_deref()?;
-    Some(match tpl.trim() {
+/// Substitute one whole pipe template token (`{selection}` etc.);
+/// non-token strings pass through unchanged. Whole-token only —
+/// never inside a larger string (AGENTS.md: sys.pipe rule).
+fn substitute_token(token: &str, tokens: &PipeTokens) -> String {
+    match token {
         "{selection}" => tokens.selection.clone(),
         "{page_text}" => tokens.page_text.clone(),
         "{region_png}" => tokens.region_png.clone(),
         "{file}" => tokens.file.clone(),
         "{page}" => tokens.page_1based.clone(),
         other => other.to_owned(),
-    })
+    }
+}
+
+pub fn build_pipe_argv(cfg: &PipeConfig, tokens: &PipeTokens) -> Vec<String> {
+    cfg.args
+        .iter()
+        .map(|arg| substitute_token(arg, tokens))
+        .collect()
+}
+
+pub fn build_pipe_stdin(cfg: &PipeConfig, tokens: &PipeTokens) -> Option<String> {
+    let tpl = cfg.stdin.as_deref()?;
+    Some(substitute_token(tpl.trim(), tokens))
 }
 
 pub fn pid_temp_dir() -> PathBuf {

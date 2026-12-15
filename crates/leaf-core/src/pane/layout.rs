@@ -202,10 +202,6 @@ impl SpreadRow {
     pub fn min_page(&self) -> u32 {
         self.slots.iter().map(|s| s.page_idx).min().unwrap_or(0)
     }
-
-    pub fn max_page(&self) -> u32 {
-        self.slots.iter().map(|s| s.page_idx).max().unwrap_or(0)
-    }
 }
 
 /// Port of Zathura's `zathura/document.c` spread row builder (`pages_per_row`,
@@ -327,25 +323,6 @@ pub struct ComputedLayout {
 
 /// Compute effective scale from `ZoomMode` against the active spread row (or max row width)
 /// following `zathura/adjustment.c`.
-pub fn resolve_scale(
-    rows: &[SpreadRow],
-    anchor_row: usize,
-    scroll_mode: ScrollMode,
-    zoom_mode: ZoomMode,
-    viewport_w: f32,
-    viewport_h: f32,
-) -> f32 {
-    resolve_scale_with_metrics(
-        rows,
-        anchor_row,
-        scroll_mode,
-        zoom_mode,
-        viewport_w,
-        viewport_h,
-        LayoutMetrics::default(),
-    )
-}
-
 pub fn resolve_scale_with_metrics(
     rows: &[SpreadRow],
     anchor_row: usize,
@@ -427,40 +404,6 @@ fn pick_active_page(
         return anchor_page;
     }
     best.page_idx
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn compute_layout(
-    buffer: &Buffer,
-    scroll_mode: ScrollMode,
-    zoom_mode: ZoomMode,
-    spread: SpreadMode,
-    direction: ReadingDirection,
-    spread_offset: bool,
-    anchor: ScrollAnchor,
-    just_jumped: bool,
-    viewport_w: f32,
-    viewport_h: f32,
-) -> Arc<ComputedLayout> {
-    let view = PaneViewSettings {
-        scroll_mode,
-        zoom_mode,
-        spread,
-        direction,
-        spread_offset,
-        shader: crate::pane::ShaderMode::None,
-        smooth_scroll: false,
-        scroll_step_px: 64.0,
-    };
-    compute_layout_with_metrics(
-        buffer,
-        &view,
-        anchor,
-        just_jumped,
-        viewport_w,
-        viewport_h,
-        LayoutMetrics::default(),
-    )
 }
 
 pub fn compute_layout_with_metrics(
@@ -546,7 +489,7 @@ fn compute_layout_uncached(
                 .fold(0.0f32, f32::max);
             total_width_px = max_row_w_px.max(vw);
 
-            // Single centre basis for every row (B-L2): when some row is
+            // Single centre basis for every row : when some row is
             // wider than the viewport all rows centre on the total width,
             // when none is, total == vw so this is viewport-centring.
             let basis = total_width_px.max(vw);
@@ -640,7 +583,7 @@ fn compute_layout_uncached(
 
     let max_scroll_x = (total_width_px - vw).max(0.0);
     // Base the pan decision on total content width, not the anchor row's
-    // width (B-L1): a narrow anchor row in a book with wider rows still
+    // width : a narrow anchor row in a book with wider rows still
     let raw_scroll_x = if total_width_px <= vw {
         0.0
     } else {
@@ -733,42 +676,6 @@ pub fn anchor_from_scroll(
 /// cursor stationary while zooming):
 /// Project `(cursor_x, cursor_y)` in unclamped document coordinates, apply `new_scale`,
 /// keep that exact point pinned under `(cursor_x, cursor_y)`, and clamp last.
-#[allow(clippy::too_many_arguments)]
-pub fn zoom_around_cursor(
-    buffer: &Buffer,
-    scroll_mode: ScrollMode,
-    old_zoom: ZoomMode,
-    new_scale: f32,
-    spread: SpreadMode,
-    direction: ReadingDirection,
-    spread_offset: bool,
-    old_anchor: ScrollAnchor,
-    viewport_w: f32,
-    viewport_h: f32,
-    cursor_x: f32,
-    cursor_y: f32,
-) -> (ZoomMode, ScrollAnchor) {
-    let old_view = PaneViewSettings {
-        scroll_mode,
-        zoom_mode: old_zoom,
-        spread,
-        direction,
-        spread_offset,
-        shader: crate::pane::ShaderMode::None,
-        smooth_scroll: false,
-        scroll_step_px: 64.0,
-    };
-    zoom_around_cursor_with_metrics(
-        buffer,
-        &old_view,
-        new_scale,
-        old_anchor,
-        (viewport_w, viewport_h),
-        (cursor_x, cursor_y),
-        LayoutMetrics::default(),
-    )
-}
-
 pub fn zoom_around_cursor_with_metrics(
     buffer: &Buffer,
     old_view: &PaneViewSettings,
@@ -874,11 +781,66 @@ pub fn quantize_zoom_bucket(logical_scale: f32, scale_factor: f32) -> u16 {
     (eff * 100.0).round().clamp(10.0, 1200.0) as u16
 }
 
+/// Display scroll including the transient smooth-scroll offset
+/// (clamped to the scrollable range). Hit-testing must use this,
+/// not the raw layout scroll, or clicks land on the wrong
+/// char/link mid-animation.
+pub fn effective_display_scroll(
+    pane: &Pane,
+    layout: &ComputedLayout,
+    vw: f32,
+    vh: f32,
+) -> (f32, f32) {
+    let max_sx = (layout.total_width_px - vw).max(0.0);
+    let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
+    (
+        (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_sx),
+        (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// Test-only copy of the former production wrapper (deleted
+    /// with the `_with_metrics` migration); defaults match production.
+    #[allow(clippy::too_many_arguments)]
+    fn compute_layout(
+        buffer: &Buffer,
+        scroll_mode: ScrollMode,
+        zoom_mode: ZoomMode,
+        spread: SpreadMode,
+        direction: ReadingDirection,
+        spread_offset: bool,
+        anchor: ScrollAnchor,
+        just_jumped: bool,
+        viewport_w: f32,
+        viewport_h: f32,
+    ) -> Arc<ComputedLayout> {
+        let view = PaneViewSettings {
+            scroll_mode,
+            zoom_mode,
+            spread,
+            direction,
+            spread_offset,
+            shader: crate::pane::ShaderMode::None,
+            smooth_scroll: false,
+            scroll_step_px: 64.0,
+        };
+        compute_layout_with_metrics(
+            buffer,
+            &view,
+            anchor,
+            just_jumped,
+            viewport_w,
+            viewport_h,
+            LayoutMetrics::default(),
+        )
+    }
+
     use crate::buffer::{BufferId, DocFormat, ReloadEpoch};
 
     fn buffer_with_sizes(sizes: &[(f32, f32)]) -> Buffer {
@@ -979,9 +941,9 @@ mod tests {
             400.0,
             600.0,
         );
-        // B-L2: narrow row centred on total width basis: (800-200)/2.
+        // narrow row centred on total width basis: (800-200)/2.
         assert_eq!(layout.rows[1].doc_x, 300.0);
-        // B-L1: narrow anchor row still pans (was snapped to 0).
+        // narrow anchor row still pans (was snapped to 0).
         assert_eq!(layout.scroll_x, 300.0);
 
         // Total width within viewport: no pan at all.
@@ -1051,22 +1013,4 @@ mod tests {
             assert_eq!(layout.active_page, 1, "{scroll_mode:?}");
         }
     }
-}
-
-/// Display scroll including the transient smooth-scroll offset
-/// (clamped to the scrollable range). Hit-testing must use this,
-/// not the raw layout scroll, or clicks land on the wrong
-/// char/link mid-animation.
-pub fn effective_display_scroll(
-    pane: &Pane,
-    layout: &ComputedLayout,
-    vw: f32,
-    vh: f32,
-) -> (f32, f32) {
-    let max_sx = (layout.total_width_px - vw).max(0.0);
-    let max_sy = (layout.total_height_px + layout.overscroll_px - vh).max(0.0);
-    (
-        (layout.scroll_x + pane.smooth_offset_x).clamp(0.0, max_sx),
-        (layout.scroll_y + pane.smooth_offset_y).clamp(0.0, max_sy),
-    )
 }

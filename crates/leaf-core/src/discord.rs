@@ -117,7 +117,6 @@ enum RpcEvent {
 pub struct DiscordWorker {
     tx: Sender<RpcEvent>,
     handle: Option<JoinHandle<()>>,
-    client_id: String,
     /// Cleared on shutdown: a detached (timed-out) old worker checks
     /// this before applying any queued event, so it can never clear
     /// a replacement worker's presence after the fact.
@@ -142,13 +141,8 @@ impl DiscordWorker {
         Some(Self {
             tx,
             handle: Some(handle),
-            client_id,
             alive,
         })
-    }
-
-    pub fn client_id(&self) -> &str {
-        &self.client_id
     }
 
     pub fn update(&self, payload: PresencePayload) {

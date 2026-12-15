@@ -14,9 +14,9 @@ use crate::library::LibraryState;
 pub use jumplist::{JumpEntry, JumpList, JumpTarget};
 pub use layout::{
     ComputedLayout, LayoutMetrics, PositionedPage, PositionedRow, SpreadRow, SpreadSlot,
-    anchor_from_scroll, build_spread_rows, build_spread_rows_cached, compute_layout,
-    compute_layout_with_metrics, effective_display_scroll, quantize_zoom_bucket, resolve_scale,
-    row_index_for_page, zoom_around_cursor, zoom_around_cursor_with_metrics,
+    anchor_from_scroll, build_spread_rows, build_spread_rows_cached, compute_layout_with_metrics,
+    effective_display_scroll, quantize_zoom_bucket, row_index_for_page,
+    zoom_around_cursor_with_metrics,
 };
 pub use magnify::MagnifyState;
 pub use split::{SplitLayout, SplitSlot};

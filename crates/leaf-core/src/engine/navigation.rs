@@ -93,7 +93,7 @@ impl AppState {
             self.selection = None;
         }
         if self.active_pane().buffer_id == Some(victim_bid) {
-            // B-S2: search hits belong to the closed buffer.
+            // search hits belong to the closed buffer.
             self.clear_search();
         }
         self.tiles.evict_buffer(victim_bid);
@@ -272,14 +272,14 @@ impl AppState {
         let cur_row = row_index_for_page(&rows, pane.active_page);
         let target_row = (cur_row as isize + row_delta).clamp(0, rows.len() as isize - 1) as usize;
         if target_row == cur_row {
-            // B-POS7: at the boundary (or zero delta) turning is a no-op;
+            // at the boundary (or zero delta) turning is a no-op;
             // jumping would snap the anchor back to the row top.
             return;
         }
         let target_page = rows[target_row].min_page();
         let is_seq = row_delta.abs() == 1;
         self.jump_to_page_inner(slot, target_page, 0.0, 0.0, false, is_seq);
-        // Q8/B-POS2: paged turns must persist the reading position.
+        // Q8/paged turns must persist the reading position.
         self.persist_pane_doc_state(slot);
     }
 
@@ -465,7 +465,7 @@ impl AppState {
         self.schedule_renders_for_pane_impl(self.layout.active_pane(slot), false);
     }
 
-    /// B-POS3: `active_page` is a layout-derived value; recompute it from
+    /// `active_page` is a layout-derived value; recompute it from
     /// the pane's current anchor/viewport instead of trusting the stale
     /// stored page after zoom, resize, or `:set` view changes.
     pub(super) fn refresh_active_page(&mut self, slot: SplitSlot) {

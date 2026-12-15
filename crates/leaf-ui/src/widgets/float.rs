@@ -6,7 +6,8 @@ use iced::{Background, Element, Length, Padding, Rectangle};
 
 use leaf_core::float::{
     DictRenderLine, FLOAT_VISIBLE_DICT_LINES, FLOAT_VISIBLE_FOOTNOTE_LINES,
-    FLOAT_VISIBLE_PIPE_LINES, FloatPayload, FloatSurfaceState, build_dict_render_lines,
+    FLOAT_VISIBLE_PIPE_LINES, FloatPayload, FloatSurfaceState, SETTINGS_MENU_ACTIONS,
+    build_dict_render_lines,
 };
 use leaf_core::pane::ShaderMode;
 use leaf_core::render::TileId;
@@ -185,28 +186,28 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let label_col = to_iced(p.base04);
             let value_col = to_iced(p.base0d);
             let on_off = |b: bool| if b { "ON" } else { "OFF" };
-            let rows: [(&str, String, &'static str); 10] = [
-                ("Shader", shader.clone(), "shader"),
-                ("Zoom", zoom.clone(), "zoom_cycle"),
-                ("Spread", on_off(*spread).to_owned(), "spread"),
-                (
-                    "Direction",
-                    if *rtl { "RTL" } else { "LTR" }.to_owned(),
-                    "direction",
-                ),
+            // Row actions come from core's SETTINGS_MENU_ACTIONS by
+            // position — the widget only supplies labels/values, so
+            // keyboard and mouse dispatch can never drift apart.
+            let rows: [(&str, String); 10] = [
+                ("Shader", shader.clone()),
+                ("Zoom", zoom.clone()),
+                ("Spread", on_off(*spread).to_owned()),
+                ("Direction", if *rtl { "RTL" } else { "LTR" }.to_owned()),
                 (
                     "Scroll mode",
                     if *paged { "PAGED" } else { "CONTINUOUS" }.to_owned(),
-                    "scroll_mode",
                 ),
-                ("Smooth scroll", on_off(*smooth).to_owned(), "smooth"),
-                ("Zen", on_off(*zen).to_owned(), "zen"),
-                ("Table of contents", String::new(), "toc"),
-                ("Recent files", String::new(), "recent"),
-                ("Command palette", String::new(), "commands"),
+                ("Smooth scroll", on_off(*smooth).to_owned()),
+                ("Zen", on_off(*zen).to_owned()),
+                ("Table of contents", String::new()),
+                ("Recent files", String::new()),
+                ("Command palette", String::new()),
             ];
+            debug_assert_eq!(rows.len(), SETTINGS_MENU_ACTIONS.len());
             let mut col = column![].spacing(2.0).width(Length::Fill);
-            for (row_idx, (label, value, action)) in rows.into_iter().enumerate() {
+            for (row_idx, (label, value)) in rows.into_iter().enumerate() {
+                let action = SETTINGS_MENU_ACTIONS[row_idx];
                 let row_label_col = if row_idx == *selected {
                     value_col
                 } else {

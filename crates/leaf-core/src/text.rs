@@ -222,7 +222,7 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
     let mut cur_line_max_h = chars[0].rect_norm[3] - chars[0].rect_norm[1];
     let mut cur_line_bottom = chars[0].rect_norm[3];
     // Set after de-hyphenating: swallow leading whitespace of the joined
-    // line so the fragments join directly (B-S8/B-S9).
+    // line so the fragments join directly (/).
     let mut joining_hyphen = false;
 
     for (idx, box_ch) in chars.iter().enumerate() {
@@ -272,7 +272,7 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
                     .iter()
                     .find(|c| c.block_idx == box_ch.block_idx && !c.ch.is_whitespace())
                     .map(|c| c.ch);
-                // De-hyphenate soft wraps; for U+2010 HYPHEN too (B-S8).
+                // De-hyphenate soft wraps; for U+2010 HYPHEN too .
                 // Lowercase continuations drop the hyphen (`hy-\nphen` ->
                 let is_soft_hyphen = (trimmed_end.ends_with('-')
                     || trimmed_end.ends_with('\u{00AD}')
@@ -301,7 +301,7 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
                     }
                     // Skip the separator when the new line starts with
                     // whitespace: that char's own space below is the single
-                    // separator, not a second one (B-S9).
+                    // separator, not a second one .
                     if !ch.is_whitespace() && !out.is_empty() && !out.ends_with('\n') {
                         out.push(' ');
                     }
@@ -314,7 +314,7 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
 
         // Swallow leading whitespace after a de-hyphenated join or a
         // paragraph break: no space inside the joined word, and no
-        // leading space after `\n\n` (B-S9).
+        // leading space after `\n\n` .
         if !(ch.is_whitespace() && (joining_hyphen || out.ends_with('\n'))) {
             if !ch.is_whitespace() {
                 joining_hyphen = false;

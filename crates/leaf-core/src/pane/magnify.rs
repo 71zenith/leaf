@@ -1,6 +1,5 @@
 pub const MAGNIFY_MIN_ZOOM: f32 = 1.5;
 pub const MAGNIFY_MAX_ZOOM: f32 = 6.0;
-pub const MAGNIFY_ZOOM_STEP: f32 = 0.5;
 pub const MAGNIFY_MOUSE_JITTER_THRESHOLD_PX: f32 = 8.0;
 
 #[derive(Debug, Clone)]
@@ -13,10 +12,6 @@ pub struct MagnifyState {
 }
 
 impl MagnifyState {
-    pub fn centered_in(pane_w: f32, pane_h: f32, initial_pos: Option<(f32, f32)>) -> Self {
-        Self::centered_in_with_config(pane_w, pane_h, initial_pos, 3.0, (280.0, 180.0))
-    }
-
     pub fn centered_in_with_config(
         pane_w: f32,
         pane_h: f32,
@@ -57,7 +52,7 @@ impl MagnifyState {
         self.keyboard_reticle = true;
         // Anchor only on the transition into keyboard reticle. Re-anchoring
         // on every nudge let gradual mouse drift ratchet the 8px jitter
-        // threshold away from the original mouse position (B-I21).
+        // threshold away from the original mouse position .
         if self.reticle_anchor_mouse.is_none() {
             self.reticle_anchor_mouse = Some(last_mouse);
         }
@@ -87,10 +82,6 @@ impl MagnifyState {
     pub fn resize_box(&mut self, dw: f32, dh: f32) {
         self.box_size_px.0 = (self.box_size_px.0 + dw).clamp(140.0, 720.0);
         self.box_size_px.1 = (self.box_size_px.1 + dh).clamp(90.0, 540.0);
-    }
-
-    pub fn step_zoom(&mut self, zoom_in: bool) {
-        self.step_zoom_with_step(zoom_in, MAGNIFY_ZOOM_STEP);
     }
 
     pub fn step_zoom_with_step(&mut self, zoom_in: bool, step: f32) {
@@ -140,27 +131,51 @@ mod tests {
     fn lens_rect_centre_matches_clamped_centre_at_pane_edge() {
         // Default box 280x180 in a 1000x800 pane, source at the corner:
         // clamped centre is (8+140, 8+90) and the rect is centred on it.
-        let mag = MagnifyState::centered_in(1000.0, 800.0, Some((0.0, 0.0)));
+        let mag = MagnifyState::centered_in_with_config(
+            1000.0,
+            800.0,
+            Some((0.0, 0.0)),
+            3.0,
+            (280.0, 180.0),
+        );
         let [x, y, w, h] = mag.lens_rect_in_pane(1000.0, 800.0);
         assert_eq!((x, y, w, h), (8.0, 8.0, 280.0, 180.0));
         assert_eq!(x + w * 0.5, 148.0);
         assert_eq!(y + h * 0.5, 98.0);
 
         // Interior centre is unchanged.
-        let mag = MagnifyState::centered_in(1000.0, 800.0, Some((500.0, 400.0)));
+        let mag = MagnifyState::centered_in_with_config(
+            1000.0,
+            800.0,
+            Some((500.0, 400.0)),
+            3.0,
+            (280.0, 180.0),
+        );
         let [x, y, w, h] = mag.lens_rect_in_pane(1000.0, 800.0);
         assert_eq!(x + w * 0.5, 500.0);
         assert_eq!(y + h * 0.5, 400.0);
 
         // Tiny-pane floors are preserved (rect may overflow the pane).
-        let mag = MagnifyState::centered_in(50.0, 40.0, Some((25.0, 20.0)));
+        let mag = MagnifyState::centered_in_with_config(
+            50.0,
+            40.0,
+            Some((25.0, 20.0)),
+            3.0,
+            (280.0, 180.0),
+        );
         let [x, y, w, h] = mag.lens_rect_in_pane(50.0, 40.0);
         assert_eq!((x, y, w, h), (8.0, 8.0, 80.0, 60.0));
     }
 
     #[test]
     fn reticle_anchor_does_not_ratchet_on_jitter_or_nudges() {
-        let mut mag = MagnifyState::centered_in(1000.0, 800.0, Some((500.0, 400.0)));
+        let mut mag = MagnifyState::centered_in_with_config(
+            1000.0,
+            800.0,
+            Some((500.0, 400.0)),
+            3.0,
+            (280.0, 180.0),
+        );
         mag.move_reticle(24.0, 0.0, 1000.0, 800.0, (500.0, 400.0));
         mag.on_mouse_move((504.0, 400.0), 1000.0, 800.0);
         assert!(mag.keyboard_reticle);

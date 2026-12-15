@@ -102,14 +102,6 @@ impl CommandQueue {
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
-
-    pub fn len(&self) -> usize {
-        self.queue.len()
-    }
-
-    pub fn clear(&mut self) {
-        self.queue.clear();
-    }
 }
 
 const BUILTIN_COMMANDS: &[CommandSpec] = &[
@@ -632,16 +624,6 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         name: "visual.reselect",
         aliases: &[],
         description: "Re-enter visual mode with the last selection (gv)",
-    },
-    CommandSpec {
-        name: "visual.exit",
-        aliases: &[],
-        description: "Exit visual mode, keeping the last selection for gv",
-    },
-    CommandSpec {
-        name: "visual.yank",
-        aliases: &[],
-        description: "Yank the visual selection (or start a yank operator)",
     },
     CommandSpec {
         name: "app.version",

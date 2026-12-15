@@ -450,9 +450,8 @@ fn migrate_to_v3(conn: &Connection) {
             Ok(()) => conn
                 .pragma_update(None, "user_version", 3)
                 .and_then(|()| conn.execute_batch("COMMIT"))
-                .map_err(|e| {
+                .inspect_err(|_| {
                     let _ = conn.execute_batch("ROLLBACK");
-                    e
                 }),
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");

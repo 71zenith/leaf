@@ -332,7 +332,7 @@ impl AnalyticsEngine {
             return;
         }
 
-        // Record partial shares even below min_dwell (B-LIB3): coverage is
+        // Record partial shares even below min_dwell : coverage is
         // gated downstream on cumulative total_secs >= min_dwell, so skim
         let total_dwell = active.accumulated_secs;
         let share = total_dwell / (active.pages.len() as f32);

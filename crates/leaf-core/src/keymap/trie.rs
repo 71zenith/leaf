@@ -207,20 +207,12 @@ fn resolve_binding(
         BindingValue::Detailed {
             cmd,
             args,
-            chain,
             desc,
             unbind,
+            ..
         } => {
             if *unbind {
                 return None;
-            }
-            if !chain.is_empty() {
-                let invs = parse_chain(chain);
-                if invs.is_empty() {
-                    return None;
-                }
-                let lbl = desc.clone().unwrap_or_else(|| chain.join(" -> "));
-                return Some((invs, lbl));
             }
             let c = cmd.as_deref()?;
             let canonical = crate::command::CommandRegistry::canonical_name(c);
@@ -262,8 +254,8 @@ pub enum KeyResolution {
         commands: Vec<CommandInvocation>,
         count: Option<u32>,
     },
-    /// Unbound key cleared pending state (`redraw_dirty = true` ensures `which-key` hides).
-    Unbound { redraw_dirty: bool },
+    /// Unbound key (any pending chord/count was cleared).
+    Unbound,
 }
 
 #[derive(Debug, Default)]
@@ -273,7 +265,6 @@ pub struct KeyResolver {
     pending_entries: Vec<WhichKeyEntry>,
     seq_id: u64,
     which_key_visible: bool,
-    pub redraw_dirty: bool,
 }
 
 impl KeyResolver {
@@ -318,23 +309,18 @@ impl KeyResolver {
         self.pending_entries.clear();
         self.which_key_visible = false;
         self.seq_id += 1;
-        if had {
-            self.redraw_dirty = true;
-        }
         had
     }
 
     pub fn hide_which_key(&mut self, seq_id: u64) {
         if seq_id == self.seq_id && self.which_key_visible {
             self.which_key_visible = false;
-            self.redraw_dirty = true;
         }
     }
 
     pub fn on_which_key_timer(&mut self, seq_id: u64) -> bool {
         if seq_id == self.seq_id && !self.pending_entries.is_empty() {
             self.which_key_visible = true;
-            self.redraw_dirty = true;
             true
         } else {
             false
@@ -367,16 +353,14 @@ impl KeyResolver {
         for prev in &self.pending_tokens {
             let Some(next) = cursor.children.get(prev) else {
                 self.clear();
-                return KeyResolution::Unbound { redraw_dirty: true };
+                return KeyResolution::Unbound;
             };
             cursor = next;
         }
 
         let Some(target) = cursor.children.get(token) else {
-            let had_pending = self.clear();
-            return KeyResolution::Unbound {
-                redraw_dirty: had_pending,
-            };
+            self.clear();
+            return KeyResolution::Unbound;
         };
 
         if let Some(cmds) = &target.action {
@@ -386,7 +370,6 @@ impl KeyResolver {
             self.pending_entries.clear();
             self.which_key_visible = false;
             self.seq_id += 1;
-            self.redraw_dirty = true;
             return KeyResolution::Matched {
                 commands: cmds_cloned,
                 count,
@@ -398,10 +381,6 @@ impl KeyResolver {
             self.pending_entries = target.which_key_entries();
             self.seq_id += 1;
             let seq = self.seq_id;
-            // If `which-key` was already visible for an earlier prefix in this chord, keep it updated immediately.
-            if self.which_key_visible {
-                self.redraw_dirty = true;
-            }
             // Always return the new seq: when already visible the app
             // re-arms the hide timer for the deepened chord (a stale-seq
             // hide would be ignored and the popup would never hide).
@@ -410,10 +389,8 @@ impl KeyResolver {
             };
         }
 
-        let had_pending = self.clear();
-        KeyResolution::Unbound {
-            redraw_dirty: had_pending,
-        }
+        self.clear();
+        KeyResolution::Unbound
     }
 }
 
