@@ -114,7 +114,7 @@ impl StoreHandle {
                 loop {
                     let next_timeout = pending_docs
                         .values()
-                        .map(|(dl, _)| dl.saturating_duration_since(Instant::now()))
+                        .map(|(deadline, _)| deadline.saturating_duration_since(Instant::now()))
                         .min();
 
                     let msg = match next_timeout {
@@ -205,7 +205,7 @@ impl StoreHandle {
                     let now = Instant::now();
                     let ready: Vec<PathBuf> = pending_docs
                         .iter()
-                        .filter(|&(_, (dl, _))| now >= *dl)
+                        .filter(|&(_, (deadline, _))| now >= *deadline)
                         .map(|(p, _)| p.clone())
                         .collect();
                     for path in ready {
@@ -378,6 +378,45 @@ fn path_from_bytes(b: &[u8]) -> PathBuf {
     }
 }
 
+/// One path column read as (TEXT legacy | BLOB) -> `PathBuf`.
+fn row_path(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<PathBuf> {
+    Ok(path_from_bytes(&cell_bytes(
+        &row.get::<_, rusqlite::types::Value>(index)?,
+    )))
+}
+
+/// One page/count column clamped to a non-negative `u32`.
+fn row_page(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u32> {
+    Ok(row.get::<_, i64>(index)?.max(0) as u32)
+}
+
+/// One normalized-coordinate column clamped to `0.0..=1.0`.
+fn row_unit(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<f32> {
+    Ok((row.get::<_, f64>(index)? as f32).clamp(0.0, 1.0))
+}
+
+/// Collect every row of a query, propagating the first mapping error
+/// (the migration path fails loud; the initial load below instead
+/// skips corrupt rows with `flatten`).
+fn collect_query<T, F>(conn: &Connection, sql: &str, map_row: F) -> rusqlite::Result<Vec<T>>
+where
+    F: FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+{
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt
+        .query_map([], map_row)?
+        .collect::<rusqlite::Result<Vec<T>>>()?;
+    Ok(rows)
+}
+
+/// Bookmark scope cell: the document path, or empty TEXT for global marks.
+fn bookmark_scope_value(scope_path: Option<&Path>) -> rusqlite::types::Value {
+    match scope_path {
+        Some(path) => path_param(path),
+        None => rusqlite::types::Value::Text(String::new()),
+    }
+}
+
 pub fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -468,18 +507,17 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
     use rusqlite::types::Value;
     // document_state: keep newest (last_opened) per path bytes.
     {
-        let mut stmt =
-            conn.prepare("SELECT rowid, canonical_path, last_opened FROM document_state")?;
-        let rows: Vec<(i64, Value, i64)> = stmt
-            .query_map([], |r| {
+        let rows: Vec<(i64, Value, i64)> = collect_query(
+            conn,
+            "SELECT rowid, canonical_path, last_opened FROM document_state",
+            |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, Value>(1)?,
                     r.get::<_, i64>(2)?,
                 ))
-            })?
-            .collect::<std::result::Result<_, _>>()?;
-        drop(stmt);
+            },
+        )?;
         let mut groups: std::collections::HashMap<Vec<u8>, Vec<(i64, Value, i64)>> =
             std::collections::HashMap::new();
         for (rowid, key, last) in rows {
@@ -508,11 +546,10 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
     // bookmarks: keep newest (updated_at) per (scope bytes, register);
     // empty-text scope is the global marker and stays TEXT.
     {
-        let mut stmt = conn.prepare(
+        let rows: Vec<(i64, Value, String, Value, i64)> = collect_query(
+            conn,
             "SELECT rowid, scope_path, register, target_path, updated_at FROM bookmarks",
-        )?;
-        let rows: Vec<(i64, Value, String, Value, i64)> = stmt
-            .query_map([], |r| {
+            |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, Value>(1)?,
@@ -520,9 +557,8 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
                     r.get::<_, Value>(3)?,
                     r.get::<_, i64>(4)?,
                 ))
-            })?
-            .collect::<std::result::Result<_, _>>()?;
-        drop(stmt);
+            },
+        )?;
         type BKey = (Vec<u8>, String);
         let mut groups: std::collections::HashMap<BKey, Vec<(i64, Value, Value, i64)>> =
             std::collections::HashMap::new();
@@ -556,11 +592,10 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
     }
     // page_dwell: merge duplicates (sum secs/visits, max last_ts).
     {
-        let mut stmt = conn.prepare(
+        let rows: Vec<(i64, Value, i64, f64, i64, i64)> = collect_query(
+            conn,
             "SELECT rowid, file_path, page, total_secs, visits, last_ts FROM page_dwell",
-        )?;
-        let rows: Vec<(i64, Value, i64, f64, i64, i64)> = stmt
-            .query_map([], |r| {
+            |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, Value>(1)?,
@@ -569,9 +604,8 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
                 ))
-            })?
-            .collect::<std::result::Result<_, _>>()?;
-        drop(stmt);
+            },
+        )?;
         type DKey = (Vec<u8>, i64);
         type DRow = (i64, Value, f64, i64, i64);
         let mut groups: std::collections::HashMap<DKey, Vec<DRow>> =
@@ -609,13 +643,11 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
     }
     // Append-only tables: unify storage class in place (no PK merges).
     for (table, col) in [("yank_ring", "source_path")] {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT rowid, {col} FROM {table} WHERE {col} IS NOT NULL"
-        ))?;
-        let rows: Vec<(i64, Value)> = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Value>(1)?)))?
-            .collect::<std::result::Result<_, _>>()?;
-        drop(stmt);
+        let rows: Vec<(i64, Value)> = collect_query(
+            conn,
+            &format!("SELECT rowid, {col} FROM {table} WHERE {col} IS NOT NULL"),
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Value>(1)?)),
+        )?;
         for (rowid, val) in rows {
             let bytes = cell_bytes(&val);
             if !storage_is_desired(&val, &bytes) {
@@ -737,19 +769,19 @@ fn load_initial_sync_with_options(
          ORDER BY last_opened DESC",
     )?;
     let rows = stmt.query_map([], |row| {
-        let path_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(0)?);
+        let canonical_path = row_path(row, 0)?;
         let title: String = row.get(1)?;
         let format: String = row.get(2)?;
-        let page: i64 = row.get(3)?;
-        let norm_y: f64 = row.get(4)?;
+        let page = row_page(row, 3)?;
+        let norm_y = row_unit(row, 4)?;
         let zoom_json: String = row.get(5)?;
         let overrides_json: String = row.get(6)?;
         let last_opened: i64 = row.get(7)?;
-        let total_pages: i64 = row.get(8)?;
+        let total_pages = row_page(row, 8)?;
         let pace_samples_json: String = row.get(9)?;
-        let norm_x: f64 = row.get(10)?;
+        let norm_x = row_unit(row, 10)?;
         let zoom_mode: ZoomMode = serde_json::from_str(&zoom_json).unwrap_or_else(|e| {
-            tracing::warn!(%e, path = %path_from_bytes(&path_s).display(), "corrupt zoom_json; defaulting to FitWidth");
+            tracing::warn!(%e, path = %canonical_path.display(), "corrupt zoom_json; defaulting to FitWidth");
             ZoomMode::FitWidth
         });
         let overrides: WindowOverrides = serde_json::from_str(&overrides_json).unwrap_or_else(|e| {
@@ -761,16 +793,16 @@ fn load_initial_sync_with_options(
             Vec::new()
         });
         Ok(SavedDocState {
-            canonical_path: path_from_bytes(&path_s),
+            canonical_path,
             title,
             format,
-            page: page.max(0) as u32,
-            norm_y: (norm_y as f32).clamp(0.0, 1.0),
-            norm_x: (norm_x as f32).clamp(0.0, 1.0),
+            page,
+            norm_y,
+            norm_x,
             zoom_mode,
             overrides,
             last_opened,
-            total_pages: total_pages.max(0) as u32,
+            total_pages,
             pace_samples,
         })
     })?;
@@ -787,37 +819,30 @@ fn load_initial_sync_with_options(
         out.docs.insert(item.canonical_path.clone(), item);
     }
 
-    let mut y_stmt = conn.prepare("SELECT content FROM yank_ring ORDER BY id DESC LIMIT 200")?;
-    let y_rows = y_stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut yank_stmt = conn.prepare("SELECT content FROM yank_ring ORDER BY id DESC LIMIT 200")?;
+    let y_rows = yank_stmt.query_map([], |row| row.get::<_, String>(0))?;
     for y in y_rows.flatten() {
         out.yank_ring.push(y);
     }
 
-    let mut b_stmt = conn.prepare(
+    let mut bookmark_stmt = conn.prepare(
         "SELECT scope_path, register, target_path, title, label, page, norm_y, norm_x, updated_at
          FROM bookmarks
          ORDER BY updated_at DESC",
     )?;
-    let b_rows = b_stmt.query_map([], |row| {
-        let scope_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(0)?);
-        let reg_s: String = row.get(1)?;
-        let target_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(2)?);
-        let title: String = row.get(3)?;
-        let label: String = row.get(4)?;
-        let page: i64 = row.get(5)?;
-        let norm_y: f64 = row.get(6)?;
-        let norm_x: f64 = row.get(7)?;
+    let b_rows = bookmark_stmt.query_map([], |row| {
+        let scope_path = row_path(row, 0)?;
+        let register_text: String = row.get(1)?;
         let updated_at: i64 = row.get(8)?;
-        let register = reg_s.chars().next().unwrap_or('a');
         Ok(BookmarkEntry {
-            scope_path: (!scope_s.is_empty()).then(|| path_from_bytes(&scope_s)),
-            register,
-            target_path: path_from_bytes(&target_s),
-            title,
-            label,
-            page: page.max(0) as u32,
-            norm_y: (norm_y as f32).clamp(0.0, 1.0),
-            norm_x: (norm_x as f32).clamp(0.0, 1.0),
+            scope_path: (!scope_path.as_os_str().is_empty()).then_some(scope_path),
+            register: register_text.chars().next().unwrap_or('a'),
+            target_path: row_path(row, 2)?,
+            title: row.get(3)?,
+            label: row.get(4)?,
+            page: row_page(row, 5)?,
+            norm_y: row_unit(row, 6)?,
+            norm_x: row_unit(row, 7)?,
             updated_at,
         })
     })?;
@@ -826,22 +851,17 @@ fn load_initial_sync_with_options(
     }
 
     if load_analytics {
-        let mut pd_stmt = conn.prepare(
+        let mut page_dwell_stmt = conn.prepare(
             "SELECT file_path, page, total_secs, visits, last_ts
              FROM page_dwell",
         )?;
-        let pd_rows = pd_stmt.query_map([], |row| {
-            let path_s = cell_bytes(&row.get::<_, rusqlite::types::Value>(0)?);
-            let page: i64 = row.get(1)?;
-            let total_secs: f64 = row.get(2)?;
-            let visits: i64 = row.get(3)?;
-            let last_ts: i64 = row.get(4)?;
+        let pd_rows = page_dwell_stmt.query_map([], |row| {
             Ok(PageDwellRecord {
-                file_path: path_from_bytes(&path_s),
-                page: page.max(0) as u32,
-                total_secs: total_secs as f32,
-                visits: visits.max(0) as u32,
-                last_ts,
+                file_path: row_path(row, 0)?,
+                page: row_page(row, 1)?,
+                total_secs: row.get::<_, f64>(2)? as f32,
+                visits: row_page(row, 3)?,
+                last_ts: row.get(4)?,
             })
         })?;
         for pd in pd_rows.flatten() {
@@ -924,11 +944,8 @@ fn write_yank(
 }
 
 fn write_bookmark(conn: &Connection, entry: &BookmarkEntry) -> rusqlite::Result<()> {
-    let scope_s: rusqlite::types::Value = match &entry.scope_path {
-        Some(p) => path_param(p),
-        None => rusqlite::types::Value::Text(String::new()),
-    };
-    let reg_s = entry.register.to_string();
+    let scope_value = bookmark_scope_value(entry.scope_path.as_deref());
+    let register_text = entry.register.to_string();
     conn.execute(
         "INSERT INTO bookmarks (scope_path, register, target_path, title, label, page, norm_y, norm_x, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -941,8 +958,8 @@ fn write_bookmark(conn: &Connection, entry: &BookmarkEntry) -> rusqlite::Result<
             norm_x = excluded.norm_x,
             updated_at = excluded.updated_at",
         params![
-            scope_s,
-            reg_s,
+            scope_value,
+            register_text,
             path_param(&entry.target_path),
             entry.title,
             entry.label,
@@ -960,14 +977,9 @@ fn delete_bookmark_row(
     scope_path: Option<&Path>,
     register: char,
 ) -> rusqlite::Result<()> {
-    let scope_s: rusqlite::types::Value = match scope_path {
-        Some(p) => path_param(p),
-        None => rusqlite::types::Value::Text(String::new()),
-    };
-    let reg_s = register.to_string();
     conn.execute(
         "DELETE FROM bookmarks WHERE scope_path = ?1 AND register = ?2",
-        params![scope_s, reg_s],
+        params![bookmark_scope_value(scope_path), register.to_string()],
     )?;
     Ok(())
 }
@@ -1013,20 +1025,20 @@ fn write_pace_samples(
 }
 
 fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result<()> {
-    let path_s = path_param(file_path);
+    let path_value = path_param(file_path);
     conn.execute_batch("BEGIN IMMEDIATE;")?;
     let res = (|| {
         conn.execute(
             "DELETE FROM document_state WHERE canonical_path = ?1",
-            params![path_s],
+            params![path_value],
         )?;
         conn.execute(
             "DELETE FROM page_dwell WHERE file_path = ?1",
-            params![path_s],
+            params![path_value],
         )?;
         conn.execute(
             "DELETE FROM bookmarks WHERE scope_path = ?1 OR target_path = ?1",
-            params![path_s],
+            params![path_value],
         )?;
         Ok(())
     })();

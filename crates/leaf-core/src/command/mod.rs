@@ -33,6 +33,28 @@ pub struct CommandSpec {
     pub aliases: &'static [&'static str],
 }
 
+impl CommandSpec {
+    const fn new(name: &'static str, description: &'static str) -> Self {
+        Self {
+            name,
+            description,
+            aliases: &[],
+        }
+    }
+
+    const fn with_aliases(
+        name: &'static str,
+        description: &'static str,
+        aliases: &'static [&'static str],
+    ) -> Self {
+        Self {
+            name,
+            description,
+            aliases,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct CommandRegistry {
     commands: BTreeMap<&'static str, CommandSpec>,
@@ -46,13 +68,13 @@ impl Default for CommandRegistry {
 
 impl CommandRegistry {
     pub fn with_builtins() -> Self {
-        let mut reg = Self {
+        let mut registry = Self {
             commands: BTreeMap::new(),
         };
         for spec in BUILTIN_COMMANDS {
-            reg.commands.insert(spec.name, spec.clone());
+            registry.commands.insert(spec.name, spec.clone());
         }
-        reg
+        registry
     }
 
     /// Canonical spec for a name or alias (linear scan over the static
@@ -105,534 +127,295 @@ impl CommandQueue {
 }
 
 const BUILTIN_COMMANDS: &[CommandSpec] = &[
-    CommandSpec {
-        name: "nav.scroll_down",
-        description: "Scroll down or next page in paged mode",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.scroll_up",
-        description: "Scroll up or previous page in paged mode",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.scroll_left",
-        description: "Pan left or turn page by reading direction",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.scroll_right",
-        description: "Pan right or turn page by reading direction",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.half_page_down",
-        description: "Scroll half viewport height down",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.half_page_up",
-        description: "Scroll half viewport height up",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.next_page",
-        description: "Jump to next page or spread",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.prev_page",
-        description: "Jump to previous page or spread",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.goto_first",
-        description: "Jump to first page",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.goto_last",
-        description: "Jump to last page (or count page)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.goto",
-        description: "Go to page number or label",
-        aliases: &["goto", "g"],
-    },
-    CommandSpec {
-        name: "nav.jump_back",
-        description: "Jump back in Jump List (C-o)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "nav.jump_forward",
-        description: "Jump forward in Jump List (C-i)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "view.zoom_fit_width",
-        description: "Fit active spread to pane width",
-        aliases: &["fit-width"],
-    },
-    CommandSpec {
-        name: "view.zoom_fit_page",
-        description: "Fit active spread inside pane",
-        aliases: &["fit-page"],
-    },
-    CommandSpec {
-        name: "view.zoom_in",
-        description: "Zoom in by 15%",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "view.zoom_out",
-        description: "Zoom out by 15%",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "view.toggle_shader",
-        description: "Cycle pane shader (none -> dark -> sepia)",
-        aliases: &["shader"],
-    },
-    CommandSpec {
-        name: "view.toggle_dark",
-        description: "Toggle Smart Dark Mode shader in active pane",
-        aliases: &["dark"],
-    },
-    CommandSpec {
-        name: "view.toggle_spread",
-        description: "Toggle single/dual page spread",
-        aliases: &["spread"],
-    },
-    CommandSpec {
-        name: "view.toggle_spread_offset",
-        description: "Toggle cover page spread offset",
-        aliases: &["offset"],
-    },
-    CommandSpec {
-        name: "view.toggle_scroll_mode",
-        description: "Toggle continuous/paged scroll mode",
-        aliases: &["paged"],
-    },
-    CommandSpec {
-        name: "view.toggle_direction",
-        description: "Toggle LTR/RTL reading direction",
-        aliases: &["rtl"],
-    },
-    CommandSpec {
-        name: "view.cycle_zoom",
-        description: "Cycle zoom mode: fit-width, fit-page, 100%",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "view.toggle_zen",
-        description: "Toggle Zen Mode chrome",
-        aliases: &["zen"],
-    },
-    CommandSpec {
-        name: "view.settings_menu",
-        description: "Toggle the header quick-settings menu",
-        aliases: &["settings"],
-    },
-    CommandSpec {
-        name: "view.toggle_smooth_scroll",
-        description: "Toggle smooth scrolling in continuous mode",
-        aliases: &["smooth"],
-    },
-    CommandSpec {
-        name: "view.set",
-        description: "Set pane, theme, or epub option (:set key val)",
-        aliases: &["set"],
-    },
-    CommandSpec {
-        name: "pane.split_vertical",
-        description: "Split active pane vertically",
-        aliases: &["vsplit", "vsp", "vs"],
-    },
-    CommandSpec {
-        name: "pane.focus_next",
-        description: "Switch focus between split panes",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "pane.focus_left",
-        description: "Focus left split pane",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "pane.focus_right",
-        description: "Focus right split pane",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "pane.swap",
-        description: "Swap primary and secondary panes",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "pane.shrink",
-        description: "Decrease primary split ratio",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "pane.grow",
-        description: "Increase primary split ratio",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "pane.close",
-        description: "Close active pane (quits if last pane)",
-        aliases: &["q", "quit"],
-    },
-    CommandSpec {
-        name: "buffer.welcome",
-        description: "Show the welcome screen in the active pane",
-        aliases: &["welcome"],
-    },
-    CommandSpec {
-        name: "buffer.close",
-        description: "Close active buffer (:bd)",
-        aliases: &["bd", "bdelete"],
-    },
-    CommandSpec {
-        name: "file.open",
-        description: "Open file path (:e <path>)",
-        aliases: &["e", "edit", "open"],
-    },
-    CommandSpec {
-        name: "file.open_dialog",
-        description: "Open native file dialog",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "config.reload",
-        description: "Hot-reload config.toml preserving WindowOverrides",
-        aliases: &["reload"],
-    },
-    CommandSpec {
-        name: "picker.commands",
-        description: "Open Command Palette",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "picker.ex",
-        description: "Open Ex Command prompt (:)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "picker.buffers",
-        description: "Switch open buffer (MRU)",
-        aliases: &["b", "buffers"],
-    },
-    CommandSpec {
-        name: "picker.recent",
-        description: "Open recent files",
-        aliases: &["recent"],
-    },
-    CommandSpec {
-        name: "picker.toc",
-        description: "Open Table of Contents",
-        aliases: &["toc"],
-    },
-    CommandSpec {
-        name: "picker.bookmarks",
-        description: "Open Bookmarks (local + cross-buffer)",
-        aliases: &["marks", "bookmarks"],
-    },
-    CommandSpec {
-        name: "link.follow",
-        description: "Show on-canvas link hints and jump (f)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "link.peek",
-        description: "Show on-canvas link hints and peek in float (F)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "mark.set_prompt",
-        description: "Set local (a-z) or global (A-Z) bookmark (m)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "mark.jump_prompt",
-        description: "Jump to local (a-z) or global (A-Z) bookmark (')",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "mark.set",
-        description: "Set bookmark register (:mark <reg>)",
-        aliases: &["mark", "k"],
-    },
-    CommandSpec {
-        name: "mark.del",
-        description: "Delete bookmark register (:delmarks <reg>)",
-        aliases: &["delmarks", "delm"],
-    },
-    CommandSpec {
-        name: "picker.search",
-        description: "Full-text forward search (/)",
-        aliases: &["search"],
-    },
-    CommandSpec {
-        name: "picker.search_backward",
-        description: "Full-text backward search (?)",
-        aliases: &["search-back"],
-    },
-    CommandSpec {
-        name: "picker.yanks",
-        description: "Open persistent Yank List",
-        aliases: &["yanks"],
-    },
-    CommandSpec {
-        name: "library.open",
-        description: "Open Unified Library (:lib)",
-        aliases: &["lib", "library"],
-    },
-    CommandSpec {
-        name: "library.left",
-        description: "Move left in Library grid or jump to section start",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.right",
-        description: "Move right in Library grid or open item in List mode",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.down",
-        description: "Move down in Library grid or list",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.up",
-        description: "Move up in Library grid or list",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.prev_section",
-        description: "Jump to first item of previous series section",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.next_section",
-        description: "Jump to first item of next series section",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.first",
-        description: "Jump to first Library item",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.last",
-        description: "Jump to last Library item",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.half_page_down",
-        description: "Half-pane scroll down in Library",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.half_page_up",
-        description: "Half-pane scroll up in Library",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.toggle_view",
-        description: "Toggle Library Grid / List view",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.filter",
-        description: "Filter Library items",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.filter_next",
-        description: "Jump to next visible Library item",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.filter_prev",
-        description: "Jump to previous visible Library item",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.open_selected",
-        description: "Open selected Library book in active pane",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.open_selected_split",
-        description: "Open selected Library book in secondary split",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.reload",
-        description: "Reload Calibre and Leaf Library off-thread",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "library.delete_local",
-        description: "Remove Leaf Library entry from state.db",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "search.next",
-        description: "Jump to next search match",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "search.prev",
-        description: "Jump to previous search match",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "search.clear",
-        description: "Clear search highlights and selection",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.exit",
-        description: "Exit magnify mode",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.left",
-        description: "Nudge magnifier left",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.right",
-        description: "Nudge magnifier right",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.up",
-        description: "Nudge magnifier up",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.down",
-        description: "Nudge magnifier down",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.narrow",
-        description: "Shrink magnifier width",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.wider",
-        description: "Grow magnifier width",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.shorter",
-        description: "Shrink magnifier height",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.taller",
-        description: "Grow magnifier height",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.zoom_in",
-        description: "Zoom magnifier lens in",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "magnify.zoom_out",
-        description: "Zoom magnifier lens out",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "selection.yank",
-        description: "Copy active selection to clipboard + Yank List",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "mode.magnify",
-        description: "Toggle HiDPI Magnify lens submode",
-        aliases: &["magnify"],
-    },
-    CommandSpec {
-        name: "mode.region_select",
-        description: "Select rectangular page region for pipe",
-        aliases: &["region"],
-    },
-    CommandSpec {
-        name: "sys.pipe",
-        description: "Run external argv pipe command",
-        aliases: &["pipe"],
-    },
-    CommandSpec {
-        name: "pipe.ocr",
-        description: "Run system Tesseract OCR on a selected region",
-        aliases: &["ocr"],
-    },
-    CommandSpec {
-        name: "dict.lookup_selection",
-        description: "Look up selected word or phrase in English dictionaries",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "dict.lookup",
-        description: "Look up a word or phrase (:dict <term>)",
-        aliases: &["dict"],
-    },
-    CommandSpec {
-        name: "dict.import",
-        description: "Import a Yomitan v3 .zip archive or folder (:dict.import <path>)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "dict.list",
-        description: "List installed Yomitan dictionaries",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "dict.toggle",
-        description: "Enable or disable a dictionary (:dict.toggle <title>)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "dict.remove",
-        description: "Remove a dictionary (:dict.remove <title>)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "dict.priority",
-        description: "Set dictionary sort priority (:dict.priority <title> <num>)",
-        aliases: &[],
-    },
-    CommandSpec {
-        name: "visual.enter",
-        aliases: &[],
-        description: "Enter visual mode (caret) to select text with the keyboard",
-    },
-    CommandSpec {
-        name: "visual.enter_line",
-        aliases: &[],
-        description: "Enter visual mode with the caret line selected",
-    },
-    CommandSpec {
-        name: "visual.reselect",
-        aliases: &[],
-        description: "Re-enter visual mode with the last selection (gv)",
-    },
-    CommandSpec {
-        name: "app.version",
-        description: "Show leaf version and build information",
-        aliases: &["version"],
-    },
-    CommandSpec {
-        name: "app.quit",
-        description: "Flush state and quit immediately (:qa)",
-        aliases: &["qa", "qall"],
-    },
+    CommandSpec::new("nav.scroll_down", "Scroll down or next page in paged mode"),
+    CommandSpec::new("nav.scroll_up", "Scroll up or previous page in paged mode"),
+    CommandSpec::new(
+        "nav.scroll_left",
+        "Pan left or turn page by reading direction",
+    ),
+    CommandSpec::new(
+        "nav.scroll_right",
+        "Pan right or turn page by reading direction",
+    ),
+    CommandSpec::new("nav.half_page_down", "Scroll half viewport height down"),
+    CommandSpec::new("nav.half_page_up", "Scroll half viewport height up"),
+    CommandSpec::new("nav.next_page", "Jump to next page or spread"),
+    CommandSpec::new("nav.prev_page", "Jump to previous page or spread"),
+    CommandSpec::new("nav.goto_first", "Jump to first page"),
+    CommandSpec::new("nav.goto_last", "Jump to last page (or count page)"),
+    CommandSpec::with_aliases("nav.goto", "Go to page number or label", &["goto", "g"]),
+    CommandSpec::new("nav.jump_back", "Jump back in Jump List (C-o)"),
+    CommandSpec::new("nav.jump_forward", "Jump forward in Jump List (C-i)"),
+    CommandSpec::with_aliases(
+        "view.zoom_fit_width",
+        "Fit active spread to pane width",
+        &["fit-width"],
+    ),
+    CommandSpec::with_aliases(
+        "view.zoom_fit_page",
+        "Fit active spread inside pane",
+        &["fit-page"],
+    ),
+    CommandSpec::new("view.zoom_in", "Zoom in by 15%"),
+    CommandSpec::new("view.zoom_out", "Zoom out by 15%"),
+    CommandSpec::with_aliases(
+        "view.toggle_shader",
+        "Cycle pane shader (none -> dark -> sepia)",
+        &["shader"],
+    ),
+    CommandSpec::with_aliases(
+        "view.toggle_dark",
+        "Toggle Smart Dark Mode shader in active pane",
+        &["dark"],
+    ),
+    CommandSpec::with_aliases(
+        "view.toggle_spread",
+        "Toggle single/dual page spread",
+        &["spread"],
+    ),
+    CommandSpec::with_aliases(
+        "view.toggle_spread_offset",
+        "Toggle cover page spread offset",
+        &["offset"],
+    ),
+    CommandSpec::with_aliases(
+        "view.toggle_scroll_mode",
+        "Toggle continuous/paged scroll mode",
+        &["paged"],
+    ),
+    CommandSpec::with_aliases(
+        "view.toggle_direction",
+        "Toggle LTR/RTL reading direction",
+        &["rtl"],
+    ),
+    CommandSpec::new(
+        "view.cycle_zoom",
+        "Cycle zoom mode: fit-width, fit-page, 100%",
+    ),
+    CommandSpec::with_aliases("view.toggle_zen", "Toggle Zen Mode chrome", &["zen"]),
+    CommandSpec::with_aliases(
+        "view.settings_menu",
+        "Toggle the header quick-settings menu",
+        &["settings"],
+    ),
+    CommandSpec::with_aliases(
+        "view.toggle_smooth_scroll",
+        "Toggle smooth scrolling in continuous mode",
+        &["smooth"],
+    ),
+    CommandSpec::with_aliases(
+        "view.set",
+        "Set pane, theme, or epub option (:set key val)",
+        &["set"],
+    ),
+    CommandSpec::with_aliases(
+        "pane.split_vertical",
+        "Split active pane vertically",
+        &["vsplit", "vsp", "vs"],
+    ),
+    CommandSpec::new("pane.focus_next", "Switch focus between split panes"),
+    CommandSpec::new("pane.focus_left", "Focus left split pane"),
+    CommandSpec::new("pane.focus_right", "Focus right split pane"),
+    CommandSpec::new("pane.swap", "Swap primary and secondary panes"),
+    CommandSpec::new("pane.shrink", "Decrease primary split ratio"),
+    CommandSpec::new("pane.grow", "Increase primary split ratio"),
+    CommandSpec::with_aliases(
+        "pane.close",
+        "Close active pane (quits if last pane)",
+        &["q", "quit"],
+    ),
+    CommandSpec::with_aliases(
+        "buffer.welcome",
+        "Show the welcome screen in the active pane",
+        &["welcome"],
+    ),
+    CommandSpec::with_aliases(
+        "buffer.close",
+        "Close active buffer (:bd)",
+        &["bd", "bdelete"],
+    ),
+    CommandSpec::with_aliases(
+        "file.open",
+        "Open file path (:e <path>)",
+        &["e", "edit", "open"],
+    ),
+    CommandSpec::new("file.open_dialog", "Open native file dialog"),
+    CommandSpec::with_aliases(
+        "config.reload",
+        "Hot-reload config.toml preserving WindowOverrides",
+        &["reload"],
+    ),
+    CommandSpec::new("picker.commands", "Open Command Palette"),
+    CommandSpec::new("picker.ex", "Open Ex Command prompt (:)"),
+    CommandSpec::with_aliases(
+        "picker.buffers",
+        "Switch open buffer (MRU)",
+        &["b", "buffers"],
+    ),
+    CommandSpec::with_aliases("picker.recent", "Open recent files", &["recent"]),
+    CommandSpec::with_aliases("picker.toc", "Open Table of Contents", &["toc"]),
+    CommandSpec::with_aliases(
+        "picker.bookmarks",
+        "Open Bookmarks (local + cross-buffer)",
+        &["marks", "bookmarks"],
+    ),
+    CommandSpec::new("link.follow", "Show on-canvas link hints and jump (f)"),
+    CommandSpec::new(
+        "link.peek",
+        "Show on-canvas link hints and peek in float (F)",
+    ),
+    CommandSpec::new(
+        "mark.set_prompt",
+        "Set local (a-z) or global (A-Z) bookmark (m)",
+    ),
+    CommandSpec::new(
+        "mark.jump_prompt",
+        "Jump to local (a-z) or global (A-Z) bookmark (')",
+    ),
+    CommandSpec::with_aliases(
+        "mark.set",
+        "Set bookmark register (:mark <reg>)",
+        &["mark", "k"],
+    ),
+    CommandSpec::with_aliases(
+        "mark.del",
+        "Delete bookmark register (:delmarks <reg>)",
+        &["delmarks", "delm"],
+    ),
+    CommandSpec::with_aliases("picker.search", "Full-text forward search (/)", &["search"]),
+    CommandSpec::with_aliases(
+        "picker.search_backward",
+        "Full-text backward search (?)",
+        &["search-back"],
+    ),
+    CommandSpec::with_aliases("picker.yanks", "Open persistent Yank List", &["yanks"]),
+    CommandSpec::with_aliases(
+        "library.open",
+        "Open Unified Library (:lib)",
+        &["lib", "library"],
+    ),
+    CommandSpec::new(
+        "library.left",
+        "Move left in Library grid or jump to section start",
+    ),
+    CommandSpec::new(
+        "library.right",
+        "Move right in Library grid or open item in List mode",
+    ),
+    CommandSpec::new("library.down", "Move down in Library grid or list"),
+    CommandSpec::new("library.up", "Move up in Library grid or list"),
+    CommandSpec::new(
+        "library.prev_section",
+        "Jump to first item of previous series section",
+    ),
+    CommandSpec::new(
+        "library.next_section",
+        "Jump to first item of next series section",
+    ),
+    CommandSpec::new("library.first", "Jump to first Library item"),
+    CommandSpec::new("library.last", "Jump to last Library item"),
+    CommandSpec::new("library.half_page_down", "Half-pane scroll down in Library"),
+    CommandSpec::new("library.half_page_up", "Half-pane scroll up in Library"),
+    CommandSpec::new("library.toggle_view", "Toggle Library Grid / List view"),
+    CommandSpec::new("library.filter", "Filter Library items"),
+    CommandSpec::new("library.filter_next", "Jump to next visible Library item"),
+    CommandSpec::new(
+        "library.filter_prev",
+        "Jump to previous visible Library item",
+    ),
+    CommandSpec::new(
+        "library.open_selected",
+        "Open selected Library book in active pane",
+    ),
+    CommandSpec::new(
+        "library.open_selected_split",
+        "Open selected Library book in secondary split",
+    ),
+    CommandSpec::new(
+        "library.reload",
+        "Reload Calibre and Leaf Library off-thread",
+    ),
+    CommandSpec::new(
+        "library.delete_local",
+        "Remove Leaf Library entry from state.db",
+    ),
+    CommandSpec::new("search.next", "Jump to next search match"),
+    CommandSpec::new("search.prev", "Jump to previous search match"),
+    CommandSpec::new("search.clear", "Clear search highlights and selection"),
+    CommandSpec::new("magnify.exit", "Exit magnify mode"),
+    CommandSpec::new("magnify.left", "Nudge magnifier left"),
+    CommandSpec::new("magnify.right", "Nudge magnifier right"),
+    CommandSpec::new("magnify.up", "Nudge magnifier up"),
+    CommandSpec::new("magnify.down", "Nudge magnifier down"),
+    CommandSpec::new("magnify.narrow", "Shrink magnifier width"),
+    CommandSpec::new("magnify.wider", "Grow magnifier width"),
+    CommandSpec::new("magnify.shorter", "Shrink magnifier height"),
+    CommandSpec::new("magnify.taller", "Grow magnifier height"),
+    CommandSpec::new("magnify.zoom_in", "Zoom magnifier lens in"),
+    CommandSpec::new("magnify.zoom_out", "Zoom magnifier lens out"),
+    CommandSpec::new(
+        "selection.yank",
+        "Copy active selection to clipboard + Yank List",
+    ),
+    CommandSpec::with_aliases(
+        "mode.magnify",
+        "Toggle HiDPI Magnify lens submode",
+        &["magnify"],
+    ),
+    CommandSpec::with_aliases(
+        "mode.region_select",
+        "Select rectangular page region for pipe",
+        &["region"],
+    ),
+    CommandSpec::with_aliases("sys.pipe", "Run external argv pipe command", &["pipe"]),
+    CommandSpec::with_aliases(
+        "pipe.ocr",
+        "Run system Tesseract OCR on a selected region",
+        &["ocr"],
+    ),
+    CommandSpec::new(
+        "dict.lookup_selection",
+        "Look up selected word or phrase in English dictionaries",
+    ),
+    CommandSpec::with_aliases(
+        "dict.lookup",
+        "Look up a word or phrase (:dict <term>)",
+        &["dict"],
+    ),
+    CommandSpec::new(
+        "dict.import",
+        "Import a Yomitan v3 .zip archive or folder (:dict.import <path>)",
+    ),
+    CommandSpec::new("dict.list", "List installed Yomitan dictionaries"),
+    CommandSpec::new(
+        "dict.toggle",
+        "Enable or disable a dictionary (:dict.toggle <title>)",
+    ),
+    CommandSpec::new("dict.remove", "Remove a dictionary (:dict.remove <title>)"),
+    CommandSpec::new(
+        "dict.priority",
+        "Set dictionary sort priority (:dict.priority <title> <num>)",
+    ),
+    CommandSpec::new(
+        "visual.enter",
+        "Enter visual mode (caret) to select text with the keyboard",
+    ),
+    CommandSpec::new(
+        "visual.enter_line",
+        "Enter visual mode with the caret line selected",
+    ),
+    CommandSpec::new(
+        "visual.reselect",
+        "Re-enter visual mode with the last selection (gv)",
+    ),
+    CommandSpec::with_aliases(
+        "app.version",
+        "Show leaf version and build information",
+        &["version"],
+    ),
+    CommandSpec::with_aliases(
+        "app.quit",
+        "Flush state and quit immediately (:qa)",
+        &["qa", "qall"],
+    ),
 ];

@@ -5,6 +5,7 @@ pub mod trie;
 
 pub use canonical::{
     LogicalKey, ModifiersState, NamedKey, PressedKeyGuard, RawKeyInput, canonicalize_key,
+    canonicalize_key_parts,
 };
 pub use hints::{LinkHintItem, LinkHintState, generate_hint_labels_with_alphabet};
 pub use router::{EscAction, InputRouter, OverlayTier, RouteOutcome};

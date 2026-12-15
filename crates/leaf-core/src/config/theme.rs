@@ -51,7 +51,6 @@ impl RgbColor {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Base16ThemeRaw {
     pub name: String,
     pub base00: String,
@@ -85,30 +84,11 @@ pub struct Base16ThemeRaw {
 
 impl Default for Base16ThemeRaw {
     fn default() -> Self {
-        Self {
-            name: "base16_mono".to_owned(),
-            base00: "#0c0c0c".to_owned(),
-            base01: "#141414".to_owned(),
-            base02: "#222222".to_owned(),
-            base03: "#242424".to_owned(),
-            base04: "#888888".to_owned(),
-            base05: "#d8d8d8".to_owned(),
-            base06: "#ededed".to_owned(),
-            base07: "#ffffff".to_owned(),
-            base08: "#c46b6b".to_owned(),
-            base09: "#c9a86a".to_owned(),
-            base0a: "#c9a86a".to_owned(),
-            base0b: "#7ea883".to_owned(),
-            base0c: "#6c95b8".to_owned(),
-            base0d: "#6c95b8".to_owned(),
-            base0e: "#888888".to_owned(),
-            base0f: "#5e5e5e".to_owned(),
-            border_strong: "#2e2e2e".to_owned(),
-            page_frame: "#1e1e1e".to_owned(),
-            dark_paper: "#0f0f0f".to_owned(),
-            sepia_paper: "#f4ecd8".to_owned(),
-            sepia_ink: "#3b3228".to_owned(),
-        }
+        // The embedded theme file is the single source of palette
+        // defaults (same pattern as config sections); a parse failure
+        // here is a broken shipped file, not a runtime condition.
+        toml::from_str(DEFAULT_BASE16_MONO_TOML)
+            .expect("embedded base16_mono.toml must deserialize into Base16ThemeRaw")
     }
 }
 
@@ -140,8 +120,7 @@ pub struct ThemePalette {
 
 impl Default for ThemePalette {
     fn default() -> Self {
-        let raw: Base16ThemeRaw = toml::from_str(DEFAULT_BASE16_MONO_TOML).unwrap_or_default();
-        Self::from_raw(&raw)
+        Self::from_raw(&Base16ThemeRaw::default())
     }
 }
 
@@ -197,6 +176,17 @@ mod tests {
         // 6 bytes but only 4 chars; byte-slicing [0..2] used to panic.
         assert_eq!(RgbColor::from_hex("€abc"), None);
         assert_eq!(RgbColor::from_hex("#€abc"), None);
+    }
+
+    #[test]
+    fn default_matches_embedded_theme_toml() {
+        let parsed: Base16ThemeRaw =
+            toml::from_str(DEFAULT_BASE16_MONO_TOML).expect("embedded theme parses");
+        assert_eq!(
+            toml::Value::try_from(Base16ThemeRaw::default()).unwrap(),
+            toml::Value::try_from(parsed).unwrap(),
+            "Base16ThemeRaw::default drifted from base16_mono.toml"
+        );
     }
 
     #[test]

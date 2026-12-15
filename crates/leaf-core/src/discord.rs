@@ -187,19 +187,19 @@ fn run_worker(
     // fires once, so a dropped update was lost permanently).
     let mut pending: Option<PresencePayload> = None;
 
-    fn apply(c: &mut DiscordIpcClient, payload: &PresencePayload) -> bool {
-        let mut act = Activity::new().details(&payload.details);
-        if let Some(st) = payload.state.as_deref() {
-            act = act.state(st);
+    fn apply(client: &mut DiscordIpcClient, payload: &PresencePayload) -> bool {
+        let mut activity = Activity::new().details(&payload.details);
+        if let Some(state) = payload.state.as_deref() {
+            activity = activity.state(state);
         }
         if let Some(ts) = payload.start_timestamp {
-            act = act.timestamps(Timestamps::new().start(ts));
+            activity = activity.timestamps(Timestamps::new().start(ts));
         }
-        match c.set_activity(act) {
+        match client.set_activity(activity) {
             Ok(()) => true,
             Err(e) => {
                 tracing::debug!(%e, "discord set_activity failed; dropping IPC handle");
-                let _ = c.close();
+                let _ = client.close();
                 false
             }
         }

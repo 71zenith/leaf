@@ -61,11 +61,11 @@ impl BookmarkStore {
         }
     }
 
-    pub fn get_local(&self, doc_path: &Path, register: char) -> Option<&BookmarkEntry> {
+    fn get_local(&self, doc_path: &Path, register: char) -> Option<&BookmarkEntry> {
         self.local.get(&(doc_path.to_path_buf(), register))
     }
 
-    pub fn get_global(&self, register: char) -> Option<&BookmarkEntry> {
+    fn get_global(&self, register: char) -> Option<&BookmarkEntry> {
         self.global.get(&register)
     }
 

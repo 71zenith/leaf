@@ -1,28 +1,29 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use image::{DynamicImage, ImageFormat, imageops::FilterType};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Matcher, Utf32Str};
-use rusqlite::{Connection, OpenFlags};
+
+mod calibre;
+mod cover;
+
+pub use calibre::query_calibre_library;
+pub use cover::{CachedCover, CoverCache, load_or_generate_cover};
+
+use calibre::parse_doc_format;
 
 use crate::analytics::AnalyticsEngine;
-use crate::buffer::{
-    DocFormat, build_cbz_page_remap, open_doc_with_epub_cfg, rasterize_mupdf_page,
-};
-use crate::config::{CalibreConfig, EpubConfig, LibraryViewMode};
+use crate::buffer::DocFormat;
+use crate::config::{CalibreConfig, LibraryViewMode};
 use crate::store::SavedDocState;
 
-pub const LIBRARY_PADDING_H: f32 = 24.0;
+const LIBRARY_PADDING_H: f32 = 24.0;
 pub const LIBRARY_CARD_GAP: f32 = 12.0;
 pub const LIBRARY_SECTION_HEADER_H: f32 = 30.0;
 pub const LIBRARY_CARD_META_H: f32 = 58.0;
 pub const LIBRARY_LIST_ROW_H: f32 = 46.0;
-pub const COVER_MAX_W: u32 = 240;
-pub const COVER_MAX_H: u32 = 360;
-pub const COVER_LRU_CAP: usize = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionKind {
@@ -77,7 +78,7 @@ pub struct LibraryItem {
 }
 
 impl LibraryItem {
-    pub fn compute_search_haystack(kind: &LibraryItemKind) -> String {
+    fn compute_search_haystack(kind: &LibraryItemKind) -> String {
         match kind {
             LibraryItemKind::Calibre {
                 title,
@@ -163,12 +164,15 @@ impl LibraryItem {
         }
     }
 
-    pub fn preferred_format(&self, priority: &[String]) -> Option<&LibraryFormat> {
+    fn preferred_format(&self, priority: &[String]) -> Option<&LibraryFormat> {
         match &self.kind {
             LibraryItemKind::Calibre { formats, .. } => {
                 for want in priority {
-                    let w = want.trim().to_ascii_uppercase();
-                    if let Some(found) = formats.iter().find(|f| f.format.as_str() == w) {
+                    let wanted = want.trim().to_ascii_uppercase();
+                    if let Some(found) = formats
+                        .iter()
+                        .find(|format| format.format.as_str() == wanted)
+                    {
                         return Some(found);
                     }
                 }
@@ -180,15 +184,9 @@ impl LibraryItem {
 
     pub fn open_target(&self, priority: &[String]) -> Option<(DocFormat, PathBuf)> {
         match &self.kind {
-            LibraryItemKind::Calibre { formats, .. } => {
-                for want in priority {
-                    let w = want.trim().to_ascii_uppercase();
-                    if let Some(found) = formats.iter().find(|f| f.format.as_str() == w) {
-                        return Some((found.format, found.path.clone()));
-                    }
-                }
-                formats.first().map(|f| (f.format, f.path.clone()))
-            }
+            LibraryItemKind::Calibre { .. } => self
+                .preferred_format(priority)
+                .map(|format| (format.format, format.path.clone())),
             LibraryItemKind::Local {
                 path,
                 format,
@@ -208,7 +206,7 @@ impl LibraryItem {
         }
     }
 
-    pub fn format_vol_number(idx: f64) -> String {
+    fn format_vol_number(idx: f64) -> String {
         if (idx - idx.round()).abs() < 0.001 {
             format!("Vol. {}", idx.round() as i64)
         } else {
@@ -281,10 +279,6 @@ impl LibraryItem {
         let pct = (self.progress * 100.0).round() as u32;
         format!("{fmt} · {pct}%")
     }
-
-    fn search_haystack(&self) -> &str {
-        &self.search_haystack
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,168 +286,6 @@ pub struct LibrarySection {
     pub name: String,
     pub kind: SectionKind,
     pub items: Vec<usize>,
-}
-
-fn parse_doc_format(ext_upper: &str) -> Option<DocFormat> {
-    match ext_upper.trim().to_ascii_uppercase().as_str() {
-        "PDF" => Some(DocFormat::Pdf),
-        "EPUB" => Some(DocFormat::Epub),
-        "CBZ" => Some(DocFormat::Cbz),
-        _ => None,
-    }
-}
-
-fn is_safe_relative_subpath(rel: &str) -> bool {
-    let p = Path::new(rel);
-    if p.is_absolute() {
-        return false;
-    }
-    !p.components().any(|c| {
-        matches!(
-            c,
-            std::path::Component::ParentDir
-                | std::path::Component::RootDir
-                | std::path::Component::Prefix(_)
-        )
-    })
-}
-
-/// Strictly read-only Calibre `metadata.db` loader (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`).
-pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecord>, String> {
-    if library_path.as_os_str().is_empty() {
-        return Ok(Vec::new());
-    }
-    let root = crate::expand_tilde(library_path);
-    let canon_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-    let db_path = root.join("metadata.db");
-    if !db_path.exists() {
-        return Ok(Vec::new());
-    }
-
-    let conn = Connection::open_with_flags(
-        &db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| format!("failed to open {}: {e}", db_path.display()))?;
-
-    let mut authors_by_book: HashMap<i64, Vec<String>> = HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT bal.book, a.name
-                 FROM books_authors_link bal
-                 JOIN authors a ON a.id = bal.author
-                 ORDER BY bal.id ASC",
-            )
-            .map_err(|e| format!("calibre authors query failed: {e}"))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(|e| format!("calibre authors map failed: {e}"))?;
-        for (book_id, name) in rows.flatten() {
-            authors_by_book.entry(book_id).or_default().push(name);
-        }
-    }
-
-    let mut formats_by_book: HashMap<i64, Vec<(DocFormat, String)>> = HashMap::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT d.book, UPPER(d.format), d.name
-                 FROM data d
-                 WHERE UPPER(d.format) IN ('PDF', 'EPUB', 'CBZ')",
-            )
-            .map_err(|e| format!("calibre data query failed: {e}"))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(|e| format!("calibre data map failed: {e}"))?;
-        for (book_id, fmt_upper, file_stem) in rows.flatten() {
-            if let Some(fmt) = parse_doc_format(&fmt_upper) {
-                formats_by_book
-                    .entry(book_id)
-                    .or_default()
-                    .push((fmt, file_stem));
-            }
-        }
-    }
-
-    let mut books = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT b.id, b.title, b.path, b.series_index, s.name
-                 FROM books b
-                 LEFT JOIN books_series_link bsl ON bsl.book = b.id
-                 LEFT JOIN series s ON s.id = bsl.series",
-            )
-            .map_err(|e| format!("calibre books query failed: {e}"))?;
-        let rows = stmt
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<f64>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                ))
-            })
-            .map_err(|e| format!("calibre books map failed: {e}"))?;
-
-        for (id, title, rel_path, series_index, series_name) in rows.flatten() {
-            let Some(raw_fmts) = formats_by_book.remove(&id) else {
-                continue;
-            };
-            if !is_safe_relative_subpath(&rel_path) {
-                continue;
-            }
-            let book_dir = root.join(&rel_path);
-            let mut formats = Vec::with_capacity(raw_fmts.len());
-            for (fmt, stem) in raw_fmts {
-                if !is_safe_relative_subpath(&stem) {
-                    continue;
-                }
-                let ext = fmt.as_str().to_ascii_lowercase();
-                let fpath = book_dir.join(format!("{stem}.{ext}"));
-                let resolved = std::fs::canonicalize(&fpath).unwrap_or(fpath);
-                if !resolved.starts_with(&canon_root) {
-                    continue;
-                }
-                formats.push(LibraryFormat {
-                    format: fmt,
-                    path: resolved,
-                });
-            }
-            if formats.is_empty() {
-                continue;
-            }
-            let cover_candidate = book_dir.join("cover.jpg");
-            let cover_path = std::fs::canonicalize(&cover_candidate)
-                .ok()
-                .filter(|c| c.starts_with(&canon_root));
-            let series_clean = series_name.and_then(|s| {
-                let t = s.trim();
-                (!t.is_empty()).then(|| t.to_owned())
-            });
-            books.push(CalibreBookRecord {
-                id,
-                title,
-                authors: authors_by_book.remove(&id).unwrap_or_default(),
-                series_name: series_clean.clone(),
-                series_index: series_clean.as_ref().and(series_index),
-                cover_path,
-                formats,
-            });
-        }
-    }
-
-    Ok(books)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -472,15 +304,15 @@ impl Ord for TotalF64 {
 
 fn progress_for_saved_doc(doc: &SavedDocState, covered_map: &HashMap<PathBuf, [usize; 3]>) -> f32 {
     if doc.total_pages > 0 {
-        let fmt_slot = match parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf) {
+        let format_slot = match parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf) {
             DocFormat::Pdf => 0,
             DocFormat::Epub => 1,
             DocFormat::Cbz => 2,
         };
         if let Some(counts) = covered_map.get(&doc.canonical_path)
-            && counts[fmt_slot] > 0
+            && counts[format_slot] > 0
         {
-            return (counts[fmt_slot] as f32 / doc.total_pages as f32).clamp(0.0, 1.0);
+            return (counts[format_slot] as f32 / doc.total_pages as f32).clamp(0.0, 1.0);
         }
         (doc.page as f32 / doc.total_pages as f32).clamp(0.0, 1.0)
     } else {
@@ -754,7 +586,7 @@ impl LibraryState {
             let mut matched_set: HashSet<usize> = HashSet::new();
             let mut buf = Vec::new();
             for (idx, item) in self.all_items.iter().enumerate() {
-                let hay = item.search_haystack();
+                let hay = &item.search_haystack;
                 buf.clear();
                 let u32_hay = Utf32Str::new(hay, &mut buf);
                 if pat.score(u32_hay, &mut matcher).is_some() {
@@ -1306,237 +1138,4 @@ pub fn local_book_key(path: &Path) -> String {
             hex
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct CachedCover {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Arc<[u8]>,
-}
-
-#[derive(Debug, Default)]
-pub struct CoverCache {
-    entries: HashMap<String, CachedCover>,
-    lru: VecDeque<String>,
-    in_flight: HashSet<String>,
-    failed: HashSet<String>,
-}
-
-impl CoverCache {
-    pub fn get(&mut self, key: &str) -> Option<&CachedCover> {
-        self.touch(key);
-        self.entries.get(key)
-    }
-
-    pub fn touch(&mut self, key: &str) {
-        if self.entries.contains_key(key) {
-            self.lru.retain(|k| k != key);
-            self.lru.push_back(key.to_owned());
-        }
-    }
-
-    pub fn contains(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &CachedCover)> {
-        self.entries.iter()
-    }
-
-    pub fn is_in_flight_or_failed(&self, key: &str) -> bool {
-        self.in_flight.contains(key) || self.failed.contains(key)
-    }
-
-    pub fn mark_in_flight(&mut self, key: String) {
-        self.in_flight.insert(key);
-    }
-
-    pub fn unmark_in_flight(&mut self, key: &str) {
-        self.in_flight.remove(key);
-    }
-
-    pub fn mark_failed(&mut self, key: &str) {
-        self.in_flight.remove(key);
-        self.failed.insert(key.to_owned());
-    }
-
-    pub fn insert(&mut self, key: String, cover: CachedCover) -> Vec<String> {
-        self.in_flight.remove(&key);
-        self.failed.remove(&key);
-        self.lru.retain(|k| k != &key);
-        self.lru.push_back(key.clone());
-        self.entries.insert(key, cover);
-
-        let mut evicted = Vec::new();
-        while self.entries.len() > COVER_LRU_CAP {
-            if let Some(oldest) = self.lru.pop_front() {
-                if self.entries.remove(&oldest).is_some() {
-                    evicted.push(oldest);
-                }
-            } else {
-                break;
-            }
-        }
-        evicted
-    }
-
-    pub fn remove(&mut self, key: &str) {
-        self.entries.remove(key);
-        self.lru.retain(|k| k != key);
-        self.failed.remove(key);
-        self.in_flight.remove(key);
-    }
-
-    /// Drop cached covers + failure marks (in-flight jobs keep their
-    /// slots and reinsert fresh results). Used on library reload so a
-    /// replaced cover file / transient failure cannot serve forever.
-    pub fn clear_all(&mut self) {
-        self.entries.clear();
-        self.lru.clear();
-        self.failed.clear();
-    }
-}
-
-pub fn leaf_cover_cache_path(covers_dir: &Path, doc_path: &Path) -> PathBuf {
-    // Raw path bytes so distinct non-UTF8 paths cannot collide via lossy
-    // conversion; nanosecond mtime so same-second replacements differ.
-    // (Linux-only project: OsStrExt is always available.)
-    let path_bytes = std::os::unix::ffi::OsStrExt::as_bytes(doc_path.as_os_str());
-    let mut hash_input = path_bytes.to_vec();
-    if let Ok(metadata) = std::fs::metadata(doc_path) {
-        let mtime_nanos = metadata
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        hash_input.extend_from_slice(&mtime_nanos.to_be_bytes());
-        hash_input.extend_from_slice(&metadata.len().to_be_bytes());
-    }
-    let hash = blake3::hash(&hash_input).to_hex();
-    covers_dir.join(format!("{hash}.jpg"))
-}
-
-fn resize_dyn_image_rgba(img: DynamicImage) -> (u32, u32, Arc<[u8]>) {
-    let (w, h) = (img.width(), img.height());
-    let resized = if w > COVER_MAX_W || h > COVER_MAX_H {
-        img.resize(COVER_MAX_W, COVER_MAX_H, FilterType::Triangle)
-    } else {
-        img
-    };
-    let rgba = resized.to_rgba8();
-    let rw = rgba.width();
-    let rh = rgba.height();
-    (rw, rh, Arc::from(rgba.into_raw()))
-}
-
-pub fn load_or_generate_cover(
-    item_key: &str,
-    calibre_cover: Option<&Path>,
-    doc_fallback: Option<(DocFormat, &Path)>,
-    covers_dir: &Path,
-    epub_cfg: &EpubConfig,
-) -> Result<Option<CachedCover>, String> {
-    let _ = item_key;
-    // Disk thumbnail first, keyed by the actual cover source so a replaced
-    // `cover.jpg` changes the key instead of serving the stale thumbnail.
-    let cache_key_path = calibre_cover
-        .filter(|p| p.exists())
-        .or_else(|| doc_fallback.map(|(_, p)| p).filter(|p| p.exists()));
-    if let Some(key_path) = cache_key_path
-        && let Ok(img) = image::open(leaf_cover_cache_path(covers_dir, key_path))
-    {
-        let (width, height, rgba) = resize_dyn_image_rgba(img);
-        return Ok(Some(CachedCover {
-            width,
-            height,
-            rgba,
-        }));
-    }
-
-    // 1. Direct Calibre `cover.jpg` path
-    if let Some(cpath) = calibre_cover
-        && cpath.exists()
-        && let Ok(img) = image::open(cpath)
-    {
-        let (width, height, rgba) = resize_dyn_image_rgba(img);
-        if let Some(rgba_img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
-            if let Err(e) = std::fs::create_dir_all(covers_dir) {
-                tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
-            }
-            let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
-            if let Err(e) =
-                rgb.save_with_format(&leaf_cover_cache_path(covers_dir, cpath), ImageFormat::Jpeg)
-            {
-                tracing::warn!(%e, "cover cache save failed");
-            }
-        }
-        return Ok(Some(CachedCover {
-            width,
-            height,
-            rgba,
-        }));
-    }
-
-    let Some((format, doc_path)) = doc_fallback else {
-        return Ok(None);
-    };
-    if !doc_path.exists() {
-        return Ok(None);
-    }
-
-    let cache_path = leaf_cover_cache_path(covers_dir, doc_path);
-    if cache_path.exists()
-        && let Ok(img) = image::open(&cache_path)
-    {
-        let (width, height, rgba) = resize_dyn_image_rgba(img);
-        return Ok(Some(CachedCover {
-            width,
-            height,
-            rgba,
-        }));
-    }
-
-    // Cache miss: MuPDF render page 0 (respecting `.cbz` natural-sort `page_remap`)
-    let mu_idx = if format == DocFormat::Cbz {
-        build_cbz_page_remap(doc_path)
-            .ok()
-            .and_then(|idx| idx.page_remap.first().copied())
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let doc = open_doc_with_epub_cfg(doc_path, format, epub_cfg).map_err(|e| e.to_string())?;
-    let page = doc.load_page(mu_idx as i32).map_err(|e| e.to_string())?;
-    let bounds = page.bounds().map_err(|e| e.to_string())?;
-    let bw = bounds.width().max(1.0);
-    let bh = bounds.height().max(1.0);
-    let scale = (COVER_MAX_W as f32 / bw)
-        .min(COVER_MAX_H as f32 / bh)
-        .min(4.0);
-    let tw = ((bw * scale).round() as u32).clamp(1, COVER_MAX_W);
-    let th = ((bh * scale).round() as u32).clamp(1, COVER_MAX_H);
-
-    let Some(rgba) = rasterize_mupdf_page(&doc, mu_idx, tw, th, &|| false, &mut None, &|_| {})
-        .map_err(|e| e.to_string())?
-    else {
-        return Ok(None);
-    };
-
-    if let Some(rgba_img) = image::RgbaImage::from_raw(tw, th, rgba.clone()) {
-        if let Err(e) = std::fs::create_dir_all(covers_dir) {
-            tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
-        }
-        let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
-        if let Err(e) = rgb.save_with_format(&cache_path, ImageFormat::Jpeg) {
-            tracing::warn!(%e, "cover cache save failed");
-        }
-    }
-
-    Ok(Some(CachedCover {
-        width: tw,
-        height: th,
-        rgba: Arc::from(rgba),
-    }))
 }

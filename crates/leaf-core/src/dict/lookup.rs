@@ -61,6 +61,39 @@ fn is_word_char(ch: char) -> bool {
     ch.is_alphanumeric() || matches!(ch, '\'' | '’' | '-')
 }
 
+/// `?1, ?2, ...` list for a rusqlite `IN (...)` clause of `count` params.
+fn in_placeholders(count: usize) -> String {
+    (1..=count)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Deinflected variants of a 1-word (`tail = None`) or 2-word query
+/// (head deinflected, tail verbatim), as non-exact candidates.
+fn push_deinflected_candidates(
+    candidates: &mut Vec<CandidateQuery>,
+    head_norm: &str,
+    tail_norm: Option<&str>,
+    surface: &str,
+    ranges: &[Range<usize>],
+) {
+    for (lemma, reason) in deinflect_word(head_norm) {
+        let (expr_norm, word_count) = match tail_norm {
+            Some(tail) => (format!("{lemma} {tail}"), 2),
+            None => (lemma, 1),
+        };
+        candidates.push(CandidateQuery {
+            expr_norm,
+            word_count,
+            is_exact: false,
+            surface: surface.to_owned(),
+            reason: Some(format!("{reason} (\"{surface}\")")),
+            ranges: ranges.to_vec(),
+        });
+    }
+}
+
 fn strip_outer_punct(s: &str) -> &str {
     s.trim_matches(|c: char| !c.is_alphanumeric())
 }
@@ -108,6 +141,23 @@ fn prev_linebreak_skip_spaces(chars: &[char], mut idx: usize) -> Option<usize> {
     Some(idx)
 }
 
+/// One scan token from already-joined raw text + source ranges;
+/// `None` when nothing alphanumeric remains after stripping.
+fn make_scan_token(
+    joined: &str,
+    ranges: impl IntoIterator<Item = Range<usize>>,
+) -> Option<ScanToken> {
+    let clean = strip_outer_punct(joined);
+    if clean.is_empty() {
+        return None;
+    }
+    Some(ScanToken {
+        norm: normalize_expression(clean),
+        surface: clean.to_owned(),
+        ranges: ranges.into_iter().collect(),
+    })
+}
+
 fn build_scan_tokens(
     window: &ScanWindow,
     max_words: usize,
@@ -125,16 +175,8 @@ fn build_scan_tokens(
         let left_raw: String = chars[prev_s..prev_e].iter().collect();
         let right_raw: String = chars[raw_s..raw_e].iter().collect();
         let stitched = format!("{}{}", left_raw.trim_end_matches('-'), right_raw);
-        let clean = strip_outer_punct(&stitched);
-        if clean.is_empty() {
-            return None;
-        }
         Some((
-            ScanToken {
-                norm: normalize_expression(clean),
-                surface: clean.to_owned(),
-                ranges: vec![prev_s..prev_e, raw_s..raw_e],
-            },
+            make_scan_token(&stitched, [prev_s..prev_e, raw_s..raw_e])?,
             raw_e,
         ))
     } else {
@@ -145,29 +187,13 @@ fn build_scan_tokens(
         {
             let right_raw: String = chars[next_s..next_e].iter().collect();
             let stitched = format!("{}{}", raw_word.trim_end_matches('-'), right_raw);
-            let clean = strip_outer_punct(&stitched);
-            if clean.is_empty() {
-                return None;
-            }
             Some((
-                ScanToken {
-                    norm: normalize_expression(clean),
-                    surface: clean.to_owned(),
-                    ranges: vec![raw_s..raw_e, next_s..next_e],
-                },
+                make_scan_token(&stitched, [raw_s..raw_e, next_s..next_e])?,
                 next_e,
             ))
         } else {
-            let clean = strip_outer_punct(&raw_word);
-            if clean.is_empty() {
-                return None;
-            }
             Some((
-                ScanToken {
-                    norm: normalize_expression(clean),
-                    surface: clean.to_owned(),
-                    ranges: std::iter::once(raw_s..raw_e).collect(),
-                },
+                make_scan_token(&raw_word, std::iter::once(raw_s..raw_e))?,
                 raw_e,
             ))
         }
@@ -188,35 +214,29 @@ fn build_scan_tokens(
         if crossed_sentence_stop || cursor >= chars.len() {
             break;
         }
-        let Some((ws, we)) = extract_raw_word_span(&chars, cursor) else {
+        let Some((word_start, word_end)) = extract_raw_word_span(&chars, cursor) else {
             break;
         };
-        let raw_w: String = chars[ws..we].iter().collect();
-        if raw_w.ends_with('-')
-            && let Some(next_start) = skip_single_linebreak_spaces(&chars, we)
-            && let Some((ns, ne)) = extract_raw_word_span(&chars, next_start)
+        let raw_word: String = chars[word_start..word_end].iter().collect();
+        if raw_word.ends_with('-')
+            && let Some(next_start) = skip_single_linebreak_spaces(&chars, word_end)
+            && let Some((next_span_start, next_span_end)) =
+                extract_raw_word_span(&chars, next_start)
         {
-            let right_w: String = chars[ns..ne].iter().collect();
-            let stitched = format!("{}{}", raw_w.trim_end_matches('-'), right_w);
-            let clean = strip_outer_punct(&stitched);
-            if !clean.is_empty() {
-                tokens.push(ScanToken {
-                    norm: normalize_expression(clean),
-                    surface: clean.to_owned(),
-                    ranges: vec![ws..we, ns..ne],
-                });
+            let right_word: String = chars[next_span_start..next_span_end].iter().collect();
+            let stitched = format!("{}{}", raw_word.trim_end_matches('-'), right_word);
+            if let Some(token) = make_scan_token(
+                &stitched,
+                [word_start..word_end, next_span_start..next_span_end],
+            ) {
+                tokens.push(token);
             }
-            cursor = ne;
+            cursor = next_span_end;
         } else {
-            let clean = strip_outer_punct(&raw_w);
-            if !clean.is_empty() {
-                tokens.push(ScanToken {
-                    norm: normalize_expression(clean),
-                    surface: clean.to_owned(),
-                    ranges: std::iter::once(ws..we).collect(),
-                });
+            if let Some(token) = make_scan_token(&raw_word, std::iter::once(word_start..word_end)) {
+                tokens.push(token);
             }
-            cursor = we;
+            cursor = word_end;
         }
     }
 
@@ -224,7 +244,7 @@ fn build_scan_tokens(
 }
 
 fn build_candidates(tokens: &[ScanToken], max_words: usize) -> Vec<CandidateQuery> {
-    let mut cands = Vec::new();
+    let mut candidates = Vec::new();
     let max_k = tokens.len().min(max_words);
     for k in (1..=max_k).rev() {
         let slice = &tokens[..k];
@@ -242,7 +262,7 @@ fn build_candidates(tokens: &[ScanToken], max_words: usize) -> Vec<CandidateQuer
             .iter()
             .flat_map(|t| t.ranges.iter().cloned())
             .collect();
-        cands.push(CandidateQuery {
+        candidates.push(CandidateQuery {
             expr_norm,
             word_count: k,
             is_exact: true,
@@ -252,31 +272,18 @@ fn build_candidates(tokens: &[ScanToken], max_words: usize) -> Vec<CandidateQuer
         });
 
         if k == 2 {
-            let head_deinflected = deinflect_word(&slice[0].norm);
-            for (lemma, reason) in head_deinflected {
-                cands.push(CandidateQuery {
-                    expr_norm: format!("{lemma} {}", slice[1].norm),
-                    word_count: 2,
-                    is_exact: false,
-                    surface: surface.clone(),
-                    reason: Some(format!("{reason} (\"{surface}\")")),
-                    ranges: ranges.clone(),
-                });
-            }
+            push_deinflected_candidates(
+                &mut candidates,
+                &slice[0].norm,
+                Some(&slice[1].norm),
+                &surface,
+                &ranges,
+            );
         } else if k == 1 {
-            for (lemma, reason) in deinflect_word(&slice[0].norm) {
-                cands.push(CandidateQuery {
-                    expr_norm: lemma,
-                    word_count: 1,
-                    is_exact: false,
-                    surface: surface.clone(),
-                    reason: Some(format!("{reason} (\"{surface}\")")),
-                    ranges: ranges.clone(),
-                });
-            }
+            push_deinflected_candidates(&mut candidates, &slice[0].norm, None, &surface, &ranges);
         }
     }
-    cands
+    candidates
 }
 
 pub struct DictReader {
@@ -302,8 +309,8 @@ impl DictReader {
         max_phrase_words: usize,
     ) -> Option<LookupResult> {
         let (tokens, _hovered_span) = build_scan_tokens(window, max_phrase_words.clamp(1, 8))?;
-        let cands = build_candidates(&tokens, max_phrase_words.clamp(1, 8));
-        self.query_candidates(&cands)
+        let candidates = build_candidates(&tokens, max_phrase_words.clamp(1, 8));
+        self.query_candidates(&candidates)
     }
 
     pub fn lookup_term(&self, term: &str) -> Option<LookupResult> {
@@ -314,7 +321,7 @@ impl DictReader {
         let norm = normalize_expression(trimmed);
         let words: Vec<&str> = norm.split_whitespace().collect();
         let wc = words.len().max(1);
-        let mut cands = vec![CandidateQuery {
+        let mut candidates = vec![CandidateQuery {
             expr_norm: words.join(" "),
             word_count: wc,
             is_exact: true,
@@ -323,39 +330,21 @@ impl DictReader {
             ranges: Vec::new(),
         }];
         if wc == 1 {
-            for (lemma, reason) in deinflect_word(words[0]) {
-                cands.push(CandidateQuery {
-                    expr_norm: lemma,
-                    word_count: 1,
-                    is_exact: false,
-                    surface: trimmed.to_owned(),
-                    reason: Some(format!("{reason} (\"{trimmed}\")")),
-                    ranges: Vec::new(),
-                });
-            }
+            push_deinflected_candidates(&mut candidates, words[0], None, trimmed, &[]);
         } else if wc == 2 {
-            for (lemma, reason) in deinflect_word(words[0]) {
-                cands.push(CandidateQuery {
-                    expr_norm: format!("{lemma} {}", words[1]),
-                    word_count: 2,
-                    is_exact: false,
-                    surface: trimmed.to_owned(),
-                    reason: Some(format!("{reason} (\"{trimmed}\")")),
-                    ranges: Vec::new(),
-                });
-            }
+            push_deinflected_candidates(&mut candidates, words[0], Some(words[1]), trimmed, &[]);
         }
-        self.query_candidates(&cands)
+        self.query_candidates(&candidates)
     }
 
-    fn query_candidates(&self, cands: &[CandidateQuery]) -> Option<LookupResult> {
-        if cands.is_empty() {
+    fn query_candidates(&self, candidates: &[CandidateQuery]) -> Option<LookupResult> {
+        if candidates.is_empty() {
             return None;
         }
 
         // Best candidate metadata per normalized expression.
         let mut best_cand: HashMap<String, &CandidateQuery> = HashMap::new();
-        for c in cands {
+        for c in candidates {
             best_cand
                 .entry(c.expr_norm.clone())
                 .and_modify(|prev| {
@@ -367,10 +356,7 @@ impl DictReader {
         }
 
         let unique_norms: Vec<String> = best_cand.keys().cloned().collect();
-        let placeholders = (1..=unique_norms.len())
-            .map(|i| format!("?{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let placeholders = in_placeholders(unique_norms.len());
 
         let sql = format!(
             "SELECT d.title, d.priority, t.expression, t.expression_norm, t.reading, t.definition_tags, t.score, t.glossary_text
@@ -450,17 +436,14 @@ impl DictReader {
         }
         let mut freq_map: HashMap<String, (Option<i64>, String)> = HashMap::new();
         if !matched_norms.is_empty() {
-            let fp = (1..=matched_norms.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let fsql = format!(
+            let freq_placeholders = in_placeholders(matched_norms.len());
+            let freq_sql = format!(
                 "SELECT m.expression_norm, m.display_value, m.numeric_rank
                  FROM term_meta m
                  JOIN dictionaries d ON m.dict_id = d.id
-                 WHERE d.enabled = 1 AND m.mode = 'freq' AND m.expression_norm IN ({fp})"
+                 WHERE d.enabled = 1 AND m.mode = 'freq' AND m.expression_norm IN ({freq_placeholders})"
             );
-            if let Ok(mut fstmt) = self.conn.prepare(&fsql) {
+            if let Ok(mut fstmt) = self.conn.prepare(&freq_sql) {
                 let fparams = rusqlite::params_from_iter(matched_norms.iter());
                 if let Ok(frows) = fstmt.query_map(fparams, |row| {
                     Ok((
@@ -469,9 +452,9 @@ impl DictReader {
                         row.get::<_, Option<i64>>(2)?,
                     ))
                 }) {
-                    for (enorm, disp, rank) in frows.flatten() {
+                    for (expression_norm, display_value, rank) in frows.flatten() {
                         freq_map
-                            .entry(enorm)
+                            .entry(expression_norm)
                             .and_modify(|prev| {
                                 let better = match (prev.0, rank) {
                                     (Some(a), Some(b)) => b < a,
@@ -479,10 +462,10 @@ impl DictReader {
                                     _ => false,
                                 };
                                 if better {
-                                    *prev = (rank, disp.clone());
+                                    *prev = (rank, display_value.clone());
                                 }
                             })
-                            .or_insert((rank, disp));
+                            .or_insert((rank, display_value));
                     }
                 }
             }
@@ -523,7 +506,9 @@ impl DictReader {
                 .unwrap_or("")
                 .to_owned();
             let cand = best_cand[&norm_key];
-            let freq_badge = freq_map.get(&norm_key).map(|(_, disp)| disp.clone());
+            let freq_badge = freq_map
+                .get(&norm_key)
+                .map(|(_, display_value)| display_value.clone());
 
             // Group dictionary blocks by priority + title cleanly.
             let mut defs_by_dict: BTreeMap<(i64, String), DictDefinitionBlock> = BTreeMap::new();
@@ -531,18 +516,18 @@ impl DictReader {
                 let dkey = (r.priority, r.dict_title.clone());
                 defs_by_dict
                     .entry(dkey)
-                    .and_modify(|blk| {
+                    .and_modify(|block| {
                         if !r.glossary_text.is_empty() {
-                            if !blk.glossary_text.is_empty() {
-                                blk.glossary_text.push('\n');
+                            if !block.glossary_text.is_empty() {
+                                block.glossary_text.push('\n');
                             }
-                            blk.glossary_text.push_str(&r.glossary_text);
+                            block.glossary_text.push_str(&r.glossary_text);
                         }
-                        if !r.def_tags.is_empty() && !blk.definition_tags.contains(&r.def_tags) {
-                            if !blk.definition_tags.is_empty() {
-                                blk.definition_tags.push_str(" · ");
+                        if !r.def_tags.is_empty() && !block.definition_tags.contains(&r.def_tags) {
+                            if !block.definition_tags.is_empty() {
+                                block.definition_tags.push_str(" · ");
                             }
-                            blk.definition_tags.push_str(&r.def_tags);
+                            block.definition_tags.push_str(&r.def_tags);
                         }
                     })
                     .or_insert_with(|| DictDefinitionBlock {

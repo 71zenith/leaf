@@ -1,3 +1,4 @@
+use crate::config::GeneralConfig;
 use crate::engine::NotifySeverity;
 
 #[derive(Debug, Clone)]
@@ -21,7 +22,8 @@ impl Default for ToastQueue {
         Self {
             next_id: 0,
             items: Vec::new(),
-            max_items: 5,
+            // `[general] toast_max_items` in defaults/config.toml.
+            max_items: GeneralConfig::default().toast_max_items,
         }
     }
 }
@@ -37,15 +39,6 @@ impl ToastQueue {
 }
 
 impl ToastQueue {
-    pub fn push(
-        &mut self,
-        severity: NotifySeverity,
-        title: impl Into<String>,
-        body: impl Into<String>,
-    ) -> ToastItem {
-        self.push_with_durations(severity, title, body, 3500, 5000)
-    }
-
     pub fn push_with_durations(
         &mut self,
         severity: NotifySeverity,

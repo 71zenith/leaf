@@ -8,8 +8,8 @@ use crate::buffer::{Buffer, DocFormat};
 use crate::pane::PaneId;
 use crate::store::{PageDwellRecord, StoreHandle};
 
-pub const PACE_RING_CAP: usize = 30;
-pub const PACE_CONFIDENCE_MIN_SAMPLES: usize = 5;
+const PACE_RING_CAP: usize = 30;
+const PACE_CONFIDENCE_MIN_SAMPLES: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FormatDwellPolicy {
@@ -56,7 +56,7 @@ pub struct ActiveDwell {
 }
 
 /// 30-sample 15%-trimmed median pace (`samples.len() >= 5` confidence gate).
-pub fn trimmed_median_pace(samples: &[f32]) -> Option<f32> {
+fn trimmed_median_pace(samples: &[f32]) -> Option<f32> {
     if samples.len() < PACE_CONFIDENCE_MIN_SAMPLES {
         return None;
     }
@@ -84,7 +84,7 @@ pub fn trimmed_median_pace(samples: &[f32]) -> Option<f32> {
     }
 }
 
-pub fn format_duration_compact(total_secs: u64) -> String {
+fn format_duration_compact(total_secs: u64) -> String {
     if total_secs < 60 {
         return format!("{total_secs}s");
     }
@@ -360,8 +360,8 @@ impl AnalyticsEngine {
             entry.total_secs += share;
             entry.visits += visit_delta;
             entry.last_ts = now_unix;
-            if let Some(st) = store {
-                st.record_page_dwell(path.clone(), p, share, visit_delta, now_unix);
+            if let Some(store_handle) = store {
+                store_handle.record_page_dwell(path.clone(), p, share, visit_delta, now_unix);
             }
         }
 
@@ -372,9 +372,9 @@ impl AnalyticsEngine {
                 let excess = ring.len() - PACE_RING_CAP;
                 ring.drain(0..excess);
             }
-            if let Some(st) = store {
+            if let Some(store_handle) = store {
                 let json = serde_json::to_string(ring).unwrap_or_else(|_| "[]".to_owned());
-                st.update_pace_samples(path, json);
+                store_handle.update_pace_samples(path, json);
             }
         }
     }
@@ -410,7 +410,7 @@ impl AnalyticsEngine {
             .unwrap_or(&[])
     }
 
-    pub fn pace_for_book(&self, path: &Path) -> Option<f32> {
+    fn pace_for_book(&self, path: &Path) -> Option<f32> {
         self.pace_samples
             .get(path)
             .and_then(|s| trimmed_median_pace(s))

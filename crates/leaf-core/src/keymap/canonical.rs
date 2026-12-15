@@ -42,14 +42,22 @@ pub struct RawKeyInput {
     pub is_repeat: bool,
 }
 
-/// Canonicalize a keyboard input into normalized chord token (`SPC`, `G`, `:`, `C-o`, `M-x`, ...).
+/// Canonicalize a keyboard input into a normalized chord token
+/// (`SPC`, `G`, `:`, `C-o`, `M-x`, ...).
 pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
+    canonicalize_key_parts(&input.key, &input.modifiers)
+}
+
+/// Tokenize one logical key + modifiers into canonical chord form.
+/// This is the single token builder every surface (main keymap,
+/// picker control bindings) must use — never hand-build tokens.
+pub fn canonicalize_key_parts(key: &LogicalKey, modifiers: &ModifiersState) -> Option<String> {
     // Super/logo chords are never ours (compositor owns them); acting on
     // the plain key underneath would execute unintended bindings.
-    if input.modifiers.logo {
+    if modifiers.logo {
         return None;
     }
-    let base = match &input.key {
+    let base = match key {
         LogicalKey::Named(named) => match named {
             NamedKey::Space => "SPC".to_owned(),
             NamedKey::Escape => "ESC".to_owned(),
@@ -74,7 +82,7 @@ pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
             }
             if s == " " {
                 "SPC".to_owned()
-            } else if input.modifiers.shift && s.len() == 1 {
+            } else if modifiers.shift && s.len() == 1 {
                 // Canonicalize `S-g` -> `G`, preserving shifted punctuation like `:` or `<` or `>`.
                 let ch = s.chars().next()?;
                 if ch.is_ascii_lowercase() {
@@ -88,25 +96,23 @@ pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
         }
     };
 
-    // Linux-only: Alt maps to M-; the logo/Super key is a plain key modifier
-    // with no token mapping (it falls through unmodified).
-    let alt = input.modifiers.alt;
-    let shift = input.modifiers.shift;
-    // Preserve shift alongside Ctrl/Alt for Named keys, SPC (named Space
-    // or char " "), and alphabetic chars (whose shift the C-/M- branch
-    let named_or_spc = matches!(input.key, LogicalKey::Named(_)) || base == "SPC";
-    let alpha_char = matches!(input.key, LogicalKey::Character(_))
+    let alt = modifiers.alt;
+    let shift = modifiers.shift;
+    // Shift is embodied in a plain delivered char (`:` for S-;), so an
+    // S- marker is only added where the char alone would lose it:
+    // named keys/SPC, alphabetic chars under Ctrl/Alt, and shifted
+    // punctuation under Ctrl/Alt (`C-S-:` vs `C-:`).
+    let named_or_spc = matches!(key, LogicalKey::Named(_)) || base == "SPC";
+    let alpha_char = matches!(key, LogicalKey::Character(_))
         && base.chars().count() == 1
         && base.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
-    // With Ctrl/Alt, shifted punctuation keeps its S- marker so C-S-: and
-    // C-: stay distinct (unshifted path still yields the bare char).
-    let punct_with_mod = (input.modifiers.control || alt) && base.chars().count() == 1;
+    let punct_with_mod = (modifiers.control || alt) && base.chars().count() == 1;
     let shift_marker = if shift && (named_or_spc || alpha_char || punct_with_mod) {
         "S-"
     } else {
         ""
     };
-    if input.modifiers.control {
+    if modifiers.control {
         let norm = if base.chars().count() == 1 {
             base.to_ascii_lowercase()
         } else {
@@ -124,7 +130,7 @@ pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
         };
         return Some(format!("M-{shift_marker}{norm}"));
     }
-    if input.modifiers.shift && matches!(input.key, LogicalKey::Named(_)) {
+    if shift && matches!(key, LogicalKey::Named(_)) {
         return Some(format!("S-{base}"));
     }
 
@@ -249,6 +255,79 @@ mod tests {
             canonicalize_key(&input(ch("X"), alt_shift)).as_deref(),
             Some("M-S-x")
         );
+    }
+
+    #[test]
+    fn parts_helper_matches_picker_control_tokens() {
+        // The exact forms [keymap.picker] bindings are written in.
+        let ctrl = ModifiersState {
+            control: true,
+            ..Default::default()
+        };
+        let ctrl_shift = ModifiersState {
+            control: true,
+            shift: true,
+            ..Default::default()
+        };
+        let cases: &[(LogicalKey, ModifiersState, Option<&str>)] = &[
+            (
+                LogicalKey::Named(NamedKey::Escape),
+                ModifiersState::default(),
+                Some("ESC"),
+            ),
+            (
+                LogicalKey::Named(NamedKey::Enter),
+                ModifiersState::default(),
+                Some("RET"),
+            ),
+            (LogicalKey::Named(NamedKey::Enter), ctrl, Some("C-RET")),
+            (
+                LogicalKey::Named(NamedKey::Tab),
+                ModifiersState {
+                    shift: true,
+                    ..Default::default()
+                },
+                Some("S-TAB"),
+            ),
+            (LogicalKey::Named(NamedKey::Space), ctrl, Some("C-SPC")),
+            (
+                LogicalKey::Named(NamedKey::Enter),
+                ctrl_shift,
+                Some("C-S-RET"),
+            ),
+            (ch("n"), ctrl, Some("C-n")),
+            (ch("u"), ctrl, Some("C-u")),
+            (ch("w"), ctrl, Some("C-w")),
+            (
+                ch("x"),
+                ModifiersState {
+                    alt: true,
+                    ..Default::default()
+                },
+                Some("M-x"),
+            ),
+            (
+                ch("x"),
+                ModifiersState {
+                    logo: true,
+                    ..Default::default()
+                },
+                None,
+            ),
+        ];
+        for (key, modifiers, want) in cases {
+            assert_eq!(
+                canonicalize_key_parts(key, modifiers).as_deref(),
+                *want,
+                "{key:?} {modifiers:?}"
+            );
+            // The RawKeyInput entry point must agree by construction.
+            assert_eq!(
+                canonicalize_key(&input(key.clone(), *modifiers)).as_deref(),
+                *want,
+                "{key:?} {modifiers:?}"
+            );
+        }
     }
 
     #[test]

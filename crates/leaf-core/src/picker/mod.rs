@@ -175,6 +175,72 @@ pub struct RawCandidate {
     pub payload: PickerPayload,
 }
 
+impl PickerCandidate {
+    fn new(primary: String, marginalia: String, payload: PickerPayload) -> Self {
+        Self {
+            primary,
+            marginalia,
+            match_indices: Vec::new(),
+            payload,
+        }
+    }
+
+    fn from_raw(raw: &RawCandidate, match_indices: Vec<u32>) -> Self {
+        Self {
+            primary: raw.primary.clone(),
+            marginalia: raw.marginalia.clone(),
+            match_indices,
+            payload: raw.payload.clone(),
+        }
+    }
+}
+
+impl RawCandidate {
+    fn new(primary: String, marginalia: String, payload: PickerPayload) -> Self {
+        Self {
+            primary,
+            marginalia,
+            mru_rank: None,
+            payload,
+        }
+    }
+
+    fn with_mru_rank(mut self, mru_rank: Option<usize>) -> Self {
+        self.mru_rank = mru_rank;
+        self
+    }
+}
+
+/// Fuzzy-score one raw candidate against `pattern`: primary-label
+/// hits weigh far above marginalia hits. Returns the score plus the
+/// sorted/deduped primary match indices for highlighting.
+fn score_raw_candidate(
+    item: &RawCandidate,
+    pattern: &Pattern,
+    matcher: &mut Matcher,
+    buf: &mut Vec<char>,
+) -> Option<(i64, Vec<u32>)> {
+    let mut primary_indices = Vec::new();
+    let primary_haystack = Utf32Str::new(&item.primary, buf);
+    let primary_score = pattern.indices(primary_haystack, matcher, &mut primary_indices);
+
+    let marginalia_score = if primary_score.is_none() && !item.marginalia.is_empty() {
+        let marginalia_haystack = Utf32Str::new(&item.marginalia, buf);
+        pattern.score(marginalia_haystack, matcher)
+    } else {
+        None
+    };
+
+    let total_score = match (primary_score, marginalia_score) {
+        (Some(score), _) => (score as i64) * 10 + 10_000,
+        (None, Some(score)) => score as i64,
+        (None, None) => return None,
+    };
+    primary_indices.sort_unstable();
+    primary_indices.dedup();
+    Some((total_score, primary_indices))
+}
+
 #[derive(Debug, Clone)]
 pub struct RecentFileEntry {
     pub path: PathBuf,
@@ -261,11 +327,17 @@ impl PickerState {
             self.scroll_offset = self
                 .scroll_offset
                 .min(self.candidates.len().saturating_sub(vis));
-            if self.selected < self.scroll_offset {
-                self.scroll_offset = self.selected;
-            } else if self.selected >= self.scroll_offset + vis {
-                self.scroll_offset = self.selected + 1 - vis;
-            }
+            self.ensure_selected_visible();
+        }
+    }
+
+    /// Slide the scroll window just enough to keep `selected` visible.
+    fn ensure_selected_visible(&mut self) {
+        let vis = self.visible_rows.max(1);
+        if self.selected < self.scroll_offset {
+            self.scroll_offset = self.selected;
+        } else if self.selected >= self.scroll_offset + vis {
+            self.scroll_offset = self.selected + 1 - vis;
         }
     }
 
@@ -290,12 +362,7 @@ impl PickerState {
             return false;
         }
         self.selected = next;
-        let vis = self.visible_rows.max(1);
-        if self.selected < self.scroll_offset {
-            self.scroll_offset = self.selected;
-        } else if self.selected >= self.scroll_offset + vis {
-            self.scroll_offset = self.selected + 1 - vis;
-        }
+        self.ensure_selected_visible();
         true
     }
 
@@ -327,55 +394,29 @@ impl PickerState {
             return;
         }
 
-        let q = self.query.trim();
-        if q.is_empty() {
+        let query = self.query.trim();
+        if query.is_empty() {
             self.candidates = self
                 .raw_items
                 .iter()
-                .map(|r| PickerCandidate {
-                    primary: r.primary.clone(),
-                    marginalia: r.marginalia.clone(),
-                    match_indices: Vec::new(),
-                    payload: r.payload.clone(),
-                })
+                .map(|raw| PickerCandidate::from_raw(raw, Vec::new()))
                 .collect();
             return;
         }
 
-        let pattern = Pattern::parse(q, CaseMatching::Smart, Normalization::Smart);
+        let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
         let mut buf = Vec::new();
         let mut scored: Vec<(i64, PickerCandidate)> = Vec::new();
 
         for item in &self.raw_items {
-            let mut primary_indices = Vec::new();
-            let p_hay = Utf32Str::new(&item.primary, &mut buf);
-            let p_score = pattern.indices(p_hay, &mut self.matcher, &mut primary_indices);
-
-            let m_score = if p_score.is_none() && !item.marginalia.is_empty() {
-                let m_hay = Utf32Str::new(&item.marginalia, &mut buf);
-                pattern.score(m_hay, &mut self.matcher)
-            } else {
-                None
+            let Some((total_score, primary_indices)) =
+                score_raw_candidate(item, &pattern, &mut self.matcher, &mut buf)
+            else {
+                continue;
             };
-
-            // Weight primary label matches significantly higher than Marginalia.
-            let total_score = match (p_score, m_score) {
-                (Some(ps), _) => (ps as i64) * 10 + 10_000,
-                (None, Some(ms)) => ms as i64,
-                (None, None) => continue,
-            };
-
-            primary_indices.sort_unstable();
-            primary_indices.dedup();
-
             scored.push((
                 total_score,
-                PickerCandidate {
-                    primary: item.primary.clone(),
-                    marginalia: item.marginalia.clone(),
-                    match_indices: primary_indices,
-                    payload: item.payload.clone(),
-                },
+                PickerCandidate::from_raw(item, primary_indices),
             ));
         }
 
@@ -384,18 +425,18 @@ impl PickerState {
     }
 
     fn filter_ex(&mut self, ctx: &PickerContext<'_>) {
-        let q_raw = self.query.trim();
+        let query_raw = self.query.trim();
         let mut results: Vec<PickerCandidate> = Vec::new();
 
         // Check for implicit `:46` or logical label jump at the top.
-        if !q_raw.is_empty()
-            && !q_raw.chars().any(char::is_whitespace)
-            && let Some(goto_cand) = resolve_ex_page_jump(q_raw, ctx.active_buffer)
+        if !query_raw.is_empty()
+            && !query_raw.chars().any(char::is_whitespace)
+            && let Some(goto_cand) = resolve_ex_page_jump(query_raw, ctx.active_buffer)
         {
             results.push(goto_cand);
         }
 
-        if q_raw.is_empty() {
+        if query_raw.is_empty() {
             // Empty `:` sorts MRU Ex commands to the top. Synthesize entries
             // for recorded MRU strings carrying args/goto tokens ,
             // which plain spec candidates cannot represent.
@@ -438,12 +479,11 @@ impl PickerState {
                 if let PickerPayload::Command { invocation, .. } = &payload {
                     synthesized_cmds.push(invocation.name.clone());
                 }
-                synthesized.push(PickerCandidate {
+                synthesized.push(PickerCandidate::new(
                     primary,
-                    marginalia: item.marginalia.clone(),
-                    match_indices: Vec::new(),
+                    item.marginalia.clone(),
                     payload,
-                });
+                ));
             }
 
             // Empty `:` sorts MRU Ex commands to the top.
@@ -459,20 +499,15 @@ impl PickerState {
                         }
                         _ => true,
                     })
-                    .map(|r| PickerCandidate {
-                        primary: r.primary,
-                        marginalia: r.marginalia,
-                        match_indices: Vec::new(),
-                        payload: r.payload,
-                    }),
+                    .map(|raw| PickerCandidate::new(raw.primary, raw.marginalia, raw.payload)),
             );
             self.candidates = results;
             return;
         }
 
-        let (cmd_token, args_tail) = match q_raw.split_once(char::is_whitespace) {
+        let (cmd_token, args_tail) = match query_raw.split_once(char::is_whitespace) {
             Some((head, tail)) => (head, tail.trim()),
-            None => (q_raw, ""),
+            None => (query_raw, ""),
         };
 
         let pattern = Pattern::parse(cmd_token, CaseMatching::Smart, Normalization::Smart);
@@ -480,43 +515,29 @@ impl PickerState {
         let mut scored: Vec<(i64, PickerCandidate)> = Vec::new();
 
         for item in &self.raw_items {
-            let mut indices = Vec::new();
-            let hay = Utf32Str::new(&item.primary, &mut buf);
-            let p_score = pattern.indices(hay, &mut self.matcher, &mut indices);
-            let m_score = if p_score.is_none() && !item.marginalia.is_empty() {
-                let m_hay = Utf32Str::new(&item.marginalia, &mut buf);
-                pattern.score(m_hay, &mut self.matcher)
-            } else {
-                None
+            let Some((mut score, indices)) =
+                score_raw_candidate(item, &pattern, &mut self.matcher, &mut buf)
+            else {
+                continue;
             };
 
-            let mut score = match (p_score, m_score) {
-                (Some(ps), _) => (ps as i64) * 10 + 10_000,
-                (None, Some(ms)) => ms as i64,
-                (None, None) => continue,
-            };
-
-            if item.primary == cmd_token {
-                score += 50_000;
-            } else if item
+            let alias_exact = item
                 .marginalia
                 .split_whitespace()
-                .any(|tok| tok.strip_prefix(':') == Some(cmd_token))
-            {
+                .any(|token| token.strip_prefix(':') == Some(cmd_token));
+            if item.primary == cmd_token {
+                score += 50_000;
+            } else if alias_exact {
                 score += 45_000;
             }
             if let Some(mru) = item.mru_rank {
                 score += (500i64 - mru as i64).max(0);
             }
 
-            // Only the exact command receives the args tail ; fuzzy
+            // Only the exact command receives the args tail; fuzzy
             // matches keep their own args/labels so Enter on a non-exact row
             // cannot execute it with another command's args.
-            let is_exact = item.primary == cmd_token
-                || item
-                    .marginalia
-                    .split_whitespace()
-                    .any(|tok| tok.strip_prefix(':') == Some(cmd_token));
+            let is_exact = item.primary == cmd_token || alias_exact;
             let mut payload = item.payload.clone();
             let mut primary = item.primary.clone();
             if is_exact && !args_tail.is_empty() {
@@ -527,13 +548,11 @@ impl PickerState {
                 } = &mut payload
                 {
                     invocation.args = args;
-                    *record_ex_mru = Some(q_raw.to_owned());
+                    *record_ex_mru = Some(query_raw.to_owned());
                     primary = format!("{} {}", invocation.name, args_tail);
                 }
             }
 
-            indices.sort_unstable();
-            indices.dedup();
             scored.push((
                 score,
                 PickerCandidate {
@@ -566,7 +585,7 @@ pub fn delete_last_word(query: &str) -> String {
 }
 
 /// Match PDF logical labels first (`:46`, `:ix`), falling back to 1-based physical page.
-pub fn resolve_ex_page_jump(token: &str, buf: Option<&Buffer>) -> Option<PickerCandidate> {
+fn resolve_ex_page_jump(token: &str, buf: Option<&Buffer>) -> Option<PickerCandidate> {
     let buf = buf?;
     let total = buf.page_count();
     if total == 0 {
@@ -574,39 +593,37 @@ pub fn resolve_ex_page_jump(token: &str, buf: Option<&Buffer>) -> Option<PickerC
     }
 
     // 1. Check logical page labels first (case-insensitive exact match).
-    for (idx, lbl_opt) in buf.page_labels.iter().enumerate() {
-        if let Some(lbl) = lbl_opt
-            && lbl.eq_ignore_ascii_case(token)
+    for (idx, label_opt) in buf.page_labels.iter().enumerate() {
+        if let Some(label) = label_opt
+            && label.eq_ignore_ascii_case(token)
         {
-            let phys = idx + 1;
-            return Some(PickerCandidate {
-                primary: format!("Jump to p.{lbl} (physical {phys})"),
-                marginalia: format!("{phys}/{total}"),
-                match_indices: Vec::new(),
-                payload: PickerPayload::Goto {
+            let physical_page = idx + 1;
+            return Some(PickerCandidate::new(
+                format!("Jump to p.{label} (physical {physical_page})"),
+                format!("{physical_page}/{total}"),
+                PickerPayload::Goto {
                     page_idx: idx as u32,
                     norm_y: 0.0,
                     record_ex_mru: Some(token.to_owned()),
                 },
-            });
+            ));
         }
     }
 
     // 2. Fallback to bare 1-based physical page integer.
-    if let Ok(p) = token.parse::<usize>()
-        && p >= 1
-        && p <= total
+    if let Ok(page) = token.parse::<usize>()
+        && page >= 1
+        && page <= total
     {
-        return Some(PickerCandidate {
-            primary: format!("Jump to p.{p}"),
-            marginalia: format!("{p}/{total}"),
-            match_indices: Vec::new(),
-            payload: PickerPayload::Goto {
-                page_idx: (p - 1) as u32,
+        return Some(PickerCandidate::new(
+            format!("Jump to p.{page}"),
+            format!("{page}/{total}"),
+            PickerPayload::Goto {
+                page_idx: (page - 1) as u32,
                 norm_y: 0.0,
                 record_ex_mru: Some(token.to_owned()),
             },
-        });
+        ));
     }
 
     None
@@ -663,15 +680,15 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                             .filter_map(|a| mru_map.get(a).copied())
                             .min()
                     });
-                    RawCandidate {
-                        primary: spec.name.to_owned(),
+                    RawCandidate::new(
+                        spec.name.to_owned(),
                         marginalia,
-                        mru_rank,
-                        payload: PickerPayload::Command {
+                        PickerPayload::Command {
                             invocation: CommandInvocation::new(spec.name),
                             record_ex_mru: Some(spec.name.to_owned()),
                         },
-                    }
+                    )
+                    .with_mru_rank(mru_rank)
                 })
                 .collect()
         }
@@ -687,37 +704,42 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             }
             let mut out: Vec<RawCandidate> = ordered
                 .into_iter()
-                .map(|b| RawCandidate {
-                    primary: b.title.clone(),
-                    marginalia: format!("{}  {}", b.format.as_str(), b.path.display()),
-                    mru_rank: None,
-                    payload: PickerPayload::Buffer(b.id),
+                .map(|buffer| {
+                    RawCandidate::new(
+                        buffer.title.clone(),
+                        format!("{}  {}", buffer.format.as_str(), buffer.path.display()),
+                        PickerPayload::Buffer(buffer.id),
+                    )
                 })
                 .collect();
             // Pseudo-buffers at the tail: switching to them never
             // disturbs MRU document ordering above.
-            out.push(RawCandidate {
-                primary: "Library".to_owned(),
-                marginalia: "leaf  library".to_owned(),
-                mru_rank: None,
-                payload: PickerPayload::Library,
-            });
-            out.push(RawCandidate {
-                primary: "Welcome".to_owned(),
-                marginalia: "leaf  welcome screen".to_owned(),
-                mru_rank: None,
-                payload: PickerPayload::Welcome,
-            });
+            out.push(RawCandidate::new(
+                "Library".to_owned(),
+                "leaf  library".to_owned(),
+                PickerPayload::Library,
+            ));
+            out.push(RawCandidate::new(
+                "Welcome".to_owned(),
+                "leaf  welcome screen".to_owned(),
+                PickerPayload::Welcome,
+            ));
             out
         }
         PickerSource::RecentFiles => ctx
             .recent_files
             .iter()
-            .map(|rf| RawCandidate {
-                primary: rf.title.clone(),
-                marginalia: format!("{} p.{}  {}", rf.format, rf.page + 1, rf.path.display()),
-                mru_rank: None,
-                payload: PickerPayload::RecentFile(rf.path.clone()),
+            .map(|recent| {
+                RawCandidate::new(
+                    recent.title.clone(),
+                    format!(
+                        "{} p.{}  {}",
+                        recent.format,
+                        recent.page + 1,
+                        recent.path.display()
+                    ),
+                    PickerPayload::RecentFile(recent.path.clone()),
+                )
             })
             .collect(),
         PickerSource::Toc => {
@@ -728,34 +750,39 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 .iter()
                 .map(|entry| {
                     let indent = "  ".repeat(entry.depth.min(6));
-                    RawCandidate {
-                        primary: sanitize_single_line(&format!("{indent}{}", entry.title)),
-                        marginalia: format!("p.{}", entry.page_idx + 1),
-                        mru_rank: None,
-                        payload: PickerPayload::Toc {
+                    RawCandidate::new(
+                        sanitize_single_line(&format!("{indent}{}", entry.title)),
+                        format!("p.{}", entry.page_idx + 1),
+                        PickerPayload::Toc {
                             page_idx: entry.page_idx,
                             norm_y: entry.norm_y,
                         },
-                    }
+                    )
                 })
                 .collect()
         }
         PickerSource::Bookmarks => ctx
             .bookmarks
             .iter()
-            .map(|bm| {
-                let kind = if bm.is_local() { "local" } else { "global" };
-                let primary = if bm.is_local() {
-                    format!("[{}] {}", bm.register, bm.label)
+            .map(|bookmark| {
+                let kind = if bookmark.is_local() {
+                    "local"
                 } else {
-                    format!("[{}] {} — {}", bm.register, bm.title, bm.label)
+                    "global"
                 };
-                RawCandidate {
-                    primary: sanitize_single_line(&primary),
-                    marginalia: format!("{kind} · p.{}", bm.page + 1),
-                    mru_rank: None,
-                    payload: PickerPayload::Bookmark(bm.clone()),
-                }
+                let primary = if bookmark.is_local() {
+                    format!("[{}] {}", bookmark.register, bookmark.label)
+                } else {
+                    format!(
+                        "[{}] {} — {}",
+                        bookmark.register, bookmark.title, bookmark.label
+                    )
+                };
+                RawCandidate::new(
+                    sanitize_single_line(&primary),
+                    format!("{kind} · p.{}", bookmark.page + 1),
+                    PickerPayload::Bookmark(bookmark.clone()),
+                )
             })
             .collect(),
         PickerSource::Search | PickerSource::SearchBackward => Vec::new(),
@@ -763,13 +790,11 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             .yank_ring
             .iter()
             .map(|text| {
-                let single_line = sanitize_single_line(text);
-                RawCandidate {
-                    primary: single_line,
-                    marginalia: format!("{} chars", text.chars().count()),
-                    mru_rank: None,
-                    payload: PickerPayload::Yank(text.clone()),
-                }
+                RawCandidate::new(
+                    sanitize_single_line(text),
+                    format!("{} chars", text.chars().count()),
+                    PickerPayload::Yank(text.clone()),
+                )
             })
             .collect(),
     }
@@ -779,17 +804,18 @@ fn sanitize_single_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub fn build_search_picker_candidates(hits: &[SearchHit]) -> Vec<PickerCandidate> {
+fn build_search_picker_candidates(hits: &[SearchHit]) -> Vec<PickerCandidate> {
     hits.iter()
-        .map(|h| PickerCandidate {
-            primary: sanitize_single_line(&h.snippet),
-            marginalia: format!("p.{}", h.page_idx + 1),
-            match_indices: Vec::new(),
-            payload: PickerPayload::SearchHit {
-                page_idx: h.page_idx,
-                norm_y: h.norm_y,
-                hit_idx: h.hit_idx,
-            },
+        .map(|hit| {
+            PickerCandidate::new(
+                sanitize_single_line(&hit.snippet),
+                format!("p.{}", hit.page_idx + 1),
+                PickerPayload::SearchHit {
+                    page_idx: hit.page_idx,
+                    norm_y: hit.norm_y,
+                    hit_idx: hit.hit_idx,
+                },
+            )
         })
         .collect()
 }

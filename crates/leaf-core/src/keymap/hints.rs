@@ -1,7 +1,6 @@
 use crate::buffer::PageLink;
+use crate::config::GeneralConfig;
 use crate::pane::PaneId;
-
-const DEFAULT_HINT_ALPHABET: &str = "asdfghjklweruiop";
 
 #[derive(Debug, Clone)]
 pub struct LinkHintItem {
@@ -53,7 +52,15 @@ pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<S
             }
         }
         if seen.len() < 2 {
-            DEFAULT_HINT_ALPHABET.chars().collect()
+            // Degenerate alphabet: fall back to `[general] hint_chars`
+            // from defaults/config.toml, deduped like the input alphabet.
+            let mut fallback = Vec::new();
+            for ch in GeneralConfig::default().hint_chars.chars() {
+                if !ch.is_whitespace() && !fallback.contains(&ch) {
+                    fallback.push(ch);
+                }
+            }
+            if fallback.len() >= 2 { fallback } else { seen }
         } else {
             seen
         }

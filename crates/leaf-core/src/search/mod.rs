@@ -4,10 +4,13 @@ use std::sync::atomic::AtomicU64;
 
 use crate::buffer::BufferId;
 use crate::config::SearchCaseMode;
-use crate::text::{PageTextData, TextCharBox, merge_line_union_rects, push_expanded_char};
+use crate::text::{
+    PageTextData, TextCharBox, ends_with_soft_hyphen, is_soft_hyphen_join, keep_soft_hyphen,
+    merge_line_union_rects, push_expanded_char, trim_soft_hyphens,
+};
 
-pub const MAX_SEARCH_QUERY_CHARS: usize = 512;
-pub const MAX_SEARCH_HITS: usize = 20_000;
+const MAX_SEARCH_QUERY_CHARS: usize = 512;
+const MAX_SEARCH_HITS: usize = 20_000;
 
 /// Trim whitespace and cap query length so pathological inputs do not stall workers.
 pub fn clamp_search_query(raw: &str) -> String {
@@ -94,30 +97,20 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
                 .iter()
                 .find(|c| c.block_idx == box_ch.block_idx && !c.ch.is_whitespace())
                 .map(|c| c.ch);
-            // Mirrors text.rs: lowercase continuations drop the hyphen,
-            // uppercase keep it and join directly; U+00AD always drops.
             // No same-block requirement: text.rs joins across blocks,
             // so search must too or hyphenated words at block
             // boundaries (one block per line) are unfindable.
             let _ = same_block;
-            let is_soft_hyphen = (trimmed.ends_with('-')
-                || trimmed.ends_with('\u{00AD}')
-                || trimmed.ends_with('\u{2010}'))
-                && next_non_ws.is_some();
             // Computed before any pops below borrow `hay` mutably.
-            let keep_hyphen =
-                next_non_ws.is_some_and(|c| !c.is_lowercase()) && !trimmed.ends_with('\u{00AD}');
+            let is_soft_hyphen = is_soft_hyphen_join(trimmed, next_non_ws);
+            let keep_hyphen = keep_soft_hyphen(trimmed, next_non_ws);
 
             if is_soft_hyphen {
                 while hay.ends_with(' ') {
                     hay.pop();
                     byte_to_char_idx.pop();
                 }
-                if !keep_hyphen
-                    && (hay.ends_with('-')
-                        || hay.ends_with('\u{00AD}')
-                        || hay.ends_with('\u{2010}'))
-                {
+                if !keep_hyphen && ends_with_soft_hyphen(&hay) {
                     // `String::pop` removes the whole char (2 bytes for
                     // U+00AD) but the map is per-byte: pop per byte .
                     if let Some(removed) = hay.pop() {
@@ -162,6 +155,50 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
     (hay, byte_to_char_idx)
 }
 
+/// Source chars rendered as a snippet: the original case/ligatures,
+/// whitespace collapsed to single spaces.
+fn snippet_text(chars: &[TextCharBox]) -> String {
+    let mut snippet = String::new();
+    for char_box in chars {
+        snippet.push(if char_box.ch.is_whitespace() {
+            ' '
+        } else {
+            char_box.ch
+        });
+    }
+    snippet
+}
+
+fn format_snippet(snippet: &str, prefix_truncated: bool, suffix_truncated: bool) -> String {
+    format!(
+        "{}{}{}",
+        if prefix_truncated { "\u{2026}" } else { "" },
+        snippet.trim(),
+        if suffix_truncated { "\u{2026}" } else { "" },
+    )
+}
+
+/// Build one hit for source span `chars[lo..=hi]`; `None` when the span
+/// has no visible line rect (degenerate glyphs only).
+fn hit_from_span(
+    page_idx: u32,
+    chars: &[TextCharBox],
+    lo: usize,
+    hi: usize,
+    snippet: String,
+) -> Option<SearchHit> {
+    let line_rects = merge_line_union_rects(&chars[lo..=hi]);
+    let first_rect = line_rects.first()?;
+    Some(SearchHit {
+        hit_idx: 0,
+        page_idx,
+        norm_x: first_rect[0],
+        norm_y: first_rect[1],
+        line_rects,
+        snippet,
+    })
+}
+
 /// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
 pub fn search_page_with_case(
     page_idx: u32,
@@ -189,39 +226,23 @@ pub fn search_page_with_case(
         ) {
             let lo = c_start.min(c_end);
             let hi = c_end.max(c_start).min(chars.len() - 1);
-            let line_rects = merge_line_union_rects(&chars[lo..=hi]);
-            if let Some(first) = line_rects.first() {
-                // Snippet from the *source* chars (original case and
-                // ligatures), not the case-folded haystack.
-                let snip_lo = lo.saturating_sub(24);
-                let snip_hi = (hi + 36).min(chars.len().saturating_sub(1));
-                let mut snip = String::new();
-                for c in &chars[snip_lo..=snip_hi] {
-                    if c.ch.is_whitespace() {
-                        snip.push(' ');
-                    } else {
-                        snip.push(c.ch);
-                    }
-                }
-                let snippet = format!(
-                    "{}{}{}",
-                    if snip_lo > 0 { "…" } else { "" },
-                    snip.trim(),
-                    if snip_hi + 1 < chars.len() { "…" } else { "" },
-                );
-                // ligature expansion maps several hay bytes onto the
-                // same source char. A later match starting at that same
-                if last_span.is_none_or(|(last_lo, _)| lo != last_lo) {
-                    last_span = Some((lo, hi));
-                    hits.push(SearchHit {
-                        hit_idx: 0,
-                        page_idx,
-                        norm_x: first[0],
-                        norm_y: first[1],
-                        line_rects,
-                        snippet,
-                    });
-                }
+            // Snippet from the *source* chars (original case and
+            // ligatures), not the case-folded haystack.
+            let snippet_lo = lo.saturating_sub(24);
+            let snippet_hi = (hi + 36).min(chars.len().saturating_sub(1));
+            let snippet = format_snippet(
+                &snippet_text(&chars[snippet_lo..=snippet_hi]),
+                snippet_lo > 0,
+                snippet_hi + 1 < chars.len(),
+            );
+            // Ligature expansion maps several hay bytes onto the same
+            // source char; a later match starting at that same source
+            // char is the same hit.
+            if last_span.is_none_or(|(last_lo, _)| lo != last_lo)
+                && let Some(hit) = hit_from_span(page_idx, chars, lo, hi, snippet)
+            {
+                last_span = Some((lo, hi));
+                hits.push(hit);
             }
         }
         // Non-overlapping matches: resume past this match's end so
@@ -260,9 +281,7 @@ pub fn search_cross_page_hits(
     // page ends `exam-`, cur starts `ple` — the soft hyphen is
     // typesetting, not text). The hyphen variant only prefixes
     // hay_a, so byte->char map offsets stay valid.
-    let dehyphenated = hay_a
-        .trim_end_matches(['-', '\u{00ad}', '\u{2010}'])
-        .to_owned();
+    let dehyphenated = trim_soft_hyphens(&hay_a).to_owned();
     let mut variants: Vec<(String, usize, usize)> = vec![
         (format!("{hay_a} {hay_b}"), hay_a.len(), hay_a.len() + 1),
         (format!("{hay_a}{hay_b}"), hay_a.len(), hay_a.len()),
@@ -292,49 +311,32 @@ pub fn search_cross_page_hits(
             if seen.contains(&(lo, hi)) {
                 continue;
             }
-            let line_rects = merge_line_union_rects(&prev_text.chars[lo..=hi]);
-            let Some(first) = line_rects.first() else {
-                continue;
-            };
-            seen.push((lo, hi));
-            let blo = map_b
+            let next_page_lo = map_b
                 .get(s_b.saturating_sub(b_start))
                 .copied()
                 .unwrap_or(0)
                 .min(cur_text.chars.len() - 1);
-            let bhi = map_b
+            let next_page_hi = map_b
                 .get(e_b.saturating_sub(b_start).saturating_sub(1))
                 .copied()
-                .unwrap_or(blo)
+                .unwrap_or(next_page_lo)
                 .min(cur_text.chars.len() - 1);
-            let snip_lo = lo.saturating_sub(24);
-            let mut snip = String::new();
-            for c in &prev_text.chars[snip_lo..=hi] {
-                snip.push(if c.ch.is_whitespace() { ' ' } else { c.ch });
-            }
-            snip.push(' ');
-            let b_snip_hi = (bhi + 36).min(cur_text.chars.len() - 1);
-            for c in &cur_text.chars[blo..=b_snip_hi] {
-                snip.push(if c.ch.is_whitespace() { ' ' } else { c.ch });
-            }
-            let snippet = format!(
-                "{}{}{}",
-                if snip_lo > 0 { "\u{2026}" } else { "" },
-                snip.trim(),
-                if b_snip_hi + 1 < cur_text.chars.len() {
-                    "\u{2026}"
-                } else {
-                    ""
-                },
+            let snippet_lo = lo.saturating_sub(24);
+            let next_snippet_hi = (next_page_hi + 36).min(cur_text.chars.len() - 1);
+            let mut snippet = snippet_text(&prev_text.chars[snippet_lo..=hi]);
+            snippet.push(' ');
+            snippet.push_str(&snippet_text(
+                &cur_text.chars[next_page_lo..=next_snippet_hi],
+            ));
+            let snippet = format_snippet(
+                &snippet,
+                snippet_lo > 0,
+                next_snippet_hi + 1 < cur_text.chars.len(),
             );
-            hits.push(SearchHit {
-                hit_idx: 0,
-                page_idx: prev_page_idx,
-                norm_x: first[0],
-                norm_y: first[1],
-                line_rects,
-                snippet,
-            });
+            if let Some(hit) = hit_from_span(prev_page_idx, &prev_text.chars, lo, hi, snippet) {
+                seen.push((lo, hi));
+                hits.push(hit);
+            }
         }
     }
     hits

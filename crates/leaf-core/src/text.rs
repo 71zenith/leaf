@@ -108,9 +108,9 @@ pub fn extract_page_text_from_doc(doc: &Document, mupdf_page_idx: usize) -> Resu
     let bw = bounds.width().max(1.0);
     let bh = bounds.height().max(1.0);
 
-    let tp =
+    let text_page =
         page.to_text_page(TextPageFlags::PRESERVE_WHITESPACE | TextPageFlags::ACCURATE_BBOXES)?;
-    let structured = tp.structured();
+    let structured = text_page.structured();
 
     let mut chars = Vec::new();
     for (block_idx, block) in structured.blocks.into_iter().enumerate() {
@@ -118,14 +118,14 @@ pub fn extract_page_text_from_doc(doc: &Document, mupdf_page_idx: usize) -> Resu
             continue;
         };
         for (line_idx, line) in lines.into_iter().enumerate() {
-            for st_char in line.chars {
-                let rect = Rect::from(st_char.quad);
+            for structured_char in line.chars {
+                let rect = Rect::from(structured_char.quad);
                 let x0 = ((rect.x0 - bounds.x0) / bw).clamp(0.0, 1.0);
                 let y0 = ((rect.y0 - bounds.y0) / bh).clamp(0.0, 1.0);
                 let x1 = ((rect.x1 - bounds.x0) / bw).clamp(x0, 1.0);
                 let y1 = ((rect.y1 - bounds.y0) / bh).clamp(y0, 1.0);
                 chars.push(TextCharBox {
-                    ch: st_char.ch,
+                    ch: structured_char.ch,
                     rect_norm: [x0, y0, x1, y1],
                     block_idx,
                     line_idx,
@@ -178,7 +178,34 @@ pub fn merge_line_union_rects<'a>(
     rects
 }
 
-pub fn expand_ligature(ch: char) -> Option<&'static str> {
+/// True when `s` ends with a soft line-break hyphen (`-`, U+00AD,
+/// U+2010) — the join point for de-hyphenation in selection text and
+/// search haystacks alike.
+pub(crate) fn ends_with_soft_hyphen(s: &str) -> bool {
+    s.chars()
+        .last()
+        .is_some_and(|c| matches!(c, '-' | '\u{00AD}' | '\u{2010}'))
+}
+
+/// Whether a soft-hyphen join applies: trailing soft hyphen plus a
+/// non-whitespace continuation on the next line.
+pub(crate) fn is_soft_hyphen_join(trimmed_end: &str, next_non_ws: Option<char>) -> bool {
+    ends_with_soft_hyphen(trimmed_end) && next_non_ws.is_some()
+}
+
+/// Keep the hyphen on an uppercase continuation (`New-\nYork` stays
+/// hyphenated); drop it before lowercase (`hy-\nphen` joins) and
+/// always for U+00AD.
+pub(crate) fn keep_soft_hyphen(trimmed_end: &str, next_non_ws: Option<char>) -> bool {
+    next_non_ws.is_some_and(|c| !c.is_lowercase()) && !trimmed_end.ends_with('\u{00AD}')
+}
+
+/// Strip trailing soft hyphens (cross-page search boundary variant).
+pub(crate) fn trim_soft_hyphens(s: &str) -> &str {
+    s.trim_end_matches(['-', '\u{00AD}', '\u{2010}'])
+}
+
+fn expand_ligature(ch: char) -> Option<&'static str> {
     match ch {
         '\u{FB00}' => Some("ff"),
         '\u{FB01}' => Some("fi"),
@@ -273,25 +300,15 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
                     .iter()
                     .find(|c| c.block_idx == box_ch.block_idx && !c.ch.is_whitespace())
                     .map(|c| c.ch);
-                // De-hyphenate soft wraps; for U+2010 HYPHEN too .
-                // Lowercase continuations drop the hyphen (`hy-\nphen` ->
-                let is_soft_hyphen = (trimmed_end.ends_with('-')
-                    || trimmed_end.ends_with('\u{00AD}')
-                    || trimmed_end.ends_with('\u{2010}'))
-                    && next_non_ws.is_some();
                 // Computed before any pops below borrow `out` mutably.
-                let keep_hyphen = next_non_ws.is_some_and(|c| !c.is_lowercase())
-                    && !trimmed_end.ends_with('\u{00AD}');
+                let is_soft_hyphen = is_soft_hyphen_join(trimmed_end, next_non_ws);
+                let keep_hyphen = keep_soft_hyphen(trimmed_end, next_non_ws);
 
                 if is_soft_hyphen {
                     while out.ends_with(' ') {
                         out.pop();
                     }
-                    if !keep_hyphen
-                        && (out.ends_with('-')
-                            || out.ends_with('\u{00AD}')
-                            || out.ends_with('\u{2010}'))
-                    {
+                    if !keep_hyphen && ends_with_soft_hyphen(&out) {
                         out.pop();
                     }
                     joining_hyphen = true;

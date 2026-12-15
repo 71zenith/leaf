@@ -168,20 +168,20 @@ fn resolve_binding(
         BindingValue::Command(cmd) => {
             let chain_key = cmd.strip_prefix("chain:").unwrap_or(cmd);
             if let Some(chain_cmds) = chains.get(chain_key) {
-                let invs = parse_chain(chain_cmds);
-                return Some((invs, chain_key.to_owned()));
+                let invocations = parse_chain(chain_cmds);
+                return Some((invocations, chain_key.to_owned()));
             }
-            let inv = parse_cmd_string(cmd)?;
-            let label = inv.name.clone();
-            Some((vec![inv], label))
+            let invocation = parse_cmd_string(cmd)?;
+            let label = invocation.name.clone();
+            Some((vec![invocation], label))
         }
         BindingValue::Chain(cmds) => {
-            let invs = parse_chain(cmds);
-            if invs.is_empty() {
+            let invocations = parse_chain(cmds);
+            if invocations.is_empty() {
                 None
             } else {
                 let label = cmds.join(" -> ");
-                Some((invs, label))
+                Some((invocations, label))
             }
         }
         BindingValue::Detailed {
@@ -194,15 +194,15 @@ fn resolve_binding(
             if *unbind {
                 return None;
             }
-            let c = cmd.as_deref()?;
-            let canonical = crate::command::CommandRegistry::canonical_name(c);
-            if canonical.is_none() {
-                tracing::warn!(cmd = c, "keymap binding names unknown command");
+            let cmd_name = cmd.as_deref()?;
+            let canonical_name = crate::command::CommandRegistry::canonical_name(cmd_name);
+            if canonical_name.is_none() {
+                tracing::warn!(cmd = cmd_name, "keymap binding names unknown command");
             }
-            let c = canonical.unwrap_or(c);
-            let inv = CommandInvocation::new(c).with_args(args.clone());
-            let lbl = desc.clone().unwrap_or_else(|| c.to_owned());
-            Some((vec![inv], lbl))
+            let canonical = canonical_name.unwrap_or(cmd_name);
+            let invocation = CommandInvocation::new(canonical).with_args(args.clone());
+            let label = desc.clone().unwrap_or_else(|| canonical.to_owned());
+            Some((vec![invocation], label))
         }
     }
 }
@@ -211,7 +211,7 @@ fn parse_chain(cmds: &[String]) -> Vec<CommandInvocation> {
     cmds.iter().filter_map(|c| parse_cmd_string(c)).collect()
 }
 
-pub fn parse_cmd_string(raw: &str) -> Option<CommandInvocation> {
+fn parse_cmd_string(raw: &str) -> Option<CommandInvocation> {
     let mut parts = raw.split_whitespace();
     let name = parts.next()?;
     // Aliases resolve to canonical names so keymap/chain bindings using

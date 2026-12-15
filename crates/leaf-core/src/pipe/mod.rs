@@ -68,19 +68,19 @@ fn substitute_token(token: &str, tokens: &PipeTokens) -> String {
     }
 }
 
-pub fn build_pipe_argv(cfg: &PipeConfig, tokens: &PipeTokens) -> Vec<String> {
+fn build_pipe_argv(cfg: &PipeConfig, tokens: &PipeTokens) -> Vec<String> {
     cfg.args
         .iter()
         .map(|arg| substitute_token(arg, tokens))
         .collect()
 }
 
-pub fn build_pipe_stdin(cfg: &PipeConfig, tokens: &PipeTokens) -> Option<String> {
+fn build_pipe_stdin(cfg: &PipeConfig, tokens: &PipeTokens) -> Option<String> {
     let tpl = cfg.stdin.as_deref()?;
     Some(substitute_token(tpl.trim(), tokens))
 }
 
-pub fn pid_temp_dir() -> PathBuf {
+fn pid_temp_dir() -> PathBuf {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
@@ -218,7 +218,7 @@ pub fn rasterize_page_region_png(
 }
 
 /// Save already-rasterized RGBA as a PNG in the private temp dir.
-pub fn save_crop_png(rgba: &[u8], width: u32, height: u32) -> Result<PathBuf> {
+fn save_crop_png(rgba: &[u8], width: u32, height: u32) -> Result<PathBuf> {
     let dir = pid_temp_dir();
     ensure_private_temp_dir(&dir)?;
     let seq = CROP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -257,6 +257,22 @@ fn join_reader_bounded(rx: std::sync::mpsc::Receiver<(Vec<u8>, bool)>) -> (Vec<u
         Ok(v) => v,
         Err(_) => (Vec::new(), true),
     }
+}
+
+/// Spawn one capped reader thread for a child output stream.
+fn spawn_capped_reader<R: std::io::Read + Send + 'static>(
+    stream: Option<R>,
+    thread_name: &str,
+) -> Option<std::sync::mpsc::Receiver<(Vec<u8>, bool)>> {
+    let reader = stream?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name(thread_name.to_owned())
+        .spawn(move || {
+            let _ = tx.send(read_capped(reader));
+        })
+        .ok()?;
+    Some(rx)
 }
 
 pub fn spawn_pipe_command(
@@ -349,38 +365,16 @@ pub fn spawn_pipe_command(
                         // Capped reader threads + deadline poll: a runaway
                         // pipe (`yes`, a huge dump) can neither OOM us
                         // nor wedge `active_pipe` forever.
-                        let spawn_reader = |stream: Option<std::process::ChildStdout>, nm: &str| {
-                            stream.and_then(|r| {
-                                let (tx, rx) = std::sync::mpsc::channel();
-                                std::thread::Builder::new()
-                                    .name(nm.to_owned())
-                                    .spawn(move || {
-                                        let _ = tx.send(read_capped(r));
-                                    })
-                                    .ok()?;
-                                Some(rx)
-                            })
-                        };
-                        let spawn_reader_err = |stream: Option<std::process::ChildStderr>| {
-                            stream.and_then(|r| {
-                                let (tx, rx) = std::sync::mpsc::channel();
-                                std::thread::Builder::new()
-                                    .name("leaf-pipe-stderr".to_owned())
-                                    .spawn(move || {
-                                        let _ = tx.send(read_capped(r));
-                                    })
-                                    .ok()?;
-                                Some(rx)
-                            })
-                        };
-                        let out_thread = spawn_reader(child.stdout.take(), "leaf-pipe-stdout");
-                        let err_thread = spawn_reader_err(child.stderr.take());
+                        let out_thread =
+                            spawn_capped_reader(child.stdout.take(), "leaf-pipe-stdout");
+                        let err_thread =
+                            spawn_capped_reader(child.stderr.take(), "leaf-pipe-stderr");
                         let deadline = std::time::Instant::now()
                             + std::time::Duration::from_secs(PIPE_TIMEOUT_SECS);
                         let mut timed_out = false;
                         let status = loop {
                             match child.try_wait() {
-                                Ok(Some(st)) => break Ok(st),
+                                Ok(Some(status)) => break Ok(status),
                                 Ok(None) => {
                                     if std::time::Instant::now() >= deadline {
                                         timed_out = true;
@@ -405,7 +399,7 @@ pub fn spawn_pipe_command(
                             )
                         } else {
                             match status {
-                                Ok(st) if st.success() => {
+                                Ok(status) if status.success() => {
                                     let stdout = String::from_utf8_lossy(&stdout_buf).into_owned();
                                     if stdout_trunc {
                                         (
@@ -424,7 +418,7 @@ pub fn spawn_pipe_command(
                                         (Some(stdout), None)
                                     }
                                 }
-                                Ok(st) => {
+                                Ok(status) => {
                                     let stderr = String::from_utf8_lossy(&stderr_buf).into_owned();
                                     let suffix = if stderr_trunc {
                                         " (stderr truncated)"
@@ -435,7 +429,7 @@ pub fn spawn_pipe_command(
                                         None,
                                         Some(format!(
                                             "Exited with {}: {}{}",
-                                            st,
+                                            status,
                                             stderr.trim(),
                                             suffix
                                         )),

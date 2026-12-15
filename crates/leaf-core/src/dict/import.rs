@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -190,7 +191,7 @@ fn extract_freq_meta(data: &Value) -> Option<(String, Option<i64>)> {
     }
 }
 
-pub fn ensure_dicts_schema(conn: &Connection) -> std::result::Result<(), String> {
+fn ensure_dicts_schema(conn: &Connection) -> std::result::Result<(), String> {
     conn.execute_batch(
         "PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
@@ -233,6 +234,55 @@ pub fn ensure_dicts_schema(conn: &Connection) -> std::result::Result<(), String>
     .map_err(|e| format!("dicts.db schema init failed: {e}"))
 }
 
+/// Decompression caps: a small archive must not expand into an
+/// unbounded in-memory JSON tree (zip-bomb OOM in the import thread).
+const MAX_INDEX_BYTES: u64 = 2_000_000;
+const MAX_BANK_BYTES: u64 = 512_000_000;
+const MAX_TOTAL_BANK_BYTES: u64 = 1_000_000_000;
+const MAX_IMPORTED_ROWS: usize = 2_000_000;
+
+/// Read one zip entry up to `cap` bytes, failing when it exceeds it.
+fn read_capped_entry<R: Read>(
+    entry: R,
+    cap: u64,
+    label: &str,
+) -> std::result::Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    entry
+        .take(cap + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading {label}: {e}"))?;
+    if buf.len() as u64 > cap {
+        return Err(format!("{label} exceeds size cap"));
+    }
+    Ok(buf)
+}
+
+/// Read + parse one term/meta bank JSON file, charging its bytes
+/// against the cumulative `total_bank_bytes` cap.
+fn read_bank_json(
+    archive: &mut ZipArchive<File>,
+    bank_name: &str,
+    total_bank_bytes: &mut u64,
+) -> std::result::Result<Vec<Value>, String> {
+    let entry = archive
+        .by_name(bank_name)
+        .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
+    let buf = read_capped_entry(entry, MAX_BANK_BYTES, bank_name)?;
+    *total_bank_bytes += buf.len() as u64;
+    if *total_bank_bytes > MAX_TOTAL_BANK_BYTES {
+        return Err("dictionary banks exceed total size cap".to_owned());
+    }
+    serde_json::from_slice(&buf).map_err(|e| format!("invalid JSON in {bank_name}: {e}"))
+}
+
+/// Open `dicts.db` for writing with the schema ensured.
+fn open_writable_dicts(db_path: &Path) -> std::result::Result<Connection, String> {
+    let conn = Connection::open(db_path).map_err(|e| format!("failed opening dicts.db: {e}"))?;
+    ensure_dicts_schema(&conn)?;
+    Ok(conn)
+}
+
 fn value_as_str(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(s)) => s.clone(),
@@ -259,25 +309,11 @@ pub fn import_yomitan_zip(
     let mut archive = ZipArchive::new(file)
         .map_err(|e| format!("invalid zip archive {}: {e}", zip_path.display()))?;
 
-    // Decompression caps: a small archive must not expand into an
-    // unbounded in-memory JSON tree (zip-bomb OOM in the import thread).
-    const MAX_INDEX_BYTES: u64 = 2_000_000;
-    const MAX_BANK_BYTES: u64 = 512_000_000;
-    const MAX_TOTAL_BANK_BYTES: u64 = 1_000_000_000;
-    const MAX_IMPORTED_ROWS: usize = 2_000_000;
     let index: YomitanIndex = {
-        let idx_entry = archive
+        let index_entry = archive
             .by_name("index.json")
             .map_err(|_| "archive missing index.json (not a Yomitan v3 dictionary)".to_owned())?;
-        let mut buf = Vec::new();
-        use std::io::Read;
-        idx_entry
-            .take(MAX_INDEX_BYTES + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("failed reading index.json: {e}"))?;
-        if buf.len() as u64 > MAX_INDEX_BYTES {
-            return Err("index.json exceeds size cap".to_owned());
-        }
+        let buf = read_capped_entry(index_entry, MAX_INDEX_BYTES, "index.json")?;
         serde_json::from_slice(&buf).map_err(|e| format!("invalid index.json: {e}"))?
     };
 
@@ -306,9 +342,7 @@ pub fn import_yomitan_zip(
     term_bank_names.sort_by(|a, b| natord::compare(a, b));
     meta_bank_names.sort_by(|a, b| natord::compare(a, b));
 
-    let mut conn =
-        Connection::open(db_path).map_err(|e| format!("failed to open dicts.db: {e}"))?;
-    ensure_dicts_schema(&conn)?;
+    let mut conn = open_writable_dicts(db_path)?;
 
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -354,24 +388,7 @@ pub fn import_yomitan_zip(
             .map_err(|e| format!("prepare terms failed: {e}"))?;
 
         for bank_name in &term_bank_names {
-            let entry = archive
-                .by_name(bank_name)
-                .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
-            let mut buf = Vec::new();
-            use std::io::Read;
-            entry
-                .take(MAX_BANK_BYTES + 1)
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
-            if buf.len() as u64 > MAX_BANK_BYTES {
-                return Err(format!("{bank_name} exceeds size cap"));
-            }
-            total_bank_bytes += buf.len() as u64;
-            if total_bank_bytes > MAX_TOTAL_BANK_BYTES {
-                return Err("dictionary banks exceed total size cap".to_owned());
-            }
-            let rows: Vec<Value> = serde_json::from_slice(&buf)
-                .map_err(|e| format!("invalid JSON in {bank_name}: {e}"))?;
+            let rows = read_bank_json(&mut archive, bank_name, &mut total_bank_bytes)?;
             if entry_count + rows.len() > MAX_IMPORTED_ROWS {
                 return Err("dictionary exceeds cumulative row cap".to_owned());
             }
@@ -427,24 +444,7 @@ pub fn import_yomitan_zip(
             .map_err(|e| format!("prepare term_meta failed: {e}"))?;
 
         for bank_name in &meta_bank_names {
-            let entry = archive
-                .by_name(bank_name)
-                .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
-            let mut buf = Vec::new();
-            use std::io::Read;
-            entry
-                .take(MAX_BANK_BYTES + 1)
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
-            if buf.len() as u64 > MAX_BANK_BYTES {
-                return Err(format!("{bank_name} exceeds size cap"));
-            }
-            total_bank_bytes += buf.len() as u64;
-            if total_bank_bytes > MAX_TOTAL_BANK_BYTES {
-                return Err("dictionary banks exceed total size cap".to_owned());
-            }
-            let rows: Vec<Value> = serde_json::from_slice(&buf)
-                .map_err(|e| format!("invalid JSON in {bank_name}: {e}"))?;
+            let rows = read_bank_json(&mut archive, bank_name, &mut total_bank_bytes)?;
             if meta_count + rows.len() > MAX_IMPORTED_ROWS {
                 return Err("dictionary meta banks exceed cumulative row cap".to_owned());
             }
@@ -564,8 +564,7 @@ pub fn toggle_dictionary(db_path: &Path, title: &str) -> std::result::Result<boo
     if !db_path.exists() {
         return Err("No dictionaries installed".to_owned());
     }
-    let conn = Connection::open(db_path).map_err(|e| format!("failed opening dicts.db: {e}"))?;
-    ensure_dicts_schema(&conn)?;
+    let conn = open_writable_dicts(db_path)?;
     let cur: Option<i64> = conn
         .query_row(
             "SELECT enabled FROM dictionaries WHERE title = ?1",
@@ -590,8 +589,7 @@ pub fn remove_dictionary(db_path: &Path, title: &str) -> std::result::Result<(),
     if !db_path.exists() {
         return Err("No dictionaries installed".to_owned());
     }
-    let conn = Connection::open(db_path).map_err(|e| format!("failed opening dicts.db: {e}"))?;
-    ensure_dicts_schema(&conn)?;
+    let conn = open_writable_dicts(db_path)?;
     let changed = conn
         .execute("DELETE FROM dictionaries WHERE title = ?1", params![title])
         .map_err(|e| format!("remove failed: {e}"))?;
@@ -609,8 +607,7 @@ pub fn set_dictionary_priority(
     if !db_path.exists() {
         return Err("No dictionaries installed".to_owned());
     }
-    let conn = Connection::open(db_path).map_err(|e| format!("failed opening dicts.db: {e}"))?;
-    ensure_dicts_schema(&conn)?;
+    let conn = open_writable_dicts(db_path)?;
     let changed = conn
         .execute(
             "UPDATE dictionaries SET priority = ?1 WHERE title = ?2",

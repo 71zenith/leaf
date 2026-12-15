@@ -13,7 +13,7 @@ use crate::pane::{ReadingDirection, ScrollMode, ShaderMode, SpreadMode, ZoomMode
 pub use theme::{Base16ThemeRaw, RgbColor, ThemePalette};
 pub use xdg::{XdgDirs, init_logging, install_panic_hook, prune_old_logs};
 
-pub const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.toml");
+const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.toml");
 
 /// The embedded defaults/config.toml parsed once as a TOML value.
 /// Every config section's `Default` deserializes its subsection
@@ -27,17 +27,25 @@ fn embedded_defaults_value() -> &'static toml::Value {
     })
 }
 
+/// File name + full-path string a glob is tested against (rules and
+/// ignore sets alike — the one place this matching glue lives).
+fn path_match_targets(path: &Path) -> (&str, String) {
+    (
+        path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
+        path.to_string_lossy().into_owned(),
+    )
+}
+
+/// True when any glob in `set` matches the file name or full path.
+fn glob_matches(set: &GlobSet, path: &Path) -> bool {
+    let (file_name, full_path) = path_match_targets(path);
+    set.is_match(file_name) || set.is_match(&full_path)
+}
+
 /// Refill any delegated-section keys deleted by a field-level
 /// `{unbind = true}` merge (or otherwise missing) from the embedded
 /// defaults, so deserialization stays total. Sections are exactly
 /// the ones whose `Default` delegates to `section_default`.
-/// True when any glob in `set` matches the file name or full path.
-fn glob_matches(set: &GlobSet, path: &Path) -> bool {
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let full_str = path.to_string_lossy();
-    set.is_match(file_name) || set.is_match(full_str.as_ref())
-}
-
 fn backfill_section_defaults(base: &mut toml::Value) {
     fn fill(dst: &mut toml::Value, src: &toml::Value, path: &[&str]) {
         if path.is_empty() {
@@ -67,6 +75,8 @@ fn backfill_section_defaults(base: &mut toml::Value) {
         &["analytics"],
         &["dict"],
         &["floats"],
+        &["mouse"],
+        &["welcome"],
         &["theme", "font_sizes"],
     ];
     for path in sections {
@@ -379,12 +389,24 @@ pub struct ThemeConfig {
     pub palette: Base16ThemeRaw,
 }
 
+/// TOML-owned `[theme]` scalars. Separate from `ThemeConfig` because
+/// that struct's `#[serde(default)]` fills missing fields from its
+/// own `Default` — delegating `Default` straight to `section_default`
+/// would recurse forever on the palette/font_sizes fill.
+#[derive(Debug, Deserialize)]
+struct ThemeScalars {
+    name: String,
+    font_family: String,
+    font_path: Option<String>,
+}
+
 impl Default for ThemeConfig {
     fn default() -> Self {
+        let scalars: ThemeScalars = section_default(&["theme"]);
         Self {
-            name: "base16_mono".to_owned(),
-            font_family: "DejaVu Sans Mono".to_owned(),
-            font_path: None,
+            name: scalars.name,
+            font_family: scalars.font_family,
+            font_path: scalars.font_path,
             font_sizes: FontSizes::default(),
             palette: Base16ThemeRaw::default(),
         }
@@ -580,9 +602,9 @@ pub struct ConfigFile {
     pub rules: Vec<RuleConfig>,
 }
 
-fn clamp_finite(val: f32, default: f32, min: f32, max: f32) -> f32 {
-    if val.is_finite() {
-        val.clamp(min, max)
+fn clamp_finite(value: f32, default: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
     } else {
         default
     }
@@ -592,6 +614,9 @@ impl ConfigFile {
     /// Clamp / reset non-finite (`NaN`/`inf`) or extreme numeric fields at config load
     /// so untrusted/typo values cannot poison scroll anchors, MuPDF layout, or sleep timers.
     pub fn sanitize(&mut self) {
+        // Non-finite fallbacks come from the embedded defaults (the
+        // single source in defaults/config.toml), never literals here.
+        let defaults = ConfigFile::default();
         self.general.which_key_delay_ms = self.general.which_key_delay_ms.min(10_000);
         self.general.toast_max_items = self.general.toast_max_items.clamp(1, 20);
         self.general.reload_debounce_ms = self.general.reload_debounce_ms.clamp(50, 2000);
@@ -600,81 +625,176 @@ impl ConfigFile {
         self.general.toast_error_duration_ms =
             self.general.toast_error_duration_ms.clamp(500, 60_000);
         if self.general.hint_chars.trim().chars().count() < 4 {
-            self.general.hint_chars = "asdfghjklweruiop".to_owned();
+            self.general.hint_chars = defaults.general.hint_chars.clone();
         }
-        self.general.min_hint_image_pt =
-            clamp_finite(self.general.min_hint_image_pt, 16.0, 0.0, 200.0);
+        self.general.min_hint_image_pt = clamp_finite(
+            self.general.min_hint_image_pt,
+            defaults.general.min_hint_image_pt,
+            0.0,
+            200.0,
+        );
 
-        self.window.width = clamp_finite(self.window.width, 1280.0, 320.0, 7680.0);
-        self.window.height = clamp_finite(self.window.height, 820.0, 240.0, 4320.0);
+        self.window.width = clamp_finite(self.window.width, defaults.window.width, 320.0, 7680.0);
+        self.window.height =
+            clamp_finite(self.window.height, defaults.window.height, 240.0, 4320.0);
 
-        self.view.scroll_step_px = clamp_finite(self.view.scroll_step_px, 64.0, 1.0, 2000.0);
-        self.view.edge_scroll_px = clamp_finite(self.view.edge_scroll_px, 28.0, 0.0, 200.0);
+        self.view.scroll_step_px = clamp_finite(
+            self.view.scroll_step_px,
+            defaults.view.scroll_step_px,
+            1.0,
+            2000.0,
+        );
+        self.view.edge_scroll_px = clamp_finite(
+            self.view.edge_scroll_px,
+            defaults.view.edge_scroll_px,
+            0.0,
+            200.0,
+        );
         self.view.edge_scroll_ms = self.view.edge_scroll_ms.clamp(10, 500);
-        self.view.wheel_scroll_px = clamp_finite(self.view.wheel_scroll_px, 48.0, 1.0, 2000.0);
-        self.view.smooth_scroll_speed =
-            clamp_finite(self.view.smooth_scroll_speed, 22.0, 4.0, 120.0);
-        self.view.half_page_ratio = clamp_finite(self.view.half_page_ratio, 0.5, 0.1, 1.0);
-        self.view.zoom_step = clamp_finite(self.view.zoom_step, 1.15, 1.01, 3.0);
-        self.view.wheel_zoom_step = clamp_finite(self.view.wheel_zoom_step, 1.10, 1.01, 3.0);
-        self.view.min_zoom = clamp_finite(self.view.min_zoom, 0.10, 0.05, 1.0);
-        self.view.max_zoom = clamp_finite(self.view.max_zoom, 8.0, 1.5, 16.0);
+        self.view.wheel_scroll_px = clamp_finite(
+            self.view.wheel_scroll_px,
+            defaults.view.wheel_scroll_px,
+            1.0,
+            2000.0,
+        );
+        self.view.smooth_scroll_speed = clamp_finite(
+            self.view.smooth_scroll_speed,
+            defaults.view.smooth_scroll_speed,
+            4.0,
+            120.0,
+        );
+        self.view.half_page_ratio = clamp_finite(
+            self.view.half_page_ratio,
+            defaults.view.half_page_ratio,
+            0.1,
+            1.0,
+        );
+        self.view.zoom_step = clamp_finite(self.view.zoom_step, defaults.view.zoom_step, 1.01, 3.0);
+        self.view.wheel_zoom_step = clamp_finite(
+            self.view.wheel_zoom_step,
+            defaults.view.wheel_zoom_step,
+            1.01,
+            3.0,
+        );
+        self.view.min_zoom = clamp_finite(self.view.min_zoom, defaults.view.min_zoom, 0.05, 1.0);
+        self.view.max_zoom = clamp_finite(self.view.max_zoom, defaults.view.max_zoom, 1.5, 16.0);
         if self.view.max_zoom < self.view.min_zoom {
             self.view.max_zoom = (self.view.min_zoom * 2.0).max(1.5);
         }
-        self.view.page_gap_px = clamp_finite(self.view.page_gap_px, 12.0, 0.0, 120.0);
-        self.view.pane_padding_px = clamp_finite(self.view.pane_padding_px, 24.0, 0.0, 200.0);
-        self.view.overscroll_ratio = clamp_finite(self.view.overscroll_ratio, 0.35, 0.0, 0.9);
+        self.view.page_gap_px =
+            clamp_finite(self.view.page_gap_px, defaults.view.page_gap_px, 0.0, 120.0);
+        self.view.pane_padding_px = clamp_finite(
+            self.view.pane_padding_px,
+            defaults.view.pane_padding_px,
+            0.0,
+            200.0,
+        );
+        self.view.overscroll_ratio = clamp_finite(
+            self.view.overscroll_ratio,
+            defaults.view.overscroll_ratio,
+            0.0,
+            0.9,
+        );
 
         self.search.debounce_ms = self.search.debounce_ms.min(10_000);
         self.search.max_hits = self.search.max_hits.clamp(50, 20_000);
 
-        self.magnify.default_zoom = clamp_finite(self.magnify.default_zoom, 3.0, 1.5, 6.0);
-        self.magnify.min_zoom = clamp_finite(self.magnify.min_zoom, 1.5, 1.0, 4.0);
+        self.magnify.default_zoom = clamp_finite(
+            self.magnify.default_zoom,
+            defaults.magnify.default_zoom,
+            1.5,
+            6.0,
+        );
+        self.magnify.min_zoom =
+            clamp_finite(self.magnify.min_zoom, defaults.magnify.min_zoom, 1.0, 4.0);
         self.magnify.max_zoom = clamp_finite(
             self.magnify.max_zoom,
-            6.0,
+            defaults.magnify.max_zoom,
             self.magnify.min_zoom.max(1.0),
             12.0,
         );
-        self.magnify.jitter_px = clamp_finite(self.magnify.jitter_px, 8.0, 0.0, 64.0);
+        self.magnify.jitter_px = clamp_finite(
+            self.magnify.jitter_px,
+            defaults.magnify.jitter_px,
+            0.0,
+            64.0,
+        );
         self.magnify.default_zoom = clamp_finite(
             self.magnify.default_zoom,
-            3.0,
+            defaults.magnify.default_zoom,
             self.magnify.min_zoom,
             self.magnify.max_zoom,
         );
-        self.magnify.zoom_step = clamp_finite(self.magnify.zoom_step, 0.5, 0.1, 2.0);
-        self.magnify.width = clamp_finite(self.magnify.width, 280.0, 120.0, 900.0);
-        self.magnify.height = clamp_finite(self.magnify.height, 180.0, 80.0, 700.0);
-        self.magnify.nudge_px = clamp_finite(self.magnify.nudge_px, 24.0, 1.0, 200.0);
-        self.magnify.box_min_width = clamp_finite(self.magnify.box_min_width, 140.0, 40.0, 400.0);
-        self.magnify.box_min_height = clamp_finite(self.magnify.box_min_height, 90.0, 30.0, 300.0);
+        self.magnify.zoom_step =
+            clamp_finite(self.magnify.zoom_step, defaults.magnify.zoom_step, 0.1, 2.0);
+        self.magnify.width = clamp_finite(self.magnify.width, defaults.magnify.width, 120.0, 900.0);
+        self.magnify.height =
+            clamp_finite(self.magnify.height, defaults.magnify.height, 80.0, 700.0);
+        self.magnify.nudge_px =
+            clamp_finite(self.magnify.nudge_px, defaults.magnify.nudge_px, 1.0, 200.0);
+        self.magnify.box_min_width = clamp_finite(
+            self.magnify.box_min_width,
+            defaults.magnify.box_min_width,
+            40.0,
+            400.0,
+        );
+        self.magnify.box_min_height = clamp_finite(
+            self.magnify.box_min_height,
+            defaults.magnify.box_min_height,
+            30.0,
+            300.0,
+        );
         self.magnify.box_max_width = clamp_finite(
             self.magnify.box_max_width,
-            720.0,
+            defaults.magnify.box_max_width,
             self.magnify.box_min_width,
             1600.0,
         );
         self.magnify.box_max_height = clamp_finite(
             self.magnify.box_max_height,
-            540.0,
+            defaults.magnify.box_max_height,
             self.magnify.box_min_height,
             1200.0,
         );
 
         self.picker.visible_rows = self.picker.visible_rows.clamp(4, 48);
-        self.picker.max_width = clamp_finite(self.picker.max_width, 680.0, 320.0, 1600.0);
+        self.picker.max_width = clamp_finite(
+            self.picker.max_width,
+            defaults.picker.max_width,
+            320.0,
+            1600.0,
+        );
 
         self.epub.font_family = self.epub.font_family.trim().to_owned();
-        self.epub.page_width = clamp_finite(self.epub.page_width, 480.0, 100.0, 4000.0);
-        self.epub.page_height = clamp_finite(self.epub.page_height, 680.0, 100.0, 4000.0);
-        self.epub.margin = clamp_finite(self.epub.margin, 36.0, 0.0, 200.0);
-        self.epub.font_size = clamp_finite(self.epub.font_size, 11.5, 4.0, 128.0);
+        self.epub.page_width = clamp_finite(
+            self.epub.page_width,
+            defaults.epub.page_width,
+            100.0,
+            4000.0,
+        );
+        self.epub.page_height = clamp_finite(
+            self.epub.page_height,
+            defaults.epub.page_height,
+            100.0,
+            4000.0,
+        );
+        self.epub.margin = clamp_finite(self.epub.margin, defaults.epub.margin, 0.0, 200.0);
+        self.epub.font_size =
+            clamp_finite(self.epub.font_size, defaults.epub.font_size, 4.0, 128.0);
 
-        self.mouse.click_drag_px = clamp_finite(self.mouse.click_drag_px, 4.0, 0.5, 50.0);
+        self.mouse.click_drag_px = clamp_finite(
+            self.mouse.click_drag_px,
+            defaults.mouse.click_drag_px,
+            0.5,
+            50.0,
+        );
         self.mouse.double_click_ms = self.mouse.double_click_ms.clamp(50, 2000);
-        self.mouse.double_click_px = clamp_finite(self.mouse.double_click_px, 6.0, 0.5, 50.0);
+        self.mouse.double_click_px = clamp_finite(
+            self.mouse.double_click_px,
+            defaults.mouse.double_click_px,
+            0.5,
+            50.0,
+        );
         self.render.worker_threads = self.render.worker_threads.clamp(1, 4);
         self.render.text_cache_pages = self.render.text_cache_pages.clamp(16, 4096);
         self.render.link_cache_pages = self.render.link_cache_pages.clamp(16, 4096);
@@ -690,30 +810,109 @@ impl ConfigFile {
         self.render.region_copy_dpi = self.render.region_copy_dpi.clamp(72, 600);
         self.render.region_copy_max_edge = self.render.region_copy_max_edge.clamp(200, 4096);
 
-        self.calibre.card_width = clamp_finite(self.calibre.card_width, 160.0, 110.0, 280.0);
+        self.calibre.card_width = clamp_finite(
+            self.calibre.card_width,
+            defaults.calibre.card_width,
+            110.0,
+            280.0,
+        );
         self.discord.debounce_secs = self.discord.debounce_secs.clamp(1, 300);
         self.dict.max_phrase_words = self.dict.max_phrase_words.clamp(1, 8);
         self.dict.scan_context_lines = self.dict.scan_context_lines.min(8);
-        self.dict.float_max_width = clamp_finite(self.dict.float_max_width, 460.0, 220.0, 1000.0);
-        self.dict.float_max_height = clamp_finite(self.dict.float_max_height, 360.0, 160.0, 900.0);
+        self.dict.float_max_width = clamp_finite(
+            self.dict.float_max_width,
+            defaults.dict.float_max_width,
+            220.0,
+            1000.0,
+        );
+        self.dict.float_max_height = clamp_finite(
+            self.dict.float_max_height,
+            defaults.dict.float_max_height,
+            160.0,
+            900.0,
+        );
 
-        self.floats.version_width = clamp_finite(self.floats.version_width, 420.0, 120.0, 1200.0);
-        self.floats.version_height = clamp_finite(self.floats.version_height, 140.0, 80.0, 900.0);
-        self.floats.pipe_width = clamp_finite(self.floats.pipe_width, 520.0, 120.0, 1200.0);
-        self.floats.settings_width = clamp_finite(self.floats.settings_width, 280.0, 120.0, 1200.0);
-        self.floats.settings_height = clamp_finite(self.floats.settings_height, 420.0, 80.0, 900.0);
+        self.floats.version_width = clamp_finite(
+            self.floats.version_width,
+            defaults.floats.version_width,
+            120.0,
+            1200.0,
+        );
+        self.floats.version_height = clamp_finite(
+            self.floats.version_height,
+            defaults.floats.version_height,
+            80.0,
+            900.0,
+        );
+        self.floats.pipe_width = clamp_finite(
+            self.floats.pipe_width,
+            defaults.floats.pipe_width,
+            120.0,
+            1200.0,
+        );
+        self.floats.settings_width = clamp_finite(
+            self.floats.settings_width,
+            defaults.floats.settings_width,
+            120.0,
+            1200.0,
+        );
+        self.floats.settings_height = clamp_finite(
+            self.floats.settings_height,
+            defaults.floats.settings_height,
+            80.0,
+            900.0,
+        );
 
-        let fs = &mut self.theme.font_sizes;
-        fs.header_title = clamp_finite(fs.header_title, 18.0, 6.0, 64.0);
-        fs.header_chapter = clamp_finite(fs.header_chapter, 18.0, 6.0, 64.0);
-        fs.statusline = clamp_finite(fs.statusline, 18.0, 6.0, 64.0);
-        fs.float_footer = clamp_finite(fs.float_footer, 15.0, 6.0, 64.0);
-        fs.which_key = clamp_finite(fs.which_key, 16.0, 6.0, 64.0);
-        fs.notify_title = clamp_finite(fs.notify_title, 17.0, 6.0, 64.0);
-        fs.notify_body = clamp_finite(fs.notify_body, 15.0, 6.0, 64.0);
-        fs.picker_prompt = clamp_finite(fs.picker_prompt, 18.0, 6.0, 64.0);
-        fs.picker_label = clamp_finite(fs.picker_label, 18.0, 6.0, 64.0);
-        fs.picker_marginalia = clamp_finite(fs.picker_marginalia, 16.0, 6.0, 64.0);
+        let font_sizes = &mut self.theme.font_sizes;
+        let default_sizes = &defaults.theme.font_sizes;
+        font_sizes.header_title = clamp_finite(
+            font_sizes.header_title,
+            default_sizes.header_title,
+            6.0,
+            64.0,
+        );
+        font_sizes.header_chapter = clamp_finite(
+            font_sizes.header_chapter,
+            default_sizes.header_chapter,
+            6.0,
+            64.0,
+        );
+        font_sizes.statusline =
+            clamp_finite(font_sizes.statusline, default_sizes.statusline, 6.0, 64.0);
+        font_sizes.float_footer = clamp_finite(
+            font_sizes.float_footer,
+            default_sizes.float_footer,
+            6.0,
+            64.0,
+        );
+        font_sizes.which_key =
+            clamp_finite(font_sizes.which_key, default_sizes.which_key, 6.0, 64.0);
+        font_sizes.notify_title = clamp_finite(
+            font_sizes.notify_title,
+            default_sizes.notify_title,
+            6.0,
+            64.0,
+        );
+        font_sizes.notify_body =
+            clamp_finite(font_sizes.notify_body, default_sizes.notify_body, 6.0, 64.0);
+        font_sizes.picker_prompt = clamp_finite(
+            font_sizes.picker_prompt,
+            default_sizes.picker_prompt,
+            6.0,
+            64.0,
+        );
+        font_sizes.picker_label = clamp_finite(
+            font_sizes.picker_label,
+            default_sizes.picker_label,
+            6.0,
+            64.0,
+        );
+        font_sizes.picker_marginalia = clamp_finite(
+            font_sizes.picker_marginalia,
+            default_sizes.picker_marginalia,
+            6.0,
+            64.0,
+        );
     }
 }
 
@@ -867,10 +1066,9 @@ impl Config {
         path: &Path,
         pick: impl Fn(&RuleConfig) -> Option<T>,
     ) -> Option<T> {
-        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let full_str = path.to_string_lossy();
+        let (file_name, full_path) = path_match_targets(path);
         self.compiled_rules.iter().find_map(|c| {
-            if c.matcher.is_match(file_name) || c.matcher.is_match(full_str.as_ref()) {
+            if c.matcher.is_match(file_name) || c.matcher.is_match(&full_path) {
                 pick(&c.rule)
             } else {
                 None
@@ -950,7 +1148,7 @@ impl Config {
 /// Deep-merge `overlay` into `base`:
 /// - Tables merge recursively (removing keys mapped to `{ unbind = true }`).
 /// - Arrays named `rules` prepend user rules ahead of built-in rules (`AGENTS.md` §2.6).
-pub fn deep_merge_toml(base: &mut toml::Value, overlay: toml::Value) {
+fn deep_merge_toml(base: &mut toml::Value, overlay: toml::Value) {
     match (base, overlay) {
         (toml::Value::Table(base_map), toml::Value::Table(overlay_map)) => {
             for (key, val) in overlay_map {
@@ -982,8 +1180,10 @@ pub fn deep_merge_toml(base: &mut toml::Value, overlay: toml::Value) {
 
 fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
-    for pat in patterns {
-        let expanded = expand_tilde(Path::new(pat)).to_string_lossy().into_owned();
+    for pattern in patterns {
+        let expanded = expand_tilde(Path::new(pattern))
+            .to_string_lossy()
+            .into_owned();
         let glob = GlobBuilder::new(&expanded).case_insensitive(true).build()?;
         builder.add(glob);
     }
@@ -1066,6 +1266,56 @@ mod defaults_tests {
         assert_matches(&["floats"], &FloatsConfig::default());
         assert_matches(&["theme", "font_sizes"], &FontSizes::default());
         assert_matches(&["welcome"], &WelcomeConfig::default());
+        assert_matches(&["mouse"], &MouseConfig::default());
+        // ThemeConfig delegates to [theme]; palette/font_sizes fill
+        // from their own defaults, so check the TOML-owned scalars.
+        let theme = ThemeConfig::default();
+        let embedded_theme = embedded_defaults_value()
+            .get("theme")
+            .expect("embedded [theme] section");
+        assert_eq!(
+            theme.name,
+            embedded_theme["name"].as_str().expect("theme.name in TOML")
+        );
+        assert_eq!(
+            theme.font_family,
+            embedded_theme["font_family"]
+                .as_str()
+                .expect("theme.font_family in TOML")
+        );
+        assert_eq!(
+            theme.font_path.as_deref(),
+            embedded_theme["font_path"].as_str()
+        );
+    }
+
+    #[test]
+    fn unbind_of_mouse_and_welcome_keys_backfills_defaults() {
+        // mouse/welcome delegate to section_default, so a key deleted
+        // by `{unbind = true}` must refill from defaults, not error.
+        let cfg = Config::from_toml_str(
+            Some(
+                "[mouse]\nclick_drag_px = { unbind = true }\n\
+                  [welcome]\nmessage = { unbind = true }\n",
+            ),
+            None,
+        )
+        .expect("unbound delegated keys backfill");
+        assert_eq!(
+            cfg.raw.mouse.click_drag_px,
+            MouseConfig::default().click_drag_px
+        );
+        assert_eq!(cfg.raw.welcome.message, WelcomeConfig::default().message);
+    }
+
+    #[test]
+    fn non_finite_fallback_comes_from_toml_defaults() {
+        let cfg = Config::from_toml_str(Some("[dict]\nfloat_max_width = inf\n"), None)
+            .expect("inf parses, sanitize replaces it");
+        assert_eq!(
+            cfg.raw.dict.float_max_width,
+            DictConfig::default().float_max_width
+        );
     }
 
     #[test]

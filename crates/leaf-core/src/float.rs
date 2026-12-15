@@ -12,7 +12,7 @@ use crate::pane::PaneId;
 pub const FLOAT_VISIBLE_PIPE_LINES: usize = 24;
 pub const FLOAT_VISIBLE_DICT_LINES: usize = 18;
 pub const FLOAT_VISIBLE_FOOTNOTE_LINES: usize = 14;
-pub const EPUB_FOOTNOTE_MAX_CHARS: usize = 1500;
+const EPUB_FOOTNOTE_MAX_CHARS: usize = 1500;
 
 /// Cap for the per-thread EPUB footnote memo (Q16).
 const EPUB_FOOTNOTE_CACHE_MAX: usize = 64;
