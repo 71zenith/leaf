@@ -146,7 +146,7 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
             shell.capture_event();
             return;
         }
-        self.track_cursor(tree, event);
+        self.track_cursor(tree, event, layout, cursor);
         self.inner.update(
             &mut tree.children[0],
             event,
@@ -174,7 +174,7 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
 impl<'a, M> InterceptedInput<'a, M> {
     /// Mirror the inner editor's cursor for overlay rendering.
     /// Generation changes (programmatic query sets) reset it to end.
-    fn track_cursor(&self, tree: &mut Tree, event: &Event) {
+    fn track_cursor(&self, tree: &mut Tree, event: &Event, layout: Layout, cursor: mouse::Cursor) {
         let state = tree.state.downcast_mut::<InterceptedState>();
         if state.generation != self.generation {
             state.generation = self.generation;
@@ -206,7 +206,8 @@ impl<'a, M> InterceptedInput<'a, M> {
                 _ => {}
             },
             Event::InputMethod(iced::advanced::input_method::Event::Commit(text)) => {
-                state.cursor = (state.cursor + text.chars().count()).min(query_chars);
+                state.cursor =
+                    (state.cursor + text.chars().count()).min(query_chars + text.chars().count());
                 state.preedit.clear();
             }
             Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
@@ -216,7 +217,17 @@ impl<'a, M> InterceptedInput<'a, M> {
                 state.preedit.clear();
             }
             Event::Mouse(mouse::Event::ButtonPressed(_)) => {
-                state.cursor = query_chars;
+                // Position from the click x (monospace advance), so
+                // the overlay cursor matches the editor's own
+                // click-to-position instead of jumping to the end.
+                if let Some(point) = cursor.position() {
+                    let rel = point.x - (layout.bounds().x + SPACING_XS);
+                    state.cursor = (rel / self.char_advance.max(1.0))
+                        .round()
+                        .clamp(0.0, query_chars as f32) as usize;
+                } else {
+                    state.cursor = query_chars;
+                }
             }
             _ => {}
         }

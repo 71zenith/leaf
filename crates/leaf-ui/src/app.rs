@@ -109,6 +109,10 @@ pub struct LeafApp {
     last_staged_pages: HashMap<PaneId, (BufferId, ReloadEpoch, u32, u32, u16)>,
     cover_handles: HashMap<String, iced_image::Handle>,
     last_library_click: Option<(Instant, PaneId, String)>,
+    /// Last keyboard-driven picker navigation; hover rows arriving
+    /// shortly after are ignored so resting-mouse jitter cannot
+    /// snap the selection back during C-n/C-p/arrow navigation.
+    last_picker_key_nav: Option<Instant>,
     worker_rx_handle: WorkerStreamHandle,
     modifiers: Modifiers,
     window_id: Option<window::Id>,
@@ -192,6 +196,7 @@ impl LeafApp {
             last_staged_pages: HashMap::new(),
             cover_handles: HashMap::new(),
             last_library_click: None,
+            last_picker_key_nav: None,
             worker_rx_handle: WorkerStreamHandle {
                 id: 1,
                 receiver: Arc::new(Mutex::new(Some(rx))),
@@ -307,9 +312,9 @@ impl LeafApp {
             return "Library — leaf".to_owned();
         }
         if let Some(buffer_id) = pane.buffer_id
-            && let Some(buf) = self.engine.buffers().get(buffer_id)
+            && let Some(buffer) = self.engine.buffers().get(buffer_id)
         {
-            return format!("{} — leaf", buf.title);
+            return format!("{} — leaf", buffer.title);
         }
         "leaf".to_owned()
     }
@@ -880,10 +885,10 @@ impl LeafApp {
 
         if self.header_visible() {
             let lib_sub = active_pane.library().and_then(|l| l.status_filter_badge());
-            let (title, chapter) = if let Some(buf) = active_buf {
+            let (title, chapter) = if let Some(buffer) = active_buf {
                 (
-                    Some(buf.title.as_str()),
-                    buf.chapter_title(active_pane.active_page),
+                    Some(buffer.title.as_str()),
+                    buffer.chapter_title(active_pane.active_page),
                 )
             } else if active_pane.is_library() {
                 (None, lib_sub.as_deref())
@@ -990,12 +995,15 @@ impl LeafApp {
     }
 
     fn view_single_pane(&self, ui: &UiTheme, pane: &Pane, is_active: bool) -> Element<'_, Message> {
-        let buf = pane
+        let buffer = pane
             .buffer_id
             .and_then(|buffer_id| self.engine.buffers().get(buffer_id));
-        let (progress, chapter_ticks) = if let Some(buf) = buf {
-            let total = buf.page_count().max(1) as f32;
-            ((pane.active_page as f32 + 1.0) / total, buf.chapter_ticks())
+        let (progress, chapter_ticks) = if let Some(buffer) = buffer {
+            let total = buffer.page_count().max(1) as f32;
+            (
+                (pane.active_page as f32 + 1.0) / total,
+                buffer.chapter_ticks(),
+            )
         } else {
             (0.0, Vec::new())
         };
@@ -1005,7 +1013,7 @@ impl LeafApp {
             // Progress bars take dedicated layout height and stay locally active on every buffer pane.
             col = col.push(pane_top_progress_strip(
                 ui,
-                buf.is_some(),
+                buffer.is_some(),
                 progress,
                 &chapter_ticks,
             ));
@@ -1013,9 +1021,9 @@ impl LeafApp {
 
         let view = pane.effective_view();
         let metrics = self.engine.layout_metrics();
-        let doc_layout: Option<Arc<ComputedLayout>> = match (&pane.content, buf) {
-            (PaneContent::Document(_), Some(buf)) => Some(compute_layout_with_metrics(
-                buf,
+        let doc_layout: Option<Arc<ComputedLayout>> = match (&pane.content, buffer) {
+            (PaneContent::Document(_), Some(buffer)) => Some(compute_layout_with_metrics(
+                buffer,
                 &view,
                 pane.anchor,
                 pane.just_jumped,
@@ -1027,9 +1035,9 @@ impl LeafApp {
         };
 
         let mut pane_layers: Vec<Element<'_, Message>> =
-            match (&pane.content, buf, doc_layout.as_deref()) {
-                (PaneContent::Document(_), Some(buf), Some(layout)) => {
-                    let canvas = self.view_document_shader(ui, pane, buf, layout, is_active);
+            match (&pane.content, buffer, doc_layout.as_deref()) {
+                (PaneContent::Document(_), Some(buffer), Some(layout)) => {
+                    let canvas = self.view_document_shader(ui, pane, buffer, layout, is_active);
                     let mut layers = vec![canvas];
                     if is_active
                         && self.engine.mode() == InputMode::LinkHints
@@ -1041,7 +1049,8 @@ impl LeafApp {
                     if is_active
                         && self.engine.mode() == InputMode::Magnify
                         && let Some(magnify) = &self.engine.magnify()
-                        && let Some(lens) = self.view_magnify_lens(ui, pane, buf, layout, magnify)
+                        && let Some(lens) =
+                            self.view_magnify_lens(ui, pane, buffer, layout, magnify)
                     {
                         layers.push(lens);
                     }
@@ -1103,7 +1112,7 @@ impl LeafApp {
                     .buffers()
                     .get(*buffer_id)
                     .and_then(|target_buffer| {
-                        let scale = if Some(target_buffer.id) == buf.map(|b| b.id) {
+                        let scale = if Some(target_buffer.id) == buffer.map(|b| b.id) {
                             doc_layout.as_ref().map(|l| l.scale).unwrap_or(1.0)
                         } else {
                             compute_layout_with_metrics(

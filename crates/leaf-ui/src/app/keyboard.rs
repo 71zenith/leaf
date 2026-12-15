@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::Task;
 use iced::keyboard::{self, Modifiers};
@@ -64,10 +64,12 @@ impl LeafApp {
             }
             PickerControlKey::Tab | PickerControlKey::Down => {
                 self.engine.move_picker_selection(1);
+                self.last_picker_key_nav = Some(Instant::now());
                 Task::none()
             }
             PickerControlKey::Up => {
                 self.engine.move_picker_selection(-1);
+                self.last_picker_key_nav = Some(Instant::now());
                 Task::none()
             }
             PickerControlKey::ClearLine => {
@@ -95,6 +97,14 @@ impl LeafApp {
     /// clicks/hovers queued before a refresh shrank the candidate
     /// list: wrapping would land on an arbitrary row.
     pub(super) fn move_picker_selection_to(&mut self, idx: usize) {
+        // Hover must not fight keyboard navigation: rows scrolling
+        // under a resting/jittering mouse re-enter constantly.
+        if self
+            .last_picker_key_nav
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(700))
+        {
+            return;
+        }
         let Some(picker) = self.engine.picker() else {
             return;
         };
