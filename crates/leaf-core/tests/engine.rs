@@ -308,7 +308,7 @@ fn cursor_anchored_zoom_and_overscroll() {
     let (tx, _rx) = channel(64);
     let mut state = AppState::new(xdg, Config::default(), tx);
     let bid = state.open_path_in_active_pane(&pdf_path).unwrap();
-    let buf = state.buffers.get(bid).unwrap();
+    let buf = state.buffers().get(bid).unwrap();
 
     let layout1 = compute_layout(
         buf,
@@ -448,7 +448,7 @@ fn dual_split_clones_live_pane_state_and_command_cap() {
 
     state.split_active();
     assert_eq!(
-        state.layout.active_pane(SplitSlot::Secondary).active_page,
+        state.layout().active_pane(SplitSlot::Secondary).active_page,
         2
     );
 
@@ -457,5 +457,5 @@ fn dual_split_clones_live_pane_state_and_command_cap() {
         state.enqueue_command(CommandInvocation::new("pane.focus_next"));
     }
     let _ = state.process_commands();
-    assert!(state.command_queue.is_empty());
+    assert!(state.command_queue().is_empty());
 }

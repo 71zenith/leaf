@@ -132,47 +132,47 @@ type ImageRectCache =
     crate::render::LruCache<crate::buffer::PageKey, std::sync::Arc<Vec<[f32; 4]>>>;
 
 pub struct AppState {
-    pub xdg: XdgDirs,
-    pub config: Config,
-    pub trie: KeyTrie,
-    pub input_router: InputRouter,
-    pub buffers: BufferManager,
-    pub pane_ids: PaneIdAllocator,
-    pub layout: SplitLayout,
-    pub active_slot: SplitSlot,
-    pub mode: InputMode,
-    pub zen_mode: bool,
-    pub scale_factor: f32,
-    pub tiles: TileCache,
-    pub commands: CommandRegistry,
-    pub command_queue: CommandQueue,
-    pub pool: WorkerPool,
-    pub watcher: Option<DocumentWatcher>,
-    pub picker: Option<PickerState>,
-    pub float: Option<FloatSurfaceState>,
-    pub magnify: Option<MagnifyState>,
-    pub region_select: Option<RegionSelectState>,
-    pub link_hints: Option<LinkHintState>,
-    pub active_pipe: Option<(String, u64)>,
-    pub toasts: ToastQueue,
-    pub recent_files: Vec<RecentFileEntry>,
-    pub bookmarks: BookmarkStore,
-    pub mru_ex_commands: Vec<String>,
-    pub selection: Option<SelectionState>,
-    pub visual: Option<crate::pane::visual::VisualState>,
-    pub visual_last: Option<crate::pane::visual::VisualState>,
-    pub search: SearchState,
+    xdg: XdgDirs,
+    config: Config,
+    trie: KeyTrie,
+    input_router: InputRouter,
+    buffers: BufferManager,
+    pane_ids: PaneIdAllocator,
+    layout: SplitLayout,
+    active_slot: SplitSlot,
+    mode: InputMode,
+    zen_mode: bool,
+    scale_factor: f32,
+    tiles: TileCache,
+    commands: CommandRegistry,
+    command_queue: CommandQueue,
+    pool: WorkerPool,
+    watcher: Option<DocumentWatcher>,
+    picker: Option<PickerState>,
+    float: Option<FloatSurfaceState>,
+    magnify: Option<MagnifyState>,
+    region_select: Option<RegionSelectState>,
+    link_hints: Option<LinkHintState>,
+    active_pipe: Option<(String, u64)>,
+    toasts: ToastQueue,
+    recent_files: Vec<RecentFileEntry>,
+    bookmarks: BookmarkStore,
+    mru_ex_commands: Vec<String>,
+    selection: Option<SelectionState>,
+    visual: Option<crate::pane::visual::VisualState>,
+    visual_last: Option<crate::pane::visual::VisualState>,
+    search: SearchState,
     /// Monotonic seq for debounced search starts; stale timers are ignored.
-    pub search_debounce_seq: u64,
-    pub yank_ring: Vec<String>,
-    pub text_cache: crate::render::LruCache<crate::buffer::PageKey, PageTextData>,
+    search_debounce_seq: u64,
+    yank_ring: Vec<String>,
+    text_cache: crate::render::LruCache<crate::buffer::PageKey, PageTextData>,
     image_cache: ImageRectCache,
-    pub link_cache: crate::render::LruCache<crate::buffer::PageKey, Vec<PageLink>>,
+    link_cache: crate::render::LruCache<crate::buffer::PageKey, Vec<PageLink>>,
     main_docs: HashMap<crate::buffer::BufferVersion, mupdf::Document>,
-    pub hovered_link: Option<(PaneId, PageLink)>,
-    pub store: Option<StoreHandle>,
-    pub saved_docs: HashMap<PathBuf, SavedDocState>,
-    pub cover_cache: CoverCache,
+    hovered_link: Option<(PaneId, PageLink)>,
+    store: Option<StoreHandle>,
+    saved_docs: HashMap<PathBuf, SavedDocState>,
+    cover_cache: CoverCache,
     /// Library states parked when a pane switches to a document, so
     /// reopening the library restores scroll/filter/cursor instead
     /// of rebuilding from scratch.
@@ -180,9 +180,9 @@ pub struct AppState {
     /// Set when a mark-prompt cancel click must swallow its release.
     swallow_next_pointer_up: bool,
     cover_gen: u64,
-    pub last_calibre_books: Vec<CalibreBookRecord>,
-    pub analytics: AnalyticsEngine,
-    pub window_focused: bool,
+    last_calibre_books: Vec<CalibreBookRecord>,
+    analytics: AnalyticsEngine,
+    window_focused: bool,
     discord: Option<DiscordWorker>,
     discord_session_doc: Option<(PathBuf, i64)>,
     discord_debounce_seq: u64,
@@ -213,7 +213,7 @@ pub struct AppState {
     selection_press_anchor: Option<(crate::buffer::PageKey, usize)>,
     pending_open_seq: u64,
     pending_open_by_pane: HashMap<PaneId, (u64, PathBuf, Option<JumpTarget>)>,
-    pub dict_reader: Option<DictReader>,
+    dict_reader: Option<DictReader>,
     last_dict_scan: Option<(BufferId, u32, std::ops::Range<usize>)>,
 }
 
@@ -1989,6 +1989,153 @@ impl AppState {
         self.sync_mode_for_active_pane();
         self.sync_analytics_for_active_pane(false);
         self.sync_discord_immediate();
+    }
+
+    /// Read access to the FIFO command queue (length/emptiness for
+    /// UI diagnostics and tests).
+    pub fn command_queue(&self) -> &CommandQueue {
+        &self.command_queue
+    }
+
+    // ---- Field accessors -------------------------------------------------
+    // AppState fields are private: the UI and integration tests go
+    // through these intent-revealing accessors instead of reaching
+    // into the struct. (Engine internals use the fields directly.)
+
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+    pub fn trie(&self) -> &KeyTrie {
+        &self.trie
+    }
+    pub fn input_router(&self) -> &InputRouter {
+        &self.input_router
+    }
+    pub fn input_router_mut(&mut self) -> &mut InputRouter {
+        &mut self.input_router
+    }
+    pub fn buffers(&self) -> &BufferManager {
+        &self.buffers
+    }
+    pub fn buffers_mut(&mut self) -> &mut BufferManager {
+        &mut self.buffers
+    }
+    pub fn layout(&self) -> &SplitLayout {
+        &self.layout
+    }
+    pub fn layout_mut(&mut self) -> &mut SplitLayout {
+        &mut self.layout
+    }
+    pub fn active_slot(&self) -> SplitSlot {
+        self.active_slot
+    }
+    pub fn mode(&self) -> InputMode {
+        self.mode
+    }
+    pub fn zen_mode(&self) -> bool {
+        self.zen_mode
+    }
+    pub fn scale_factor(&self) -> f32 {
+        self.scale_factor
+    }
+    pub fn tiles(&self) -> &TileCache {
+        &self.tiles
+    }
+    pub fn tiles_mut(&mut self) -> &mut TileCache {
+        &mut self.tiles
+    }
+    pub fn picker(&self) -> Option<&PickerState> {
+        self.picker.as_ref()
+    }
+    pub fn picker_mut(&mut self) -> Option<&mut PickerState> {
+        self.picker.as_mut()
+    }
+    pub fn float(&self) -> Option<&FloatSurfaceState> {
+        self.float.as_ref()
+    }
+    pub fn float_mut(&mut self) -> Option<&mut FloatSurfaceState> {
+        self.float.as_mut()
+    }
+    pub fn set_float(&mut self, float: Option<FloatSurfaceState>) {
+        self.float = float;
+    }
+    pub fn magnify(&self) -> &Option<MagnifyState> {
+        &self.magnify
+    }
+    pub fn region_select_state(&self) -> &Option<RegionSelectState> {
+        &self.region_select
+    }
+    pub fn link_hints(&self) -> &Option<LinkHintState> {
+        &self.link_hints
+    }
+    pub fn toasts(&self) -> &ToastQueue {
+        &self.toasts
+    }
+    pub fn toasts_mut(&mut self) -> &mut ToastQueue {
+        &mut self.toasts
+    }
+    pub fn store(&self) -> Option<&StoreHandle> {
+        self.store.as_ref()
+    }
+    pub fn cover_cache(&self) -> &CoverCache {
+        &self.cover_cache
+    }
+    pub fn analytics(&self) -> &AnalyticsEngine {
+        &self.analytics
+    }
+    pub fn analytics_mut(&mut self) -> &mut AnalyticsEngine {
+        &mut self.analytics
+    }
+    /// Record user input activity for pace sampling (engine-internal
+    /// use of the store handle; keeps the disjoint-field borrow local).
+    pub fn analytics_on_input(&mut self) {
+        self.analytics
+            .on_input_at(Instant::now(), now_unix_secs(), self.store.as_ref());
+    }
+    pub fn hovered_link(&self) -> &Option<(PaneId, PageLink)> {
+        &self.hovered_link
+    }
+    pub fn search(&self) -> &SearchState {
+        &self.search
+    }
+    pub fn search_mut(&mut self) -> &mut SearchState {
+        &mut self.search
+    }
+    pub fn selection(&self) -> &Option<SelectionState> {
+        &self.selection
+    }
+    pub fn set_selection(&mut self, selection: Option<SelectionState>) {
+        self.selection = selection;
+    }
+    pub fn visual(&self) -> &Option<crate::pane::visual::VisualState> {
+        &self.visual
+    }
+    pub fn visual_last(&self) -> &Option<crate::pane::visual::VisualState> {
+        &self.visual_last
+    }
+    pub fn yank_ring(&self) -> &Vec<String> {
+        &self.yank_ring
+    }
+    pub fn bookmarks(&self) -> &BookmarkStore {
+        &self.bookmarks
+    }
+    pub fn recent_files(&self) -> &Vec<RecentFileEntry> {
+        &self.recent_files
+    }
+    pub fn search_debounce_seq(&self) -> u64 {
+        self.search_debounce_seq
+    }
+
+    /// Route one raw key through the input router. The overlay tier
+    /// is computed by the UI (it mirrors what is on screen); mode and
+    /// the key trie are engine-owned, so this is the single seam.
+    pub fn route_key_press(
+        &mut self,
+        input: &crate::keymap::RawKeyInput,
+        tier: crate::keymap::OverlayTier,
+    ) -> crate::keymap::RouteOutcome {
+        self.input_router
+            .route_key_press(input, tier, self.mode, &self.trie)
     }
 
     pub fn sync_mode_for_active_pane(&mut self) {

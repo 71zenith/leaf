@@ -260,17 +260,17 @@ fn test_sqlite_wal_persistence_and_flush_on_exit() {
     // Reopen fresh AppState on the same XDG data dir -> hydrates recent_files, yank_ring, bookmarks, and doc state.
     let (tx2, _rx2) = channel(64);
     let mut app2 = AppState::new(xdg, Config::default(), tx2);
-    assert_eq!(app2.recent_files.len(), 1);
+    assert_eq!(app2.recent_files().len(), 1);
     assert_eq!(
-        app2.yank_ring.first().map(String::as_str),
+        app2.yank_ring().first().map(String::as_str),
         Some("Persistent yank phrase")
     );
     let canon_pdf = std::fs::canonicalize(&pdf).unwrap();
     assert_eq!(
-        app2.bookmarks.get_local(&canon_pdf, 'm').map(|b| b.page),
+        app2.bookmarks().get_local(&canon_pdf, 'm').map(|b| b.page),
         Some(3)
     );
-    assert_eq!(app2.bookmarks.get_global('G').map(|b| b.page), Some(3));
+    assert_eq!(app2.bookmarks().get_global('G').map(|b| b.page), Some(3));
 
     app2.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
     let p = app2.active_pane();
@@ -285,7 +285,7 @@ fn test_sqlite_wal_persistence_and_flush_on_exit() {
         "Pipe binary 'foo' not found in PATH",
     );
     assert_eq!(
-        app2.toasts.items().last().expect("toast queued").severity,
+        app2.toasts().items().last().expect("toast queued").severity,
         NotifySeverity::Error
     );
 }

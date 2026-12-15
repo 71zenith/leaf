@@ -305,18 +305,21 @@ fn test_selection_dehyphenate_ligatures_yank_and_cbz_guard() {
     let pdf = tmp.path().join("sel.pdf");
     write_text_pdf(&pdf, &["Architectural Leaf Alpha"]);
     let bid = app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
-    let epoch = app.buffers.get(bid).unwrap().reload_epoch;
-    let text = app.ensure_page_text(bid, 0).unwrap();
-    assert!(!text.chars.is_empty());
+    let epoch = app.buffers().get(bid).unwrap().reload_epoch;
+    let last_idx = {
+        let text = app.ensure_page_text(bid, 0).unwrap();
+        assert!(!text.chars.is_empty());
+        text.chars.len() - 1
+    };
 
-    app.selection = Some(SelectionState {
+    app.set_selection(Some(SelectionState {
         version: leaf_core::buffer::BufferVersion::new(bid, epoch),
         anchor_page: 0,
         anchor_idx: 0,
         head_page: 0,
-        head_idx: text.chars.len() - 1,
+        head_idx: last_idx,
         is_dragging: false,
-    });
+    }));
     let line_rects = app.selection_line_rects(&leaf_core::buffer::PageKey::new(
         leaf_core::buffer::BufferVersion::new(bid, epoch),
         0,
@@ -329,9 +332,9 @@ fn test_selection_dehyphenate_ligatures_yank_and_cbz_guard() {
         e,
         EngineEffect::CopyToClipboard(s) if s.contains("Architectural Leaf Alpha")
     )));
-    assert_eq!(app.yank_ring.len(), 1);
+    assert_eq!(app.yank_ring().len(), 1);
     // Yanking clears active selection automatically.
-    assert!(app.selection.is_none());
+    assert!(app.selection().is_none());
 
     // 3) `.cbz` textless guard emits `"No text layer — use OCR pipe"` toast on drag attempt.
     let cbz = tmp.path().join("comic.cbz");
@@ -346,7 +349,7 @@ fn test_selection_dehyphenate_ligatures_yank_and_cbz_guard() {
         e,
         EngineEffect::Toast(t) if t.severity == NotifySeverity::Warn && t.body.contains("OCR pipe")
     )));
-    assert!(app.selection.is_none());
+    assert!(app.selection().is_none());
 }
 
 #[test]
@@ -366,18 +369,18 @@ fn test_streaming_search_wrap_and_clear() {
 
     app.start_search("modal workflows".to_owned());
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.search.done && Instant::now() < deadline {
+    while !app.search().done && Instant::now() < deadline {
         if let Ok(ev) = rx.try_recv() {
             let _ = app.handle_worker_event(ev);
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    assert!(app.search.done, "streaming search timed out");
-    assert_eq!(app.search.hits.len(), 2);
-    assert_eq!(app.search.hits[0].page_idx, 0);
-    assert_eq!(app.search.hits[1].page_idx, 2);
-    assert_eq!(app.search.status_badge().as_deref(), Some("1/2"));
+    assert!(app.search().done, "streaming search timed out");
+    assert_eq!(app.search().hits.len(), 2);
+    assert_eq!(app.search().hits[0].page_idx, 0);
+    assert_eq!(app.search().hits[1].page_idx, 2);
+    assert_eq!(app.search().status_badge().as_deref(), Some("1/2"));
 
     // Viewport-relative `n` (B-S1): the anchor is still at the top of
     // page 0, before hit 0, so the first `n` jumps to hit 0 itself
@@ -385,13 +388,13 @@ fn test_streaming_search_wrap_and_clear() {
     let mut effects = Vec::new();
     app.step_search(true);
     assert_eq!(app.active_pane().active_page, 0);
-    assert_eq!(app.search.status_badge().as_deref(), Some("1/2"));
+    assert_eq!(app.search().status_badge().as_deref(), Some("1/2"));
     assert!(effects.is_empty());
 
     // The anchor now sits exactly on hit 0: the next `n` advances to hit 1.
     app.step_search(true);
     assert_eq!(app.active_pane().active_page, 2);
-    assert_eq!(app.search.status_badge().as_deref(), Some("2/2"));
+    assert_eq!(app.search().status_badge().as_deref(), Some("2/2"));
     assert!(effects.is_empty());
 
     // Smooth scrolling residual settles to zero (`any_pane_smooth_animating() == false` at rest).
@@ -414,8 +417,8 @@ fn test_streaming_search_wrap_and_clear() {
     )));
 
     app.clear_search_and_selection();
-    assert!(app.search.hits.is_empty());
-    assert!(!app.input_router.has_search_or_selection);
+    assert!(app.search().hits.is_empty());
+    assert!(!app.input_router_mut().has_search_or_selection);
 }
 
 #[test]
@@ -435,39 +438,42 @@ fn test_search_typing_is_debounced() {
 
     // Typing must not start a scan (or flicker results) per keystroke.
     app.update_picker_query("mo".to_owned());
-    assert!(app.search.query.is_empty(), "scan started before debounce");
-    let stale_seq = app.search_debounce_seq;
+    assert!(
+        app.search().query.is_empty(),
+        "scan started before debounce"
+    );
+    let stale_seq = app.search_debounce_seq();
     app.update_picker_query("modal".to_owned());
     assert!(
-        app.search.query.is_empty(),
+        app.search().query.is_empty(),
         "scan restarted on second keystroke"
     );
-    let seq = app.search_debounce_seq;
+    let seq = app.search_debounce_seq();
     assert!(seq > stale_seq);
 
     // Stale timer ignored; current timer starts exactly one scan.
     app.on_search_debounce_timer(stale_seq);
-    assert!(app.search.query.is_empty());
+    assert!(app.search().query.is_empty());
     app.on_search_debounce_timer(seq);
-    assert_eq!(app.search.query, "modal");
-    assert!(!app.search.done);
+    assert_eq!(app.search().query, "modal");
+    assert!(!app.search().done);
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.search.done && Instant::now() < deadline {
+    while !app.search().done && Instant::now() < deadline {
         if let Ok(ev) = rx.try_recv() {
             let _ = app.handle_worker_event(ev);
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    assert!(app.search.done, "debounced search timed out");
-    assert_eq!(app.search.hits.len(), 1);
+    assert!(app.search().done, "debounced search timed out");
+    assert_eq!(app.search().hits.len(), 1);
 
     // Dropping below 2 chars clears immediately without scanning.
     app.update_picker_query("m".to_owned());
-    assert!(app.search.query.is_empty());
-    assert!(app.search.done);
-    assert!(app.search.hits.is_empty());
+    assert!(app.search().query.is_empty());
+    assert!(app.search().done);
+    assert!(app.search().hits.is_empty());
 }
 
 #[test]
@@ -479,8 +485,8 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
     let epub = tmp.path().join("reflow.epub");
     write_reflow_epub(&epub);
     let epub_bid = app.open_path_in_slot(&epub, SplitSlot::Primary).unwrap();
-    let old_count = app.buffers.get(epub_bid).unwrap().page_count();
-    let old_epoch = app.buffers.get(epub_bid).unwrap().reload_epoch.0;
+    let old_count = app.buffers().get(epub_bid).unwrap().page_count();
+    let old_epoch = app.buffers().get(epub_bid).unwrap().reload_epoch.0;
     assert!(old_count >= 2);
     let start_page = (old_count / 2) as u32;
     app.jump_to_page(SplitSlot::Primary, start_page, 0.0, false);
@@ -491,7 +497,7 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
     );
     let _ = app.process_commands();
 
-    let new_buf = app.buffers.get(epub_bid).unwrap();
+    let new_buf = app.buffers().get(epub_bid).unwrap();
     assert!(new_buf.reload_epoch.0 > old_epoch);
     assert!(new_buf.page_count() > old_count);
     let expected_approx = (start_page as f32 / old_count as f32) * new_buf.page_count() as f32;
@@ -502,7 +508,7 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
     let pdf = tmp.path().join("live_tex.pdf");
     write_text_pdf(&pdf, &["Draft v1"]);
     let pdf_bid = app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
-    let epoch1 = app.buffers.get(pdf_bid).unwrap().reload_epoch.0;
+    let epoch1 = app.buffers().get(pdf_bid).unwrap().reload_epoch.0;
 
     // Seed an epoch-1 tile in TileCache to verify fallback while epoch-2 renders.
     let tile_e1 = TileId {
@@ -511,7 +517,7 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
         page_idx: 0,
         zoom_bucket: 100,
     };
-    app.tiles
+    app.tiles_mut()
         .insert(tile_e1, 71, 100, Arc::from(vec![255u8; 71 * 100 * 4]));
 
     // Write corrupt truncated bytes -> worker reload check must ignore silently & preserve epoch1.
@@ -521,27 +527,28 @@ fn test_epub_reflow_preserves_anchor_and_zero_flicker_reload() {
     while let Ok(ev) = rx.try_recv() {
         let _ = app.handle_worker_event(ev);
     }
-    assert_eq!(app.buffers.get(pdf_bid).unwrap().reload_epoch.0, epoch1);
-    assert_eq!(app.buffers.get(pdf_bid).unwrap().page_count(), 1);
+    assert_eq!(app.buffers().get(pdf_bid).unwrap().reload_epoch.0, epoch1);
+    assert_eq!(app.buffers().get(pdf_bid).unwrap().page_count(), 1);
 
     // Now write valid updated 2-page PDF -> worker verifies -> ReloadVerified bumps epoch to epoch2,
     // old tile_e1 still serves via fallback lookup until new tile_e2 arrives, then tile_e1 is evicted!
     write_text_pdf(&pdf, &["Final v2 page 1", "Final v2 page 2"]);
     let _ = app.handle_worker_event(WorkerEvent::FileChangedOnDisk(pdf.clone()));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while app.buffers.get(pdf_bid).unwrap().reload_epoch.0 == epoch1 && Instant::now() < deadline {
+    while app.buffers().get(pdf_bid).unwrap().reload_epoch.0 == epoch1 && Instant::now() < deadline
+    {
         if let Ok(ev) = rx.try_recv() {
             let _ = app.handle_worker_event(ev);
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    let epoch2 = app.buffers.get(pdf_bid).unwrap().reload_epoch.0;
+    let epoch2 = app.buffers().get(pdf_bid).unwrap().reload_epoch.0;
     assert_eq!(epoch2, epoch1 + 1);
-    assert_eq!(app.buffers.get(pdf_bid).unwrap().page_count(), 2);
+    assert_eq!(app.buffers().get(pdf_bid).unwrap().page_count(), 2);
     // Epoch-1 fallback remains available before new epoch-2 tile is cached!
     assert_eq!(
-        app.tiles
+        app.tiles()
             .best_available_with_epoch_fallback_readonly(pdf_bid, epoch2, 0, 100),
         Some(tile_e1)
     );
@@ -587,15 +594,15 @@ fn test_search_viewport_relative_after_manual_scroll() {
 
     app.start_search("needle".to_owned());
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !app.search.done && Instant::now() < deadline {
+    while !app.search().done && Instant::now() < deadline {
         if let Ok(ev) = rx.try_recv() {
             let _ = app.handle_worker_event(ev);
         } else {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    assert!(app.search.done, "streaming search timed out");
-    assert_eq!(app.search.hits.len(), 4);
+    assert!(app.search().done, "streaming search timed out");
+    assert_eq!(app.search().hits.len(), 4);
 
     // Manual scroll to the top of page 2 (past hits on pages 0-1, before
     // the hit on page 2): `n` must go forward to page 2, not back to page 1.
@@ -603,7 +610,7 @@ fn test_search_viewport_relative_after_manual_scroll() {
     let mut effects = Vec::new();
     app.step_search(true);
     assert_eq!(app.active_pane().active_page, 2);
-    assert_eq!(app.search.status_badge().as_deref(), Some("3/4"));
+    assert_eq!(app.search().status_badge().as_deref(), Some("3/4"));
     assert!(effects.is_empty());
 
     // `N` from the top of page 1 goes to the page-0 hit strictly before it.
@@ -611,7 +618,7 @@ fn test_search_viewport_relative_after_manual_scroll() {
     effects.clear();
     app.step_search(false);
     assert_eq!(app.active_pane().active_page, 0);
-    assert_eq!(app.search.status_badge().as_deref(), Some("1/4"));
+    assert_eq!(app.search().status_badge().as_deref(), Some("1/4"));
     assert!(effects.is_empty());
 
     // Past the last hit, `n` wraps to the first with a Warn toast.
@@ -644,17 +651,17 @@ fn test_picker_delete_word_multibyte_whitespace() {
     app.open_picker(PickerSource::Search);
 
     // NBSP (2 bytes) and em-space (3 bytes) must not panic `C-w` slicing.
-    if let Some(p) = &mut app.picker {
+    if let Some(p) = app.picker_mut() {
         p.query = "alpha\u{00A0}beta".to_owned();
     }
     app.picker_delete_word();
-    assert_eq!(app.picker.as_ref().unwrap().query, "alpha\u{00A0}");
+    assert_eq!(app.picker().unwrap().query, "alpha\u{00A0}");
 
-    if let Some(p) = &mut app.picker {
+    if let Some(p) = app.picker_mut() {
         p.query = "alpha\u{2003}beta".to_owned();
     }
     app.picker_delete_word();
-    assert_eq!(app.picker.as_ref().unwrap().query, "alpha\u{2003}");
+    assert_eq!(app.picker().unwrap().query, "alpha\u{2003}");
 }
 
 #[test]
@@ -704,7 +711,7 @@ fn test_float_jump_without_target_keeps_pipe_card() {
     let tmp = TempDir::new().unwrap();
     let (mut app, _rx) = make_test_app(&tmp);
     let pane_id = app.active_pane().id;
-    app.float = Some(FloatSurfaceState {
+    app.set_float(Some(FloatSurfaceState {
         pane_id,
         tier: FloatTier::Tier3Focused,
         anchor_pane_rect: [0.0, 0.0, 480.0, 20.0],
@@ -720,10 +727,10 @@ fn test_float_jump_without_target_keeps_pipe_card() {
             scroll_line: 0,
             full_text: "out".to_owned(),
         },
-    });
+    }));
     // Q18: PipeOutput has no jump target; Enter must not destroy the card.
     app.handle_float_jump();
-    assert!(app.float.is_some());
+    assert!(app.float().is_some());
 }
 
 #[test]
@@ -740,25 +747,25 @@ fn test_visual_mode_motions_selection_yank_and_reselect() {
     // Enter via command: caret on first non-blank of page 0.
     app.enqueue_command(CommandInvocation::new("visual.enter"));
     let _ = app.process_commands();
-    assert_eq!(app.mode, InputMode::Visual);
-    let vis = app.visual.as_ref().expect("visual active");
+    assert_eq!(app.mode(), InputMode::Visual);
+    let vis = app.visual().as_ref().expect("visual active");
     assert_eq!(vis.kind, VisualKind::Caret);
     assert_eq!((vis.cursor.page, vis.cursor.idx), (0, 0));
 
     let mut effects = Vec::new();
     app.on_visual_key("w", &mut effects);
     assert_eq!(
-        app.visual.as_ref().unwrap().cursor.idx,
+        app.visual().as_ref().unwrap().cursor.idx,
         6,
         "w: start of world"
     );
 
     app.on_visual_key("v", &mut effects);
-    assert_eq!(app.visual.as_ref().unwrap().kind, VisualKind::Char);
+    assert_eq!(app.visual().as_ref().unwrap().kind, VisualKind::Char);
 
     app.on_visual_key("e", &mut effects);
     assert_eq!(
-        app.visual.as_ref().unwrap().cursor.idx,
+        app.visual().as_ref().unwrap().cursor.idx,
         10,
         "e: end of world"
     );
@@ -771,30 +778,30 @@ fn test_visual_mode_motions_selection_yank_and_reselect() {
             .any(|e| matches!(e, EngineEffect::CopyToClipboard(t) if t == "world")),
         "expected clipboard yank of 'world', got {effects:?}"
     );
-    assert_eq!(app.mode, InputMode::Normal);
-    assert!(app.visual.is_none());
-    assert!(app.visual_last.is_some());
+    assert_eq!(app.mode(), InputMode::Normal);
+    assert!(app.visual().is_none());
+    assert!(app.visual_last().is_some());
 
     // gv-style reselect restores the selection.
     app.enqueue_command(CommandInvocation::new("visual.reselect"));
     let _ = app.process_commands();
-    assert_eq!(app.mode, InputMode::Visual);
-    let vis = app.visual.as_ref().expect("reselected");
+    assert_eq!(app.mode(), InputMode::Visual);
+    let vis = app.visual().as_ref().expect("reselected");
     assert_eq!(vis.kind, VisualKind::Char);
     assert_eq!((vis.anchor.idx, vis.cursor.idx), (6, 10));
 
     app.exit_visual();
-    assert_eq!(app.mode, InputMode::Normal);
+    assert_eq!(app.mode(), InputMode::Normal);
 
     // Cross-page motions: G to the last page, gg back to the top.
     app.enqueue_command(CommandInvocation::new("visual.enter"));
     let _ = app.process_commands();
     app.on_visual_key("G", &mut effects);
-    let vis = app.visual.as_ref().unwrap();
+    let vis = app.visual().as_ref().unwrap();
     assert_eq!((vis.cursor.page, vis.cursor.idx), (1, 0));
     app.on_visual_key("g", &mut effects);
     app.on_visual_key("g", &mut effects);
-    let vis = app.visual.as_ref().unwrap();
+    let vis = app.visual().as_ref().unwrap();
     assert_eq!((vis.cursor.page, vis.cursor.idx), (0, 0));
 
     // yy copies the caret line and stays in visual mode.
@@ -806,7 +813,7 @@ fn test_visual_mode_motions_selection_yank_and_reselect() {
             .any(|e| matches!(e, EngineEffect::CopyToClipboard(t) if t == "hello world from leaf")),
         "expected yy to copy the whole line, got {effects:?}"
     );
-    assert_eq!(app.mode, InputMode::Visual);
+    assert_eq!(app.mode(), InputMode::Visual);
 }
 
 #[test]
@@ -818,12 +825,12 @@ fn test_visual_enter_skips_leading_blank_block() {
     app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
     app.enqueue_command(CommandInvocation::new("visual.enter"));
     let _ = app.process_commands();
-    let vis = app.visual.as_ref().expect("visual active");
+    let vis = app.visual().as_ref().expect("visual active");
     assert_eq!(vis.cursor.idx, 1, "caret starts on first non-blank char");
     let mut effects = Vec::new();
     app.on_visual_key("w", &mut effects);
     assert_eq!(
-        app.visual.as_ref().unwrap().cursor.idx,
+        app.visual().as_ref().unwrap().cursor.idx,
         7,
         "w lands on 'world'"
     );
@@ -913,14 +920,14 @@ fn test_visual_count_goto_page() {
     for k in ["5", "G"] {
         app.on_visual_key(k, &mut effects);
     }
-    let vis = app.visual.as_ref().expect("visual active");
+    let vis = app.visual().as_ref().expect("visual active");
     assert_eq!(vis.cursor.page, 4, "5G lands on page 5");
     // 1G: explicit count 1 -> page 1 top.
     for k in ["1", "G"] {
         app.on_visual_key(k, &mut effects);
     }
     assert_eq!(
-        app.visual.as_ref().unwrap().cursor.page,
+        app.visual().as_ref().unwrap().cursor.page,
         0,
         "1G lands on page 1"
     );
@@ -929,18 +936,18 @@ fn test_visual_count_goto_page() {
         app.on_visual_key(k, &mut effects);
     }
     assert!(
-        !app.yank_ring.is_empty(),
+        !app.yank_ring().is_empty(),
         "y5G must yank a range toward page 5"
     );
     // Invalid continuation of pending-g cancels the yank operator:
     // y g x then j must NOT yank.
-    let yank_len_before = app.yank_ring.len();
+    let yank_len_before = app.yank_ring().len();
     app.on_visual_key("y", &mut effects);
     app.on_visual_key("g", &mut effects);
     app.on_visual_key("x", &mut effects);
     app.on_visual_key("j", &mut effects);
     assert_eq!(
-        app.yank_ring.len(),
+        app.yank_ring().len(),
         yank_len_before,
         "cancelled g-chord must not leave yank_pending armed"
     );
@@ -981,7 +988,7 @@ fn test_library_and_welcome_are_pseudo_buffers() {
     // Buffers picker lists Library + Welcome pseudo-buffers.
     app.enqueue_command(CommandInvocation::new("picker.buffers"));
     let _ = app.process_commands();
-    let picker = app.picker.as_ref().expect("buffers picker open");
+    let picker = app.picker().expect("buffers picker open");
     let has_library = picker
         .candidates
         .iter()
@@ -996,7 +1003,7 @@ fn test_library_and_welcome_are_pseudo_buffers() {
         .iter()
         .position(|c| matches!(c.payload, leaf_core::picker::PickerPayload::Welcome))
         .unwrap();
-    app.picker.as_mut().unwrap().selected = welcome_idx;
+    app.picker_mut().unwrap().selected = welcome_idx;
     let _ = app.commit_picker(false);
     assert!(
         app.active_pane().buffer_id.is_none() && app.active_pane().library().is_none(),

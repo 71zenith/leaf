@@ -401,13 +401,13 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     // 1) Ex `:ii` resolves logical label `"ii"` (page index 1), while `:4` jumps to physical page 4 (idx 3).
     app.open_picker(PickerSource::ExCommand);
     app.update_picker_query("ii".to_owned());
-    let picker = app.picker.as_ref().unwrap();
+    let picker = app.picker().unwrap();
     match &picker.candidates[0].payload {
         PickerPayload::Goto { page_idx, .. } => assert_eq!(*page_idx, 1),
         other => panic!("expected logical label Goto(1), got {other:?}"),
     }
     app.update_picker_query("4".to_owned());
-    let picker = app.picker.as_ref().unwrap();
+    let picker = app.picker().unwrap();
     match &picker.candidates[0].payload {
         PickerPayload::Goto { page_idx, .. } => assert_eq!(*page_idx, 3),
         other => panic!("expected physical Goto(3), got {other:?}"),
@@ -415,14 +415,14 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
 
     // 2) Alias `:vsp` resolves `pane.split_vertical` and args tail `:set spread dual` preserves args.
     app.update_picker_query("vsp".to_owned());
-    let first_cmd = match &app.picker.as_ref().unwrap().candidates[0].payload {
+    let first_cmd = match &app.picker().unwrap().candidates[0].payload {
         PickerPayload::Command { invocation, .. } => invocation.name.as_str(),
         other => panic!("expected command payload, got {other:?}"),
     };
     assert_eq!(first_cmd, "pane.split_vertical");
 
     app.update_picker_query("set spread dual".to_owned());
-    match &app.picker.as_ref().unwrap().candidates[0].payload {
+    match &app.picker().unwrap().candidates[0].payload {
         PickerPayload::Command { invocation, .. } => {
             assert_eq!(invocation.name, "view.set");
             assert_eq!(invocation.args, vec!["spread", "dual"]);
@@ -436,14 +436,14 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     app.update_picker_query("vsp".to_owned());
     let _ = app.commit_picker(false);
     assert!(matches!(
-        app.layout,
+        app.layout(),
         leaf_core::pane::SplitLayout::Dual { .. }
     ));
     app.enqueue_command(CommandInvocation::new("pane.close"));
     let _ = app.process_commands();
 
     app.open_picker(PickerSource::ExCommand);
-    let top_ex = match &app.picker.as_ref().unwrap().candidates[0].payload {
+    let top_ex = match &app.picker().unwrap().candidates[0].payload {
         PickerPayload::Command { invocation, .. } => invocation.name.clone(),
         _ => String::new(),
     };
@@ -453,10 +453,10 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     // 3) Nucleo primary > marginalia ranking in M-x Commands picker.
     app.open_picker(PickerSource::Commands);
     app.update_picker_query("pane split".to_owned());
-    let cmds_top = app.picker.as_ref().unwrap().candidates[0].primary.clone();
+    let cmds_top = app.picker().unwrap().candidates[0].primary.clone();
     assert!(cmds_top.starts_with("pane.split_"));
     assert!(
-        app.picker.as_ref().unwrap().visible_slice().1.len()
+        app.picker().unwrap().visible_slice().1.len()
             <= leaf_core::config::PickerConfig::default().visible_rows
     );
     app.close_picker_and_restore();
@@ -468,7 +468,7 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     assert_ne!(buf_pdf, buf_epub);
 
     app.open_picker(PickerSource::Buffers);
-    match app.picker.as_ref().unwrap().candidates[0].payload {
+    match app.picker().unwrap().candidates[0].payload {
         PickerPayload::Buffer(id) => assert_eq!(id, buf_pdf),
         ref other => panic!("expected alternate buffer buf_pdf at index 0, got {other:?}"),
     }
@@ -505,9 +505,9 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     app.jump_to_page(SplitSlot::Primary, 0, 0.0, false);
     app.enqueue_command(CommandInvocation::new("link.peek"));
     let _ = app.process_commands();
-    assert_eq!(app.mode, InputMode::LinkHints);
+    assert_eq!(app.mode(), InputMode::LinkHints);
     let hint_label = app
-        .link_hints
+        .link_hints()
         .as_ref()
         .unwrap()
         .items
@@ -519,9 +519,9 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     for ch in hint_label.chars() {
         let _ = app.on_link_hint_char(ch);
     }
-    assert_eq!(app.mode, InputMode::Normal);
-    assert!(app.float.is_some());
-    app.float = None;
+    assert_eq!(app.mode(), InputMode::Normal);
+    assert!(app.float().is_some());
+    app.set_float(None);
 
     // 8) Local (`a`) and cross-buffer (`B`) bookmarks.
     app.set_bookmark('a');
@@ -532,13 +532,13 @@ fn test_picker_ex_labels_aliases_mru_buffers_preview_and_links() {
     app.jump_bookmark('B');
     assert_eq!(app.active_pane().active_page, 2);
     assert_eq!(
-        app.buffers
+        app.buffers()
             .get(app.active_pane().buffer_id.unwrap())
             .unwrap()
             .path,
         std::fs::canonicalize(&pdf).unwrap()
     );
     app.open_picker(PickerSource::Bookmarks);
-    assert!(!app.picker.as_ref().unwrap().candidates.is_empty());
+    assert!(!app.picker().unwrap().candidates.is_empty());
     app.close_picker_and_restore();
 }
