@@ -53,7 +53,10 @@ pub enum Exclusive {
 impl Exclusive {
     /// Submodes unwind with `Esc`; the three pane kinds do not.
     pub fn is_submode(self) -> bool {
-        !matches!(self, Exclusive::Library | Exclusive::Welcome | Exclusive::Document)
+        !matches!(
+            self,
+            Exclusive::Library | Exclusive::Welcome | Exclusive::Document
+        )
     }
 
     pub fn mode(self) -> InputMode {
@@ -145,8 +148,7 @@ impl Surfaces {
             return OverlayTier::ModalRegionSelect;
         }
         if let Some(float) = self.float
-            && (float.tier == FloatTier::Tier3Focused
-                || (float.is_dict && float.pointer_over_card))
+            && (float.tier == FloatTier::Tier3Focused || (float.is_dict && float.pointer_over_card))
         {
             return OverlayTier::FocusedFloat {
                 dismiss_on_unhandled: float.dismiss_on_unhandled,
@@ -203,6 +205,34 @@ impl AppState {
                 pointer_over_card: float.pointer_over_card,
                 dismiss_on_unhandled: float.dismiss_on_unhandled(),
             }),
+        }
+    }
+
+    /// Apply the `Esc` ladder, one step per press.
+    ///
+    /// The plan and its execution live here so the UI cannot drift
+    /// from it: before this, the engine returned "clear the search or
+    /// selection" and `leaf-ui` closed a focused float instead.
+    pub fn escape(&mut self) {
+        if self.input_router.ime_preedit_active {
+            return;
+        }
+        let plan = self.surfaces().escape_plan(
+            self.input_router.resolver.is_pending(),
+            self.input_router.has_search_or_selection,
+        );
+        match plan {
+            EscPlan::ClosePicker => {
+                self.input_router.resolver.clear();
+                self.close_picker_and_restore();
+            }
+            EscPlan::CloseFloat => self.close_float(),
+            EscPlan::CancelChord => {
+                self.input_router.resolver.clear();
+            }
+            EscPlan::ExitSubmode => self.exit_submode_to_base(),
+            EscPlan::ClearSelectionOrSearch => self.clear_search_and_selection(),
+            EscPlan::None => {}
         }
     }
 }
@@ -294,10 +324,7 @@ mod tests {
             pointer_over_card: true,
             dismiss_on_unhandled: true,
         });
-        assert!(matches!(
-            surfaces.tier(),
-            OverlayTier::FocusedFloat { .. }
-        ));
+        assert!(matches!(surfaces.tier(), OverlayTier::FocusedFloat { .. }));
         surfaces.float = Some(FloatFacts {
             is_dict: true,
             pointer_over_card: false,
@@ -320,10 +347,7 @@ mod tests {
         surfaces.float = None;
         assert_eq!(surfaces.escape_plan(true, true), EscPlan::CancelChord);
 
-        assert_eq!(
-            surfaces.escape_plan(false, true),
-            EscPlan::ExitSubmode
-        );
+        assert_eq!(surfaces.escape_plan(false, true), EscPlan::ExitSubmode);
 
         surfaces.visual = false;
         assert_eq!(
@@ -337,7 +361,10 @@ mod tests {
     fn pane_surfaces_do_not_unwind_as_submodes() {
         let mut surfaces = document();
         surfaces.pane = PaneKind::Library;
-        assert_eq!(surfaces.escape_plan(false, true), EscPlan::ClearSelectionOrSearch);
+        assert_eq!(
+            surfaces.escape_plan(false, true),
+            EscPlan::ClearSelectionOrSearch
+        );
         assert_eq!(surfaces.escape_plan(false, false), EscPlan::None);
     }
 }

@@ -8,5 +8,5 @@ pub use canonical::{
     canonicalize_key_parts,
 };
 pub use hints::{LinkHintItem, LinkHintState, generate_hint_labels_with_alphabet};
-pub use router::{EscAction, InputRouter, OverlayTier, RouteOutcome};
+pub use router::{InputRouter, OverlayTier, RouteOutcome};
 pub use trie::{KeyResolution, KeyResolver, KeyTrie, WhichKeyEntry};

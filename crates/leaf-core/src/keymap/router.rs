@@ -16,16 +16,6 @@ pub enum OverlayTier {
 }
 
 #[derive(Debug, Clone)]
-pub enum EscAction {
-    ClosePickerAndRestore,
-    CloseFocusedFloat,
-    CancelPendingChord,
-    ExitSubmodeToNormal,
-    ClearSearchOrSelection,
-    NoOp,
-}
-
-#[derive(Debug, Clone)]
 pub enum RouteOutcome {
     Ignored,
     ConsumedPending {
@@ -35,7 +25,7 @@ pub enum RouteOutcome {
         commands: Vec<CommandInvocation>,
         count: Option<u32>,
     },
-    Esc(EscAction),
+    Esc,
     FloatScroll {
         delta_lines: i32,
     },
@@ -68,40 +58,9 @@ impl InputRouter {
         self.resolver.clear();
     }
 
-    /// Deterministic 5-step `Esc` unwind:
-    /// 1. Close Unified Picker (restore pre-preview scroll)
-    pub fn resolve_escape(&mut self, tier: OverlayTier, mode: InputMode) -> EscAction {
-        if self.ime_preedit_active {
-            return EscAction::NoOp;
-        }
-        if matches!(tier, OverlayTier::ModalPicker) {
-            self.resolver.clear();
-            return EscAction::ClosePickerAndRestore;
-        }
-        if matches!(tier, OverlayTier::FocusedFloat { .. }) {
-            return EscAction::CloseFocusedFloat;
-        }
-        if self.resolver.is_pending() {
-            self.resolver.clear();
-            return EscAction::CancelPendingChord;
-        }
-        if matches!(
-            mode,
-            InputMode::Magnify
-                | InputMode::RegionSelect
-                | InputMode::LinkHints
-                | InputMode::MarkSet
-                | InputMode::MarkJump
-                | InputMode::Visual
-        ) {
-            return EscAction::ExitSubmodeToNormal;
-        }
-        if self.has_search_or_selection {
-            return EscAction::ClearSearchOrSelection;
-        }
-        EscAction::NoOp
-    }
-
+    /// Everything `Esc` can unwind lives in `engine::surface`; the
+    /// router only reports that the key was `Esc`, so the ladder has
+    /// one owner and one order.
     pub fn route_key_press(
         &mut self,
         input: &RawKeyInput,
@@ -142,8 +101,7 @@ impl InputRouter {
         }
 
         if token == "ESC" {
-            let esc = self.resolve_escape(tier, mode);
-            return RouteOutcome::Esc(esc);
+            return RouteOutcome::Esc;
         }
 
         match tier {
@@ -167,7 +125,7 @@ impl InputRouter {
                 "p" | "C-p" => RouteOutcome::FloatEntryStep { delta: -1 },
                 "y" => RouteOutcome::FloatYank,
                 "RET" => RouteOutcome::FloatJump,
-                "q" => RouteOutcome::Esc(EscAction::CloseFocusedFloat),
+                "q" => RouteOutcome::Esc,
                 _ => {
                     if dismiss_on_unhandled {
                         RouteOutcome::DismissFloatAndRepass

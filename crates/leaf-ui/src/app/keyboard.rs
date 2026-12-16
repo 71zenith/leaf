@@ -7,7 +7,7 @@ use iced::widget::operation;
 use iced::window;
 
 use leaf_core::float::FloatTier;
-use leaf_core::keymap::{EscAction, OverlayTier, RouteOutcome};
+use leaf_core::keymap::{OverlayTier, RouteOutcome};
 use leaf_core::pane::{SplitLayout, SplitSlot};
 use leaf_core::{InputMode, NotifySeverity};
 
@@ -580,45 +580,11 @@ impl LeafApp {
                 }
                 task
             }
-            RouteOutcome::Esc(action) => {
+            RouteOutcome::Esc => {
                 self.suppress_repeat(physical_code);
-                match action {
-                    EscAction::ClosePickerAndRestore => {
-                        self.engine.close_picker_and_restore();
-                        Task::none()
-                    }
-                    EscAction::CloseFocusedFloat => {
-                        self.engine.close_float();
-                        Task::none()
-                    }
-                    EscAction::ExitSubmodeToNormal => {
-                        self.engine.exit_submode_to_base();
-                        Task::none()
-                    }
-                    EscAction::ClearSearchOrSelection => {
-                        if self
-                            .engine
-                            .float()
-                            .is_some_and(|f| f.tier == FloatTier::Tier3Focused)
-                        {
-                            self.engine.close_float();
-                        } else {
-                            self.engine.clear_search_and_selection();
-                        }
-                        Task::none()
-                    }
-                    EscAction::NoOp => {
-                        if self
-                            .engine
-                            .float()
-                            .is_some_and(|f| f.tier == FloatTier::Tier3Focused)
-                        {
-                            self.engine.close_float();
-                        }
-                        Task::none()
-                    }
-                    EscAction::CancelPendingChord => Task::none(),
-                }
+                self.engine.escape();
+                let effects = self.engine.drain_pending_effects();
+                self.apply_effects(effects)
             }
             RouteOutcome::LinkHintBackspace => {
                 self.engine.on_link_hint_backspace();
