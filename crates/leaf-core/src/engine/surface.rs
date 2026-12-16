@@ -148,7 +148,7 @@ impl Surfaces {
             return OverlayTier::ModalRegionSelect;
         }
         if let Some(float) = self.float
-            && (float.tier == FloatTier::Tier3Focused || (float.is_dict && float.pointer_over_card))
+            && (float.tier == FloatTier::Focused || (float.is_dict && float.pointer_over_card))
         {
             return OverlayTier::FocusedFloat {
                 dismiss_on_unhandled: float.dismiss_on_unhandled,
@@ -256,7 +256,7 @@ mod tests {
 
     fn focused_float() -> FloatFacts {
         FloatFacts {
-            tier: FloatTier::Tier3Focused,
+            tier: FloatTier::Focused,
             is_dict: false,
             pointer_over_card: false,
             dismiss_on_unhandled: true,
@@ -319,7 +319,7 @@ mod tests {
     fn dict_card_takes_pointer_focus_at_hover_tier() {
         let mut surfaces = document();
         surfaces.float = Some(FloatFacts {
-            tier: FloatTier::Tier1Hover,
+            tier: FloatTier::Hover,
             is_dict: true,
             pointer_over_card: true,
             dismiss_on_unhandled: true,

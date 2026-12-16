@@ -11,7 +11,7 @@ impl AppState {
                 self.config.raw.floats.peek_anchor_width,
                 self.config.raw.floats.peek_anchor_height,
             ]);
-            self.peek_link(pane_id, &link, anchor, FloatTier::Tier1Hover);
+            self.peek_link(pane_id, &link, anchor, FloatTier::Hover);
             return true;
         }
         // Image under the cursor: peek it like a link target.
@@ -39,7 +39,7 @@ impl AppState {
                 self.config.raw.floats.peek_anchor_width,
                 self.config.raw.floats.peek_anchor_height,
             ]);
-            self.open_link_peek_float(pane_id, &synthetic, anchor, FloatTier::Tier1Hover);
+            self.open_link_peek_float(pane_id, &synthetic, anchor, FloatTier::Hover);
             return true;
         }
         false
@@ -254,7 +254,7 @@ impl AppState {
             preferred_w: pw,
             preferred_h: ph,
             hover_seq: seq,
-            pointer_over_link: tier == FloatTier::Tier1Hover,
+            pointer_over_link: tier == FloatTier::Hover,
             pointer_over_card: false,
             payload,
         });
@@ -271,7 +271,7 @@ impl AppState {
     pub fn float_pointer_exit(&mut self) -> Option<u64> {
         if let Some(f) = &mut self.float {
             f.pointer_over_card = false;
-            if f.tier == FloatTier::Tier1Hover && !f.pointer_over_link {
+            if f.tier == FloatTier::Hover && !f.pointer_over_link {
                 self.hover_grace_seq += 1;
                 f.hover_seq = self.hover_grace_seq;
                 return Some(f.hover_seq);
@@ -282,7 +282,7 @@ impl AppState {
 
     pub fn on_hover_grace_timer(&mut self, seq: u64) {
         if let Some(f) = &self.float
-            && f.tier == FloatTier::Tier1Hover
+            && f.tier == FloatTier::Hover
             && f.hover_seq == seq
             && !f.pointer_over_link
             && !f.pointer_over_card
@@ -293,7 +293,7 @@ impl AppState {
 
     pub fn promote_float_to_focused(&mut self) {
         if let Some(f) = &mut self.float {
-            f.tier = FloatTier::Tier3Focused;
+            f.tier = FloatTier::Focused;
         }
     }
 

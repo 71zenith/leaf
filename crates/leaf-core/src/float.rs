@@ -26,10 +26,10 @@ thread_local! {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloatTier {
-    /// Tier 1 passive preview while hovering a link or within the 250ms grace bridge.
-    Tier1Hover,
-    /// Tier 3 scoped focus float (receives `j`/`k`/`y`/`RET`; `Esc` unwinds at step 2).
-    Tier3Focused,
+    /// Passive preview while hovering a link or within the grace bridge.
+    Hover,
+    /// Scoped focus float (receives `j`/`k`/`y`/`RET`; `Esc` unwinds at step 2).
+    Focused,
 }
 
 /// Settings-menu row actions in display order (keyboard + mouse share it).

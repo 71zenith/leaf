@@ -491,7 +491,7 @@ impl LeafApp {
                         }
                         if let Some(f) = &self.engine.float()
                             && (f.pointer_over_card
-                                || (f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled()))
+                                || (f.tier == FloatTier::Focused && !f.dismiss_on_unhandled()))
                         {
                             let cols = self.engine.dict_wrap_cols_for_float(f);
                             let f = self.engine.float_mut().expect("float checked");
@@ -663,7 +663,7 @@ impl LeafApp {
                 // target (mouse equivalent of RET); otherwise promote.
                 let peek_focused = matches!(
                     self.engine.float().map(|f| f.tier),
-                    Some(leaf_core::float::FloatTier::Tier3Focused)
+                    Some(leaf_core::float::FloatTier::Focused)
                 ) && self
                     .engine
                     .float()

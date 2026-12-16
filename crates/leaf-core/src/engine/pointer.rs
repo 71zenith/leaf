@@ -162,7 +162,7 @@ impl AppState {
                 }) && self
                     .float
                     .as_ref()
-                    .is_some_and(|f| f.tier == FloatTier::Tier1Hover);
+                    .is_some_and(|f| f.tier == FloatTier::Hover);
                 if same_link {
                     if let Some(f) = &mut self.float {
                         f.pointer_over_link = true;
@@ -172,7 +172,7 @@ impl AppState {
                 } else if self
                     .float
                     .as_ref()
-                    .is_none_or(|f| f.tier == FloatTier::Tier1Hover)
+                    .is_none_or(|f| f.tier == FloatTier::Hover)
                 {
                     let anchor = self.link_rect_in_pane(pane_id, l).unwrap_or([
                         pane_pos.0,
@@ -180,11 +180,11 @@ impl AppState {
                         self.config.raw.floats.hover_anchor_width,
                         self.config.raw.floats.hover_anchor_height,
                     ]);
-                    self.open_link_peek_float(pane_id, l, anchor, FloatTier::Tier1Hover);
+                    self.open_link_peek_float(pane_id, l, anchor, FloatTier::Hover);
                 }
             }
         } else if let Some(f) = &mut self.float
-            && f.tier == FloatTier::Tier1Hover
+            && f.tier == FloatTier::Hover
             && f.pointer_over_link
         {
             f.pointer_over_link = false;
@@ -361,7 +361,7 @@ impl AppState {
         if self
             .float
             .as_ref()
-            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && f.dismiss_on_unhandled())
+            .is_some_and(|f| f.tier == FloatTier::Focused && f.dismiss_on_unhandled())
         {
             self.float = None;
         }
@@ -537,7 +537,7 @@ impl AppState {
     }
 
     /// Middle-click: the configured `[mouse] middle_click` action
-    /// (`peek` default). No-op in submodes and over sticky Tier3 floats.
+    /// (`peek` default). No-op in submodes and over focused floats.
     pub fn on_pane_middle_click(
         &mut self,
         pane_id: PaneId,
@@ -550,7 +550,7 @@ impl AppState {
         if self
             .float
             .as_ref()
-            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled())
+            .is_some_and(|f| f.tier == FloatTier::Focused && !f.dismiss_on_unhandled())
         {
             return effects;
         }
@@ -661,7 +661,7 @@ impl AppState {
                             self.config.raw.floats.peek_anchor_width,
                             self.config.raw.floats.peek_anchor_height,
                         ]);
-                        self.peek_link(pane_id, &link, anchor, FloatTier::Tier3Focused);
+                        self.peek_link(pane_id, &link, anchor, FloatTier::Focused);
                         if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {
                             self.schedule_renders_for_slot(slot);
                         }

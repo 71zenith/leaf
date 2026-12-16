@@ -140,7 +140,7 @@ impl AppState {
         if self
             .float
             .as_ref()
-            .is_some_and(|f| f.pane_id == pane_id && f.tier == crate::float::FloatTier::Tier1Hover)
+            .is_some_and(|f| f.pane_id == pane_id && f.tier == crate::float::FloatTier::Hover)
         {
             self.float = None;
         }
@@ -822,7 +822,7 @@ impl AppState {
                     pane_id,
                     &matched.link,
                     matched.pane_rect,
-                    FloatTier::Tier3Focused,
+                    FloatTier::Focused,
                 );
                 if let Some(slot) = self.slot_for_pane_id(pane_id) {
                     self.schedule_renders_for_slot(slot);
@@ -897,7 +897,7 @@ impl AppState {
                 pane_id,
                 &matched.link,
                 matched.pane_rect,
-                FloatTier::Tier3Focused,
+                FloatTier::Focused,
             );
             if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {
                 self.schedule_renders_for_slot(slot);

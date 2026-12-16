@@ -24,21 +24,10 @@ impl AppState {
             .collect();
 
         self.pool.mailbox().set_buffer_epoch(buffer_id, new_epoch);
-        self.measure_requested_set()
-            .retain(|key| version_survives_reload(&key.version, buffer_id, new_epoch));
-        self.failed_measures
-            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
+        self.prune_versions(buffer_id, new_epoch);
         // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
         // they are the zero-flicker fallback until their new-epoch
         // replacements land.
-        self.text_cache
-            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
-        self.image_cache
-            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
-        self.link_cache
-            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
-        self.main_docs
-            .retain(|v, _| version_survives_reload(v, buffer_id, new_epoch));
         self.prune_inactive_main_docs();
         if self
             .selection
@@ -185,5 +174,24 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// Drop cached work for `buffer_id` that belongs to an older
+    /// `new_epoch`. Every version-keyed cache is listed here, so a new
+    /// cache cannot be forgotten on reload. Tiles are excluded on
+    /// purpose (see `finish_buffer_reload`).
+    fn prune_versions(&mut self, buffer_id: BufferId, new_epoch: crate::buffer::ReloadEpoch) {
+        self.measure_requested_set()
+            .retain(|key| version_survives_reload(&key.version, buffer_id, new_epoch));
+        self.failed_measures
+            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
+        self.text_cache
+            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
+        self.image_cache
+            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
+        self.link_cache
+            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
+        self.main_docs
+            .retain(|v, _| version_survives_reload(v, buffer_id, new_epoch));
     }
 }

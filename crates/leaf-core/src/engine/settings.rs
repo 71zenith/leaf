@@ -44,7 +44,7 @@ impl AppState {
             self.float = None;
             return;
         }
-        // Tier discipline: the menu (Tier3) must not open over the
+        // Tier discipline: the menu must not open over the
         // exclusive picker or from a keyboard submode, and must not
         // silently destroy a sticky focused float.
         if self.picker.is_some() {
@@ -64,7 +64,7 @@ impl AppState {
         if self
             .float
             .as_ref()
-            .is_some_and(|f| f.tier == FloatTier::Tier3Focused && !f.dismiss_on_unhandled())
+            .is_some_and(|f| f.tier == FloatTier::Focused && !f.dismiss_on_unhandled())
         {
             return;
         }
@@ -73,7 +73,7 @@ impl AppState {
         let settings_w = self.config.raw.floats.settings_width;
         self.float = Some(FloatSurfaceState {
             pane_id: pane.id,
-            tier: FloatTier::Tier3Focused,
+            tier: FloatTier::Focused,
             // Card top lands at pane-local y=14 (anchor -12 + height 20
             // + gap 6): tucked just under the header button, above the
             // command-palette card line.

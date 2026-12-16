@@ -386,7 +386,7 @@ impl AppState {
                             let lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
                             self.float = Some(FloatSurfaceState {
                                 pane_id: pane.id,
-                                tier: FloatTier::Tier3Focused,
+                                tier: FloatTier::Focused,
                                 anchor_pane_rect: [
                                     viewport_w * 0.5 - 240.0,
                                     viewport_h * 0.2,

@@ -141,7 +141,7 @@ impl LeafApp {
     pub(super) fn clear_hover_on_pointer_left(&mut self) -> Task<Message> {
         self.engine.clear_hovered_link();
         if let Some(f) = self.engine.float_mut()
-            && f.tier == FloatTier::Tier1Hover
+            && f.tier == FloatTier::Hover
         {
             f.pointer_over_link = false;
         }

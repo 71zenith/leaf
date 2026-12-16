@@ -55,7 +55,7 @@ impl AppState {
                 let lines: Vec<String> = text.lines().map(str::to_owned).collect();
                 self.float = Some(FloatSurfaceState {
                     pane_id: pane.id,
-                    tier: FloatTier::Tier3Focused,
+                    tier: FloatTier::Focused,
                     anchor_pane_rect: [
                         ((viewport_w - version_w).max(16.0)) * 0.5,
                         (viewport_h * 0.35).max(16.0),

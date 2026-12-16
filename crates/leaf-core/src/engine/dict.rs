@@ -153,7 +153,7 @@ impl AppState {
         let dismiss_dict_hover = |engine: &mut Self, effs: &mut Vec<EngineEffect>| {
             engine.last_dict_scan = None;
             if let Some(f) = &mut engine.float
-                && f.tier == FloatTier::Tier1Hover
+                && f.tier == FloatTier::Hover
                 && matches!(f.payload, FloatPayload::Dictionary { .. })
                 && f.pointer_over_link
             {
@@ -170,12 +170,12 @@ impl AppState {
             dismiss_dict_hover(self, effects);
             return;
         }
-        // A focused (Tier3) float — dictionary or otherwise — is never
+        // A focused float — dictionary or otherwise — is never
         // demoted/replaced by a hover scan.
         if self
             .float
             .as_ref()
-            .is_some_and(|f| f.tier == FloatTier::Tier3Focused)
+            .is_some_and(|f| f.tier == FloatTier::Focused)
         {
             return;
         }
@@ -271,7 +271,7 @@ impl AppState {
         let seq = self.hover_grace_seq;
         self.float = Some(FloatSurfaceState {
             pane_id,
-            tier: FloatTier::Tier1Hover,
+            tier: FloatTier::Hover,
             anchor_pane_rect,
             preferred_w: self.config.raw.dict.float_max_width,
             preferred_h: self.config.raw.dict.float_max_height,
@@ -316,7 +316,7 @@ impl AppState {
     ) {
         self.float = Some(FloatSurfaceState {
             pane_id,
-            tier: FloatTier::Tier3Focused,
+            tier: FloatTier::Focused,
             anchor_pane_rect,
             preferred_w: self.config.raw.dict.float_max_width,
             preferred_h: self.config.raw.dict.float_max_height,
@@ -540,7 +540,7 @@ impl AppState {
             return;
         }
         *active_entry = idx;
-        f.tier = FloatTier::Tier3Focused;
+        f.tier = FloatTier::Focused;
         let (lines, starts) = crate::float::build_dict_render_lines(result, wrap_cols);
         let max_scroll = lines
             .len()
@@ -652,7 +652,7 @@ impl AppState {
         let dict_list_width = self.config.raw.floats.dict_list_width;
         self.float = Some(FloatSurfaceState {
             pane_id: pane.id,
-            tier: FloatTier::Tier3Focused,
+            tier: FloatTier::Focused,
             anchor_pane_rect: [
                 viewport_w * 0.5 - dict_list_width * 0.5,
                 viewport_h * 0.25,
