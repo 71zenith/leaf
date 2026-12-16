@@ -249,10 +249,11 @@ impl LeafApp {
                 } else {
                     let args: Vec<String> = parts.map(str::to_owned).collect();
                     engine.enqueue_command(CommandInvocation::new(name).with_args(args));
-                    effects.extend(engine.process_commands());
+                    engine.process_commands();
                 }
             }
         }
+        effects.extend(engine.drain_pending_effects());
         effects
     }
 
@@ -390,13 +391,14 @@ impl LeafApp {
                     self.cover_handles.insert(item_key.clone(), handle);
                 }
                 let opened_ok = matches!(&ev, WorkerEvent::DocumentOpened { result: Ok(_), .. });
-                let effects = self.engine.handle_worker_event(ev);
+                self.engine.handle_worker_event(ev);
                 if opened_ok {
                     self.sync_pane_viewports();
                     self.stage_missing_gpu_tiles();
                 }
                 self.cover_handles
                     .retain(|k, _| self.engine.cover_cache().contains(k));
+                let effects = self.engine.drain_pending_effects();
                 self.apply_effects(effects)
             }
             Message::Event(ev, status) => self.handle_iced_event(ev, status),
@@ -684,7 +686,8 @@ impl LeafApp {
             Message::PickerControl(ctrl) => self.handle_picker_control(ctrl),
             Message::PickerSelectRow(idx) => {
                 self.move_picker_selection_to(idx);
-                let effects = self.engine.commit_picker(false);
+                self.engine.commit_picker(false);
+                let effects = self.engine.drain_pending_effects();
                 let mut task = self.apply_effects(effects);
                 if self.engine.picker().is_some() {
                     task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
@@ -772,10 +775,11 @@ impl LeafApp {
     fn process_engine_commands(&mut self) -> Task<Message> {
         let was_picker_open = self.engine.picker().is_some();
         let prev_font_path = self.engine.config().raw.theme.font_path.clone();
-        let effects = self.engine.process_commands();
+        self.engine.process_commands();
         self.refresh_themes();
         self.sync_pane_viewports();
         self.stage_missing_gpu_tiles();
+        let effects = self.engine.drain_pending_effects();
         let mut task = self.apply_effects(effects);
         if self.engine.config().raw.theme.font_path != prev_font_path
             && let Some(bytes) = self

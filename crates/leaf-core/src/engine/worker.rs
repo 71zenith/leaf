@@ -1,18 +1,16 @@
 use super::*;
 
 impl AppState {
-    /// Apply one worker event; returns every effect it produced:
-    /// tile evictions (lockstep GPU drops) plus any queued toasts.
-    /// This is the single delivery channel — the UI never polls
-    /// engine state to discover worker-originated notifications.
-    pub fn handle_worker_event(&mut self, event: WorkerEvent) -> Vec<EngineEffect> {
+    /// Apply one worker event; its effects join the pending queue.
+    /// Tile evictions (lockstep GPU drops) and queued toasts both land
+    /// there — the UI never polls engine state to discover
+    /// worker-originated notifications.
+    pub fn handle_worker_event(&mut self, event: WorkerEvent) {
         let evictions = self.handle_worker_event_inner(event);
-        let mut effects: Vec<EngineEffect> = Vec::new();
         if !evictions.is_empty() {
-            effects.push(EngineEffect::TileEvicted(evictions));
+            self.pending_effects
+                .push(EngineEffect::TileEvicted(evictions));
         }
-        effects.extend(self.drain_pending_effects());
-        effects
     }
 
     fn handle_worker_event_inner(&mut self, event: WorkerEvent) -> Vec<TileId> {

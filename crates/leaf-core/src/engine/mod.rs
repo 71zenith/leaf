@@ -429,16 +429,18 @@ impl AppState {
         self.layout.active_pane_mut(self.active_slot)
     }
 
-    pub fn set_scale_factor(&mut self, scale_factor: f32) -> Vec<TileId> {
+    pub fn set_scale_factor(&mut self, scale_factor: f32) {
         let clamped = scale_factor.clamp(1.0, 3.0);
         if (clamped - self.scale_factor).abs() > 0.01 {
             self.scale_factor = clamped;
             self.tiles.evict_all();
             let evictions = self.tiles.take_evictions();
+            if !evictions.is_empty() {
+                self.pending_effects
+                    .push(EngineEffect::TileEvicted(evictions));
+            }
             self.schedule_all_pane_renders();
-            return evictions;
         }
-        Vec::new()
     }
 
     /// Updates `pane.last_viewport`. When `defer_if_cached` is true

@@ -148,7 +148,8 @@ fn make_app_with_config(tmp: &TempDir, config: Config) -> (AppState, Receiver<Wo
 
 fn cmd(app: &mut AppState, name: &str) -> Vec<EngineEffect> {
     app.enqueue_command(CommandInvocation::new(name));
-    app.process_commands()
+    app.process_commands();
+    app.drain_pending_effects()
 }
 
 fn pump_until(
@@ -160,7 +161,10 @@ fn pump_until(
     while !done(app) && Instant::now() < deadline {
         match rx.try_recv() {
             Ok(ev) => {
-                let _ = app.handle_worker_event(ev);
+                app.handle_worker_event(ev);
+                // Events during a pump are not asserted on; discard
+                // them so they do not leak into the next `cmd` drain.
+                let _ = app.drain_pending_effects();
             }
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
         }
@@ -425,7 +429,7 @@ fn library_pseudo_buffer_parking() {
         .position(|c| matches!(c.payload, PickerPayload::Library))
         .unwrap();
     app.picker_mut().unwrap().selected = lib_idx;
-    let _ = app.commit_picker(false);
+    app.commit_picker(false);
     let lib = app.active_pane().library().expect("library restored");
     assert_eq!(lib.filter_query, "pseudo", "parked filter preserved");
     assert_eq!(lib.scroll_y, 123.0, "parked scroll preserved");

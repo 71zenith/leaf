@@ -9,7 +9,10 @@ impl AppState {
         std::mem::take(&mut self.pending_effects)
     }
 
-    pub fn process_commands(&mut self) -> Vec<EngineEffect> {
+    /// Run the queued commands; their effects join the pending queue.
+    /// Nothing on this boundary returns an effect list — the UI drains
+    /// `drain_pending_effects` once, at its apply point.
+    pub fn process_commands(&mut self) {
         let mut effects = std::mem::take(&mut self.pending_effects);
         let mut processed = 0usize;
 
@@ -23,7 +26,7 @@ impl AppState {
         if !evictions.is_empty() {
             effects.push(EngineEffect::TileEvicted(evictions));
         }
-        effects
+        self.pending_effects = effects;
     }
 
     pub(super) fn execute_command(

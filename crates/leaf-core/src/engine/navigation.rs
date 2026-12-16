@@ -797,20 +797,19 @@ impl AppState {
         }
     }
 
-    pub fn on_link_hint_char(&mut self, ch: char) -> Vec<EngineEffect> {
-        let effects = Vec::new();
+    pub fn on_link_hint_char(&mut self, ch: char) {
         let Some(hints) = &mut self.link_hints else {
             self.exit_submode_to_base();
-            return effects;
+            return;
         };
         let mut next_typed = hints.typed.clone();
         next_typed.push(ch);
         if !hints.has_prefix(&next_typed) {
-            return effects;
+            return;
         }
         hints.typed = next_typed;
         let Some(matched) = hints.exact_match(&hints.typed).cloned() else {
-            return effects;
+            return;
         };
 
         let pane_id = hints.pane_id;
@@ -829,7 +828,7 @@ impl AppState {
                 if let Some(slot) = self.slot_for_pane_id(pane_id) {
                     self.schedule_renders_for_slot(slot);
                 }
-                return effects;
+                return;
             }
             // Follow mode on an image hint copies the image itself
             // (RGBA pixels to the clipboard). Rasterization runs on a
@@ -840,10 +839,10 @@ impl AppState {
             let page = matched.link.source_page;
             let version = matched.version;
             let Some(buffer_id) = self.layout.pane_by_id(pane_id).and_then(|p| p.buffer_id) else {
-                return effects;
+                return;
             };
             let Some(buffer) = self.buffers.get(buffer_id) else {
-                return effects;
+                return;
             };
             if buffer.version() != version {
                 self.push_toast(
@@ -851,7 +850,7 @@ impl AppState {
                     "Image copy failed",
                     "Document changed since the hint was shown",
                 );
-                return effects;
+                return;
             }
             let path = buffer.path.clone();
             let format = buffer.format;
@@ -890,7 +889,7 @@ impl AppState {
                     "Could not start the image rasterizer thread",
                 );
             }
-            return effects;
+            return;
         }
 
         if peek_only {
@@ -916,11 +915,9 @@ impl AppState {
                 }
             }
         }
-        effects
     }
 
-    pub fn on_mark_register_key(&mut self, reg: char) -> Vec<EngineEffect> {
-        let effects = Vec::new();
+    pub fn on_mark_register_key(&mut self, reg: char) {
         let mode = self.mode;
         self.exit_submode_to_base();
         match mode {
@@ -935,7 +932,6 @@ impl AppState {
             _ => {}
         }
         self.sync_mode_for_active_pane();
-        effects
     }
 
     pub fn set_bookmark(&mut self, reg: char) {

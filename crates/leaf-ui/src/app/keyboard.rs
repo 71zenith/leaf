@@ -53,7 +53,8 @@ impl LeafApp {
                 Task::none()
             }
             PickerControlKey::Enter { secondary } => {
-                let effects = self.engine.commit_picker(secondary);
+                self.engine.commit_picker(secondary);
+                let effects = self.engine.drain_pending_effects();
                 let mut task = self.apply_effects(effects);
                 // Commit may have opened a fresh picker (e.g. M-x ->
                 // picker.ex): focus its input like the dispatch path.
@@ -230,10 +231,10 @@ impl LeafApp {
                     Task::none()
                 }
                 window::Event::Rescaled(factor) => {
-                    let evictions = self.engine.set_scale_factor(factor);
+                    self.engine.set_scale_factor(factor);
                     self.refresh_themes();
-                    self.push_gpu_evictions(evictions);
-                    Task::none()
+                    let effects = self.engine.drain_pending_effects();
+                    self.apply_effects(effects)
                 }
                 window::Event::CloseRequested => {
                     self.engine.shutdown_flush();
@@ -658,12 +659,14 @@ impl LeafApp {
                 // First press exits hint mode; arm suppression so its
                 // repeats don't execute as Normal-mode keys.
                 self.suppress_repeat(physical_code);
-                let effects = self.engine.on_link_hint_char(ch);
+                self.engine.on_link_hint_char(ch);
+                let effects = self.engine.drain_pending_effects();
                 self.apply_effects(effects)
             }
             RouteOutcome::MarkRegisterKey(ch) => {
                 self.suppress_repeat(physical_code);
-                let effects = self.engine.on_mark_register_key(ch);
+                self.engine.on_mark_register_key(ch);
+                let effects = self.engine.drain_pending_effects();
                 self.apply_effects(effects)
             }
             RouteOutcome::FloatScroll { delta_lines } => {

@@ -269,9 +269,9 @@ impl AppState {
         }
     }
 
-    pub fn commit_picker(&mut self, secondary_action: bool) -> Vec<EngineEffect> {
+    pub fn commit_picker(&mut self, secondary_action: bool) {
         let Some(picker) = self.picker.take() else {
-            return Vec::new();
+            return;
         };
 
         // Restore pre-preview state before applying committed jump (or early exit
@@ -284,12 +284,12 @@ impl AppState {
             let same_query = !trimmed.is_empty() && trimmed == self.search.query;
             if (picker.selected_candidate().is_none() || !same_query) && !trimmed.is_empty() {
                 self.start_search_with_options(trimmed, backward, true);
-                return Vec::new();
+                return;
             }
         }
 
         let Some(candidate) = picker.selected_candidate().cloned() else {
-            return Vec::new();
+            return;
         };
 
         let target_slot = if secondary_action
@@ -313,7 +313,6 @@ impl AppState {
             self.active_slot
         };
 
-        let mut effects = Vec::new();
         match candidate.payload {
             PickerPayload::Command {
                 invocation,
@@ -323,7 +322,7 @@ impl AppState {
                     self.record_ex_mru(ex);
                 }
                 self.enqueue_command(invocation);
-                effects.extend(self.process_commands());
+                self.process_commands();
             }
             PickerPayload::Goto {
                 page_idx,
@@ -383,7 +382,8 @@ impl AppState {
             }
             PickerPayload::Yank(text) => {
                 let yank_chars = text.chars().count();
-                effects.push(EngineEffect::CopyToClipboard(text));
+                self.pending_effects
+                    .push(EngineEffect::CopyToClipboard(text));
                 self.push_toast(
                     NotifySeverity::Ok,
                     "Copied yank item",
@@ -391,7 +391,6 @@ impl AppState {
                 );
             }
         }
-        effects
     }
 
     pub(super) fn record_ex_mru(&mut self, token: String) {
