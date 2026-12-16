@@ -41,7 +41,7 @@ impl AppState {
         self.clear_visual_pendings();
         self.input_router.resolver.clear();
         if matches!(
-            self.mode,
+            self.mode(),
             InputMode::Visual
                 | InputMode::LinkHints
                 | InputMode::MarkSet

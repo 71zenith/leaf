@@ -2,11 +2,10 @@ use super::super::*;
 
 impl AppState {
     pub(in crate::engine) fn toggle_magnify(&mut self, cursor_pos: Option<(f32, f32)>) {
-        if self.mode == InputMode::Magnify {
+        if self.mode() == InputMode::Magnify {
             self.exit_submode_to_base();
         } else {
             let (viewport_w, viewport_h) = self.active_pane().last_viewport;
-            self.mode = InputMode::Magnify;
             self.magnify = Some(MagnifyState::centered_in(
                 viewport_w,
                 viewport_h,
@@ -35,7 +34,7 @@ impl AppState {
     }
 
     pub(in crate::engine) fn nudge_magnify(&mut self, dx: f32, dy: f32) {
-        if self.mode != InputMode::Magnify {
+        if self.mode() != InputMode::Magnify {
             return;
         }
         let (viewport_w, viewport_h) = self.active_pane().last_viewport;
@@ -64,7 +63,6 @@ impl AppState {
 
     pub(in crate::engine) fn enter_region_select(&mut self, pipe_name: Option<String>) {
         let pane_id = self.active_pane().id;
-        self.mode = InputMode::RegionSelect;
         self.region_select = Some(RegionSelectState {
             pipe_name,
             pane_id,

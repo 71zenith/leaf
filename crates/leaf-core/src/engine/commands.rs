@@ -202,11 +202,11 @@ impl AppState {
             "link.peek" => self.enter_link_hints(true),
             "mark.set_prompt" => {
                 if self.require_open_doc() {
-                    self.mode = InputMode::MarkSet;
+                    self.mark = Some(surface::MarkPending::Set);
                 }
             }
             "mark.jump_prompt" => {
-                self.mode = InputMode::MarkJump;
+                self.mark = Some(surface::MarkPending::Jump);
             }
             "mark.set" => {
                 if !self.require_open_doc() {
@@ -215,7 +215,7 @@ impl AppState {
                 if let Some(reg) = inv.args.first().and_then(|s| s.chars().next()) {
                     self.set_bookmark(reg);
                 } else {
-                    self.mode = InputMode::MarkSet;
+                    self.mark = Some(surface::MarkPending::Set);
                 }
             }
             "mark.del" => {
@@ -421,7 +421,7 @@ impl AppState {
                 self.reselect_visual();
             }
             "mode.magnify" => {
-                if self.mode == InputMode::Magnify || self.require_open_doc() {
+                if self.mode() == InputMode::Magnify || self.require_open_doc() {
                     self.toggle_magnify(inv.cursor_pane_pos);
                 }
             }

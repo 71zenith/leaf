@@ -210,7 +210,7 @@ impl AppState {
         }
 
         // Also schedule high-DPI Magnify tile when Magnify submode is active on this pane.
-        if self.mode == InputMode::Magnify
+        if self.mode() == InputMode::Magnify
             && pane.id == self.active_pane().id
             && let Some(mag) = &self.magnify
         {

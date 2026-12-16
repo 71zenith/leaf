@@ -788,7 +788,6 @@ impl AppState {
             typed: String::new(),
             items,
         });
-        self.mode = InputMode::LinkHints;
     }
 
     pub fn on_link_hint_backspace(&mut self) {
@@ -918,7 +917,7 @@ impl AppState {
     }
 
     pub fn on_mark_register_key(&mut self, reg: char) {
-        let mode = self.mode;
+        let mode = self.mode();
         self.exit_submode_to_base();
         match mode {
             InputMode::MarkSet => self.set_bookmark(reg),

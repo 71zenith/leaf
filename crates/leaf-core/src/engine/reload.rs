@@ -55,9 +55,6 @@ impl AppState {
             .is_some_and(|v| v.buffer_id == buffer_id)
         {
             self.visual = None;
-            if self.mode == InputMode::Visual {
-                self.mode = InputMode::Normal;
-            }
         }
         if self.link_hints.as_ref().is_some_and(|h| {
             h.items
@@ -65,9 +62,6 @@ impl AppState {
                 .is_some_and(|i| i.version.buffer_id == buffer_id && i.version.epoch != new_epoch)
         }) {
             self.link_hints = None;
-            if self.mode == InputMode::LinkHints {
-                self.mode = InputMode::Normal;
-            }
         }
         if self.float.as_ref().is_some_and(|f| {
             matches!(f.payload, FloatPayload::Dictionary { .. })

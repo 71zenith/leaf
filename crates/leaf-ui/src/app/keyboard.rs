@@ -116,21 +116,7 @@ impl LeafApp {
     }
 
     pub(super) fn current_overlay_tier(&self) -> OverlayTier {
-        if self.engine.picker().is_some() {
-            OverlayTier::ModalPicker
-        } else if self.engine.mode() == InputMode::RegionSelect {
-            OverlayTier::ModalRegionSelect
-        } else if let Some(f) = &self.engine.float()
-            && (f.tier == FloatTier::Tier3Focused
-                || (matches!(f.payload, leaf_core::float::FloatPayload::Dictionary { .. })
-                    && f.pointer_over_card))
-        {
-            OverlayTier::FocusedFloat {
-                dismiss_on_unhandled: f.dismiss_on_unhandled(),
-            }
-        } else {
-            OverlayTier::None
-        }
+        self.engine.overlay_tier()
     }
 
     /// Arm autorepeat suppression for a press that changed modal

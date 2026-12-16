@@ -10,6 +10,7 @@ mod reload;
 mod render;
 mod search;
 mod settings;
+mod surface;
 mod visual;
 mod worker;
 
@@ -165,7 +166,9 @@ pub struct AppState {
     pane_ids: PaneIdAllocator,
     layout: SplitLayout,
     active_slot: SplitSlot,
-    mode: InputMode,
+    /// Which register prompt is open; the rest of the exclusive
+    /// surface is derived (see `engine::surface`).
+    mark: Option<surface::MarkPending>,
     zen_mode: bool,
     scale_factor: f32,
     tiles: TileCache,
@@ -332,7 +335,7 @@ impl AppState {
             pane_ids,
             layout: SplitLayout::Single(primary),
             active_slot: SplitSlot::Primary,
-            mode: InputMode::Welcome,
+            mark: None,
             zen_mode,
             scale_factor: 1.0,
             tiles,
@@ -663,12 +666,12 @@ impl AppState {
     }
 
     pub fn status_mode_label(&self) -> String {
-        if self.mode == InputMode::Magnify
+        if self.mode() == InputMode::Magnify
             && let Some(mag) = &self.magnify
         {
             return mag.status_badge();
         }
-        if self.mode == InputMode::LinkHints
+        if self.mode() == InputMode::LinkHints
             && let Some(hints) = &self.link_hints
         {
             return if hints.peek_only {
@@ -677,7 +680,7 @@ impl AppState {
                 "FOLLOW".to_owned()
             };
         }
-        self.mode.status_label().to_owned()
+        self.mode().status_label().to_owned()
     }
 
     pub fn status_pipe_label(&self) -> Option<String> {
@@ -700,7 +703,7 @@ impl AppState {
     }
 
     pub fn exit_submode_to_base(&mut self) {
-        if self.mode == InputMode::Visual
+        if self.mode() == InputMode::Visual
             && let Some(vis) = &mut self.visual
             && (vis.yank_pending
                 || vis.pending_find.is_some()
@@ -724,7 +727,7 @@ impl AppState {
         self.magnify = None;
         self.region_select = None;
         self.link_hints = None;
-        self.mode = InputMode::Normal;
+        self.mark = None;
         self.sync_mode_for_active_pane();
     }
 
@@ -822,7 +825,14 @@ impl AppState {
         self.active_slot
     }
     pub fn mode(&self) -> InputMode {
-        self.mode
+        self.surfaces().mode()
+    }
+
+    /// Which tier consumes the next key press. The UI used to
+    /// re-derive this from the same fields; the ladder lives in
+    /// `engine::surface` now.
+    pub fn overlay_tier(&self) -> crate::keymap::OverlayTier {
+        self.surfaces().tier()
     }
     pub fn zen_mode(&self) -> bool {
         self.zen_mode
@@ -910,7 +920,7 @@ impl AppState {
     ) -> crate::keymap::RouteOutcome {
         let outcome = self
             .input_router
-            .route_key_press(input, tier, self.mode, &self.trie);
+            .route_key_press(input, tier, self.mode(), &self.trie);
         // [general] which_key_enabled = false strips the popup timer
         // arming; chords themselves are unaffected.
         if self.config.raw.general.which_key_enabled {
@@ -938,38 +948,29 @@ impl AppState {
         node.label.clone()
     }
 
+    /// Drop input owners that no longer belong to the focused pane.
+    /// The mode itself is derived from what remains, so nothing here
+    /// assigns it — there is no second copy to fall out of step.
     pub fn sync_mode_for_active_pane(&mut self) {
-        match &self.active_pane().content {
-            PaneContent::Empty => {
-                self.magnify = None;
-                self.region_select = None;
-                self.link_hints = None;
+        let pane_kind = match &self.active_pane().content {
+            PaneContent::Empty => surface::PaneKind::Empty,
+            PaneContent::Library(_) => surface::PaneKind::Library,
+            PaneContent::Document(_) => surface::PaneKind::Document,
+        };
+        if pane_kind == surface::PaneKind::Document {
+            // Visual state is tied to its buffer; drop it on pane switch.
+            let stale = self
+                .visual
+                .as_ref()
+                .is_some_and(|v| Some(v.buffer_id) != self.active_pane().buffer_id);
+            if stale {
                 self.visual = None;
-                self.mode = InputMode::Welcome;
             }
-            PaneContent::Library(_) => {
-                self.magnify = None;
-                self.region_select = None;
-                self.link_hints = None;
-                self.visual = None;
-                self.mode = InputMode::Library;
-            }
-            PaneContent::Document(_) => {
-                if matches!(self.mode, InputMode::Welcome | InputMode::Library) {
-                    self.mode = InputMode::Normal;
-                }
-                // Visual state is tied to its buffer; drop it on pane switch.
-                let stale = self
-                    .visual
-                    .as_ref()
-                    .is_some_and(|v| Some(v.buffer_id) != self.active_pane().buffer_id);
-                if stale {
-                    self.visual = None;
-                    if self.mode == InputMode::Visual {
-                        self.mode = InputMode::Normal;
-                    }
-                }
-            }
+        } else {
+            self.magnify = None;
+            self.region_select = None;
+            self.link_hints = None;
+            self.visual = None;
         }
         // Pane-bound submodes anchored to another pane are invisible
         // here but still swallow keys: drop them on focus switch.
@@ -980,9 +981,6 @@ impl AppState {
             .is_some_and(|h| h.pane_id != active_id)
         {
             self.link_hints = None;
-            if self.mode == InputMode::LinkHints {
-                self.mode = InputMode::Normal;
-            }
         }
         if self
             .region_select
@@ -990,9 +988,6 @@ impl AppState {
             .is_some_and(|r| r.pane_id != active_id)
         {
             self.region_select = None;
-            if self.mode == InputMode::RegionSelect {
-                self.mode = InputMode::Normal;
-            }
         }
         if self.float.as_ref().is_some_and(|f| f.pane_id != active_id) {
             self.float = None;

@@ -76,7 +76,7 @@ impl AppState {
         let mut effects = Vec::new();
         self.last_pane_cursor_pos = Some(pane_pos);
 
-        if self.mode == InputMode::Magnify
+        if self.mode() == InputMode::Magnify
             && let Some(slot) = self.slot_for_pane_id(pane_id)
             && slot == self.active_slot
         {
@@ -94,7 +94,7 @@ impl AppState {
             return effects;
         }
 
-        if self.mode == InputMode::RegionSelect {
+        if self.mode() == InputMode::RegionSelect {
             if let Some(reg) = &mut self.region_select
                 && reg.pane_id == pane_id
                 && reg.start_pos.is_some()
@@ -107,7 +107,7 @@ impl AppState {
         // Visual mode: dragging from a mouse press extends the head
         // (4px threshold for Char/Line so pointer tremor doesn't
         // extend; Caret follows freely). Edge auto-scroll applies.
-        if self.mode == InputMode::Visual {
+        if self.mode() == InputMode::Visual {
             if let Some((ox, oy)) = self.pointer_drag_origin {
                 let beyond = (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2)
                     > self.config.raw.mouse.click_drag_px.powi(2);
@@ -134,7 +134,7 @@ impl AppState {
         // leftover dragging selection from a pre-submode press also
         // stops extending here.
         if matches!(
-            self.mode,
+            self.mode(),
             InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
         ) {
             if let Some(sel) = &mut self.selection {
@@ -260,7 +260,7 @@ impl AppState {
         let effects = Vec::new();
         self.last_pane_cursor_pos = Some(pane_pos);
 
-        if self.mode == InputMode::RegionSelect {
+        if self.mode() == InputMode::RegionSelect {
             self.region_select = Some(RegionSelectState {
                 pipe_name: self
                     .region_select
@@ -273,13 +273,13 @@ impl AppState {
             return effects;
         }
 
-        if self.mode == InputMode::Magnify {
+        if self.mode() == InputMode::Magnify {
             // Plain click (no drag) exits magnify on release.
             self.pointer_drag_origin = Some(pane_pos);
             self.pointer_drag_moved = false;
             return effects;
         }
-        if self.mode == InputMode::Visual {
+        if self.mode() == InputMode::Visual {
             // Mouse is first-class in Visual too: click places the
             // caret (restarting the anchor there), double-click
             // selects the word, dragging extends the selection head.
@@ -332,14 +332,14 @@ impl AppState {
             }
             return effects;
         }
-        if matches!(self.mode, InputMode::MarkSet | InputMode::MarkJump) {
+        if matches!(self.mode(), InputMode::MarkSet | InputMode::MarkJump) {
             // Clicking cancels the mark prompt (like Esc); swallow
             // the matching release so it can't clear a selection.
             self.exit_submode_to_base();
             self.swallow_next_pointer_up = true;
             return effects;
         }
-        if self.mode == InputMode::LinkHints {
+        if self.mode() == InputMode::LinkHints {
             // Record the press so the release can act as a click
             // (follow, or peek when hinting with `F`).
             self.pointer_drag_origin = Some(pane_pos);
@@ -351,7 +351,7 @@ impl AppState {
         // links) underneath keyboard submodes: stale hint rects and a
         // parallel selection would corrupt both interactions.
         if matches!(
-            self.mode,
+            self.mode(),
             InputMode::Visual | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
         ) {
             return effects;
@@ -501,7 +501,7 @@ impl AppState {
             return effects;
         }
         if matches!(
-            self.mode,
+            self.mode(),
             InputMode::Magnify
                 | InputMode::RegionSelect
                 | InputMode::LinkHints
@@ -515,7 +515,7 @@ impl AppState {
                 if self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects) {
                     return effects;
                 }
-                if self.mode == InputMode::Visual {
+                if self.mode() == InputMode::Visual {
                     return effects;
                 }
                 self.follow_link_at(pane_id, pane_pos);
@@ -544,7 +544,7 @@ impl AppState {
         pane_pos: (f32, f32),
     ) -> Vec<EngineEffect> {
         let mut effects = Vec::new();
-        if self.mode != InputMode::Normal && self.mode != InputMode::Library {
+        if self.mode() != InputMode::Normal && self.mode() != InputMode::Library {
             return effects;
         }
         if self
@@ -593,7 +593,7 @@ impl AppState {
     /// Visual-drag edge state: Some(dir) while a mouse press started
     /// in Visual mode is held near the pane's top/bottom edge.
     pub fn visual_edge_dir(&self, pane_id: PaneId) -> Option<i32> {
-        if self.mode != InputMode::Visual || self.pointer_drag_origin.is_none() {
+        if self.mode() != InputMode::Visual || self.pointer_drag_origin.is_none() {
             return None;
         }
         self.pane_edge_dir(pane_id)
@@ -625,10 +625,10 @@ impl AppState {
     ) -> Vec<EngineEffect> {
         let effects = Vec::new();
         self.selection_press_anchor = None;
-        if self.mode == InputMode::RegionSelect {
+        if self.mode() == InputMode::RegionSelect {
             return self.finish_region_select(pane_id, pane_pos);
         }
-        if self.mode == InputMode::Magnify {
+        if self.mode() == InputMode::Magnify {
             let plain_click = self.pointer_drag_origin.take().is_some() && !self.pointer_drag_moved;
             if plain_click && self.config.raw.mouse.magnify_click_exit {
                 self.exit_submode_to_base();
@@ -641,7 +641,7 @@ impl AppState {
             self.pointer_drag_moved = false;
             return effects;
         }
-        if self.mode == InputMode::LinkHints {
+        if self.mode() == InputMode::LinkHints {
             // Clicking a link while hinting follows it directly
             // (exits the submode, then falls through to the normal
             // release/follow path below); with `F` (peek_only) it
@@ -674,7 +674,7 @@ impl AppState {
                 return effects;
             }
         } else if matches!(
-            self.mode,
+            self.mode(),
             InputMode::Visual | InputMode::MarkSet | InputMode::MarkJump
         ) {
             self.pointer_drag_origin.take();

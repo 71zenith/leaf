@@ -51,7 +51,7 @@ impl AppState {
             return;
         }
         if matches!(
-            self.mode,
+            self.mode(),
             InputMode::Visual
                 | InputMode::LinkHints
                 | InputMode::MarkSet

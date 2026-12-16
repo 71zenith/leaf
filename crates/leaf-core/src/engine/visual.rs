@@ -116,7 +116,6 @@ impl AppState {
         if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);
         }
-        self.mode = InputMode::Visual;
         self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
@@ -142,9 +141,6 @@ impl AppState {
             self.save_visual_last();
         }
         self.visual = None;
-        if self.mode == InputMode::Visual {
-            self.mode = InputMode::Normal;
-        }
         self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
@@ -190,7 +186,6 @@ impl AppState {
             return;
         }
         self.visual = Some(last);
-        self.mode = InputMode::Visual;
         if self
             .visual
             .as_ref()
