@@ -1,5 +1,6 @@
 mod commands;
 mod dict;
+mod layout;
 mod library;
 mod navigation;
 mod open_path;
@@ -49,7 +50,7 @@ use crate::library::{
 use crate::notify::{ToastItem, ToastQueue};
 use crate::pane::jumplist::JumpTarget;
 use crate::pane::layout::{
-    LayoutMetrics, ROW_GAP_PX, anchor_from_scroll, build_spread_rows_cached,
+    ComputedLayout, LayoutMetrics, ROW_GAP_PX, anchor_from_scroll, build_spread_rows_cached,
     compute_layout_with_metrics, quantize_zoom_bucket, row_index_for_page,
     zoom_around_cursor_with_metrics,
 };

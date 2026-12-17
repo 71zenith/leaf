@@ -105,19 +105,9 @@ impl AppState {
         rect_norm: [f32; 4],
     ) -> Option<[f32; 4]> {
         let slot = self.slot_for_pane_id(pane_id)?;
+        let layout = self.try_layout_for(slot)?;
         let pane = self.layout.active_pane(slot);
-        let buffer = self.buffers.get(pane.buffer_id?)?;
-        let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
-        let layout = compute_layout_with_metrics(
-            buffer,
-            &view,
-            pane.anchor,
-            pane.just_jumped,
-            viewport_w,
-            viewport_h,
-            self.layout_metrics(),
-        );
         let (display_scroll_x, display_scroll_y) =
             crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
         for row in &layout.rows {
@@ -180,17 +170,9 @@ impl AppState {
         } else {
             let clamped_page = clamp_page(target_page, buffer);
             let sz = buffer.page_sizes[clamped_page as usize];
-            let view = pane.effective_view();
-            let (viewport_w, viewport_h) = pane.last_viewport;
-            let layout = compute_layout_with_metrics(
-                buffer,
-                &view,
-                pane.anchor,
-                pane.just_jumped,
-                viewport_w,
-                viewport_h,
-                self.layout_metrics(),
-            );
+            let Some(layout) = self.try_layout_for(slot) else {
+                return;
+            };
             let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
             let tile_id = TileId {
                 buffer_id: buffer.id,

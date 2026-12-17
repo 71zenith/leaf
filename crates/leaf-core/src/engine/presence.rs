@@ -105,31 +105,18 @@ impl AppState {
 
     fn visible_pages_for_slot(&self, slot: SplitSlot) -> SmallVec<[usize; 2]> {
         let mut pages = SmallVec::new();
-        let pane = self.layout.active_pane(slot);
-        let Some(buffer_id) = pane.buffer_id else {
+        let Some(layout) = self.try_layout_for(slot) else {
             return pages;
         };
-        let Some(buffer) = self.buffers.get(buffer_id) else {
-            return pages;
-        };
-        let view = pane.effective_view();
-        let rows = build_spread_rows_cached(
-            buffer.id,
-            buffer.sizes_version,
-            &buffer.page_sizes,
-            view.spread,
-            view.spread_offset,
-            view.direction,
-        );
-        if let Some(row) = rows.get(row_index_for_page(&rows, pane.active_page)) {
-            for s in &row.slots {
+        // The active row is what the renderer treats as current, so
+        // analytics reads it from the layout rather than re-deriving
+        // it from `pane.active_page`.
+        if let Some(row) = layout.rows.get(layout.active_row) {
+            for page in &row.pages {
                 if pages.len() < 2 {
-                    pages.push(s.page_idx as usize);
+                    pages.push(page.page_idx as usize);
                 }
             }
-        }
-        if pages.is_empty() && (pane.active_page as usize) < buffer.page_count() {
-            pages.push(pane.active_page as usize);
         }
         pages
     }

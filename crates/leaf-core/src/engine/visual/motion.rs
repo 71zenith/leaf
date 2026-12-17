@@ -290,28 +290,15 @@ impl AppState {
         }
         let total = total.max(1);
         // Fraction of the page-row visible in the viewport.
-        let pane = self.layout.active_pane(self.active_slot);
-        let (viewport_w, viewport_h) = pane.last_viewport;
-        let fraction = pane
-            .buffer_id
-            .and_then(|buffer_id| self.buffers.get(buffer_id))
-            .map(|buffer| {
-                let view = pane.effective_view();
-                let layout = compute_layout_with_metrics(
-                    buffer,
-                    &view,
-                    pane.anchor,
-                    pane.just_jumped,
-                    viewport_w,
-                    viewport_h,
-                    self.layout_metrics(),
-                );
+        let fraction = self
+            .try_active_layout()
+            .map(|layout| {
                 layout
                     .rows
                     .iter()
                     .flat_map(|r| r.pages.iter())
                     .find(|p| p.page_idx == visual_state.cursor.page)
-                    .map(|p| (viewport_h / p.height_px.max(1.0)).clamp(0.05, 1.0))
+                    .map(|p| (layout.viewport_h / p.height_px.max(1.0)).clamp(0.05, 1.0))
                     .unwrap_or(1.0)
             })
             .unwrap_or(1.0);

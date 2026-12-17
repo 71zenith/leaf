@@ -11,20 +11,11 @@ impl AppState {
         slot: SplitSlot,
         pane_pos: (f32, f32),
     ) -> Option<(crate::buffer::PageKey, f32, f32)> {
+        let layout = self.try_layout_for(slot)?;
         let pane = self.layout.active_pane(slot);
         let buffer_id = pane.buffer_id?;
         let buffer = self.buffers.get(buffer_id)?;
-        let view = pane.effective_view();
         let (viewport_w, viewport_h) = pane.last_viewport;
-        let layout = compute_layout_with_metrics(
-            buffer,
-            &view,
-            pane.anchor,
-            pane.just_jumped,
-            viewport_w,
-            viewport_h,
-            self.layout_metrics(),
-        );
         let (px, py) = pane_pos;
         // Hit-test against the DISPLAY scroll (smooth offset included),
         // matching what is drawn this frame.

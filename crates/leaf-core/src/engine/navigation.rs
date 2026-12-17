@@ -149,42 +149,29 @@ impl AppState {
     pub fn scroll_pane_by(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
         let pane_id = self.layout.active_pane(slot).id;
         self.clear_hover_for_pane(pane_id);
+        let Some(layout) = self.try_layout_for(slot) else {
+            return;
+        };
         let pane = self.layout.active_pane(slot);
-        let Some(buffer_id) = pane.buffer_id else {
-            return;
-        };
-        let Some(buffer) = self.buffers.get(buffer_id) else {
-            return;
-        };
         let view = pane.effective_view();
-        let (viewport_w, viewport_h) = pane.last_viewport;
-        let metrics = self.layout_metrics();
-        let layout = compute_layout_with_metrics(
-            buffer,
-            &view,
-            pane.anchor,
-            pane.just_jumped,
-            viewport_w,
-            viewport_h,
-            metrics,
-        );
         let old_page = pane.active_page;
         let old_disp_sx = layout.scroll_x + pane.smooth_offset_x;
         let old_disp_sy = layout.scroll_y + pane.smooth_offset_y;
-        let max_sx = (layout.total_width_px - viewport_w).max(0.0);
-        let max_sy = (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0);
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let (max_sx, max_sy) = layout.scroll_limits();
         let new_sx = (layout.scroll_x + dx).clamp(0.0, max_sx);
         let new_sy = (layout.scroll_y + dy).clamp(0.0, max_sy);
-
         let new_anchor = anchor_from_scroll(&layout, view.scroll_mode, new_sx, new_sy);
-        let new_layout = compute_layout_with_metrics(
-            buffer, &view, new_anchor, false, viewport_w, viewport_h, metrics,
-        );
 
         let pane_mut = self.layout.active_pane_mut(slot);
         pane_mut.anchor = new_anchor;
-        pane_mut.active_page = new_layout.active_page;
         pane_mut.just_jumped = false;
+        let Some(new_layout) = self.try_layout_for(slot) else {
+            return;
+        };
+
+        let pane_mut = self.layout.active_pane_mut(slot);
+        pane_mut.active_page = new_layout.active_page;
         if view.smooth_scroll && view.scroll_mode == ScrollMode::Continuous {
             pane_mut.smooth_offset_x =
                 (old_disp_sx - new_layout.scroll_x).clamp(-viewport_w * 2.5, viewport_w * 2.5);
@@ -226,25 +213,12 @@ impl AppState {
     }
 
     pub(super) fn pan_or_turn_horizontal(&mut self, slot: SplitSlot, dir_sign: isize, count: u32) {
+        let Some(layout) = self.try_layout_for(slot) else {
+            return;
+        };
         let pane = self.layout.active_pane(slot);
-        let Some(buffer_id) = pane.buffer_id else {
-            return;
-        };
-        let Some(buffer) = self.buffers.get(buffer_id) else {
-            return;
-        };
         let view = pane.effective_view();
-        let (viewport_w, viewport_h) = pane.last_viewport;
-        let layout = compute_layout_with_metrics(
-            buffer,
-            &view,
-            pane.anchor,
-            pane.just_jumped,
-            viewport_w,
-            viewport_h,
-            self.layout_metrics(),
-        );
-
+        let (viewport_w, _) = pane.last_viewport;
         let can_pan_h = layout.total_width_px > viewport_w + 1.0;
         if view.scroll_mode == ScrollMode::Continuous || can_pan_h {
             let step = view.scroll_step_px * count as f32 * dir_sign as f32;
@@ -479,28 +453,10 @@ impl AppState {
     /// the pane's current anchor/viewport instead of trusting the stale
     /// stored page after zoom, resize, or `:set` view changes.
     pub(super) fn refresh_active_page(&mut self, slot: SplitSlot) {
-        let pane = self.layout.active_pane(slot);
-        let Some(buffer_id) = pane.buffer_id else {
+        let Some(layout) = self.try_layout_for(slot) else {
             return;
         };
-        let view = pane.effective_view();
-        let anchor = pane.anchor;
-        let just_jumped = pane.just_jumped;
-        let (viewport_w, viewport_h) = pane.last_viewport;
-        let Some(buffer) = self.buffers.get(buffer_id) else {
-            return;
-        };
-        let metrics = self.layout_metrics();
-        let active_page = compute_layout_with_metrics(
-            buffer,
-            &view,
-            anchor,
-            just_jumped,
-            viewport_w,
-            viewport_h,
-            metrics,
-        )
-        .active_page;
+        let active_page = layout.active_page;
         self.layout.active_pane_mut(slot).active_page = active_page;
     }
 
@@ -686,20 +642,9 @@ impl AppState {
         };
 
         let visible_pages = {
-            let Some(buffer) = self.buffers.get(buffer_id) else {
+            let Some(layout) = self.try_active_layout() else {
                 return;
             };
-            let pane = self.active_pane();
-            let view = pane.effective_view();
-            let layout = compute_layout_with_metrics(
-                buffer,
-                &view,
-                pane.anchor,
-                pane.just_jumped,
-                viewport_w,
-                viewport_h,
-                self.layout_metrics(),
-            );
             let mut pages = Vec::new();
             for row in &layout.rows {
                 for p in &row.pages {

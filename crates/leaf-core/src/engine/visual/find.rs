@@ -194,10 +194,7 @@ impl AppState {
             let anchor = if caret_doc_y < layout.scroll_y + margin
                 || caret_doc_y > layout.scroll_y + viewport_h - margin
             {
-                let target = (caret_doc_y - viewport_h * 0.35).clamp(
-                    0.0,
-                    (layout.total_height_px + layout.overscroll_px - viewport_h).max(0.0),
-                );
+                let target = (caret_doc_y - viewport_h * 0.35).clamp(0.0, layout.scroll_limits().1);
                 Some(crate::pane::layout::anchor_from_scroll(
                     &layout,
                     view.scroll_mode,
@@ -208,15 +205,7 @@ impl AppState {
                 None
             };
             // Pages intersecting the viewport, for text preloading below.
-            let visible_pages: Vec<u32> = layout
-                .rows
-                .iter()
-                .filter(|r| {
-                    r.doc_y + r.height_px >= layout.scroll_y
-                        && r.doc_y <= layout.scroll_y + viewport_h
-                })
-                .flat_map(|r| r.pages.iter().map(|pg| pg.page_idx))
-                .collect();
+            let visible_pages = layout.visible_page_indices();
             (layout.active_page, anchor, visible_pages)
         };
         if let Some(anchor) = new_anchor {

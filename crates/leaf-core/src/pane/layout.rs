@@ -298,6 +298,10 @@ pub struct ComputedLayout {
     pub total_width_px: f32,
     pub total_height_px: f32,
     pub overscroll_px: f32,
+    /// The viewport this layout was computed for, so scroll limits are
+    /// readable without the caller carrying them around separately.
+    pub viewport_w: f32,
+    pub viewport_h: f32,
     pub scroll_x: f32,
     pub scroll_y: f32,
     pub active_row: usize,
@@ -403,6 +407,33 @@ fn scroll_limits(
     )
 }
 
+impl ComputedLayout {
+    /// Maximum scroll offsets. Callers used to re-derive this from the
+    /// totals and their own copy of the viewport.
+    pub fn scroll_limits(&self) -> (f32, f32) {
+        scroll_limits(
+            self.total_width_px,
+            self.total_height_px,
+            self.overscroll_px,
+            self.viewport_w,
+            self.viewport_h,
+        )
+    }
+
+    /// Page indices of every row intersecting the viewport, in row
+    /// order (duplicates possible when a page spans rows — callers
+    /// only test membership).
+    pub fn visible_page_indices(&self) -> Vec<u32> {
+        let top = self.scroll_y;
+        let bottom = top + self.viewport_h;
+        self.rows
+            .iter()
+            .filter(|row| row.doc_y + row.height_px >= top && row.doc_y <= bottom)
+            .flat_map(|row| row.pages.iter().map(|page| page.page_idx))
+            .collect()
+    }
+}
+
 pub fn compute_layout_with_metrics(
     buffer: &Buffer,
     view: &PaneViewSettings,
@@ -471,6 +502,8 @@ fn compute_layout_uncached(
             total_width_px: viewport_w,
             total_height_px: viewport_h,
             overscroll_px: 0.0,
+            viewport_w,
+            viewport_h,
             scroll_x: 0.0,
             scroll_y: 0.0,
             active_row: 0,
@@ -652,6 +685,8 @@ fn compute_layout_uncached(
         total_width_px,
         total_height_px,
         overscroll_px,
+        viewport_w,
+        viewport_h,
         scroll_x,
         scroll_y,
         active_row,
@@ -1051,5 +1086,41 @@ mod tests {
             );
             assert_eq!(layout.active_page, 1, "{scroll_mode:?}");
         }
+    }
+
+    #[test]
+    fn scroll_limits_and_visible_pages_come_from_the_layout() {
+        let layout = ComputedLayout {
+            scale: 1.0,
+            rows: vec![
+                PositionedRow {
+                    row_idx: 0,
+                    doc_x: 0.0,
+                    doc_y: 0.0,
+                    width_px: 100.0,
+                    height_px: 100.0,
+                    pages: vec![positioned(0, 0.0, 100.0)],
+                },
+                PositionedRow {
+                    row_idx: 1,
+                    doc_x: 0.0,
+                    doc_y: 1000.0,
+                    width_px: 100.0,
+                    height_px: 100.0,
+                    pages: vec![positioned(1, 1000.0, 100.0)],
+                },
+            ],
+            total_width_px: 300.0,
+            total_height_px: 1200.0,
+            overscroll_px: 40.0,
+            viewport_w: 100.0,
+            viewport_h: 200.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            active_row: 0,
+            active_page: 0,
+        };
+        assert_eq!(layout.scroll_limits(), (200.0, 1040.0));
+        assert_eq!(layout.visible_page_indices(), vec![0]);
     }
 }
