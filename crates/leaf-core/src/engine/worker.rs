@@ -6,14 +6,15 @@ impl AppState {
     /// there — the UI never polls engine state to discover
     /// worker-originated notifications.
     pub fn handle_worker_event(&mut self, event: WorkerEvent) {
-        let evictions = self.handle_worker_event_inner(event);
+        self.handle_worker_event_inner(event);
+        let evictions = self.tiles.take_evictions();
         if !evictions.is_empty() {
             self.pending_effects
                 .push(EngineEffect::TileEvicted(evictions));
         }
     }
 
-    fn handle_worker_event_inner(&mut self, event: WorkerEvent) -> Vec<TileId> {
+    fn handle_worker_event_inner(&mut self, event: WorkerEvent) {
         match event {
             WorkerEvent::TileRendered {
                 pane_id: _,
@@ -24,12 +25,9 @@ impl AppState {
             } => {
                 // buffers.get on a stale slotmap id returns None, so
                 // generation needs no separate check.
-                let valid = self
-                    .buffers
-                    .get(tile_id.buffer_id)
-                    .is_some_and(|b| b.reload_epoch == tile_id.reload_epoch);
-                if !valid {
-                    return Vec::new();
+                let current_epoch = self.buffers.get(tile_id.buffer_id).map(|b| b.reload_epoch);
+                if current_epoch != Some(tile_id.reload_epoch) {
+                    return;
                 }
                 // Drop rasters rendered against a stale page aspect
                 // (in-flight when PageMeasured corrected the size):
@@ -49,9 +47,8 @@ impl AppState {
                                 && (tile_aspect - page_aspect).abs() / page_aspect > 0.05
                         });
                 if aspect_stale {
-                    // The app already GPU-uploaded this raster (it
-                    // enqueues before the engine sees the event):
-                    // queue its eviction or the texture leaks.
+                    // No upload happened: residency is decided here
+                    // before the UI ever sees the raster.
                     // Stamp the failed-tile suppression ONLY while the
                     // page is still unmeasured: a PageMeasured clears
                     // it when it lands. If measurement already landed
@@ -59,7 +56,6 @@ impl AppState {
                     // raster), the re-render below uses the corrected
                     // size, so suppressing it would strand a blank
                     // page until the next user input.
-                    self.tiles.note_external_upload(tile_id);
                     let unmeasured = self
                         .buffers
                         .get(tile_id.buffer_id)
@@ -73,16 +69,28 @@ impl AppState {
                             self.schedule_renders_for_pane(pane);
                         }
                     }
-                    return self.tiles.take_evictions();
+                    return;
+                }
+                let upload_rgba = Arc::clone(&rgba);
+                if self
+                    .tiles
+                    .accept(tile_id, width, height, rgba, current_epoch)
+                    == TileAcceptance::Rejected
+                {
+                    return;
                 }
                 self.failed_tiles.remove(&tile_id);
-                self.tiles.insert(tile_id, width, height, rgba);
                 self.tiles.evict_older_epochs_for_page(
                     tile_id.buffer_id,
                     tile_id.page_idx,
                     tile_id.reload_epoch,
                 );
-                self.tiles.take_evictions()
+                self.pending_effects.push(EngineEffect::UploadTile {
+                    tile_id,
+                    width,
+                    height,
+                    rgba: upload_rgba,
+                });
             }
             WorkerEvent::PageMeasured {
                 buffer_id,
@@ -104,7 +112,7 @@ impl AppState {
                         self.failed_measures.clear();
                     }
                     self.failed_measures.insert(page_key, Instant::now());
-                    return Vec::new();
+                    return;
                 }
                 self.failed_measures.remove(&page_key);
                 self.failed_tiles
@@ -140,7 +148,6 @@ impl AppState {
                         }
                     }
                 }
-                self.tiles.take_evictions()
             }
             WorkerEvent::RenderFailed {
                 pane_id: _,
@@ -152,7 +159,6 @@ impl AppState {
                     self.failed_tiles.clear();
                 }
                 self.failed_tiles.insert(tile_id, Instant::now());
-                Vec::new()
             }
             WorkerEvent::SearchProgress {
                 buffer_id,
@@ -164,7 +170,7 @@ impl AppState {
                 done,
             } => {
                 if search_gen != self.search.generation {
-                    return Vec::new();
+                    return;
                 }
                 // Batches streamed by a pre-reload scan must never mix
                 // into post-reload hits (positions refer to old content).
@@ -173,10 +179,10 @@ impl AppState {
                     .get(buffer_id)
                     .is_some_and(|b| b.reload_epoch != reload_epoch)
                 {
-                    return Vec::new();
+                    return;
                 }
                 if self.search.buffer_id != Some(buffer_id) {
-                    return Vec::new();
+                    return;
                 }
                 // Monotonic within a generation: the panic-path
                 // synthetic event reports 0 and must not regress M/N.
@@ -250,9 +256,8 @@ impl AppState {
                         picker.refresh_search_results(&hits_snapshot, header_note);
                     }
                 }
-                Vec::new()
             }
-            WorkerEvent::SignalQuit => Vec::new(),
+            WorkerEvent::SignalQuit => (),
             WorkerEvent::FileChangedOnDisk(path) => {
                 if let Some(buffer_id) = self.buffers.find_by_canonical_path(&path)
                     && let Some(buffer) = self.buffers.get(buffer_id)
@@ -266,7 +271,6 @@ impl AppState {
                         format: buffer.format,
                     });
                 }
-                Vec::new()
             }
             WorkerEvent::ReloadVerified {
                 buffer_id,
@@ -282,18 +286,17 @@ impl AppState {
                 let newer_pending = self.pool.mailbox().has_newer_reload(buffer_id, seq);
                 self.pool.mailbox().finish_reload(buffer_id, seq);
                 if newer_pending {
-                    return Vec::new();
+                    return;
                 }
                 let matches = self.buffers.get(buffer_id).is_some_and(|b| {
                     buffer_generation(b.id) == generation && b.reload_epoch == expected_epoch
                 });
                 if !matches {
-                    return Vec::new();
+                    return;
                 }
                 if let Some(new_epoch) = self.buffers.apply_reload_snapshot(buffer_id, snapshot) {
                     self.finish_buffer_reload(buffer_id, new_epoch, 0);
                 }
-                self.tiles.take_evictions()
             }
             WorkerEvent::DocumentOpened {
                 slot,
@@ -307,7 +310,7 @@ impl AppState {
                     .get(&pane_id)
                     .is_some_and(|(seq, _, _)| *seq == request_seq);
                 if !matches {
-                    return Vec::new();
+                    return;
                 }
                 let (_, _, jump_origin) = self
                     .pending_open_by_pane
@@ -328,7 +331,6 @@ impl AppState {
                         self.push_toast(NotifySeverity::Error, "Open failed", err);
                     }
                 }
-                self.tiles.take_evictions()
             }
             WorkerEvent::PipeFinished {
                 seq,
@@ -344,7 +346,7 @@ impl AppState {
                 // after a newer one must not clear the newer pipe's
                 // status or overwrite its result card.
                 if seq != 0 && seq <= self.pipe_finished_seq {
-                    return Vec::new();
+                    return;
                 }
                 if seq != 0 {
                     self.pipe_finished_seq = self.pipe_finished_seq.max(seq);
@@ -361,7 +363,7 @@ impl AppState {
                     .as_ref()
                     .is_some_and(|(_, aseq)| seq < *aseq)
                 {
-                    return Vec::new();
+                    return;
                 }
                 if let Some(err) = error_msg {
                     self.push_toast(NotifySeverity::Error, title, err);
@@ -409,7 +411,6 @@ impl AppState {
                         }
                     }
                 }
-                Vec::new()
             }
             WorkerEvent::LibraryLoaded {
                 pane_id,
@@ -420,7 +421,7 @@ impl AppState {
                 // Concurrent reloads may finish out of order: only the
                 // newest snapshot applies.
                 if seq < self.library_applied_seq {
-                    return Vec::new();
+                    return;
                 }
                 self.library_applied_seq = seq;
                 if let Some(err) = error {
@@ -436,7 +437,7 @@ impl AppState {
                     for state in self.parked_libraries.values_mut() {
                         state.loading = false;
                     }
-                    return Vec::new();
+                    return;
                 }
                 self.last_calibre_books = calibre_books;
                 // Reload invalidates in-memory covers + failures: a
@@ -456,7 +457,6 @@ impl AppState {
                     state.set_data(items.clone(), sections.clone());
                 }
                 self.request_visible_covers_for_pane_id(pane_id);
-                Vec::new()
             }
             WorkerEvent::CoverReady {
                 generation,
@@ -466,7 +466,7 @@ impl AppState {
                 rgba,
             } => {
                 if generation != self.cover_gen {
-                    return Vec::new();
+                    return;
                 }
                 let _evicted = self.cover_cache.insert(
                     item_key,
@@ -476,7 +476,6 @@ impl AppState {
                         rgba,
                     },
                 );
-                Vec::new()
             }
             WorkerEvent::CoverFailed {
                 generation,
@@ -485,7 +484,6 @@ impl AppState {
                 if generation == self.cover_gen {
                     self.cover_cache.mark_failed(&item_key);
                 }
-                Vec::new()
             }
             WorkerEvent::ImageCopied {
                 pane_id,
@@ -504,7 +502,7 @@ impl AppState {
                         "Image copy failed",
                         "Document changed since the hint was shown",
                     );
-                    return Vec::new();
+                    return;
                 }
                 match result {
                     Ok((rgba, width, height)) => {
@@ -519,11 +517,9 @@ impl AppState {
                                 width,
                                 height,
                             });
-                        Vec::new()
                     }
                     Err(err) => {
                         self.push_toast(NotifySeverity::Warn, "Image copy failed", err);
-                        Vec::new()
                     }
                 }
             }
@@ -546,7 +542,6 @@ impl AppState {
                         }
                     }
                 }
-                Vec::new()
             }
         }
     }

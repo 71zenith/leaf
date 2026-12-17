@@ -64,8 +64,9 @@ use crate::pipe::{
     sweep_pid_temp_dir,
 };
 use crate::render::{
-    MeasurePageJob, OpenDocumentJob, RenderCoverJob, RenderPageJob, SearchDocumentJob, TileCache,
-    TileId, VerifyReloadJob, WorkerEvent, WorkerPool, clamp_raster_dimensions,
+    MeasurePageJob, OpenDocumentJob, RenderCoverJob, RenderPageJob, SearchDocumentJob,
+    TileAcceptance, TileCache, TileId, VerifyReloadJob, WorkerEvent, WorkerPool,
+    clamp_raster_dimensions,
 };
 use crate::search::SearchState;
 use crate::selection::{SelectionState, hit_test_char, line_bounds_around, word_bounds_around};
@@ -114,6 +115,15 @@ pub enum EngineEffect {
     Quit,
     OpenFileDialog,
     TileEvicted(Vec<TileId>),
+    /// A worker raster was accepted into the cache and should be
+    /// uploaded to the GPU. The engine owns the accept/reject
+    /// decision; the UI only performs the upload.
+    UploadTile {
+        tile_id: TileId,
+        width: u32,
+        height: u32,
+        rgba: std::sync::Arc<[u8]>,
+    },
     Toast(ToastItem),
     CopyToClipboard(String),
     /// Copy raw RGBA pixels to the clipboard as an image (image

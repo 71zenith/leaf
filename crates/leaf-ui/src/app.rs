@@ -355,30 +355,7 @@ impl LeafApp {
                     self.engine.shutdown_flush();
                     return iced::exit();
                 }
-                if let WorkerEvent::TileRendered {
-                    tile_id,
-                    width,
-                    height,
-                    rgba,
-                    ..
-                } = &ev
-                {
-                    let valid = self
-                        .engine
-                        .buffers()
-                        .get(tile_id.buffer_id)
-                        .is_some_and(|b| b.reload_epoch == tile_id.reload_epoch);
-                    if valid {
-                        self.gpu_resident_tiles.insert(*tile_id);
-                        let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-                        sync.ops.push(GpuSyncOp::Upload(PendingTextureUpload {
-                            tile_id: *tile_id,
-                            width: *width,
-                            height: *height,
-                            rgba: Arc::clone(rgba),
-                        }));
-                    }
-                } else if let WorkerEvent::CoverReady {
+                if let WorkerEvent::CoverReady {
                     generation: _,
                     item_key,
                     width,
@@ -836,6 +813,21 @@ impl LeafApp {
                 }
                 EngineEffect::TileEvicted(evictions) => {
                     self.push_gpu_evictions(evictions);
+                }
+                EngineEffect::UploadTile {
+                    tile_id,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    self.gpu_resident_tiles.insert(tile_id);
+                    let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
+                    sync.ops.push(GpuSyncOp::Upload(PendingTextureUpload {
+                        tile_id,
+                        width,
+                        height,
+                        rgba,
+                    }));
                 }
                 EngineEffect::Toast(toast) => {
                     tasks.push(spawn_toast_timer(&toast));

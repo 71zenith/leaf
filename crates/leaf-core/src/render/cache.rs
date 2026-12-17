@@ -124,6 +124,14 @@ where
     }
 }
 
+/// Outcome of `TileCache::accept`: only an accepted raster should be
+/// uploaded to the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileAcceptance {
+    Accepted,
+    Rejected,
+}
+
 /// CPU-side LRU tile cache whose evictions emit `TileId`s so the GPU `wgpu`
 /// texture/bind-group cache drops VRAM in strict lockstep (`TileEvicted`).
 #[derive(Debug)]
@@ -259,7 +267,7 @@ impl TileCache {
         })
     }
 
-    pub fn insert(&mut self, tile_id: TileId, width: u32, height: u32, rgba: Arc<[u8]>) {
+    fn insert(&mut self, tile_id: TileId, width: u32, height: u32, rgba: Arc<[u8]>) {
         let byte_len = rgba.len();
         if let Some(prev) = self.entries.remove(&tile_id) {
             self.total_bytes = self.total_bytes.saturating_sub(prev.byte_len);
@@ -278,6 +286,28 @@ impl TileCache {
             },
         );
         self.evict_over_budget(Some(tile_id));
+    }
+
+    /// Decide residency for a raster delivered by a worker.
+    ///
+    /// `current_epoch` is the buffer's live reload epoch (`None` when
+    /// the buffer no longer exists). A raster from any other epoch is
+    /// rejected without touching the cache, and the caller must not
+    /// upload it: the cache is the one place that decides which tiles
+    /// may become GPU residents.
+    pub fn accept(
+        &mut self,
+        tile_id: TileId,
+        width: u32,
+        height: u32,
+        rgba: Arc<[u8]>,
+        current_epoch: Option<ReloadEpoch>,
+    ) -> TileAcceptance {
+        if current_epoch != Some(tile_id.reload_epoch) {
+            return TileAcceptance::Rejected;
+        }
+        self.insert(tile_id, width, height, rgba);
+        TileAcceptance::Accepted
     }
 
     fn evict_over_budget(&mut self, protect: Option<TileId>) {
@@ -348,15 +378,8 @@ impl TileCache {
         self.evict_where(|_| true);
     }
 
-    pub fn take_evictions(&mut self) -> Vec<TileId> {
+    pub(crate) fn take_evictions(&mut self) -> Vec<TileId> {
         std::mem::take(&mut self.pending_evictions)
-    }
-
-    /// Queue a GPU eviction for a tile that was never inserted into
-    /// this cache (e.g. an aspect-stale raster the app already
-    /// uploaded): without this its texture leaks in VRAM forever.
-    pub fn note_external_upload(&mut self, id: TileId) {
-        self.pending_evictions.push(id);
     }
 }
 
@@ -448,6 +471,34 @@ mod tests {
         cache.insert(t3, 10, 10, Arc::clone(&chunk));
         assert_eq!(cache.take_evictions(), vec![t2]);
         assert!(cache.contains(&t1));
+    }
+
+    #[test]
+    fn accept_rejects_a_stale_epoch_without_touching_the_cache() {
+        let mut cache = TileCache::new(32, 32);
+        let buffer_id = test_buffer_id();
+        let live = tile(buffer_id, 0, ReloadEpoch(2), 100);
+        let stale = tile(buffer_id, 0, ReloadEpoch(1), 100);
+        let rgba: Arc<[u8]> = Arc::from(vec![0u8; 4]);
+
+        assert_eq!(
+            cache.accept(stale, 2, 2, Arc::clone(&rgba), Some(ReloadEpoch(2))),
+            TileAcceptance::Rejected
+        );
+        assert!(!cache.contains(&stale));
+        assert!(cache.take_evictions().is_empty());
+
+        assert_eq!(
+            cache.accept(stale, 2, 2, Arc::clone(&rgba), None),
+            TileAcceptance::Rejected
+        );
+        assert!(!cache.contains(&stale));
+
+        assert_eq!(
+            cache.accept(live, 2, 2, rgba, Some(ReloadEpoch(2))),
+            TileAcceptance::Accepted
+        );
+        assert!(cache.contains(&live));
     }
 
     #[test]
