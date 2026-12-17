@@ -477,3 +477,33 @@ fn store_delete_persists() {
         "deleted doc must stay deleted after reopen"
     );
 }
+
+#[test]
+fn picker_actions_are_commands() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("picker-cmds.pdf");
+    write_text_pdf(&pdf, &["page one", "page two"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+
+    let _ = cmd(&mut app, "picker.commands");
+    assert!(app.picker().is_some());
+    let before = app.picker().unwrap().selected;
+    let _ = cmd(&mut app, "picker.next");
+    assert_eq!(app.picker().unwrap().selected, before + 1);
+    let _ = cmd(&mut app, "picker.prev");
+    assert_eq!(app.picker().unwrap().selected, before);
+
+    app.update_picker_query("nav scroll".to_owned());
+    let _ = cmd(&mut app, "picker.delete_word");
+    assert_eq!(app.picker().unwrap().query, "nav ");
+    let _ = cmd(&mut app, "picker.clear_query");
+    assert_eq!(app.picker().unwrap().query, "");
+    let _ = cmd(&mut app, "picker.cancel");
+    assert!(app.picker().is_none());
+
+    let _ = cmd(&mut app, "picker.buffers");
+    assert!(app.picker().is_some());
+    let _ = cmd(&mut app, "picker.confirm");
+    assert!(app.picker().is_none());
+}

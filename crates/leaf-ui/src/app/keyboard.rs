@@ -1,9 +1,8 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use iced::Task;
 use iced::keyboard::{self, Modifiers};
 use iced::mouse;
-use iced::widget::operation;
 use iced::window;
 
 use leaf_core::float::FloatTier;
@@ -12,7 +11,6 @@ use leaf_core::pane::SplitSlot;
 use leaf_core::{InputMode, NotifySeverity};
 
 use crate::input::{physical_key_to_code, to_raw_key_input};
-use crate::widgets::picker::{PickerControlKey, match_picker_control_key};
 
 use super::timers::delayed_task;
 use super::{LeafApp, Message};
@@ -44,54 +42,6 @@ impl LeafApp {
         let task = self.dispatch_command(cmd);
         self.engine.refresh_settings_menu();
         task
-    }
-
-    pub(super) fn handle_picker_control(&mut self, ctrl: PickerControlKey) -> Task<Message> {
-        match ctrl {
-            PickerControlKey::Esc => {
-                self.engine.close_picker_and_restore();
-                Task::none()
-            }
-            PickerControlKey::Enter { secondary } => {
-                self.engine.commit_picker(secondary);
-                let effects = self.engine.drain_pending_effects();
-                let mut task = self.apply_effects(effects);
-                // Commit may have opened a fresh picker (e.g. M-x ->
-                // picker.ex): focus its input like the dispatch path.
-                if self.engine.picker().is_some() {
-                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
-                }
-                task
-            }
-            PickerControlKey::Tab | PickerControlKey::Down => {
-                self.engine.move_picker_selection(1);
-                self.last_picker_key_nav = Some(Instant::now());
-                Task::none()
-            }
-            PickerControlKey::Up => {
-                self.engine.move_picker_selection(-1);
-                self.last_picker_key_nav = Some(Instant::now());
-                Task::none()
-            }
-            PickerControlKey::ClearLine => {
-                self.engine.picker_clear_query();
-                let effects = self.engine.drain_pending_effects();
-                let mut task = self.apply_effects(effects);
-                if self.engine.picker().is_some() {
-                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
-                }
-                task
-            }
-            PickerControlKey::DeleteWord => {
-                self.engine.picker_delete_word();
-                let effects = self.engine.drain_pending_effects();
-                let mut task = self.apply_effects(effects);
-                if self.engine.picker().is_some() {
-                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
-                }
-                task
-            }
-        }
     }
 
     /// Move picker selection to `idx`. The bounds guard matters for
@@ -156,24 +106,6 @@ impl LeafApp {
         ev: iced::Event,
         status: iced::event::Status,
     ) -> Task<Message> {
-        if self.engine.picker().is_some()
-            && !self.engine.input_router_mut().ime_preedit_active
-            && let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                modified_key,
-                modifiers,
-                ..
-            }) = &ev
-            && let Some(ctrl) = match_picker_control_key(
-                modified_key,
-                *modifiers,
-                &self.engine.config().raw.keymap.picker,
-            )
-        {
-            if status == iced::event::Status::Ignored {
-                return self.handle_picker_control(ctrl);
-            }
-            return Task::none();
-        }
         match ev {
             iced::Event::InputMethod(ime) => {
                 match ime {

@@ -247,6 +247,18 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     ),
     CommandSpec::new("picker.commands", "Open Command Palette"),
     CommandSpec::new("picker.ex", "Open Ex Command prompt (:)"),
+    CommandSpec::new(
+        "picker.confirm",
+        "Confirm the selected picker candidate (secondary arg splits)",
+    ),
+    CommandSpec::new("picker.cancel", "Close the picker and restore preview"),
+    CommandSpec::new("picker.next", "Select the next picker candidate"),
+    CommandSpec::new("picker.prev", "Select the previous picker candidate"),
+    CommandSpec::new("picker.clear_query", "Clear the picker query"),
+    CommandSpec::new(
+        "picker.delete_word",
+        "Delete the last word of the picker query",
+    ),
     CommandSpec::with_aliases(
         "picker.buffers",
         "Switch open buffer (MRU)",

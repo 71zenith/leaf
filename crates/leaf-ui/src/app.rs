@@ -13,7 +13,6 @@ use iced::{Element, Length, Point, Size, Subscription, Task};
 use rustc_hash::FxHashSet;
 
 use leaf_core::buffer::{BufferId, ReloadEpoch};
-#[cfg(feature = "qa-harness")]
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
 use leaf_core::float::{FloatPayload, FloatTier};
@@ -32,7 +31,7 @@ use crate::widgets::float::floating_surface_card;
 use crate::widgets::header::{header_bar, pane_top_progress_strip};
 use crate::widgets::library::library_pane_view;
 use crate::widgets::notify::notification_stack;
-use crate::widgets::picker::{PickerControlKey, picker_input_id, picker_modal};
+use crate::widgets::picker::{picker_input_id, picker_modal};
 use crate::widgets::solid_fill;
 use crate::widgets::which_key::which_key_popup;
 
@@ -88,7 +87,7 @@ pub enum Message {
     FloatMouseExit,
     FloatPromoteFocus,
     PickerQueryChanged(String),
-    PickerControl(PickerControlKey),
+    PickerCommand(CommandInvocation),
     PickerSelectRow(usize),
     PickerBackdropDismiss,
     Noop,
@@ -683,21 +682,18 @@ impl LeafApp {
                 let effects = self.engine.drain_pending_effects();
                 self.apply_effects(effects)
             }
-            Message::PickerControl(ctrl) => self.handle_picker_control(ctrl),
+            Message::PickerCommand(command) => {
+                if matches!(command.name.as_str(), "picker.next" | "picker.prev") {
+                    self.last_picker_key_nav = Some(Instant::now());
+                }
+                self.engine.enqueue_command(command);
+                self.process_engine_commands()
+            }
             Message::PickerSelectRow(idx) => {
                 self.move_picker_selection_to(idx);
-                self.engine.commit_picker(false);
-                let effects = self.engine.drain_pending_effects();
-                let mut task = self.apply_effects(effects);
-                if self.engine.picker().is_some() {
-                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
-                }
-                task
+                self.dispatch_command("picker.confirm")
             }
-            Message::PickerBackdropDismiss => {
-                self.engine.close_picker_and_restore();
-                Task::none()
-            }
+            Message::PickerBackdropDismiss => self.dispatch_command("picker.cancel"),
             Message::Noop => Task::none(),
             Message::LibraryFocusPane(pid) => {
                 self.focus_pane_by_id(pid);
@@ -741,11 +737,8 @@ impl LeafApp {
             #[cfg(feature = "qa-harness")]
             Message::QaBootSegment(segment) => {
                 let effects = Self::apply_qa_segment(&mut self.engine, &segment);
-                let mut task = self.apply_effects(effects);
-                if self.engine.picker().is_some() {
-                    task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
-                }
-                task
+                let task = self.apply_effects(effects);
+                self.focus_picker_if_open(task)
             }
             #[cfg(feature = "qa-harness")]
             Message::ScreenshotCaptured(out_path, shot) => {
@@ -773,7 +766,6 @@ impl LeafApp {
     }
 
     fn process_engine_commands(&mut self) -> Task<Message> {
-        let was_picker_open = self.engine.picker().is_some();
         let prev_font_path = self.engine.config().raw.theme.font_path.clone();
         self.engine.process_commands();
         self.refresh_themes();
@@ -793,10 +785,18 @@ impl LeafApp {
         {
             task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
         }
-        if !was_picker_open && self.engine.picker().is_some() {
-            task = Task::batch([task, operation::focus(self.current_picker_input_id())]);
+        self.focus_picker_if_open(task)
+    }
+
+    /// An open picker owns input focus: every command that ran while it
+    /// is open (or opened it) ends by re-focusing the current input,
+    /// which also picks up a generation swap after a query rewrite.
+    fn focus_picker_if_open(&self, task: Task<Message>) -> Task<Message> {
+        if self.engine.picker().is_some() {
+            Task::batch([task, operation::focus(self.current_picker_input_id())])
+        } else {
+            task
         }
-        task
     }
 
     fn current_picker_input_id(&self) -> &'static str {
@@ -942,7 +942,7 @@ impl LeafApp {
                 self.window_size.width,
                 self.engine.input_router().ime_preedit_active,
                 Message::PickerQueryChanged,
-                Message::PickerControl,
+                Message::PickerCommand,
                 Message::PickerBackdropDismiss,
                 Message::Noop,
                 Message::PickerSelectRow,

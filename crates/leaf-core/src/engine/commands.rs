@@ -128,6 +128,15 @@ impl AppState {
                 }
             }
             "picker.yanks" => self.open_picker(PickerSource::Yanks),
+            "picker.confirm" => {
+                let secondary = inv.args.iter().any(|arg| arg == "secondary");
+                self.commit_picker(secondary);
+            }
+            "picker.cancel" => self.close_picker_and_restore(),
+            "picker.next" => self.move_picker_selection(repeat as isize),
+            "picker.prev" => self.move_picker_selection(-(repeat as isize)),
+            "picker.clear_query" => self.picker_clear_query(),
+            "picker.delete_word" => self.picker_delete_word(),
             "library.open" => {
                 self.open_library_in_active_pane();
             }

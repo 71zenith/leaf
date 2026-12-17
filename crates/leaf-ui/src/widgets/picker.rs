@@ -11,6 +11,7 @@ use iced::{Background, Element, Event, Length, Rectangle, Size};
 
 use std::collections::BTreeMap;
 
+use leaf_core::command::CommandInvocation;
 use leaf_core::config::BindingValue;
 use leaf_core::picker::{PickerCandidate, PickerState};
 
@@ -32,7 +33,7 @@ pub fn picker_input_id(generation: u64) -> &'static str {
 struct InterceptedInput<'a, M> {
     inner: Element<'a, M>,
     ime_preedit: bool,
-    on_control: fn(PickerControlKey) -> M,
+    on_command: fn(CommandInvocation) -> M,
     picker_bindings: &'a BTreeMap<String, BindingValue>,
     /// Engine query snapshot: the overlay renders THIS (single
     /// source of truth), because iced's TextInput does not
@@ -132,17 +133,17 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
                 repeat,
                 ..
             }) = event
-            && let Some(ctrl) =
-                match_picker_control_key(modified_key, *modifiers, self.picker_bindings)
+            && let Some(command) =
+                match_picker_command(modified_key, *modifiers, self.picker_bindings)
         {
             // Held Enter/Esc must not re-commit a freshly opened picker
             // (or unwind two tiers) on autorepeat. Navigation repeats
             // (C-n/C-p/arrows) and text typing still flow through.
-            if *repeat && matches!(ctrl, PickerControlKey::Enter { .. } | PickerControlKey::Esc) {
+            if *repeat && matches!(command.name.as_str(), "picker.confirm" | "picker.cancel") {
                 shell.capture_event();
                 return;
             }
-            shell.publish((self.on_control)(ctrl));
+            shell.publish((self.on_command)(command));
             shell.capture_event();
             return;
         }
@@ -336,15 +337,16 @@ impl<'a, M: 'a> From<InterceptedInput<'a, M>> for Element<'a, M> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub enum PickerControlKey {
-    Esc,
-    Enter { secondary: bool },
-    Tab,
-    Up,
-    Down,
-    ClearLine,
-    DeleteWord,
+fn picker_command(name: &'static str) -> CommandInvocation {
+    CommandInvocation::new(name)
+}
+
+fn picker_confirm(secondary: bool) -> CommandInvocation {
+    if secondary {
+        picker_command("picker.confirm").with_args(vec!["secondary".to_owned()])
+    } else {
+        picker_command("picker.confirm")
+    }
 }
 
 /// Canonical picker token for a key event. Delegates to the one
@@ -364,25 +366,25 @@ fn picker_action_name(bindings: &BTreeMap<String, BindingValue>, token: &str) ->
     }
 }
 
-pub fn match_picker_control_key(
+/// The picker action a key press maps to, as a registered command.
+/// Configured bindings ([keymap.picker]) win; unmapped tokens keep
+/// the built-in behavior below.
+pub fn match_picker_command(
     key: &Key,
     modifiers: keyboard::Modifiers,
     bindings: &BTreeMap<String, BindingValue>,
-) -> Option<PickerControlKey> {
-    // Configured bindings first ([keymap.picker]); unmapped tokens
-    // keep the built-in behavior below.
+) -> Option<CommandInvocation> {
     if let Some(token) = picker_key_token(key, modifiers)
         && let Some(action) = picker_action_name(bindings, &token)
     {
         return match action.as_str() {
-            "cancel" => Some(PickerControlKey::Esc),
-            "confirm" => Some(PickerControlKey::Enter { secondary: false }),
-            "confirm-split" => Some(PickerControlKey::Enter { secondary: true }),
-            "next" => Some(PickerControlKey::Down),
-            "prev" => Some(PickerControlKey::Up),
-            "tab" => Some(PickerControlKey::Tab),
-            "clear-line" => Some(PickerControlKey::ClearLine),
-            "delete-word" => Some(PickerControlKey::DeleteWord),
+            "cancel" => Some(picker_command("picker.cancel")),
+            "confirm" => Some(picker_confirm(false)),
+            "confirm-split" => Some(picker_confirm(true)),
+            "next" | "tab" => Some(picker_command("picker.next")),
+            "prev" => Some(picker_command("picker.prev")),
+            "clear-line" => Some(picker_command("picker.clear_query")),
+            "delete-word" => Some(picker_command("picker.delete_word")),
             _ => None,
         };
     }
@@ -391,28 +393,24 @@ pub fn match_picker_control_key(
         return None;
     }
     match key {
-        Key::Named(Named::Escape) => Some(PickerControlKey::Esc),
-        Key::Named(Named::Enter) => Some(PickerControlKey::Enter {
-            secondary: modifiers.shift() || modifiers.control(),
-        }),
+        Key::Named(Named::Escape) => Some(picker_command("picker.cancel")),
+        Key::Named(Named::Enter) => Some(picker_confirm(modifiers.shift() || modifiers.control())),
         Key::Named(Named::Tab) => {
             if modifiers.shift() {
-                Some(PickerControlKey::Up)
+                Some(picker_command("picker.prev"))
             } else {
-                Some(PickerControlKey::Tab)
+                Some(picker_command("picker.next"))
             }
         }
-        Key::Named(Named::ArrowUp) => Some(PickerControlKey::Up),
-        Key::Named(Named::ArrowDown) => Some(PickerControlKey::Down),
-        Key::Named(Named::Space) if modifiers.control() => {
-            Some(PickerControlKey::Enter { secondary: true })
-        }
+        Key::Named(Named::ArrowUp) => Some(picker_command("picker.prev")),
+        Key::Named(Named::ArrowDown) => Some(picker_command("picker.next")),
+        Key::Named(Named::Space) if modifiers.control() => Some(picker_confirm(true)),
         Key::Character(s) if modifiers.control() => match s.to_ascii_lowercase().as_str() {
-            "n" => Some(PickerControlKey::Down),
-            "p" => Some(PickerControlKey::Up),
-            "u" => Some(PickerControlKey::ClearLine),
-            "w" => Some(PickerControlKey::DeleteWord),
-            " " => Some(PickerControlKey::Enter { secondary: true }),
+            "n" => Some(picker_command("picker.next")),
+            "p" => Some(picker_command("picker.prev")),
+            "u" => Some(picker_command("picker.clear_query")),
+            "w" => Some(picker_command("picker.delete_word")),
+            " " => Some(picker_confirm(true)),
             _ => None,
         },
         _ => None,
@@ -428,7 +426,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     window_width: f32,
     ime_preedit: bool,
     on_query: fn(String) -> M,
-    on_control: fn(PickerControlKey) -> M,
+    on_command: fn(CommandInvocation) -> M,
     on_backdrop_click: M,
     on_card_click: M,
     on_select_row: fn(usize) -> M,
@@ -496,7 +494,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let intercepted = InterceptedInput {
         inner: input._boxed(),
         ime_preedit,
-        on_control,
+        on_command,
         picker_bindings,
         query: picker.query.clone(),
         generation: picker.query_generation,
