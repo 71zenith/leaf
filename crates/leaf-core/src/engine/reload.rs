@@ -23,7 +23,9 @@ impl AppState {
             .map(|(lp, _)| (lp, buffer.mupdf_page_index(lp)))
             .collect();
 
-        self.pool.mailbox().set_buffer_epoch(buffer_id, new_epoch);
+        if let Some(mailbox) = self.worker_mailbox() {
+            mailbox.set_buffer_epoch(buffer_id, new_epoch);
+        }
         self.prune_versions(buffer_id, new_epoch);
         // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
         // they are the zero-flicker fallback until their new-epoch
@@ -147,7 +149,9 @@ impl AppState {
     }
 
     pub(super) fn reflow_open_epubs(&mut self) {
-        self.pool.update_epub_config(self.config.raw.epub.clone());
+        if let Some(pool) = &self.pool {
+            pool.update_epub_config(self.config.raw.epub.clone());
+        }
         let epub_cfg = self.config.raw.epub.clone();
         let all_ids = self.buffers.mru_ids().to_vec();
         for buffer_id in all_ids {

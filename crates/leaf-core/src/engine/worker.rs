@@ -62,7 +62,8 @@ impl AppState {
                         .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize))
                         .is_some_and(|sz| !sz.measured);
                     if unmeasured {
-                        self.failed_tiles.insert(tile_id, Instant::now());
+                        let now = self.clock.now();
+                        self.failed_tiles.insert(tile_id, now);
                     }
                     for pane in self.layout.iter() {
                         if pane.buffer_id == Some(tile_id.buffer_id) {
@@ -111,7 +112,8 @@ impl AppState {
                     if self.failed_measures.len() > 8192 {
                         self.failed_measures.clear();
                     }
-                    self.failed_measures.insert(page_key, Instant::now());
+                    let now = self.clock.now();
+                    self.failed_measures.insert(page_key, now);
                     return;
                 }
                 self.failed_measures.remove(&page_key);
@@ -158,7 +160,8 @@ impl AppState {
                 if self.failed_tiles.len() > 8192 {
                     self.failed_tiles.clear();
                 }
-                self.failed_tiles.insert(tile_id, Instant::now());
+                let now = self.clock.now();
+                self.failed_tiles.insert(tile_id, now);
             }
             WorkerEvent::SearchProgress {
                 buffer_id,
@@ -261,8 +264,9 @@ impl AppState {
             WorkerEvent::FileChangedOnDisk(path) => {
                 if let Some(buffer_id) = self.buffers.find_by_canonical_path(&path)
                     && let Some(buffer) = self.buffers.get(buffer_id)
+                    && let Some(mailbox) = self.worker_mailbox()
                 {
-                    self.pool.mailbox().enqueue_verify_reload(VerifyReloadJob {
+                    mailbox.enqueue_verify_reload(VerifyReloadJob {
                         buffer_id,
                         generation: buffer_generation(buffer_id),
                         expected_epoch: buffer.reload_epoch,
@@ -283,10 +287,12 @@ impl AppState {
                 // supersedes this snapshot: applying ours first would
                 // bump the epoch and get the newer one rejected as
                 // stale, sticking the buffer on old content.
-                let newer_pending = self.pool.mailbox().has_newer_reload(buffer_id, seq);
-                self.pool.mailbox().finish_reload(buffer_id, seq);
-                if newer_pending {
-                    return;
+                if let Some(mailbox) = self.worker_mailbox() {
+                    let newer_pending = mailbox.has_newer_reload(buffer_id, seq);
+                    mailbox.finish_reload(buffer_id, seq);
+                    if newer_pending {
+                        return;
+                    }
                 }
                 let matches = self.buffers.get(buffer_id).is_some_and(|b| {
                     buffer_generation(b.id) == generation && b.reload_epoch == expected_epoch

@@ -66,13 +66,15 @@ impl AppState {
         let req_seq = self.pending_open_seq;
         self.pending_open_by_pane
             .insert(pane_id, (req_seq, canonical.clone(), jump_origin));
-        self.pool.mailbox().enqueue_open_document(OpenDocumentJob {
-            slot,
-            pane_id,
-            path: canonical,
-            format,
-            request_seq: req_seq,
-        });
+        if let Some(mailbox) = self.worker_mailbox() {
+            mailbox.enqueue_open_document(OpenDocumentJob {
+                slot,
+                pane_id,
+                path: canonical,
+                format,
+                request_seq: req_seq,
+            });
+        }
         Ok(None)
     }
 
@@ -110,7 +112,9 @@ impl AppState {
             }
             self.main_docs
                 .retain(|v, _| version_survives_reload(v, id, epoch));
-            self.pool.mailbox().set_buffer_epoch(id, epoch);
+            if let Some(mailbox) = self.worker_mailbox() {
+                mailbox.set_buffer_epoch(id, epoch);
+            }
             let unmeasured_pages: Vec<usize> = buffer
                 .page_sizes
                 .iter()

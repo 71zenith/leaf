@@ -37,7 +37,9 @@ impl AppState {
                 ));
             }
         }
-        self.pool.mailbox().enqueue_measure_jobs(jobs);
+        if let Some(mailbox) = self.worker_mailbox() {
+            mailbox.enqueue_measure_jobs(jobs);
+        }
     }
 
     fn tile_id_for(buffer: &Buffer, page_idx: u32, zoom_bucket: u16) -> TileId {
@@ -51,7 +53,7 @@ impl AppState {
 
     fn clear_pane_render_state(&self, pane_id: PaneId) {
         self.tiles.clear_pane_protected(pane_id);
-        self.pool.mailbox().clear_pane(pane_id);
+        self.tile_requests.clear_pane(pane_id);
     }
 
     /// Enqueue a measure job for a visible page whose size is still
@@ -61,10 +63,11 @@ impl AppState {
         let key = buffer.page_key(page_idx);
         // Backoff after a failed probe (mirrors the failed-tile
         // negative cache): a corrupt page must not churn workers.
+        let now = self.clock.now();
         if self
             .failed_measures
             .get(&key)
-            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5))
+            .is_some_and(|t| now.saturating_duration_since(*t) < std::time::Duration::from_secs(5))
         {
             return;
         }
@@ -75,19 +78,20 @@ impl AppState {
         if !newly {
             return;
         }
-        self.pool
-            .mailbox()
-            .enqueue_measure_jobs(vec![Self::make_measure_job(
+        if let Some(mailbox) = self.worker_mailbox() {
+            mailbox.enqueue_measure_jobs(vec![Self::make_measure_job(
                 buffer,
                 buffer.reload_epoch,
                 page_idx as usize,
             )]);
+        }
     }
 
     pub(super) fn tile_failed_recently(&self, tile_id: &TileId) -> bool {
+        let now = self.clock.now();
         self.failed_tiles
             .get(tile_id)
-            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5))
+            .is_some_and(|t| now.saturating_duration_since(*t) < std::time::Duration::from_secs(5))
     }
 
     fn make_tile_job(
@@ -323,8 +327,7 @@ impl AppState {
         }
 
         self.tiles.set_pane_protected(pane.id, protected_tiles);
-        self.pool
-            .mailbox()
+        self.tile_requests
             .set_pane_requests(pane.id, visible_jobs, prefetch_jobs);
     }
 }

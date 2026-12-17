@@ -282,7 +282,7 @@ impl AppState {
             self.refresh_selection_or_search_flag();
             self.pointer_drag_origin = Some(pane_pos);
             self.pointer_drag_moved = false;
-            let now = Instant::now();
+            let now = self.clock.now();
             let click_count = self.click_count_for(pane_id, pane_pos, now);
             if let Some(slot) = self.slot_for_pane_id(pane_id)
                 && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
@@ -335,7 +335,8 @@ impl AppState {
             // (follow, or peek when hinting with `F`).
             self.pointer_drag_origin = Some(pane_pos);
             self.pointer_drag_moved = false;
-            self.click_state = Some((Instant::now(), pane_id, pane_pos, 1));
+            let now = self.clock.now();
+            self.click_state = Some((now, pane_id, pane_pos, 1));
             return effects;
         }
         // Pointer input must not spawn a mouse selection (or follow
@@ -357,7 +358,7 @@ impl AppState {
             self.float = None;
         }
 
-        let now = Instant::now();
+        let now = self.clock.now();
         let click_count = self.click_count_for(pane_id, pane_pos, now);
         self.click_state = Some((now, pane_id, pane_pos, click_count));
         self.pointer_drag_moved = false;
@@ -680,8 +681,11 @@ impl AppState {
         let had_press = self.pointer_drag_origin.take().is_some();
         self.pointer_drag_moved = false;
 
+        let now = self.clock.now();
         let valid_single_click = self.click_state.is_some_and(|(t, press_pane, _, c)| {
-            press_pane == pane_id && c == 1 && t.elapsed() <= Duration::from_millis(800)
+            press_pane == pane_id
+                && c == 1
+                && now.saturating_duration_since(t) <= Duration::from_millis(800)
         });
         let click_count = self.click_state.map(|(_, _, _, c)| c).unwrap_or(1);
 

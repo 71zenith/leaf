@@ -19,7 +19,7 @@ use leaf_core::config::{Config, XdgDirs};
 use leaf_core::keymap::{KeyResolution, KeyResolver, KeyTrie};
 use leaf_core::pane::SplitSlot;
 use leaf_core::picker::PickerPayload;
-use leaf_core::render::{TileId, WorkerEvent};
+use leaf_core::render::{RecordingMailbox, TileId, TileRequest, TileRequests, WorkerEvent};
 use leaf_core::store::{SavedDocState, StoreHandle};
 use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity};
 
@@ -563,4 +563,64 @@ fn stale_tile_rasters_never_reach_the_gpu() {
         EngineEffect::UploadTile { tile_id, .. } if *tile_id == live
     )));
     assert!(app.tiles().get_cached(&live).is_some());
+}
+
+#[test]
+fn with_parts_records_tile_requests_and_uses_the_injected_clock() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = XdgDirs::from_root(tmp.path());
+    let (tx, _rx) = channel(64);
+    let (clock, clock_handle) = leaf_core::clock::test_clock();
+    let recording = Arc::new(RecordingMailbox::new());
+    let tile_requests: Arc<dyn TileRequests> = recording.clone();
+    let mut app = AppState::with_parts(
+        xdg,
+        Config::default(),
+        tx,
+        clock_handle,
+        tile_requests,
+        None,
+    );
+
+    let pdf = tmp.path().join("seams.pdf");
+    write_text_pdf(&pdf, &["page one", "page two"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+
+    let visible = recording
+        .take_requests()
+        .into_iter()
+        .find_map(|request| match request {
+            TileRequest::SetPane { visible, .. } if !visible.is_empty() => Some(visible),
+            _ => None,
+        })
+        .expect("opening a document schedules visible tiles");
+    let pane_id = visible[0].pane_id;
+    let tile_id = visible[0].tile_id;
+
+    app.handle_worker_event(WorkerEvent::RenderFailed {
+        pane_id,
+        tile_id,
+        error: "boom".to_owned(),
+    });
+    let _ = recording.take_requests();
+    app.schedule_renders_for_pane_id(pane_id);
+    let requests = recording.take_requests();
+    let retried = requests.iter().any(|request| match request {
+        TileRequest::SetPane { visible, .. } => visible.iter().any(|job| job.tile_id == tile_id),
+        _ => false,
+    });
+    assert!(!retried, "failed tile must be suppressed before backoff");
+
+    clock.advance(Duration::from_secs(6));
+    let _ = recording.take_requests();
+    app.schedule_renders_for_pane_id(pane_id);
+    let requests = recording.take_requests();
+    let retried = requests.iter().any(|request| match request {
+        TileRequest::SetPane { visible, .. } => visible.iter().any(|job| job.tile_id == tile_id),
+        _ => false,
+    });
+    assert!(
+        retried,
+        "failed tile retries once the injected clock passes backoff"
+    );
 }

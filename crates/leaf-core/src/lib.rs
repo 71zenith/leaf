@@ -1,6 +1,7 @@
 pub mod analytics;
 pub mod bookmarks;
 pub mod buffer;
+pub mod clock;
 pub mod command;
 pub mod config;
 pub mod dict;
@@ -20,6 +21,7 @@ pub mod selection;
 pub mod store;
 pub mod text;
 
+pub use clock::{Clock, SystemClock, TestClock};
 pub use config::expand_tilde;
 pub use engine::{AppState, EngineEffect, InputMode, NotifySeverity};
 pub use error::{LeafError, Result};

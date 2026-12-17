@@ -194,7 +194,9 @@ impl AppState {
                 covers_dir: covers_dir.clone(),
             });
         }
-        let dropped = self.pool.mailbox().replace_cover_jobs(&keep_keys, jobs);
+        let dropped = self.worker_mailbox().map_or_else(Vec::new, |mailbox| {
+            mailbox.replace_cover_jobs(&keep_keys, jobs)
+        });
         for key in dropped {
             self.cover_cache.unmark_in_flight(&key);
         }

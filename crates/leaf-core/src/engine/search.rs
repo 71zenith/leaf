@@ -74,7 +74,9 @@ impl AppState {
             picker.refresh_search_results(&[], note);
         }
 
-        self.pool.mailbox().enqueue_search_job(job);
+        if let Some(mailbox) = self.worker_mailbox() {
+            mailbox.enqueue_search_job(job);
+        }
     }
 
     pub fn clear_search(&mut self) {

@@ -31,6 +31,7 @@ use crate::buffer::{
     DocumentWatcher, LinkTarget, PageLink, buffer_generation, extract_page_links_from_doc,
     open_mupdf_document,
 };
+use crate::clock::{Clock, SystemClock};
 use crate::command::{CommandInvocation, CommandQueue, CommandRegistry};
 use crate::config::{Config, DictScanModifier, WindowOverrides, XdgDirs};
 use crate::dict::{
@@ -63,14 +64,15 @@ use crate::pipe::{
     PipeTokens, RegionSelectState, rasterize_page_region_png, spawn_pipe_command,
     sweep_pid_temp_dir,
 };
+use crate::render::mailbox::RenderMailbox;
 use crate::render::{
     MeasurePageJob, OpenDocumentJob, RenderCoverJob, RenderPageJob, SearchDocumentJob,
-    TileAcceptance, TileCache, TileId, VerifyReloadJob, WorkerEvent, WorkerPool,
-    clamp_raster_dimensions,
+    TileAcceptance, TileCache, TileId, TileRequests, VerifyReloadJob, WorkerEvent, WorkerMailbox,
+    WorkerPool, clamp_raster_dimensions,
 };
 use crate::search::SearchState;
 use crate::selection::{SelectionState, hit_test_char, line_bounds_around, word_bounds_around};
-use crate::store::{SavedDocState, StoreHandle, now_unix_secs};
+use crate::store::{InitialStoreData, SavedDocState, StoreHandle};
 use crate::text::{PageTextData, extract_page_text_from_doc, merge_line_union_rects};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +187,9 @@ pub struct AppState {
     tiles: TileCache,
     commands: CommandRegistry,
     command_queue: CommandQueue,
-    pool: WorkerPool,
+    clock: Arc<dyn Clock>,
+    tile_requests: Arc<dyn TileRequests>,
+    pool: Option<WorkerPool>,
     watcher: Option<DocumentWatcher>,
     picker: Option<PickerState>,
     float: Option<FloatSurfaceState>,
@@ -258,6 +262,89 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(xdg: XdgDirs, config: Config, worker_events_tx: Sender<WorkerEvent>) -> Self {
+        let (store, initial_data) = match StoreHandle::open_and_load_with_options(
+            &xdg.state_db(),
+            config.raw.analytics.enabled,
+        ) {
+            Ok((handle, data)) => (Some(handle), data),
+            Err(err) => {
+                tracing::warn!(%err, "failed to open SQLite state store");
+                (None, InitialStoreData::default())
+            }
+        };
+
+        let InitialStoreData {
+            docs,
+            recent_files,
+            yank_ring,
+            bookmarks: saved_bookmarks,
+            page_dwell,
+        } = initial_data;
+
+        let mut bookmarks = BookmarkStore::default();
+        bookmarks.load_all(saved_bookmarks);
+
+        let mut analytics = AnalyticsEngine::default();
+        let pace_by_path: Vec<(PathBuf, Vec<f32>)> = docs
+            .iter()
+            .map(|(p, doc)| (p.clone(), doc.pace_samples.clone()))
+            .collect();
+        analytics.hydrate(page_dwell, pace_by_path);
+
+        let watcher = DocumentWatcher::spawn(
+            config.raw.general.reload_debounce_ms,
+            worker_events_tx.clone(),
+        );
+        let pool = WorkerPool::spawn(
+            config.raw.render.worker_threads,
+            config.raw.epub.clone(),
+            worker_events_tx.clone(),
+            crate::render::pool::WorkerLimits {
+                doc_cache: config.raw.render.worker_doc_cache,
+                preopened_grace: std::time::Duration::from_secs(
+                    config.raw.render.preopened_grace_secs,
+                ),
+                text_cache: config.raw.render.worker_text_cache,
+                search_throttle_pages: config.raw.render.search_throttle_pages,
+                display_list_cache: config.raw.render.display_list_cache,
+            },
+        );
+        let tile_requests: Arc<dyn TileRequests> =
+            Arc::new(WorkerMailbox::new(Arc::clone(pool.mailbox())));
+        let discord = if config.raw.discord.enabled {
+            DiscordWorker::spawn(&config.raw.discord.client_id)
+        } else {
+            None
+        };
+        let dict_reader = DictReader::open_readonly(&xdg.dicts_db());
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+
+        let mut state =
+            Self::with_parts(xdg, config, worker_events_tx, clock, tile_requests, store);
+        state.pool = Some(pool);
+        state.watcher = watcher;
+        state.discord = discord;
+        state.dict_reader = dict_reader;
+        state.bookmarks = bookmarks;
+        state.analytics = analytics;
+        state.recent_files = recent_files;
+        state.yank_ring = yank_ring;
+        state.saved_docs = docs;
+        state
+    }
+
+    /// Build a state from its three external collaborators — clock,
+    /// tile requests and store — without spawning a worker pool, a
+    /// file watcher or background threads. Production `new` delegates
+    /// here after creating the real ones.
+    pub fn with_parts(
+        xdg: XdgDirs,
+        config: Config,
+        worker_events_tx: Sender<WorkerEvent>,
+        clock: Arc<dyn Clock>,
+        tile_requests: Arc<dyn TileRequests>,
+        store: Option<StoreHandle>,
+    ) -> Self {
         let mut pane_ids = PaneIdAllocator::default();
         let primary_id = pane_ids.alloc();
         let base_view = config.view_settings_for_path(None);
@@ -282,52 +369,6 @@ impl AppState {
             config.raw.render.vram_budget_mb,
             config.raw.render.ram_budget_mb,
         );
-        let (store, initial_data) = match StoreHandle::open_and_load_with_options(
-            &xdg.state_db(),
-            config.raw.analytics.enabled,
-        ) {
-            Ok((handle, data)) => (Some(handle), data),
-            Err(err) => {
-                tracing::warn!(%err, "failed to open SQLite state store");
-                (None, Default::default())
-            }
-        };
-
-        let mut bookmarks = BookmarkStore::default();
-        bookmarks.load_all(initial_data.bookmarks);
-
-        let mut analytics = AnalyticsEngine::default();
-        let pace_by_path: Vec<(PathBuf, Vec<f32>)> = initial_data
-            .docs
-            .iter()
-            .map(|(p, doc)| (p.clone(), doc.pace_samples.clone()))
-            .collect();
-        analytics.hydrate(initial_data.page_dwell, pace_by_path);
-
-        let watcher = DocumentWatcher::spawn(
-            config.raw.general.reload_debounce_ms,
-            worker_events_tx.clone(),
-        );
-        let pool = WorkerPool::spawn(
-            config.raw.render.worker_threads,
-            config.raw.epub.clone(),
-            worker_events_tx.clone(),
-            crate::render::pool::WorkerLimits {
-                doc_cache: config.raw.render.worker_doc_cache,
-                preopened_grace: std::time::Duration::from_secs(
-                    config.raw.render.preopened_grace_secs,
-                ),
-                text_cache: config.raw.render.worker_text_cache,
-                search_throttle_pages: config.raw.render.search_throttle_pages,
-                display_list_cache: config.raw.render.display_list_cache,
-            },
-        );
-        let discord = if config.raw.discord.enabled {
-            DiscordWorker::spawn(&config.raw.discord.client_id)
-        } else {
-            None
-        };
-        let dict_reader = DictReader::open_readonly(&xdg.dicts_db());
         crate::buffer::set_epub_font_family(if config.raw.epub.enabled {
             config.raw.epub.font_family.clone().into()
         } else {
@@ -352,8 +393,10 @@ impl AppState {
             tiles,
             commands: CommandRegistry::with_builtins(),
             command_queue: CommandQueue::new(),
-            pool,
-            watcher,
+            clock,
+            tile_requests,
+            pool: None,
+            watcher: None,
             picker: None,
             float: None,
             magnify: None,
@@ -365,30 +408,30 @@ impl AppState {
                 q.set_max_items(toast_max_items);
                 q
             },
-            recent_files: initial_data.recent_files,
-            bookmarks,
+            recent_files: Vec::new(),
+            bookmarks: BookmarkStore::default(),
             mru_ex_commands: Vec::new(),
             selection: None,
             visual: None,
             visual_last: None,
             search: SearchState::default(),
             search_debounce_seq: 0,
-            yank_ring: initial_data.yank_ring,
+            yank_ring: Vec::new(),
             text_cache: crate::render::LruCache::new(text_cache_pages),
             image_cache: crate::render::LruCache::new(64),
             link_cache: crate::render::LruCache::new(link_cache_pages),
             main_docs: HashMap::new(),
             hovered_link: None,
             store,
-            saved_docs: initial_data.docs,
+            saved_docs: HashMap::new(),
             cover_cache: CoverCache::default(),
             parked_libraries: HashMap::new(),
             swallow_next_pointer_up: false,
             cover_gen: 0,
             last_calibre_books: Vec::new(),
-            analytics,
+            analytics: AnalyticsEngine::default(),
             window_focused: true,
-            discord,
+            discord: None,
             discord_session_doc: None,
             discord_debounce_seq: 0,
             pending_effects: Vec::new(),
@@ -408,9 +451,13 @@ impl AppState {
             selection_press_anchor: None,
             pending_open_seq: 0,
             pending_open_by_pane: HashMap::new(),
-            dict_reader,
+            dict_reader: None,
             last_dict_scan: None,
         }
+    }
+
+    fn worker_mailbox(&self) -> Option<&RenderMailbox> {
+        self.pool.as_ref().map(|pool| pool.mailbox().as_ref())
     }
 
     pub fn layout_metrics(&self) -> LayoutMetrics {
@@ -516,7 +563,9 @@ impl AppState {
         let old_library_path = self.config.raw.calibre.library_path.clone();
 
         self.trie = KeyTrie::from_config(&new_cfg.raw);
-        self.pool.update_epub_config(new_cfg.raw.epub.clone());
+        if let Some(pool) = &self.pool {
+            pool.update_epub_config(new_cfg.raw.epub.clone());
+        }
         self.config = new_cfg;
         self.toasts
             .set_max_items(self.config.raw.general.toast_max_items);
@@ -632,7 +681,7 @@ impl AppState {
             norm_x: pane.anchor.norm_x,
             zoom_mode: eff.zoom_mode,
             overrides: pane.overrides,
-            last_opened: now_unix_secs(),
+            last_opened: self.clock.unix_secs(),
             total_pages: buffer.page_count() as u32,
             pace_samples: self.analytics.pace_samples_for(&buffer.path).to_vec(),
         };
@@ -665,8 +714,10 @@ impl AppState {
             }
             self.persist_pane_doc_state(slot);
         }
+        let now = self.clock.now();
+        let now_unix = self.clock.unix_secs();
         self.analytics
-            .flush_on_shutdown_at(Instant::now(), now_unix_secs(), self.store.as_ref());
+            .flush_on_shutdown_at(now, now_unix, self.store.as_ref());
         if let Some(d) = &mut self.discord {
             d.shutdown();
         }
@@ -890,8 +941,10 @@ impl AppState {
     /// Record user input activity for pace sampling (engine-internal
     /// use of the store handle; keeps the disjoint-field borrow local).
     pub fn analytics_on_input(&mut self) {
+        let now = self.clock.now();
+        let now_unix = self.clock.unix_secs();
         self.analytics
-            .on_input_at(Instant::now(), now_unix_secs(), self.store.as_ref());
+            .on_input_at(now, now_unix, self.store.as_ref());
     }
     pub fn hovered_link(&self) -> &Option<(PaneId, PageLink)> {
         &self.hovered_link

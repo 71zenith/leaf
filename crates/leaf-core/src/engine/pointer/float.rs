@@ -197,7 +197,7 @@ impl AppState {
                     target_w: tw,
                     target_h: th,
                 };
-                self.pool.mailbox().enqueue_single_visible(job);
+                self.tile_requests.enqueue_single_visible(job);
             }
             FloatPayload::PdfLinkPeek {
                 buffer_id,

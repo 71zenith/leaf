@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod mailbox;
 pub mod pool;
+pub mod requests;
 
 pub use cache::{CachedTile, LruCache, TileAcceptance, TileCache, TileId};
 pub use mailbox::{
@@ -8,6 +9,7 @@ pub use mailbox::{
     SearchDocumentJob, VerifyReloadJob, WorkerJob,
 };
 pub use pool::{WorkerEvent, WorkerPool};
+pub use requests::{RecordingMailbox, TileRequest, TileRequests, WorkerMailbox};
 
 /// Clamp rendered pixel dimensions so `max(w, h) <= max_texture_edge` (2560..=3072px)
 /// while preserving aspect ratio.

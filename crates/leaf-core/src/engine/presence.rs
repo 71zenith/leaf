@@ -45,7 +45,7 @@ impl AppState {
         let session_start_ts = match &self.discord_session_doc {
             Some((p, ts)) if p == &file_path => *ts,
             _ => {
-                let ts = now_unix_secs();
+                let ts = self.clock.unix_secs();
                 self.discord_session_doc = Some((file_path.clone(), ts));
                 ts
             }
@@ -122,8 +122,8 @@ impl AppState {
     }
 
     pub fn sync_analytics_for_active_pane(&mut self, is_sequential: bool) {
-        let now = Instant::now();
-        let now_unix = now_unix_secs();
+        let now = self.clock.now();
+        let now_unix = self.clock.unix_secs();
         let pane = self.active_pane();
         let pane_id = pane.id;
         let Some(buffer_id) = pane.buffer_id else {
@@ -157,11 +157,9 @@ impl AppState {
 
     pub fn on_window_focus_change(&mut self, focused: bool) {
         self.window_focused = focused;
-        self.analytics.on_focus_change_at(
-            focused,
-            Instant::now(),
-            now_unix_secs(),
-            self.store.as_ref(),
-        );
+        let now = self.clock.now();
+        let now_unix = self.clock.unix_secs();
+        self.analytics
+            .on_focus_change_at(focused, now, now_unix, self.store.as_ref());
     }
 }

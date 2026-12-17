@@ -30,7 +30,7 @@ impl AppState {
             SplitLayout::Dual {
                 primary, secondary, ..
             } => {
-                self.pool.mailbox().clear_pane(active_id);
+                self.tile_requests.clear_pane(active_id);
                 self.pane_ids.free(active_id);
                 let survivor = match self.active_slot {
                     SplitSlot::Primary => secondary.clone(),
@@ -98,7 +98,9 @@ impl AppState {
             self.clear_search();
         }
         self.tiles.evict_buffer(closed_buffer_id);
-        self.pool.mailbox().remove_buffer(closed_buffer_id);
+        if let Some(mailbox) = self.worker_mailbox() {
+            mailbox.remove_buffer(closed_buffer_id);
+        }
 
         let next_buffer_id = self.buffers.mru_ids().first().copied();
         let mut cleared_panes: SmallVec<[PaneId; 2]> = SmallVec::new();
@@ -186,8 +188,10 @@ impl AppState {
                 self.sync_analytics_for_active_pane(is_seq);
                 self.schedule_discord_debounce();
             } else {
+                let now = self.clock.now();
+                let now_unix = self.clock.unix_secs();
                 self.analytics
-                    .on_input_at(Instant::now(), now_unix_secs(), self.store.as_ref());
+                    .on_input_at(now, now_unix, self.store.as_ref());
             }
         }
         self.persist_pane_doc_state(slot);
@@ -923,7 +927,7 @@ impl AppState {
             page,
             norm_y,
             norm_x,
-            updated_at: now_unix_secs(),
+            updated_at: self.clock.unix_secs(),
         };
         self.bookmarks.insert(entry.clone());
         if let Some(store) = &self.store {
