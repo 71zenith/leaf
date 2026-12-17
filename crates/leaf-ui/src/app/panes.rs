@@ -1,15 +1,23 @@
 use iced::Rectangle;
 
-use leaf_core::pane::{PaneId, SplitLayout, SplitSlot};
+use leaf_core::pane::{PaneId, SplitLayout, SplitMetrics, SplitSlot};
 
 use super::LeafApp;
 
 impl LeafApp {
-    pub(super) fn split_pane_widths(available_width: f32, ratio: f32) -> (f32, f32) {
-        let clamped_ratio = ratio.clamp(0.15, 0.85);
-        let primary_width = (available_width.max(2.0) * clamped_ratio).round().max(1.0);
-        let secondary_width = (available_width.max(2.0) - primary_width).max(1.0);
-        (primary_width, secondary_width)
+    /// The two pane rectangles for the current split, in logical
+    /// window coordinates.
+    ///
+    /// The view, pointer mapping and viewport sync all read these, so
+    /// they cannot disagree about where the split boundary is.
+    pub(super) fn split_pane_rects(&self) -> [[f32; 4]; 2] {
+        let content = self.content_bounds();
+        self.engine.layout().pane_rects(
+            [content.x, content.y, content.width, content.height],
+            SplitMetrics {
+                scale_factor: self.engine.scale_factor(),
+            },
+        )
     }
 
     pub(super) fn header_visible(&self) -> bool {
@@ -46,12 +54,11 @@ impl LeafApp {
     }
 
     pub(super) fn slot_at_cursor(&self) -> SplitSlot {
-        let SplitLayout::Dual { ratio, .. } = self.engine.layout() else {
+        if !self.engine.layout().is_dual() {
             return SplitSlot::Primary;
-        };
-        let content = self.content_bounds();
-        let (primary_width, _) = Self::split_pane_widths(content.width, *ratio);
-        if self.cursor_pos.x <= content.x + primary_width {
+        }
+        let rects = self.split_pane_rects();
+        if self.cursor_pos.x <= rects[0][0] + rects[0][2] {
             SplitSlot::Primary
         } else {
             SplitSlot::Secondary

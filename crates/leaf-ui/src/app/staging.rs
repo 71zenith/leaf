@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use leaf_core::pane::{
-    PaneId, SplitLayout, compute_layout_with_metrics, effective_display_scroll,
-    quantize_zoom_bucket,
+    PaneId, compute_layout_with_metrics, effective_display_scroll, quantize_zoom_bucket,
 };
 use leaf_core::render::TileId;
 
@@ -175,15 +174,12 @@ impl LeafApp {
             .iter()
             .map(|p| (p.id, p.is_library()))
             .collect();
-        let dual_ratio = match &self.engine.layout() {
-            SplitLayout::Dual { ratio, .. } => Some(*ratio),
-            SplitLayout::Single(_) => None,
-        };
+        let rects = self.split_pane_rects();
         match pane_info.as_slice() {
             [(id, is_library)] => {
                 deferred |= self.engine.set_pane_viewport_deferring_rerender(
                     *id,
-                    content.width,
+                    rects[0][2],
                     pane_height,
                     defer_if_cached,
                 );
@@ -195,20 +191,15 @@ impl LeafApp {
                 (primary_id, primary_is_library),
                 (secondary_id, secondary_is_library),
             ] => {
-                let Some(ratio) = dual_ratio else {
-                    return deferred;
-                };
-                let (primary_width, secondary_width) =
-                    Self::split_pane_widths(content.width, ratio);
                 deferred |= self.engine.set_pane_viewport_deferring_rerender(
                     *primary_id,
-                    primary_width,
+                    rects[0][2],
                     pane_height,
                     defer_if_cached,
                 );
                 deferred |= self.engine.set_pane_viewport_deferring_rerender(
                     *secondary_id,
-                    secondary_width,
+                    rects[1][2],
                     pane_height,
                     defer_if_cached,
                 );

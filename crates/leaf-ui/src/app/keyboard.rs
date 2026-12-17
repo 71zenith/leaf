@@ -8,7 +8,7 @@ use iced::window;
 
 use leaf_core::float::FloatTier;
 use leaf_core::keymap::{OverlayTier, RouteOutcome};
-use leaf_core::pane::{SplitLayout, SplitSlot};
+use leaf_core::pane::SplitSlot;
 use leaf_core::{InputMode, NotifySeverity};
 
 use crate::input::{physical_key_to_code, to_raw_key_input};
@@ -494,18 +494,13 @@ impl LeafApp {
                 } else {
                     0.0
                 };
-                let available_width = content.width.max(2.0);
-                let (pane_width, pane_x_offset) = match &self.engine.layout() {
-                    SplitLayout::Single(_) => (content.width, 0.0),
-                    SplitLayout::Dual { ratio, .. } => {
-                        let (primary_width, secondary_width) =
-                            Self::split_pane_widths(available_width, *ratio);
-                        match slot {
-                            SplitSlot::Primary => (primary_width, 0.0),
-                            SplitSlot::Secondary => (secondary_width, primary_width),
-                        }
-                    }
+                let rects = self.split_pane_rects();
+                let pane_rect = match slot {
+                    SplitSlot::Primary => rects[0],
+                    SplitSlot::Secondary => rects[1],
                 };
+                let pane_width = pane_rect[2];
+                let pane_x_offset = pane_rect[0] - content.x;
                 let pane_height = (content.height - progress_strip_height).max(1.0);
                 let pos = (
                     (self.cursor_pos.x - content.x - pane_x_offset).clamp(0.0, pane_width.max(1.0)),

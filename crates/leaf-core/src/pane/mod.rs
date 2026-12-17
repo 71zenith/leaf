@@ -19,7 +19,7 @@ pub use layout::{
     zoom_around_cursor_with_metrics,
 };
 pub use magnify::{MagnifyLimits, MagnifyState};
-pub use split::{SplitLayout, SplitSlot};
+pub use split::{SplitLayout, SplitMetrics, SplitSlot};
 
 slotmap::new_key_type! {
     pub struct PaneId;

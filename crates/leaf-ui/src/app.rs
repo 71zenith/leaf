@@ -970,26 +970,24 @@ impl LeafApp {
         match &self.engine.layout() {
             SplitLayout::Single(pane) => self.view_single_pane(ui, pane, true),
             SplitLayout::Dual {
-                primary,
-                secondary,
-                ratio,
+                primary, secondary, ..
             } => {
                 let p_active = self.engine.active_slot() == SplitSlot::Primary;
                 let s_active = self.engine.active_slot() == SplitSlot::Secondary;
 
                 let p_el = self.view_single_pane(ui, primary, p_active);
                 let s_el = self.view_single_pane(ui, secondary, s_active);
-
-                let p_weight = ((*ratio) * 1000.0).round().clamp(150.0, 850.0) as u16;
-                let s_weight = 1000u16.saturating_sub(p_weight).max(150);
+                // Pane widths come from core so the rendered boundary is
+                // the same one pointer mapping and viewport sync use.
+                let rects = self.split_pane_rects();
 
                 // Padding around pages separates vertical splits cleanly with zero divider line.
                 row![
                     container(p_el)
-                        .width(Length::FillPortion(p_weight))
+                        .width(Length::Fixed(rects[0][2]))
                         .height(Length::Fill),
                     container(s_el)
-                        .width(Length::FillPortion(s_weight))
+                        .width(Length::Fixed(rects[1][2]))
                         .height(Length::Fill),
                 ]
                 .width(Length::Fill)
