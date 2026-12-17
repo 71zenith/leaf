@@ -159,7 +159,7 @@ cache, it removes the hand-assembly.
 
 ## 4. Pane rects belong in core
 
-**Status: pending.**
+**Status: landed** (`cbc4cbc`).
 
 **Problem.** `leaf-ui` computed the two pane rectangles from
 `SplitLayout` and then told iced to lay out with `FillPortion(weights)`
@@ -180,7 +180,7 @@ before landing.
 
 ## 5. Picker actions are commands
 
-**Status: pending.**
+**Status: landed** (`14bf5af`).
 
 **Problem.** The picker had its own control path: a
 `PickerControlKey` enum carried `Esc` / `Enter { secondary }` /
