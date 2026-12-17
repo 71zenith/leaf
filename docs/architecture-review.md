@@ -209,7 +209,7 @@ is a set of commands that happen to be triggered from a modal.
 
 ## 6. Tile residency has one owner
 
-**Status: pending.**
+**Status: landed** (`938f343`).
 
 **Problem.** Residency was decided twice. `TileCache` accepted a
 raster, and `leaf-ui` separately checked the reload epoch and called
@@ -232,7 +232,7 @@ routing rasters through the engine is an `Arc` clone, not a copy.
 
 ## 7. Seams for tests
 
-**Status: pending.**
+**Status: landed** (`0493d3c`).
 
 **Problem.** `leaf-ui` has no tests because it has no seams: it
 constructs a real clock, a real worker mailbox and a real store
@@ -241,13 +241,17 @@ things through `AppState::new`.
 
 **Decision — exactly three seams, no more.**
 
-- `Clock` — `SystemClock` / `TestClock`.
-- `TileRequests` — three methods, `WorkerMailbox` / `RecordingMailbox`.
+- `Clock` — `SystemClock` / `TestClock`. Engine time reads and
+  backoff checks go through it; `TestClock::advance` moves both the
+  monotonic instant and Unix seconds.
+- `TileRequests` — three methods (`set_pane_requests`, `clear_pane`,
+  `enqueue_single_visible`) with `WorkerMailbox` / `RecordingMailbox`.
 - The store stays `Option<StoreHandle>` — no trait. It is optional
   already; a trait would be a second way to say "absent".
 
 `AppState::with_parts(...)` takes the three so a test can build a
-state without a window, a worker pool or a database.
+state without a window, a worker pool or a database; `AppState::new`
+creates the real collaborators and delegates to it.
 
 **Rejected.** A trait for every collaborator. Three seams is the
 smallest set that makes the engine testable; more would be
@@ -268,7 +272,8 @@ Two terms this review introduced are worth keeping fixed:
 
 The picker and the float are sibling slots, not variants of one
 enum, because the `Esc` ladder interleaves them. That decision is
-recorded as an ADR once the surface stack lands.
+recorded in `docs/adr/0001-sibling-picker-and-float-slots.md`, and
+the vocabulary lives in `GLOSSARY.md`.
 
 ---
 
