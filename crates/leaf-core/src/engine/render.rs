@@ -333,6 +333,7 @@ impl AppState {
             for tile_id in &evictions {
                 self.gpu_resident_tiles.remove(tile_id);
             }
+            self.last_staged_pages.clear();
             self.pending_effects
                 .push(EngineEffect::TileEvicted(evictions));
         }
@@ -434,5 +435,36 @@ impl AppState {
             }
         }
         self.pending_effects.extend(uploads);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::channel::mpsc::channel;
+    use tempfile::TempDir;
+
+    #[test]
+    fn flush_tile_evictions_clears_last_staged_pages() {
+        let tmp = TempDir::new().unwrap();
+        let xdg = XdgDirs::from_root(tmp.path());
+        let (tx, _rx) = channel(16);
+        let mut app = AppState::new(xdg, Config::default(), tx);
+        let pane_id = app.active_pane().id;
+        let bid = slotmap::SlotMap::<BufferId, ()>::with_key().insert(());
+        let epoch = crate::buffer::ReloadEpoch(1);
+        let tile = TileId::new(bid, epoch, 0, 100);
+        let rgba: Arc<[u8]> = Arc::from(vec![255u8; 4]);
+
+        app.tiles.accept(tile, 1, 1, rgba, Some(epoch));
+        app.gpu_resident_tiles.insert(tile);
+        app.last_staged_pages
+            .insert(pane_id, (bid, epoch, 0, 0, 100));
+
+        app.tiles.evict_page(bid, 0);
+        app.flush_tile_evictions();
+
+        assert!(app.last_staged_pages.is_empty());
+        assert!(!app.gpu_resident_tiles.contains(&tile));
     }
 }
