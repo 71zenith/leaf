@@ -416,17 +416,29 @@ impl LibraryState {
         if q.is_empty() {
             self.visible_sections = self.all_sections.clone();
         } else {
+            let filter = ParsedLibraryFilter::parse(q);
+            let pat = (!filter.free_text.is_empty()).then(|| {
+                Pattern::parse(
+                    &filter.free_text,
+                    CaseMatching::Ignore,
+                    Normalization::Smart,
+                )
+            });
             let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
-            let pat = Pattern::parse(q, CaseMatching::Ignore, Normalization::Smart);
             let mut matched_set: HashSet<usize> = HashSet::new();
             let mut scratch = Vec::new();
             for (idx, item) in self.all_items.iter().enumerate() {
-                let hay = &item.search_haystack;
-                scratch.clear();
-                let u32_hay = Utf32Str::new(hay, &mut scratch);
-                if pat.score(u32_hay, &mut matcher).is_some() {
-                    matched_set.insert(idx);
+                if !filter.matches_structured(item) {
+                    continue;
                 }
+                if let Some(pat) = &pat {
+                    scratch.clear();
+                    let u32_hay = Utf32Str::new(&item.search_haystack, &mut scratch);
+                    if pat.score(u32_hay, &mut matcher).is_none() {
+                        continue;
+                    }
+                }
+                matched_set.insert(idx);
             }
             self.visible_sections = self
                 .all_sections
@@ -971,6 +983,189 @@ pub fn local_book_key(path: &Path) -> String {
                 hex.push_str(&format!("{b:02x}"));
             }
             hex
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ParsedLibraryFilter {
+    authors: Vec<String>,
+    series: Vec<String>,
+    formats: Vec<String>,
+    status: Option<LibraryReadStatus>,
+    free_text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LibraryReadStatus {
+    Unread,
+    Reading,
+    Finished,
+}
+
+impl ParsedLibraryFilter {
+    fn parse(query: &str) -> Self {
+        let mut out = Self::default();
+        let mut rest = Vec::new();
+        for tok in query.split_whitespace() {
+            let lower = tok.to_ascii_lowercase();
+            if let Some(v) = lower.strip_prefix("author:") {
+                if !v.is_empty() {
+                    out.authors.push(v.to_owned());
+                }
+            } else if let Some(v) = lower.strip_prefix("series:") {
+                if !v.is_empty() {
+                    out.series.push(v.to_owned());
+                }
+            } else if let Some(v) = lower
+                .strip_prefix("fmt:")
+                .or_else(|| lower.strip_prefix("format:"))
+            {
+                if !v.is_empty() {
+                    out.formats.push(v.to_owned());
+                }
+            } else if matches!(lower.as_str(), "unread" | "is:unread") {
+                out.status = Some(LibraryReadStatus::Unread);
+            } else if matches!(lower.as_str(), "reading" | "is:reading") {
+                out.status = Some(LibraryReadStatus::Reading);
+            } else if matches!(lower.as_str(), "finished" | "is:finished") {
+                out.status = Some(LibraryReadStatus::Finished);
+            } else {
+                rest.push(tok);
+            }
+        }
+        out.free_text = rest.join(" ");
+        out
+    }
+
+    fn matches_structured(&self, item: &LibraryItem) -> bool {
+        if let Some(status) = self.status {
+            let ok = match status {
+                LibraryReadStatus::Unread => item.progress <= 0.001,
+                LibraryReadStatus::Reading => item.progress > 0.001 && item.progress < 0.99,
+                LibraryReadStatus::Finished => item.progress >= 0.99,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        if !self.authors.is_empty() {
+            let auth = item.authors_display().to_ascii_lowercase();
+            if !self.authors.iter().all(|a| auth.contains(a.as_str())) {
+                return false;
+            }
+        }
+        if !self.series.is_empty() {
+            let series = match &item.kind {
+                LibraryItemKind::Calibre {
+                    series_name: Some(s),
+                    ..
+                } => s.to_ascii_lowercase(),
+                _ => String::new(),
+            };
+            if !self.series.iter().all(|s| series.contains(s.as_str())) {
+                return false;
+            }
+        }
+        if !self.formats.is_empty() {
+            let has_fmt = self.formats.iter().all(|wanted| match &item.kind {
+                LibraryItemKind::Calibre { formats, .. } => formats
+                    .iter()
+                    .any(|f| f.format.as_str().eq_ignore_ascii_case(wanted)),
+                LibraryItemKind::Local { format, .. } => {
+                    format.as_str().eq_ignore_ascii_case(wanted)
+                }
+            });
+            if !has_fmt {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn calibre_item(
+        key: &str,
+        title: &str,
+        author: &str,
+        series: Option<&str>,
+        fmt: DocFormat,
+        progress: f32,
+    ) -> LibraryItem {
+        LibraryItem::new(
+            key.to_owned(),
+            LibraryItemKind::Calibre {
+                id: 1,
+                title: title.to_owned(),
+                authors: vec![author.to_owned()],
+                series_name: series.map(str::to_owned),
+                series_index: series.map(|_| 1.0),
+                cover_path: None,
+                formats: vec![LibraryFormat {
+                    format: fmt,
+                    path: PathBuf::from(format!("/tmp/{key}.{}", fmt.as_str())),
+                }],
+            },
+            progress,
+            0,
+        )
+    }
+
+    #[test]
+    fn structured_filter_tokens_combine_with_free_text() {
+        let items = vec![
+            calibre_item(
+                "a",
+                "Dune",
+                "Frank Herbert",
+                Some("Dune"),
+                DocFormat::Epub,
+                0.0,
+            ),
+            calibre_item(
+                "b",
+                "Foundation",
+                "Isaac Asimov",
+                Some("Foundation"),
+                DocFormat::Pdf,
+                0.5,
+            ),
+            calibre_item("c", "I, Robot", "Isaac Asimov", None, DocFormat::Epub, 1.0),
+        ];
+        let sections = vec![LibrarySection {
+            name: "All".to_owned(),
+            kind: SectionKind::Standalone,
+            items: vec![0, 1, 2],
+        }];
+        let mut state = LibraryState::from_config(&crate::config::CalibreConfig {
+            library_path: String::new(),
+            format_priority: vec!["epub".to_owned()],
+            default_mode: crate::config::LibraryViewMode::Grid,
+            card_width: 160.0,
+        });
+        state.set_data(items, sections);
+
+        for (query, expected) in [
+            ("author:asimov", vec!["b", "c"]),
+            ("series:dune", vec!["a"]),
+            ("fmt:epub", vec!["a", "c"]),
+            ("unread", vec!["a"]),
+            ("reading", vec!["b"]),
+            ("finished", vec!["c"]),
+            ("author:asimov fmt:epub robot", vec!["c"]),
+        ] {
+            state.filter_query = query.to_owned();
+            state.apply_filter();
+            let got: Vec<&str> = state
+                .visible_sections
+                .iter()
+                .flat_map(|s| s.items.iter().map(|&i| state.all_items[i].key.as_str()))
+                .collect();
+            assert_eq!(got, expected, "query={query:?}");
         }
     }
 }
