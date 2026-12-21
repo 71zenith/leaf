@@ -16,7 +16,9 @@ use crate::error::Result;
 use crate::pane::{ReadingDirection, ScrollMode, ShaderMode, SpreadMode, ZoomMode};
 
 pub use theme::{Base16ThemeRaw, RgbColor, ThemePalette};
-pub use xdg::{XdgDirs, init_logging, install_panic_hook, prune_old_logs};
+pub use xdg::{
+    XdgDirs, init_logging, init_logging_with_options, install_panic_hook, prune_old_logs,
+};
 
 const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.toml");
 
@@ -706,6 +708,11 @@ impl Config {
             None
         };
         Self::from_toml_str(user_str.as_deref(), Some(&xdg.config_dir))
+    }
+
+    pub fn load_from_path(path: &Path) -> Result<Self> {
+        let user_str = std::fs::read_to_string(path)?;
+        Self::from_toml_str(Some(&user_str), path.parent())
     }
 
     pub fn from_toml_str(user_toml: Option<&str>, config_dir: Option<&Path>) -> Result<Self> {

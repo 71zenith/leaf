@@ -797,3 +797,39 @@ fn start_search_without_open_buffer_keeps_query_clean() {
     assert!(app.search().query.is_empty());
     assert!(app.search().buffer_id.is_none());
 }
+
+#[test]
+fn config_source_persists_across_reload_and_cli_page_jump() {
+    let tmp = TempDir::new().unwrap();
+    let alt_cfg_path = tmp.path().join("alt.toml");
+    std::fs::write(
+        &alt_cfg_path,
+        "[view]\nzen_mode = false\n[picker]\nvisible_rows = 7\n",
+    )
+    .unwrap();
+    let alt_cfg = Config::load_from_path(&alt_cfg_path).unwrap();
+    let (mut app, _rx) = make_app_with_config(&tmp, alt_cfg);
+    app.set_config_source(leaf_core::ConfigSource::File(alt_cfg_path.clone()));
+    assert_eq!(app.config().raw.picker.visible_rows, 7);
+
+    std::fs::write(&alt_cfg_path, "[picker]\nvisible_rows = 9\n").unwrap();
+    app.reload_config().unwrap();
+    assert_eq!(app.config().raw.picker.visible_rows, 9);
+
+    app.set_config_source(leaf_core::ConfigSource::NoConfig);
+    app.reload_config().unwrap();
+    assert_eq!(
+        app.config().raw.picker.visible_rows,
+        Config::default().raw.picker.visible_rows
+    );
+
+    let pdf = tmp.path().join("pages.pdf");
+    write_text_pdf(&pdf, &["one", "two", "three"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    assert!(app.jump_to_page_spec("2"));
+    assert_eq!(app.active_pane().active_page, 1);
+    assert!(!app.jump_to_page_spec("99"));
+
+    app.set_zen_mode(true);
+    assert!(app.zen_mode());
+}

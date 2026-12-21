@@ -114,6 +114,15 @@ pub enum NotifySeverity {
     Error,
 }
 
+/// Where `AppState::reload_config` loads configuration from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ConfigSource {
+    #[default]
+    Xdg,
+    File(PathBuf),
+    NoConfig,
+}
+
 #[derive(Debug, Clone)]
 pub enum EngineEffect {
     Quit,
@@ -192,6 +201,7 @@ pub struct AppState {
     /// surface is derived (see `engine::surface`).
     mark: Option<surface::MarkPending>,
     zen_mode: bool,
+    config_source: ConfigSource,
     scale_factor: f32,
     tiles: TileCache,
     commands: CommandRegistry,
@@ -392,6 +402,7 @@ impl AppState {
             active_slot: SplitSlot::Primary,
             mark: None,
             zen_mode,
+            config_source: ConfigSource::Xdg,
             scale_factor: 1.0,
             tiles,
             commands: CommandRegistry::with_builtins(),
@@ -553,8 +564,54 @@ impl AppState {
         false
     }
 
+    pub fn set_config_source(&mut self, source: ConfigSource) {
+        self.config_source = source;
+    }
+
+    pub fn set_zen_mode(&mut self, enabled: bool) {
+        self.zen_mode = enabled;
+    }
+
+    /// Jump the active pane to a PDF logical label (case-insensitive) or
+    /// 1-based physical page number. Returns `true` when the spec matched.
+    pub fn jump_to_page_spec(&mut self, spec: &str) -> bool {
+        let token = spec.trim();
+        let Some(buffer_id) = self.active_pane().buffer_id else {
+            return false;
+        };
+        let Some(buffer) = self.buffers.get(buffer_id) else {
+            return false;
+        };
+        let total = buffer.page_count();
+        if total == 0 {
+            return false;
+        }
+        let target_idx = buffer
+            .page_labels
+            .iter()
+            .position(|l| l.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(token)))
+            .or_else(|| {
+                token
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&p| p >= 1 && p <= total)
+                    .map(|p| p - 1)
+            });
+        let Some(idx) = target_idx else {
+            return false;
+        };
+        tracing::info!(spec = token, page = idx + 1, "jumping to CLI page spec");
+        self.jump_to_page(self.active_slot, idx as u32, 0.0, false);
+        true
+    }
+
     pub fn reload_config(&mut self) -> std::result::Result<(), String> {
-        let new_cfg = Config::load_from_xdg(&self.xdg).map_err(|e| e.to_string())?;
+        let new_cfg = match &self.config_source {
+            ConfigSource::Xdg => Config::load_from_xdg(&self.xdg).map_err(|e| e.to_string())?,
+            ConfigSource::File(path) => Config::load_from_path(path).map_err(|e| e.to_string())?,
+            ConfigSource::NoConfig => Config::default(),
+        };
+        tracing::info!(source = ?self.config_source, "config reloaded");
         let old_epub = self.config.raw.epub.clone();
         let old_workers = self.config.raw.render.worker_threads;
         let old_vram = self.config.raw.render.vram_budget_mb;

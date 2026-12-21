@@ -106,21 +106,46 @@ pub fn prune_old_logs(state_dir: &Path, keep: usize) {
 
 /// Initialize rotating daily `tracing` logs in `$XDG_STATE_HOME/leaf/leaf.log`.
 pub fn init_logging(state_dir: &Path) -> Option<WorkerGuard> {
+    init_logging_with_options(state_dir, None, false)
+}
+
+/// Initialize rotating daily `tracing` logs with optional CLI level override
+/// and optional stderr mirroring.
+pub fn init_logging_with_options(
+    state_dir: &Path,
+    log_level: Option<crate::cli::LogLevel>,
+    log_stderr: bool,
+) -> Option<WorkerGuard> {
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
+
     prune_old_logs(state_dir, 10);
     let file_appender = tracing_appender::rolling::daily(state_dir, "leaf.log");
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("leaf_core=info,leaf_ui=info,warn"));
+    let filter = match log_level {
+        Some(level) => EnvFilter::new(format!("leaf_core={level},leaf_ui={level},warn")),
+        None => EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new("leaf_core=info,leaf_ui=info,warn")),
+    };
 
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(non_blocking)
-        .with_ansi(false)
-        .try_init();
+    if log_stderr {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(non_blocking.and(std::io::stderr))
+            .with_ansi(false)
+            .try_init();
+    } else {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(non_blocking)
+            .with_ansi(false)
+            .try_init();
+    }
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         state_dir = %state_dir.display(),
+        level = ?log_level,
+        log_stderr,
         "leaf starting"
     );
 

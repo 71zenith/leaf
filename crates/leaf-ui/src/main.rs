@@ -4,29 +4,56 @@ mod theme;
 mod viewport;
 mod widgets;
 
-use std::path::PathBuf;
-
-use leaf_core::config::{Config, XdgDirs, init_logging, install_panic_hook};
+use leaf_core::cli::{CliAction, parse_args};
+use leaf_core::config::{Config, XdgDirs, init_logging_with_options, install_panic_hook};
 
 use crate::app::LeafApp;
 use crate::theme::{
     font_for_family, load_custom_font_bytes,
 };
 
+#[expect(clippy::print_stdout, clippy::print_stderr)]
 fn main() -> iced::Result {
-    let xdg = XdgDirs::ensure_created().expect("failed to create XDG directories");
-    let _log_guard = init_logging(&xdg.state_dir);
-    install_panic_hook();
-
-    let (config, config_error) = match Config::load_from_xdg(&xdg) {
-        Ok(cfg) => (cfg, None),
+    let cli = match parse_args(std::env::args_os().skip(1)) {
+        Ok(CliAction::Help(text)) => {
+            print!("{text}");
+            std::process::exit(0);
+        }
+        Ok(CliAction::Version(version)) => {
+            println!("{version}");
+            std::process::exit(0);
+        }
+        Ok(CliAction::Run(cli)) => cli,
         Err(err) => {
-            tracing::warn!(%err, "failed to load user config.toml, using defaults");
-            (Config::default(), Some(err.to_string()))
+            eprintln!("error: {err}");
+            std::process::exit(2);
         }
     };
 
-    let initial_files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let xdg = XdgDirs::ensure_created().expect("failed to create XDG directories");
+    let _log_guard = init_logging_with_options(&xdg.state_dir, cli.log_level, cli.log_stderr);
+    install_panic_hook();
+
+    let (config, config_error) = if cli.no_config {
+        (Config::default(), None)
+    } else if let Some(path) = &cli.config_path {
+        match Config::load_from_path(path) {
+            Ok(cfg) => (cfg, None),
+            Err(err) => {
+                tracing::warn!(path = %path.display(), %err, "failed to load --config file, using defaults");
+                (Config::default(), Some(err.to_string()))
+            }
+        }
+    } else {
+        match Config::load_from_xdg(&xdg) {
+            Ok(cfg) => (cfg, None),
+            Err(err) => {
+                tracing::warn!(%err, "failed to load user config.toml, using defaults");
+                (Config::default(), Some(err.to_string()))
+            }
+        }
+    };
+
     let default_font = font_for_family(&config.raw.theme.font_family, false);
     let custom_font_bytes = config
         .raw
@@ -43,7 +70,7 @@ fn main() -> iced::Result {
                 xdg.clone(),
                 config.clone(),
                 config_error.clone(),
-                initial_files.clone(),
+                cli.clone(),
             )
         },
         LeafApp::update,

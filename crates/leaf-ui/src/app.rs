@@ -146,24 +146,47 @@ impl LeafApp {
         xdg: XdgDirs,
         config: Config,
         config_error: Option<String>,
-        initial_files: Vec<PathBuf>,
+        cli: leaf_core::cli::CliArgs,
     ) -> (Self, Task<Message>) {
         let (tx, rx) = channel(config.raw.render.completion_capacity);
         install_signal_watcher(tx.clone());
         let mut engine = AppState::new(xdg, config, tx);
+        let config_source = if cli.no_config {
+            leaf_core::ConfigSource::NoConfig
+        } else if let Some(path) = cli.config_path {
+            leaf_core::ConfigSource::File(path)
+        } else {
+            leaf_core::ConfigSource::Xdg
+        };
+        engine.set_config_source(config_source);
         let gpu_sync = Arc::new(Mutex::new(GpuSyncQueue::default()));
 
         if let Some(err) = config_error {
             engine.push_toast(NotifySeverity::Error, "Config error (using defaults)", err);
         }
 
-        if let Some(first) = initial_files.first() {
+        if let Some(first) = cli.files.first() {
             Self::open_initial_path(&mut engine, first, SplitSlot::Primary);
+            if let Some(spec) = &cli.page
+                && !engine.jump_to_page_spec(spec)
+            {
+                engine.push_toast(
+                    NotifySeverity::Warn,
+                    "Page not found",
+                    format!("Could not jump to '{spec}'"),
+                );
+            }
         }
-        if let Some(second) = initial_files.get(1) {
+        if let Some(second) = cli.files.get(1) {
             engine.split_active();
             Self::open_initial_path(&mut engine, second, SplitSlot::Secondary);
             engine.set_active_slot(SplitSlot::Primary);
+        }
+        if cli.library && cli.files.is_empty() {
+            engine.open_library_in_active_pane();
+        }
+        if cli.zen {
+            engine.set_zen_mode(true);
         }
 
         let mut boot_tasks = Vec::new();

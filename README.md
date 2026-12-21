@@ -7,10 +7,10 @@ A minimal, keyboard-first reader for PDF, EPUB, and `.cbz` comics built on MuPDF
 ```sh
 nix develop        # or direnv allow — provides the Rust toolchain and native libs
 cargo build --release
-./target/release/leaf [path ...]
+./target/release/leaf [OPTIONS] [path ...]
 ```
 
-Files passed on the command line open in panes. With no arguments, `leaf` starts on the welcome screen (`SPC f f` opens a file dialog, or run `:open <path>` from the Ex prompt).
+Files passed on the command line open in panes; with no arguments, `leaf` starts on the welcome screen (`SPC f f` opens a file dialog, or run `:open <path>` from the Ex prompt). Run `leaf --help` for flags (`--config`, `--no-config`, `--page`, `--library`, `--zen`, `--log-level`, `--log-stderr`).
 
 ## Usage
 

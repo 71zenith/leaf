@@ -18,6 +18,7 @@ impl AppState {
 
         while let Some(inv) = self.command_queue.pop_capped(processed) {
             processed += 1;
+            tracing::debug!(cmd = %inv.name, count = ?inv.count, args = ?inv.args, "executing command");
             self.execute_command(inv, &mut effects);
         }
 
