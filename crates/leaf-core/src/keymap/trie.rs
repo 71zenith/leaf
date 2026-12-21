@@ -39,6 +39,28 @@ impl TrieNode {
         }
     }
 
+    pub fn remove_sequence(&mut self, tokens: &[&str]) {
+        let Some((&first, rest)) = tokens.split_first() else {
+            self.action = None;
+            self.label = None;
+            return;
+        };
+        let remove_child = if let Some(child) = self.children.get_mut(first) {
+            if rest.is_empty() {
+                child.action = None;
+                child.label = None;
+            } else {
+                child.remove_sequence(rest);
+            }
+            child.action.is_none() && child.children.is_empty()
+        } else {
+            false
+        };
+        if remove_child {
+            self.children.remove(first);
+        }
+    }
+
     pub fn which_key_entries(&self) -> Vec<WhichKeyEntry> {
         self.children
             .iter()
@@ -88,13 +110,18 @@ impl KeyTrie {
             chains: &BTreeMap<String, Vec<String>>,
         ) -> TrieNode {
             let mut root = TrieNode::default();
-            // Global layer first: mode bindings overwrite on collision.
+            // Global layer first: mode bindings overwrite (or unbind) on collision.
             for (seq, binding_value) in global.iter().chain(mode.iter()) {
+                let tokens: Vec<&str> = seq.split_whitespace().collect();
+                if tokens.is_empty() {
+                    continue;
+                }
+                if matches!(binding_value, BindingValue::Detailed { unbind: true, .. }) {
+                    root.remove_sequence(&tokens);
+                    continue;
+                }
                 if let Some((invocations, label)) = resolve_binding(binding_value, chains) {
-                    let tokens: Vec<&str> = seq.split_whitespace().collect();
-                    if !tokens.is_empty() {
-                        root.insert_sequence(&tokens, invocations, label);
-                    }
+                    root.insert_sequence(&tokens, invocations, label);
                 }
             }
             root
@@ -417,5 +444,41 @@ mod tests {
             }
             other => panic!("prefix binding must fire immediately, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn mode_unbind_removes_inherited_global_binding() {
+        let cfg = crate::config::Config::from_toml_str(
+            Some(
+                "[keymap.global]\n\"SPC f f\" = \"picker.files\"\n[keymap.normal]\n\"SPC f f\" = { unbind = true }\n",
+            ),
+            None,
+        )
+        .unwrap();
+        let trie = KeyTrie::from_config(&cfg.raw);
+        let mut resolver = KeyResolver::default();
+        assert!(matches!(
+            resolver.feed("SPC", &trie, InputMode::Normal),
+            KeyResolution::Pending { .. } | KeyResolution::Unbound
+        ));
+        let _ = resolver.feed("f", &trie, InputMode::Normal);
+        assert!(matches!(
+            resolver.feed("f", &trie, InputMode::Normal),
+            KeyResolution::Unbound
+        ));
+
+        let mut other = KeyResolver::default();
+        assert!(matches!(
+            other.feed("SPC", &trie, InputMode::Welcome),
+            KeyResolution::Pending { .. }
+        ));
+        assert!(matches!(
+            other.feed("f", &trie, InputMode::Welcome),
+            KeyResolution::Pending { .. }
+        ));
+        assert!(matches!(
+            other.feed("f", &trie, InputMode::Welcome),
+            KeyResolution::Matched { commands, .. } if commands[0].name == "picker.files"
+        ));
     }
 }

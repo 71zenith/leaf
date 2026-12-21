@@ -870,11 +870,24 @@ impl Config {
 /// - Tables merge recursively (removing keys mapped to `{ unbind = true }`).
 /// - Arrays named `rules` prepend user rules ahead of built-in rules (`AGENTS.md` §2.6).
 fn deep_merge_toml(base: &mut toml::Value, overlay: toml::Value) {
+    deep_merge_toml_at(base, overlay, false, false);
+}
+
+fn deep_merge_toml_at(
+    base: &mut toml::Value,
+    overlay: toml::Value,
+    in_keymap: bool,
+    preserve_unbind: bool,
+) {
     match (base, overlay) {
         (toml::Value::Table(base_map), toml::Value::Table(overlay_map)) => {
             for (key, val) in overlay_map {
                 if is_unbind(&val) {
-                    base_map.remove(&key);
+                    if preserve_unbind {
+                        base_map.insert(key, val);
+                    } else {
+                        base_map.remove(&key);
+                    }
                     continue;
                 }
                 if key == "rules"
@@ -885,10 +898,20 @@ fn deep_merge_toml(base: &mut toml::Value, overlay: toml::Value) {
                     *base_arr = user_arr;
                     continue;
                 }
+                let child_in_keymap = key == "keymap";
+                let child_preserve_unbind = in_keymap && key != "global";
                 match base_map.get_mut(&key) {
-                    Some(existing) => deep_merge_toml(existing, val),
+                    Some(existing) => {
+                        deep_merge_toml_at(existing, val, child_in_keymap, child_preserve_unbind);
+                    }
                     None => {
-                        base_map.insert(key, val);
+                        let mut empty = toml::Value::Table(toml::map::Map::new());
+                        if child_preserve_unbind && val.is_table() {
+                            deep_merge_toml_at(&mut empty, val, false, true);
+                            base_map.insert(key, empty);
+                        } else {
+                            base_map.insert(key, val);
+                        }
                     }
                 }
             }
