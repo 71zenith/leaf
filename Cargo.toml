@@ -10,6 +10,7 @@ version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
+description = "Keyboard-first Linux reader for PDF, EPUB, and CBZ"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

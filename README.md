@@ -10,7 +10,7 @@ cargo build --release
 ./target/release/leaf [OPTIONS] [path ...]
 ```
 
-Files passed on the command line open in panes; with no arguments, `leaf` starts on the welcome screen (`SPC f f` opens a file dialog, or run `:open <path>` from the Ex prompt). Run `leaf --help` for flags (`--config`, `--no-config`, `--page`, `--library`, `--zen`, `--log-level`, `--log-stderr`).
+Files passed on the command line open in panes; with no arguments, `leaf` starts on the welcome screen (`SPC f f` opens a file dialog, or run `:open <path>` from the Ex prompt). Run `leaf --help` for flags (`--config`, `--no-config`, `--page`, `--library`, `--zen`, `--log-level`, `--log-stderr`). Pass `--no-default-features` to `cargo build` to omit the optional Pocket TTS (`ort`/`rodio`) backend.
 
 ## Usage
 
@@ -19,6 +19,7 @@ Keys, the command palette (`SPC SPC`), and Ex commands (`:`) all enqueue the sam
 - `SPC f l` library (Calibre-backed when configured), `SPC b` bookmarks, `SPC t q` quick settings, `SPC t z` zen mode
 - Visual mode (`v`/`V`) for char/line selection, `y` yanks to clipboard, `SPC s y` replays the yank ring
 - `/` search, `SPC o` OCR/image pipes via external argv programs (`[pipes.*]`, whole-token substitution only)
+- `SPC a` live offline TTS via Pocket TTS INT8 ONNX (`$XDG_DATA_HOME/leaf/tts/`), with `0.5–2.0×` speed, volume, and automatic header/footer/page-number skipping
 - EPUBs render as fixed virtual pages where publisher CSS wins; tune the baseline under `[epub]`
 
 ## Development

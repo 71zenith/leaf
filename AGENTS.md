@@ -6,7 +6,6 @@
 
 - **Domain terms / naming a concept:** `GLOSSARY.md` (canonical terms and `_Avoid_` synonyms).
 - **Config keys, defaults, bindings, tunables:** `defaults/config.toml` (single source of defaults).
-- **Why the engine is shaped this way / rejected alternatives:** `docs/architecture-review.md` and `docs/adr/`.
 - **Public `leaf-core` API changes:** `crates/leaf-core/tests/contracts.rs` (pins the public surface).
 
 ## Verify before landing
@@ -33,7 +32,7 @@ Completion bar: `check: OK` after the final edit. For UI-visible changes, also r
 
 - **Crate isolation:** `leaf-core` has zero dependencies on `iced`, `wgpu`, or windowing crates.
 - **One effect path:** engine methods push `EngineEffect`s into `pending_effects`; `leaf-ui` drains them solely via `drain_pending_effects()` in `apply_effects`. Boundary functions never return effect lists (internal helpers may take `&mut Vec<EngineEffect>`).
-- **Surfaces own input:** `engine/surface.rs` projects the **exclusive surface**, **picker**, and **float** (sibling slots — see `docs/adr/0001-sibling-picker-and-float-slots.md`) into a `Surfaces` snapshot. Derive `InputMode` and `OverlayTier` from that snapshot; never store them separately. `AppState::escape` unwinds in order: picker → focused float → pending chord/count → magnify/region-select → search/selection.
+- **Surfaces own input:** `engine/surface.rs` projects the **exclusive surface**, **picker**, and **float** (sibling slots) into a `Surfaces` snapshot. Derive `InputMode` and `OverlayTier` from that snapshot; never store them separately. `AppState::escape` unwinds in order: picker → focused float → pending chord/count → magnify/region-select → search/selection.
 - **Command-first:** keys, chains, picker actions (`picker.confirm`, `picker.cancel`, `picker.next`, `picker.prev`, `picker.clear_query`, `picker.delete_word`), and Ex commands enqueue registered dot-namespaced commands on the FIFO `CommandQueue`. `SPC` is the leader; Space never scrolls.
 - **Core owns geometry:** `SplitLayout` is vertical only (`Single` or `Dual { primary, secondary, ratio }`, separated by padding with no divider line, shared pagination). Use `SplitLayout::pane_rects` with physical-pixel snapping (never UI `FillPortion` weights) and `try_layout_for` / `try_active_layout` in core.
 - **Threading:** main thread owns engine/UI state with no idle polling (one-shot tasks keyed by sequence id). The MuPDF worker pool (`[render] worker_threads` 1..4, default 2) handles rasterization, measurement, search, and EPUB pre-open/layout behind a coalescing mailbox with `mupdf::Cookie` cancellation. `main_docs` caches synchronous text/link/image extraction on the main thread (never cache failures). File watching and SQLite writer run in the background; flush on every exit path.
@@ -50,4 +49,4 @@ Completion bar: `check: OK` after the final edit. For UI-visible changes, also r
 - **Errors:** handle recoverable failures with `LeafError`/`Result` and toast on the main thread; never cache failures. Restrict `unwrap`/`expect` in production to lock poisoning (`.expect("<name> lock poisoned")`) and stated invariants.
 - **Config:** delegate section defaults via `section_default`; match field names to TOML keys and `:set` names; expose user-relevant tunables with sanitize clamps.
 - **Tests:** unit tests beside pure logic; cross-boundary behaviour in `crates/leaf-core/tests/contracts.rs`; drive engine tests via `AppState::with_parts`. Ship bugfixes and behaviour changes with a test in the same commit.
-- **Comments & commits:** explain *why*, never *what*; tie any `TODO`/`FIXME` to a concrete next step. Use Conventional Commits (`type(scope): summary`, imperative), one concern per commit; state why for features/fixes and "no behaviour change" for pure refactors. Update `GLOSSARY.md`, `docs/architecture-review.md`, or `docs/adr/` when a term or hard-to-reverse decision changes.
+- **Comments & commits:** explain *why*, never *what*; tie any `TODO`/`FIXME` to a concrete next step. Use Conventional Commits (`type(scope): summary`, imperative), one concern per commit; state why for features/fixes and "no behaviour change" for pure refactors. Update `AGENTS.md` or `GLOSSARY.md` when a term or hard-to-reverse decision changes.
