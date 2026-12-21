@@ -151,8 +151,7 @@ impl LeafApp {
                 window::Event::Rescaled(factor) => {
                     self.engine.set_scale_factor(factor);
                     self.refresh_themes();
-                    let effects = self.engine.drain_pending_effects();
-                    self.apply_effects(effects)
+                    self.apply_effects()
                 }
                 window::Event::CloseRequested => {
                     self.engine.shutdown_flush();
@@ -187,7 +186,7 @@ impl LeafApp {
                                 "Drop failed",
                                 err.to_string(),
                             );
-                            return self.apply_effects(Vec::new());
+                            return self.apply_effects();
                         }
                     }
                     Task::none()
@@ -438,8 +437,8 @@ impl LeafApp {
                     (self.cursor_pos.x - content.x - pane_x_offset).clamp(0.0, pane_width.max(1.0)),
                     (self.cursor_pos.y - content.y - progress_strip_height).clamp(0.0, pane_height),
                 );
-                let effects = self.engine.on_pane_pointer_up(pane_id, pos);
-                self.apply_effects(effects)
+                self.engine.on_pane_pointer_up(pane_id, pos);
+                self.apply_effects()
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 if self.engine.picker().is_some() || self.engine.float().is_some() {
@@ -510,8 +509,7 @@ impl LeafApp {
             RouteOutcome::Esc => {
                 self.suppress_repeat(physical_code);
                 self.engine.escape();
-                let effects = self.engine.drain_pending_effects();
-                self.apply_effects(effects)
+                self.apply_effects()
             }
             RouteOutcome::LinkHintBackspace => {
                 self.engine.on_link_hint_backspace();
@@ -530,23 +528,20 @@ impl LeafApp {
                 if visual_pending || matches!(token.as_str(), "v" | "V" | "K") {
                     self.suppress_repeat(physical_code);
                 }
-                let mut effects = Vec::new();
-                self.engine.on_visual_key(&token, &mut effects);
-                self.apply_effects(effects)
+                self.engine.on_visual_key(&token);
+                self.apply_effects()
             }
             RouteOutcome::LinkHintChar(ch) => {
                 // First press exits hint mode; arm suppression so its
                 // repeats don't execute as Normal-mode keys.
                 self.suppress_repeat(physical_code);
                 self.engine.on_link_hint_char(ch);
-                let effects = self.engine.drain_pending_effects();
-                self.apply_effects(effects)
+                self.apply_effects()
             }
             RouteOutcome::MarkRegisterKey(ch) => {
                 self.suppress_repeat(physical_code);
                 self.engine.on_mark_register_key(ch);
-                let effects = self.engine.drain_pending_effects();
-                self.apply_effects(effects)
+                self.apply_effects()
             }
             RouteOutcome::FloatScroll { delta_lines } => {
                 // A focused link-peek float has no scroll state: j/k
@@ -564,7 +559,7 @@ impl LeafApp {
                     self.engine
                         .scroll_pane_by(self.engine.active_slot(), 0.0, step);
                     self.stage_missing_gpu_tiles();
-                    return self.apply_effects(Vec::new());
+                    return self.apply_effects();
                 }
                 let cols = self
                     .engine
@@ -591,9 +586,8 @@ impl LeafApp {
             }
             RouteOutcome::FloatYank => {
                 self.suppress_repeat(physical_code);
-                let mut effects = Vec::new();
-                self.engine.handle_float_yank(&mut effects);
-                self.apply_effects(effects)
+                self.engine.handle_float_yank();
+                self.apply_effects()
             }
             RouteOutcome::FloatJump => {
                 let settings_selected = match self.engine.float().map(|f| &f.payload) {
@@ -614,7 +608,7 @@ impl LeafApp {
                 }
                 self.suppress_repeat(physical_code);
                 self.engine.handle_float_jump();
-                self.apply_effects(Vec::new())
+                self.apply_effects()
             }
             RouteOutcome::Ignored => {
                 if self.engine.mode() == leaf_core::InputMode::Visual {

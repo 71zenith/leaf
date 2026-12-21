@@ -349,17 +349,16 @@ fn visual_motion_yank_and_remap() {
 
     let _ = cmd(&mut app, "visual.enter");
     assert_eq!(app.mode(), InputMode::Visual);
-    let mut effs = Vec::new();
-    app.on_visual_key("l", &mut effs);
+    app.on_visual_key("l");
     let idx_after_l = app.visual().as_ref().unwrap().cursor.idx;
     assert!(idx_after_l > 0, "l should move the caret right");
 
     // Char-select to the word end, then yank: clipboard effect +
     // counted toast.
-    app.on_visual_key("v", &mut effs);
-    app.on_visual_key("e", &mut effs);
-    app.on_visual_key("y", &mut effs);
-    effs.extend(app.drain_pending_effects());
+    app.on_visual_key("v");
+    app.on_visual_key("e");
+    app.on_visual_key("y");
+    let effs = app.drain_pending_effects();
     assert!(effs.iter().any(|e| matches!(
         e,
         EngineEffect::CopyToClipboard(s) if !s.is_empty()
@@ -379,8 +378,7 @@ fn visual_motion_yank_and_remap() {
     write_text_pdf(&pdf2, &["alpha bravo"]);
     app2.open_path_in_slot(&pdf2, SplitSlot::Primary).unwrap();
     let _ = cmd(&mut app2, "visual.enter");
-    let mut effs2 = Vec::new();
-    app2.on_visual_key("l", &mut effs2);
+    app2.on_visual_key("l");
     assert_eq!(app2.visual().as_ref().unwrap().cursor.idx, 0);
 }
 

@@ -293,11 +293,13 @@ impl AppState {
         self.jump_to_page(slot, page, ny, true);
     }
 
-    pub fn handle_float_yank(&mut self, effects: &mut Vec<EngineEffect>) {
+    pub fn handle_float_yank(&mut self) {
         if let Some(f) = &self.float
             && let Some(txt) = f.yank_text()
         {
-            let yank_chars = self.yank_to_clipboard(txt, effects);
+            let mut effects = Vec::new();
+            let yank_chars = self.yank_to_clipboard(txt, &mut effects);
+            self.pending_effects.extend(effects);
             self.push_toast(
                 NotifySeverity::Ok,
                 "Yanked float text",

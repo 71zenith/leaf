@@ -414,7 +414,7 @@ impl AppState {
                 self.clear_search_and_selection();
             }
             "selection.yank" => {
-                self.yank_selection(effects);
+                self.yank_selection();
             }
             "visual.enter" => {
                 if self.require_open_doc() {

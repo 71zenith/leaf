@@ -50,12 +50,8 @@ impl AppState {
             .cloned()
     }
 
-    pub fn on_pane_pointer_moved(
-        &mut self,
-        pane_id: PaneId,
-        pane_pos: (f32, f32),
-    ) -> Vec<EngineEffect> {
-        self.on_pane_pointer_moved_with_mods(pane_id, pane_pos, (false, false, false))
+    pub fn on_pane_pointer_moved(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
+        self.on_pane_pointer_moved_with_mods(pane_id, pane_pos, (false, false, false));
     }
 
     pub fn on_pane_pointer_moved_with_mods(
@@ -63,8 +59,7 @@ impl AppState {
         pane_id: PaneId,
         pane_pos: (f32, f32),
         mods: (bool, bool, bool),
-    ) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+    ) {
         self.last_pane_cursor_pos = Some(pane_pos);
 
         if self.mode() == InputMode::Magnify
@@ -82,7 +77,7 @@ impl AppState {
                 mag.on_mouse_move(pane_pos, viewport_w, viewport_h);
             }
             self.schedule_renders_for_slot(slot);
-            return effects;
+            return;
         }
 
         if self.mode() == InputMode::RegionSelect {
@@ -92,7 +87,7 @@ impl AppState {
             {
                 reg.cur_pos = Some(pane_pos);
             }
-            return effects;
+            return;
         }
 
         // Visual mode: dragging from a mouse press extends the head
@@ -118,7 +113,7 @@ impl AppState {
                     self.schedule_renders_for_slot(slot);
                 }
             }
-            return effects;
+            return;
         }
         // Other keyboard submodes own the pointer too: no hover
         // peeks/dict scans/drag extensions underneath hint labels. A
@@ -131,7 +126,7 @@ impl AppState {
             if let Some(sel) = &mut self.selection {
                 sel.is_dragging = false;
             }
-            return effects;
+            return;
         }
 
         let prev_link = self.hovered_link.as_ref().map(|(_, l)| l.clone());
@@ -182,12 +177,15 @@ impl AppState {
             if !f.pointer_over_card {
                 self.hover_grace_seq += 1;
                 f.hover_seq = self.hover_grace_seq;
-                effects.push(EngineEffect::StartHoverGraceTimer(f.hover_seq));
+                self.pending_effects
+                    .push(EngineEffect::StartHoverGraceTimer(f.hover_seq));
             }
         }
 
         if link.is_none() && self.selection.as_ref().is_none_or(|s| !s.is_dragging) {
+            let mut effects = Vec::new();
             self.try_dict_hover_scan(pane_id, pane_pos, mods, &mut effects);
+            self.pending_effects.extend(effects);
         }
 
         if let Some((ox, oy)) = self.pointer_drag_origin
@@ -240,15 +238,9 @@ impl AppState {
         {
             self.move_selection_head_to_point(&page_key, nx, ny);
         }
-        effects
     }
 
-    pub fn on_pane_pointer_down(
-        &mut self,
-        pane_id: PaneId,
-        pane_pos: (f32, f32),
-    ) -> Vec<EngineEffect> {
-        let effects = Vec::new();
+    pub fn on_pane_pointer_down(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
         self.last_pane_cursor_pos = Some(pane_pos);
 
         if self.mode() == InputMode::RegionSelect {
@@ -261,14 +253,14 @@ impl AppState {
                 start_pos: Some(pane_pos),
                 cur_pos: Some(pane_pos),
             });
-            return effects;
+            return;
         }
 
         if self.mode() == InputMode::Magnify {
             // Plain click (no drag) exits magnify on release.
             self.pointer_drag_origin = Some(pane_pos);
             self.pointer_drag_moved = false;
-            return effects;
+            return;
         }
         if self.mode() == InputMode::Visual {
             // Mouse is first-class in Visual too: click places the
@@ -321,14 +313,14 @@ impl AppState {
                 self.visual_ensure_visible();
                 self.schedule_renders_for_slot(slot);
             }
-            return effects;
+            return;
         }
         if matches!(self.mode(), InputMode::MarkSet | InputMode::MarkJump) {
             // Clicking cancels the mark prompt (like Esc); swallow
             // the matching release so it can't clear a selection.
             self.exit_submode_to_base();
             self.swallow_next_pointer_up = true;
-            return effects;
+            return;
         }
         if self.mode() == InputMode::LinkHints {
             // Record the press so the release can act as a click
@@ -337,7 +329,7 @@ impl AppState {
             self.pointer_drag_moved = false;
             let now = self.clock.now();
             self.click_state = Some((now, pane_id, pane_pos, 1));
-            return effects;
+            return;
         }
         // Pointer input must not spawn a mouse selection (or follow
         // links) underneath keyboard submodes: stale hint rects and a
@@ -346,7 +338,7 @@ impl AppState {
             self.mode(),
             InputMode::Visual | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
         ) {
-            return effects;
+            return;
         }
 
         // Dismiss `dismiss_on_unhandled` Tier 3 float when clicking document outside it.
@@ -365,12 +357,12 @@ impl AppState {
         self.pointer_drag_origin = None;
 
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
-            return effects;
+            return;
         };
         let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos) else {
             self.selection = None;
             self.refresh_selection_or_search_flag();
-            return effects;
+            return;
         };
         let buffer_id = page_key.version.buffer_id;
         let page_idx = page_key.page;
@@ -386,7 +378,7 @@ impl AppState {
             // Double-clicking an internal link jumps immediately and closes peek float.
             self.float = None;
             self.jump_to_page_xy(slot, tp, norm_x.unwrap_or(0.0), norm_y.unwrap_or(0.0), true);
-            return effects;
+            return;
         }
 
         self.pointer_drag_origin = Some(pane_pos);
@@ -440,17 +432,11 @@ impl AppState {
                 self.refresh_selection_or_search_flag();
             }
         }
-        effects
     }
 
     /// Yank the active selection iff the click lands inside it
     /// (char-level check). Returns true when yanked.
-    fn yank_selection_if_clicked_inside(
-        &mut self,
-        pane_id: PaneId,
-        pane_pos: (f32, f32),
-        effects: &mut Vec<EngineEffect>,
-    ) -> bool {
+    fn yank_selection_if_clicked_inside(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> bool {
         let Some(sel) = self.selection.clone() else {
             return false;
         };
@@ -475,22 +461,17 @@ impl AppState {
         if !(lo..=hi.min(text.chars.len().saturating_sub(1))).contains(&idx) {
             return false;
         }
-        self.yank_selection(effects);
+        self.yank_selection();
         true
     }
 
     /// Right-click: dismiss this pane's float, then the configured
     /// `[mouse] right_click` action (`follow` default: yank inside
     /// selection, else follow link; Visual allows only the yank).
-    pub fn on_pane_right_click(
-        &mut self,
-        pane_id: PaneId,
-        pane_pos: (f32, f32),
-    ) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+    pub fn on_pane_right_click(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
         if self.float.as_ref().is_some_and(|f| f.pane_id == pane_id) {
             self.float = None;
-            return effects;
+            return;
         }
         if matches!(
             self.mode(),
@@ -500,72 +481,65 @@ impl AppState {
                 | InputMode::MarkSet
                 | InputMode::MarkJump
         ) {
-            return effects;
+            return;
         }
         match self.config.raw.mouse.right_click {
             crate::config::MouseClickAction::Follow => {
-                if self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects) {
-                    return effects;
+                if self.yank_selection_if_clicked_inside(pane_id, pane_pos) {
+                    return;
                 }
                 if self.mode() == InputMode::Visual {
-                    return effects;
+                    return;
                 }
                 self.follow_link_at(pane_id, pane_pos);
             }
             crate::config::MouseClickAction::Peek => {
                 if !self.peek_link_or_image_at(pane_id, pane_pos) {
-                    self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects);
+                    self.yank_selection_if_clicked_inside(pane_id, pane_pos);
                 }
             }
             crate::config::MouseClickAction::Yank => {
                 if self.selection.is_some() {
-                    self.yank_selection(&mut effects);
+                    self.yank_selection();
                 } else {
                     self.peek_link_or_image_at(pane_id, pane_pos);
                 }
             }
         }
-        effects
     }
 
     /// Middle-click: the configured `[mouse] middle_click` action
     /// (`peek` default). No-op in submodes and over focused floats.
-    pub fn on_pane_middle_click(
-        &mut self,
-        pane_id: PaneId,
-        pane_pos: (f32, f32),
-    ) -> Vec<EngineEffect> {
-        let mut effects = Vec::new();
+    pub fn on_pane_middle_click(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
         if self.mode() != InputMode::Normal && self.mode() != InputMode::Library {
-            return effects;
+            return;
         }
         if self
             .float
             .as_ref()
             .is_some_and(|f| f.tier == FloatTier::Focused && !f.dismiss_on_unhandled())
         {
-            return effects;
+            return;
         }
         match self.config.raw.mouse.middle_click {
             crate::config::MouseClickAction::Peek => {
                 if !self.peek_link_or_image_at(pane_id, pane_pos) {
-                    self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects);
+                    self.yank_selection_if_clicked_inside(pane_id, pane_pos);
                 }
             }
             crate::config::MouseClickAction::Follow => {
-                if !self.yank_selection_if_clicked_inside(pane_id, pane_pos, &mut effects) {
+                if !self.yank_selection_if_clicked_inside(pane_id, pane_pos) {
                     self.follow_link_at(pane_id, pane_pos);
                 }
             }
             crate::config::MouseClickAction::Yank => {
                 if self.selection.is_some() {
-                    self.yank_selection(&mut effects);
+                    self.yank_selection();
                 } else {
                     self.peek_link_or_image_at(pane_id, pane_pos);
                 }
             }
         }
-        effects
     }
 
     /// Clear transient pointer-drag state (used on mode exits and
@@ -610,15 +584,11 @@ impl AppState {
         self.visual_edge_dir(pane_id).is_some()
     }
 
-    pub fn on_pane_pointer_up(
-        &mut self,
-        pane_id: PaneId,
-        pane_pos: (f32, f32),
-    ) -> Vec<EngineEffect> {
-        let effects = Vec::new();
+    pub fn on_pane_pointer_up(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
         self.selection_press_anchor = None;
         if self.mode() == InputMode::RegionSelect {
-            return self.finish_region_select(pane_id, pane_pos);
+            self.finish_region_select(pane_id, pane_pos);
+            return;
         }
         if self.mode() == InputMode::Magnify {
             let plain_click = self.pointer_drag_origin.take().is_some() && !self.pointer_drag_moved;
@@ -626,12 +596,12 @@ impl AppState {
                 self.exit_submode_to_base();
             }
             self.pointer_drag_moved = false;
-            return effects;
+            return;
         }
         if std::mem::take(&mut self.swallow_next_pointer_up) {
             self.pointer_drag_origin.take();
             self.pointer_drag_moved = false;
-            return effects;
+            return;
         }
         if self.mode() == InputMode::LinkHints {
             // Clicking a link while hinting follows it directly
@@ -658,12 +628,12 @@ impl AppState {
                             self.schedule_renders_for_slot(slot);
                         }
                     }
-                    return effects;
+                    return;
                 }
             } else {
                 self.pointer_drag_origin.take();
                 self.pointer_drag_moved = false;
-                return effects;
+                return;
             }
         } else if matches!(
             self.mode(),
@@ -674,7 +644,7 @@ impl AppState {
             if let Some(sel) = &mut self.selection {
                 sel.is_dragging = false;
             }
-            return effects;
+            return;
         }
 
         let was_drag = self.pointer_drag_moved;
@@ -709,7 +679,6 @@ impl AppState {
         {
             self.follow_link_target(slot, link.target);
         }
-        effects
     }
 
     pub fn launch_external_url(&mut self, url: &str) {
@@ -934,7 +903,7 @@ impl AppState {
         char_count
     }
 
-    pub fn yank_selection(&mut self, effects: &mut Vec<EngineEffect>) {
+    pub fn yank_selection(&mut self) {
         let Some(sel) = self.selection.clone() else {
             return;
         };
@@ -954,7 +923,9 @@ impl AppState {
         if yanked.is_empty() {
             return;
         }
-        let yank_chars = self.yank_to_clipboard(yanked, effects);
+        let mut effects = Vec::new();
+        let yank_chars = self.yank_to_clipboard(yanked, &mut effects);
+        self.pending_effects.extend(effects);
         self.selection = None;
         self.refresh_selection_or_search_flag();
         self.push_toast(

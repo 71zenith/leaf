@@ -171,9 +171,7 @@ impl LeafApp {
         }
 
         let mut boot_tasks = Vec::new();
-
-        let mut boot_effects = Vec::new();
-        Self::run_qa_boot_harness(&mut engine, &mut boot_tasks, &mut boot_effects);
+        Self::run_qa_boot_harness(&mut engine, &mut boot_tasks);
 
         if engine.picker().is_some() {
             boot_tasks.push(operation::focus(picker_input_id(
@@ -215,7 +213,7 @@ impl LeafApp {
         };
         // Flush boot-time queued effects (initial toasts) through the
         // single delivery point.
-        let boot_flush = app.apply_effects(boot_effects);
+        let boot_flush = app.apply_effects();
         (app, Task::batch([Task::batch(boot_tasks), boot_flush]))
     }
 
@@ -223,18 +221,14 @@ impl LeafApp {
     /// LEAF_SCREENSHOT_AFTER_MS env backdoors for screenshot-driven
     /// visual QA. Not compiled into normal builds.
     #[cfg(feature = "qa-harness")]
-    fn apply_qa_segment(
-        engine: &mut leaf_core::AppState,
-        raw_cmd: &str,
-    ) -> Vec<leaf_core::EngineEffect> {
-        let mut effects = Vec::new();
+    fn apply_qa_segment(engine: &mut leaf_core::AppState, raw_cmd: &str) {
         if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
             engine.update_picker_query_programmatic(q.to_owned());
         } else if let Some(q) = raw_cmd.strip_prefix("search ") {
             engine.start_search(q.to_owned());
         } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
             for tok in keys.split_whitespace() {
-                engine.on_visual_key(tok, &mut effects);
+                engine.on_visual_key(tok);
             }
         } else {
             let mut parts = raw_cmd.split_whitespace();
@@ -252,16 +246,10 @@ impl LeafApp {
                 }
             }
         }
-        effects.extend(engine.drain_pending_effects());
-        effects
     }
 
     #[cfg(feature = "qa-harness")]
-    fn run_qa_boot_harness(
-        engine: &mut leaf_core::AppState,
-        boot_tasks: &mut Vec<Task<Message>>,
-        boot_effects: &mut Vec<leaf_core::EngineEffect>,
-    ) {
+    fn run_qa_boot_harness(engine: &mut leaf_core::AppState, boot_tasks: &mut Vec<Task<Message>>) {
         if let Ok(cmds_str) = std::env::var("LEAF_BOOT_COMMANDS") {
             // Segments are spaced 1.5s apart: file.open is async (EPUB
             // snapshot/layout runs on the worker pool), so commands
@@ -274,7 +262,7 @@ impl LeafApp {
                 .enumerate()
             {
                 if idx == 0 {
-                    boot_effects.extend(Self::apply_qa_segment(engine, raw_cmd));
+                    Self::apply_qa_segment(engine, raw_cmd);
                 } else {
                     boot_tasks.push(delayed_task(
                         Duration::from_millis((idx as u64) * 1500),
@@ -302,7 +290,6 @@ impl LeafApp {
     fn run_qa_boot_harness(
         _engine: &mut leaf_core::AppState,
         _boot_tasks: &mut Vec<Task<Message>>,
-        _boot_effects: &mut Vec<leaf_core::EngineEffect>,
     ) {
     }
 
@@ -374,8 +361,7 @@ impl LeafApp {
                 }
                 self.cover_handles
                     .retain(|k, _| self.engine.cover_cache().contains(k));
-                let effects = self.engine.drain_pending_effects();
-                self.apply_effects(effects)
+                self.apply_effects()
             }
             Message::Event(ev, status) => self.handle_iced_event(ev, status),
             Message::WindowOpened(id) => {
@@ -398,10 +384,9 @@ impl LeafApp {
                             self.modifiers.alt(),
                             self.modifiers.control(),
                         );
-                        let effects = self
-                            .engine
+                        self.engine
                             .on_pane_pointer_moved_with_mods(pane_id, pos, mods);
-                        let mut task = self.apply_effects(effects);
+                        let mut task = self.apply_effects();
                         // Dragging near the pane edge: start the
                         // auto-scroll ticker (it self-sustains while
                         // the pointer stays in the edge zone).
@@ -427,30 +412,30 @@ impl LeafApp {
                         if self.engine.picker().is_some() {
                             return Task::none();
                         }
-                        let effects = self.engine.on_pane_right_click(pane_id, pos);
-                        return self.apply_effects(effects);
+                        self.engine.on_pane_right_click(pane_id, pos);
+                        return self.apply_effects();
                     }
                     ViewportInteraction::MiddleClick { pane_id, pos } => {
                         if self.engine.picker().is_some() {
                             return Task::none();
                         }
-                        let effects = self.engine.on_pane_middle_click(pane_id, pos);
-                        return self.apply_effects(effects);
+                        self.engine.on_pane_middle_click(pane_id, pos);
+                        return self.apply_effects();
                     }
                     ViewportInteraction::PointerDown { pane_id, pos } => {
                         if self.engine.picker().is_some() {
                             return Task::none();
                         }
                         self.engine.analytics_on_input();
-                        let effects = self.engine.on_pane_pointer_down(pane_id, pos);
-                        return self.apply_effects(effects);
+                        self.engine.on_pane_pointer_down(pane_id, pos);
+                        return self.apply_effects();
                     }
                     ViewportInteraction::PointerUp { pane_id, pos } => {
                         if self.engine.picker().is_some() {
                             return Task::none();
                         }
-                        let effects = self.engine.on_pane_pointer_up(pane_id, pos);
-                        return self.apply_effects(effects);
+                        self.engine.on_pane_pointer_up(pane_id, pos);
+                        return self.apply_effects();
                     }
                     ViewportInteraction::WheelScroll { pane_id, dx, dy } => {
                         if self.engine.picker().is_some() {
@@ -490,8 +475,7 @@ impl LeafApp {
                                 self.engine.scroll_pane_by(slot, dx, dy);
                             }
                             self.stage_missing_gpu_tiles();
-                            let effects = self.engine.drain_pending_effects();
-                            return self.apply_effects(effects);
+                            return self.apply_effects();
                         }
                     }
                     ViewportInteraction::WheelZoom {
@@ -531,7 +515,7 @@ impl LeafApp {
                                 "Open failed",
                                 err.to_string(),
                             );
-                            return self.apply_effects(Vec::new());
+                            return self.apply_effects();
                         }
                     }
                 }
@@ -589,7 +573,7 @@ impl LeafApp {
             Message::SelectionEdgeTick(pane_id) => {
                 let stepped = self.engine.selection_edge_step(pane_id)
                     || self.engine.visual_edge_step(pane_id);
-                let drain = self.apply_effects(Vec::new());
+                let drain = self.apply_effects();
                 if stepped {
                     let edge_ms = self.engine.config().raw.view.edge_scroll_ms;
                     Task::batch([
@@ -650,14 +634,13 @@ impl LeafApp {
                 } else {
                     self.engine.promote_float_to_focused();
                 }
-                self.apply_effects(Vec::new())
+                self.apply_effects()
             }
             Message::PickerQueryChanged(q) => {
                 self.engine.update_picker_query(q);
                 // Drain a possible ScheduleSearchDebounce effect so the
                 // timer task actually spawns.
-                let effects = self.engine.drain_pending_effects();
-                self.apply_effects(effects)
+                self.apply_effects()
             }
             Message::PickerCommand(command) => {
                 if matches!(command.name.as_str(), "picker.next" | "picker.prev") {
@@ -696,7 +679,7 @@ impl LeafApp {
                         self.engine.open_selected_library_item(false);
                         self.sync_pane_viewports();
                         self.stage_missing_gpu_tiles();
-                        return self.apply_effects(Vec::new());
+                        return self.apply_effects();
                     }
                     self.engine.request_visible_covers_for_pane_id(pid);
                 }
@@ -713,8 +696,8 @@ impl LeafApp {
             }
             #[cfg(feature = "qa-harness")]
             Message::QaBootSegment(segment) => {
-                let effects = Self::apply_qa_segment(&mut self.engine, &segment);
-                let task = self.apply_effects(effects);
+                Self::apply_qa_segment(&mut self.engine, &segment);
+                let task = self.apply_effects();
                 self.focus_picker_if_open(task)
             }
             #[cfg(feature = "qa-harness")]
@@ -748,8 +731,7 @@ impl LeafApp {
         self.refresh_themes();
         self.sync_pane_viewports();
         self.stage_missing_gpu_tiles();
-        let effects = self.engine.drain_pending_effects();
-        let mut task = self.apply_effects(effects);
+        let mut task = self.apply_effects();
         if self.engine.config().raw.theme.font_path != prev_font_path
             && let Some(bytes) = self
                 .engine
@@ -784,11 +766,8 @@ impl LeafApp {
         )
     }
 
-    fn apply_effects(&mut self, effects: Vec<EngineEffect>) -> Task<Message> {
-        // Single delivery point: toasts queued by any direct engine
-        // call since the last drain ride along here.
-        let mut effects = effects;
-        effects.extend(self.engine.drain_pending_effects());
+    fn apply_effects(&mut self) -> Task<Message> {
+        let effects = self.engine.drain_pending_effects();
         let mut tasks = Vec::new();
         for effect in effects {
             match effect {

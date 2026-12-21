@@ -71,12 +71,7 @@ impl AppState {
         });
     }
 
-    pub(super) fn finish_region_select(
-        &mut self,
-        pane_id: PaneId,
-        end_pos: (f32, f32),
-    ) -> Vec<EngineEffect> {
-        let effects = Vec::new();
+    pub(super) fn finish_region_select(&mut self, pane_id: PaneId, end_pos: (f32, f32)) {
         if let Some(reg) = &mut self.region_select {
             reg.cur_pos = Some(end_pos);
         }
@@ -84,19 +79,19 @@ impl AppState {
         self.exit_submode_to_base();
 
         let Some(reg) = reg_opt else {
-            return effects;
+            return;
         };
         let Some([x0, y0, w, h]) = reg.normalized_pane_rect() else {
-            return effects;
+            return;
         };
         if w <= 12.0 || h <= 12.0 {
-            return effects;
+            return;
         }
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
-            return effects;
+            return;
         };
         let Some((page_key, nx0, ny0)) = self.page_point_at_pane_pos(slot, (x0, y0)) else {
-            return effects;
+            return;
         };
         let buffer_id = page_key.version.buffer_id;
         let page_idx = page_key.page;
@@ -123,11 +118,11 @@ impl AppState {
                 "Region select",
                 "Drag must start and end on the same page",
             );
-            return effects;
+            return;
         };
 
         let Some(buffer) = self.buffers.get(buffer_id) else {
-            return effects;
+            return;
         };
         let path = buffer.path.clone();
         let format = buffer.format;
@@ -167,6 +162,5 @@ impl AppState {
                 self.push_toast(NotifySeverity::Error, "Region crop failed", err.to_string());
             }
         }
-        effects
     }
 }

@@ -240,7 +240,13 @@ impl AppState {
     }
 
     /// Handle one canonical key token in visual mode.
-    pub fn on_visual_key(&mut self, token: &str, effects: &mut Vec<EngineEffect>) {
+    pub fn on_visual_key(&mut self, token: &str) {
+        let mut effects = Vec::new();
+        self.on_visual_key_inner(token, &mut effects);
+        self.pending_effects.extend(effects);
+    }
+
+    fn on_visual_key_inner(&mut self, token: &str, effects: &mut Vec<EngineEffect>) {
         if self.visual.is_none() {
             return;
         }
