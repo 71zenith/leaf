@@ -293,7 +293,7 @@ impl AppState {
         self.jump_to_page(slot, page, ny, true);
     }
 
-    pub fn handle_float_yank(&mut self) {
+    pub(in crate::engine) fn handle_float_yank(&mut self) {
         if let Some(f) = &self.float
             && let Some(txt) = f.yank_text()
         {

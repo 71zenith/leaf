@@ -92,7 +92,7 @@ impl AppState {
         });
     }
 
-    pub fn refresh_settings_menu(&mut self) {
+    pub(super) fn refresh_settings_menu(&mut self) {
         let prior_selected = match self.float.as_ref().map(|f| &f.payload) {
             Some(FloatPayload::SettingsMenu { selected, .. }) => Some(*selected),
             _ => None,

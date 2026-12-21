@@ -734,13 +734,13 @@ impl AppState {
         });
     }
 
-    pub fn on_link_hint_backspace(&mut self) {
+    pub(super) fn on_link_hint_backspace(&mut self) {
         if let Some(hints) = &mut self.link_hints {
             hints.typed.pop();
         }
     }
 
-    pub fn on_link_hint_char(&mut self, ch: char) {
+    pub(super) fn on_link_hint_char(&mut self, ch: char) {
         let Some(hints) = &mut self.link_hints else {
             self.exit_submode_to_base();
             return;
@@ -860,7 +860,7 @@ impl AppState {
         }
     }
 
-    pub fn on_mark_register_key(&mut self, reg: char) {
+    pub(super) fn on_mark_register_key(&mut self, reg: char) {
         let mode = self.mode();
         self.exit_submode_to_base();
         match mode {

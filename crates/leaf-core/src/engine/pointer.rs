@@ -50,10 +50,6 @@ impl AppState {
             .cloned()
     }
 
-    pub fn on_pane_pointer_moved(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
-        self.on_pane_pointer_moved_with_mods(pane_id, pane_pos, (false, false, false));
-    }
-
     pub fn on_pane_pointer_moved_with_mods(
         &mut self,
         pane_id: PaneId,

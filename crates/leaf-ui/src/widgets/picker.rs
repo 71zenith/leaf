@@ -22,10 +22,6 @@ use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to
 /// `leaf-core`'s `PickerState` owns the query string and cursor.
 pub const PICKER_INPUT_ID: &str = "leaf-picker-input";
 
-pub fn picker_input_id(_generation: u64) -> &'static str {
-    PICKER_INPUT_ID
-}
-
 struct InterceptedInput<'a, M> {
     inner: Element<'a, M>,
     ime_preedit: bool,

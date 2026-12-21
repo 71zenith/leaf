@@ -235,14 +235,14 @@ impl AppState {
         });
     }
 
-    pub fn handle_library_filter_backspace(&mut self) {
+    pub(super) fn handle_library_filter_backspace(&mut self) {
         self.edit_active_library_filter(|lib| {
             lib.filter_query.pop();
             true
         });
     }
 
-    pub fn handle_library_filter_clear(&mut self) {
+    pub(super) fn handle_library_filter_clear(&mut self) {
         self.edit_active_library_filter(|lib| {
             if lib.filter_query.is_empty() {
                 false
@@ -253,7 +253,7 @@ impl AppState {
         });
     }
 
-    pub fn handle_library_filter_delete_word(&mut self) {
+    pub(super) fn handle_library_filter_delete_word(&mut self) {
         self.edit_active_library_filter(|lib| {
             if lib.filter_query.is_empty() {
                 false
@@ -264,7 +264,7 @@ impl AppState {
         });
     }
 
-    pub fn handle_library_filter_submit(&mut self) {
+    pub(super) fn handle_library_filter_submit(&mut self) {
         if let Some(lib) = self.active_pane_mut().library_mut()
             && lib.filter_editing
         {
@@ -275,7 +275,7 @@ impl AppState {
         self.refresh_selection_or_search_flag();
     }
 
-    pub fn handle_library_filter_cancel(&mut self) {
+    pub(super) fn handle_library_filter_cancel(&mut self) {
         let pid = self.active_pane().id;
         if let Some(lib) = self.active_pane_mut().library_mut() {
             // Esc reverts to the locked filter from before editing

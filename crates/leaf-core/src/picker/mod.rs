@@ -285,9 +285,6 @@ pub struct PickerState {
     /// Char index of the insertion cursor inside `query` (always
     /// `<= query.chars().count()`).
     pub query_cursor: usize,
-    /// Bumped on every programmatic query change (clear-line,
-    /// delete-word, harness injection).
-    pub query_generation: u64,
     pub header_note: Option<String>,
     pub selected: usize,
     pub scroll_offset: usize,
@@ -315,7 +312,6 @@ impl PickerState {
             source,
             query: String::new(),
             query_cursor: 0,
-            query_generation: 0,
             header_note: None,
             selected: 0,
             scroll_offset: 0,

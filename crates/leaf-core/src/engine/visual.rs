@@ -222,7 +222,7 @@ impl AppState {
     /// Drop every pending visual sub-state (operator, find, chord, count)
     /// without exiting visual mode. Used for keys the router ignores so
     /// pendings cannot leak across an intervening cancelled chord.
-    pub fn clear_visual_pendings(&mut self) {
+    pub(super) fn clear_visual_pendings(&mut self) {
         if let Some(v) = &mut self.visual {
             v.yank_pending = false;
             v.pending_find = None;

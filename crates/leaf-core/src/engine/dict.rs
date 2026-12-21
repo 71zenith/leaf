@@ -292,7 +292,7 @@ impl AppState {
     /// hairlines/padding, over the monospace char advance). Scroll
     /// limits and entry starts must use the same wrap as rendering or
     /// the bottom of the card becomes unreachable at narrow widths.
-    pub fn dict_wrap_cols_for_float(&self, f: &FloatSurfaceState) -> usize {
+    pub(super) fn dict_wrap_cols_for_float(&self, f: &FloatSurfaceState) -> usize {
         let (viewport_w, viewport_h) = self
             .layout
             .pane_by_id(f.pane_id)

@@ -29,7 +29,7 @@ use crate::widgets::float::floating_surface_card;
 use crate::widgets::header::{header_bar, pane_top_progress_strip};
 use crate::widgets::library::library_pane_view;
 use crate::widgets::notify::notification_stack;
-use crate::widgets::picker::{picker_input_id, picker_modal};
+use crate::widgets::picker::{PICKER_INPUT_ID, picker_modal};
 use crate::widgets::solid_fill;
 use crate::widgets::which_key::which_key_popup;
 
@@ -39,7 +39,6 @@ use self::welcome::{home_username_color, random_accent_slot, resolve_username};
 mod document_view;
 mod keyboard;
 mod panes;
-mod staging;
 mod statusline;
 mod theme_build;
 mod timers;
@@ -193,9 +192,7 @@ impl LeafApp {
         Self::run_qa_boot_harness(&mut engine, &mut boot_tasks);
 
         if engine.picker().is_some() {
-            boot_tasks.push(operation::focus(picker_input_id(
-                engine.picker().map_or(0, |p| p.query_generation),
-            )));
+            boot_tasks.push(operation::focus(PICKER_INPUT_ID));
         }
 
         let win_w = engine.config().raw.window.width;
@@ -239,7 +236,7 @@ impl LeafApp {
     #[cfg(feature = "qa-harness")]
     fn apply_qa_segment(engine: &mut leaf_core::AppState, raw_cmd: &str) {
         if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
-            engine.update_picker_query_programmatic(q.to_owned());
+            engine.update_picker_query(q.to_owned());
         } else if let Some(q) = raw_cmd.strip_prefix("search ") {
             engine.start_search(q.to_owned());
         } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
@@ -744,18 +741,10 @@ impl LeafApp {
     /// which also picks up a generation swap after a query rewrite.
     fn focus_picker_if_open(&self, task: Task<Message>) -> Task<Message> {
         if self.engine.picker().is_some() {
-            Task::batch([task, operation::focus(self.current_picker_input_id())])
+            Task::batch([task, operation::focus(PICKER_INPUT_ID)])
         } else {
             task
         }
-    }
-
-    fn current_picker_input_id(&self) -> &'static str {
-        picker_input_id(
-            self.engine
-                .picker()
-                .map_or(0, |picker| picker.query_generation),
-        )
     }
 
     fn apply_effects(&mut self) -> Task<Message> {

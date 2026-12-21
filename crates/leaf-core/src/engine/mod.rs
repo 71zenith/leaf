@@ -1034,7 +1034,7 @@ impl AppState {
     /// Route one raw key through the input router. The overlay tier
     /// is computed by the UI (it mirrors what is on screen); mode and
     /// the key trie are engine-owned, so this is the single seam.
-    pub fn route_key_press(
+    pub(super) fn route_key_press(
         &mut self,
         input: &crate::keymap::RawKeyInput,
         tier: crate::keymap::OverlayTier,
