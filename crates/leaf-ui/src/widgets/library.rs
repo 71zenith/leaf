@@ -148,8 +148,10 @@ use leaf_core::library::{
 };
 use leaf_core::pane::PaneId;
 
-use super::{sharp_card_style, solid_fill};
-use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color};
+use super::solid_fill;
+use crate::theme::{
+    SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub fn library_pane_view<'a, M: Clone + 'a>(
@@ -176,9 +178,9 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     let muted_foreground = to_iced_color(palette.base0f);
 
     let (pane_w, pane_h) = pane_size;
-    let filter_bar_h = if library.filter_editing { 28.0 } else { 0.0 };
+    let filter_bar_h = if library.filter_editing { 26.0 } else { 0.0 };
     let body_h = (pane_h - filter_bar_h).max(80.0);
-    let inner_w = (pane_w - 24.0).max(160.0);
+    let inner_w = (pane_w - SPACING_LG * 2.0).max(160.0);
     let cols = library.cols_for_width(pane_w);
     let selected_key = library.selected_key.as_deref();
 
@@ -213,7 +215,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         ._boxed()
     } else {
         let mut content = column![].width(Length::Fill);
-        let mut y_cursor = 8.0_f32;
+        let mut y_cursor = SPACING_SM;
         let vis_top = library.scroll_y;
         let vis_bot = library.scroll_y + body_h;
         let mut first_drawn_y: Option<f32> = None;
@@ -228,7 +230,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             let header_bot = y_cursor + LIBRARY_SECTION_HEADER_H;
             y_cursor = header_bot;
             if library.view_mode == LibraryViewMode::Grid {
-                y_cursor += 8.0;
+                y_cursor += SPACING_SM;
             }
 
             if header_bot > vis_top && header_top < vis_bot {
@@ -250,7 +252,8 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     hairline,
                 ));
                 if library.view_mode == LibraryViewMode::Grid {
-                    content = content.push(space::vertical().height(Length::Fixed(8.0))._boxed());
+                    content =
+                        content.push(space::vertical().height(Length::Fixed(SPACING_SM))._boxed());
                 }
             }
 
@@ -355,7 +358,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             container(shifted)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding([0.0, 12.0])
+                .padding([0.0, SPACING_LG])
                 .clip(true)
                 ._boxed(),
         )
@@ -367,18 +370,18 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         let match_count = format!("{} matches", library.total_visible_items());
         let match_count_width =
             match_count.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
-        let prompt_avail = (inner_w - match_count_width - 24.0).max(40.0);
-        let max_prompt_chars = (prompt_avail / ui.char_advance(ui.sizes.which_key))
+        let prompt_avail = (inner_w - match_count_width - SPACING_LG).max(40.0);
+        let max_prompt_chars = (prompt_avail / ui.char_advance(ui.sizes.picker_prompt))
             .floor()
             .max(8.0) as usize;
         let raw_prompt = format!("/ {}_", library.filter_query);
         let prompt_line = super::truncate_left_ellipsis(&raw_prompt, max_prompt_chars);
-        let filter_bar = container(
+        let bar_content = container(
             row![
                 container(
                     text(prompt_line)
                         .font(font)
-                        .size(ui.sizes.which_key)
+                        .size(ui.sizes.picker_prompt)
                         .color(active_foreground)
                         .wrapping(text::Wrapping::None),
                 )
@@ -390,15 +393,18 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     .color(secondary_foreground)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(8.0)
+            .spacing(SPACING_SM)
             .align_y(Vertical::Center),
         )
         .width(Length::Fill)
-        .height(Length::Fixed(28.0))
+        .height(Length::Fixed((26.0 - hairline).max(1.0)))
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
         .clip(true)
-        .style(move |_| sharp_card_style(surface, accent, hairline));
+        .style(move |_| solid_fill(surface));
+        let filter_bar = column![super::hairline_h(accent, hairline), bar_content]
+            .width(Length::Fill)
+            .height(Length::Fixed(26.0));
         root_column = root_column.push(filter_bar._boxed());
     }
 
@@ -426,17 +432,17 @@ fn section_header<'a, M: 'a>(
     let section_count_label = format!("{}", section.items.len());
     let count_width =
         section_count_label.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
-    let title_budget = (inner_w - count_width - 16.0).max(40.0);
-    let max_section_chars = (title_budget / ui.char_advance(ui.sizes.header_title))
+    let title_budget = (inner_w - count_width - SPACING_LG).max(40.0);
+    let max_section_chars = (title_budget / ui.char_advance(ui.sizes.statusline))
         .floor()
         .max(6.0) as usize;
-    let section_title = super::truncate_ellipsis(&section.name, max_section_chars);
+    let section_title = super::truncate_ellipsis(&section.name.to_uppercase(), max_section_chars);
 
     let header_row = row![
         container(
             text(section_title)
                 .font(bold_font)
-                .size(ui.sizes.header_title)
+                .size(ui.sizes.statusline)
                 .color(primary_foreground)
                 .wrapping(text::Wrapping::None),
         )
@@ -448,7 +454,7 @@ fn section_header<'a, M: 'a>(
             .color(secondary_foreground)
             .wrapping(text::Wrapping::None),
     ]
-    .spacing(8.0)
+    .spacing(SPACING_SM)
     .width(Length::Fill)
     .height(Length::Fixed(LIBRARY_SECTION_HEADER_H - hairline))
     .align_y(Vertical::Center);
@@ -482,7 +488,8 @@ fn grid_card<'a, M: Clone + 'a>(
     } else {
         palette.base03
     });
-    let well_background = to_iced_color(palette.dark_paper);
+    let well_background = to_iced_color(palette.base00);
+    let divider_color = to_iced_color(palette.base03);
     let placeholder_background = to_iced_color(palette.base01);
     let footer_background = to_iced_color(if selected {
         palette.base02
@@ -559,8 +566,8 @@ fn grid_card<'a, M: Clone + 'a>(
             ._boxed()
     };
 
-    let title_sz = (ui.sizes.header_title * 0.80).clamp(10.0, 13.0);
-    let sub_sz = (ui.sizes.statusline * 0.78).clamp(9.5, 11.5);
+    let title_sz = ui.sizes.picker_label;
+    let sub_sz = ui.sizes.picker_marginalia;
     let title_adv = ui.char_advance(title_sz);
     let sub_adv = ui.char_advance(sub_sz);
     let chars_per_line = ((card_w - 14.0) / title_adv).floor().max(8.0) as usize;
@@ -592,12 +599,13 @@ fn grid_card<'a, M: Clone + 'a>(
         .spacing(1.0),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(LIBRARY_CARD_META_H))
+    .height(Length::Fixed((LIBRARY_CARD_META_H - hairline).max(1.0)))
     .padding(Padding::from([SPACING_XS, SPACING_SM]))
     .clip(true)
     .style(move |_| solid_fill(footer_background));
 
-    let card = container(column![well, meta].width(Length::Fill))
+    let meta_divider = super::hairline_h(divider_color, hairline);
+    let card = container(column![well, meta_divider, meta].width(Length::Fill))
         .width(Length::Fixed(card_w))
         .height(Length::Fixed(cover_h + LIBRARY_CARD_META_H))
         .clip(true)
@@ -639,8 +647,8 @@ fn list_row<'a, M: Clone + 'a>(
     } else {
         iced::Color::TRANSPARENT
     };
-    let strip = container(space::vertical().width(Length::Fixed(3.0)))
-        .width(Length::Fixed(3.0))
+    let strip = container(space::vertical().width(Length::Fixed(2.0)))
+        .width(Length::Fixed(2.0))
         .height(Length::Fill)
         .style(move |_| solid_fill(strip_color));
 
@@ -655,12 +663,20 @@ fn list_row<'a, M: Clone + 'a>(
         .height(Length::Fixed(38.0))
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
+        .style(move |_| container::Style {
+            border: sharp_border(divider_color, hairline),
+            ..Default::default()
+        })
         ._boxed()
     } else {
         container(space::horizontal().width(Length::Fixed(26.0)))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(38.0))
-            .style(move |_| solid_fill(placeholder_background))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(placeholder_background)),
+                border: sharp_border(divider_color, hairline),
+                ..Default::default()
+            })
             ._boxed()
     };
 
@@ -711,7 +727,7 @@ fn list_row<'a, M: Clone + 'a>(
 
     let mut main_row = row![
         strip,
-        space::horizontal().width(Length::Fixed(8.0)),
+        space::horizontal().width(Length::Fixed(SPACING_SM)),
         mini_cover,
         space::horizontal().width(Length::Fixed(SPACING_MD)),
         title_block,
@@ -749,7 +765,11 @@ fn list_row<'a, M: Clone + 'a>(
             .clip(true)
             ._boxed(),
         )
-        .push(space::horizontal().width(Length::Fixed(8.0))._boxed())
+        .push(
+            space::horizontal()
+                .width(Length::Fixed(SPACING_SM))
+                ._boxed(),
+        )
         .width(Length::Fill)
         .height(Length::Fixed(LIBRARY_LIST_ROW_H - hairline))
         .align_y(Vertical::Center);
