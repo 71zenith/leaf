@@ -11,7 +11,7 @@ use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, to_iced_color};
 
 /// Inset from window edges; the header/statusline edges are
 /// cleared by adding the bar height to this inset.
-const TOAST_INSET: f32 = 12.0;
+const TOAST_INSET: f32 = SPACING_MD;
 use super::{sharp_card_style, solid_fill};
 
 pub fn notification_stack<'a, M: Clone + 'a>(
@@ -74,8 +74,8 @@ pub fn notification_stack<'a, M: Clone + 'a>(
             );
         }
 
-        let strip = container(space::horizontal().width(Length::Fixed(3.0)))
-            .width(Length::Fixed(3.0))
+        let strip = container(space::horizontal().width(Length::Fixed(2.0)))
+            .width(Length::Fixed(2.0))
             .height(Length::Fill)
             .style(move |_| solid_fill(strip_color));
 
@@ -83,10 +83,10 @@ pub fn notification_stack<'a, M: Clone + 'a>(
             .width(Length::Fixed(340.0))
             .clip(true)
             .padding(Padding {
-                top: 8.0,
+                top: SPACING_SM,
                 right: SPACING_MD,
-                bottom: 8.0,
-                left: 3.0 + SPACING_MD,
+                bottom: SPACING_SM,
+                left: 2.0 + SPACING_MD,
             });
 
         let card = container(stack![body_box, strip])

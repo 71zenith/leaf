@@ -110,9 +110,10 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         .color(prefix_color)
         .wrapping(text::Wrapping::None);
 
-    let card_content = column![prefix_header, cols_row]
+    let divider = super::hairline_h(to_iced_color(palette.base03), hairline);
+    let card_content = column![prefix_header, divider, cols_row]
         .spacing(SPACING_SM)
-        .padding([8.0, SPACING_LG]);
+        .padding([SPACING_SM, SPACING_LG]);
 
     let card = container(card_content)
         .clip(true)
@@ -122,7 +123,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         column![
             space::vertical().height(Length::Fill),
             card,
-            space::vertical().height(Length::Fixed(theme.statusline_height() + 10.0)),
+            space::vertical().height(Length::Fixed(theme.statusline_height() + SPACING_MD)),
         ]
         .width(Length::Fill)
         .height(Length::Fill)

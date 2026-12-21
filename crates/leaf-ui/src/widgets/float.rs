@@ -12,7 +12,7 @@ use leaf_core::float::{
 use leaf_core::pane::ShaderMode;
 use leaf_core::render::TileId;
 
-use super::sharp_card_style;
+use super::{sharp_card_style, solid_fill};
 use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, to_iced_color};
 use crate::viewport::{
     DrawPageQuad, DrawSolidRect, SharedGpuSync, ViewportInteraction, ViewportProgram,
@@ -153,7 +153,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             )
             .width(Length::Fill)
             .height(Length::Shrink)
-            .padding([8.0, SPACING_MD])
+            .padding([SPACING_SM, SPACING_MD])
             ._boxed()
         }
         FloatPayload::PipeOutput {
@@ -174,7 +174,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             )
             .width(Length::Fill)
             .height(Length::Shrink)
-            .padding([8.0, SPACING_MD])
+            .padding([SPACING_SM, SPACING_MD])
             ._boxed()
         }
         FloatPayload::SettingsMenu {
@@ -213,9 +213,11 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             ];
             debug_assert_eq!(rows.len(), SETTINGS_MENU_ACTIONS.len());
             let mut col = column![].spacing(2.0).width(Length::Fill);
+            let selected_bg = to_iced_color(palette.base02);
             for (row_idx, (label, value)) in rows.into_iter().enumerate() {
                 let action = SETTINGS_MENU_ACTIONS[row_idx];
-                let row_label_color = if row_idx == *selected {
+                let is_selected = row_idx == *selected;
+                let row_label_color = if is_selected {
                     selected_color
                 } else {
                     label_color
@@ -246,7 +248,14 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         container(r)
                             .padding([SPACING_SM, SPACING_MD])
                             .width(Length::Fill)
-                            .clip(true),
+                            .clip(true)
+                            .style(move |_| {
+                                if is_selected {
+                                    solid_fill(selected_bg)
+                                } else {
+                                    container::Style::default()
+                                }
+                            }),
                     )
                     .on_press(on_settings(action))
                     ._boxed(),
@@ -329,7 +338,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         let mut hrow = row![
                             text(expr_trunc)
                                 .font(bold_font)
-                                .size(ui.sizes.which_key + 3.0)
+                                .size(ui.sizes.header_title)
                                 .color(expr_color)
                                 .wrapping(text::Wrapping::None)
                                 ._boxed(),

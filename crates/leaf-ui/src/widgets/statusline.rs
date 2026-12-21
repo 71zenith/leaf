@@ -4,11 +4,11 @@ use iced::widget::{column, container, mouse_area, row, text};
 use iced::{Color, Element, Font, Length};
 
 use super::solid_fill;
-use crate::theme::{SPACING_MD, UiTheme, to_iced_color};
+use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, to_iced_color};
 
 /// Gap between right-cluster counters; the width math below must
 /// use the same value as the row spacing or the budget drifts.
-const COUNTER_GAP: f32 = 12.0;
+const COUNTER_GAP: f32 = SPACING_MD;
 
 fn status_text<'a, M: 'a>(content: String, font: Font, size: f32, color: Color) -> Element<'a, M> {
     text(content)
@@ -320,7 +320,7 @@ pub fn statusline<'a, M: Clone + 'a>(
         right_row
     ]
     .width(Length::Fill)
-    .spacing(8.0)
+    .spacing(SPACING_SM)
     .align_y(Vertical::Center);
 
     let bar = container(bar_row)

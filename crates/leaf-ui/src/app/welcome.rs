@@ -142,7 +142,7 @@ impl LeafApp {
                     .color(muted)
                     .wrapping(text::Wrapping::None),
             ]
-            .spacing(8.0)
+            .spacing(SPACING_SM)
             .align_y(Vertical::Center)
             ._boxed()
         };

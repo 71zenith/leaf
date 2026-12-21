@@ -428,7 +428,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let prefix_color = to_iced_color(palette.base0d);
     let label_color = to_iced_color(palette.base05);
     let match_color = to_iced_color(palette.base0d);
-    let marginalia_color = to_iced_color(palette.base0f);
+    let marginalia_color = to_iced_color(palette.base04);
     let meta_color = to_iced_color(palette.base04);
 
     let candidate_count_label = if let Some(note) = &picker.header_note {
@@ -546,7 +546,11 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             } else {
                 max_marginalia_px.max(48.0).min(row_inner_w * 0.40)
             };
-            let gap = if marginalia_width > 0.0 { 10.0 } else { 0.0 };
+            let gap = if marginalia_width > 0.0 {
+                SPACING_MD
+            } else {
+                0.0
+            };
             let primary_avail_px = (row_inner_w - marginalia_width - gap).max(40.0);
             let max_primary_chars = (primary_avail_px / label_advance).floor().max(6.0) as usize;
 

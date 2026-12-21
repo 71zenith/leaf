@@ -9,7 +9,7 @@ use leaf_core::InputMode;
 use leaf_core::buffer::Buffer;
 use leaf_core::pane::{ComputedLayout, Pane, effective_display_scroll, quantize_zoom_bucket};
 
-use crate::theme::{UiTheme, to_iced_color};
+use crate::theme::{SPACING_XS, UiTheme, to_iced_color};
 use crate::viewport::{DrawPageQuad, DrawSolidRect, ViewportProgram};
 use crate::widgets::sharp_card_style;
 
@@ -53,9 +53,15 @@ impl LeafApp {
             let py = page_pos.doc_y - display_scroll_y;
             let link_x = px + item.link.rect_norm[0] * page_pos.width_px;
             let link_y = py + item.link.rect_norm[1] * page_pos.height_px;
-            let badge_width = (item.label.len() as f32 * char_advance + 10.0).ceil();
-            let clamped_x = link_x.clamp(4.0, (viewport_width - badge_width - 4.0).max(4.0));
-            let clamped_y = link_y.clamp(4.0, (viewport_height - badge_height - 4.0).max(4.0));
+            let badge_width = (item.label.len() as f32 * char_advance + 2.0 * SPACING_XS).ceil();
+            let clamped_x = link_x.clamp(
+                SPACING_XS,
+                (viewport_width - badge_width - SPACING_XS).max(SPACING_XS),
+            );
+            let clamped_y = link_y.clamp(
+                SPACING_XS,
+                (viewport_height - badge_height - SPACING_XS).max(SPACING_XS),
+            );
 
             let typed_len = hints.typed.len().min(item.label.len());
             let (typed_part, remaining_part) = item.label.split_at(typed_len);
@@ -79,7 +85,7 @@ impl LeafApp {
 
             let badge = container(label_row)
                 .height(Length::Fixed(badge_height))
-                .padding([0.0, 5.0])
+                .padding([0.0, SPACING_XS])
                 .align_y(Vertical::Center)
                 .style(move |_| sharp_card_style(background, border_color, hairline));
 

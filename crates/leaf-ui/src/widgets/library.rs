@@ -547,7 +547,7 @@ fn grid_card<'a, M: Clone + 'a>(
         let prog_strip = container(super::progress_bar_strip(
             item.progress,
             card_w - hairline * 2.0,
-            2.0,
+            ui.progress_bar_height(),
             accent,
             track_background,
         ))

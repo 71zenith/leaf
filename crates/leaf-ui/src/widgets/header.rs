@@ -7,7 +7,7 @@ use iced::mouse;
 use iced::widget::{column, container, mouse_area, row, space, text};
 use iced::{Border, Color, Element, Length, Rectangle, Shadow, Size};
 
-use super::{sharp_card_style, solid_fill};
+use super::solid_fill;
 use crate::theme::{SPACING_LG, SPACING_MD, SPACING_XS, UiTheme, to_iced_color};
 
 pub fn header_bar<'a, M: Clone + 'a>(
@@ -64,7 +64,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
                 .spacing(3.0)
                 .align_x(Alignment::Center),
         )
-        .padding([SPACING_XS, 8.0])
+        .padding([SPACING_XS, SPACING_MD])
         .align_y(Vertical::Center)
         .align_x(Horizontal::Center),
     )
@@ -96,14 +96,13 @@ pub fn header_bar<'a, M: Clone + 'a>(
     bar = bar.push(menu_button);
 
     let background = to_iced_color(palette.base01);
-    let border_color = to_iced_color(palette.base03);
     container(bar)
         .width(Length::Fill)
         .height(Length::Fixed(header_h))
         .clip(true)
         .padding([0.0, SPACING_MD])
         .align_y(Vertical::Center)
-        .style(move |_| sharp_card_style(background, border_color, 0.0))
+        .style(move |_| solid_fill(background))
         ._boxed()
 }
 
