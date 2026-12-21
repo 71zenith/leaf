@@ -477,6 +477,7 @@ impl AppState {
                 self.cmd_priority_dict(&inv.args);
             }
             "tts.toggle" => self.tts_toggle(),
+            "tts.read_selection" => self.tts_read_selection(),
             "tts.stop" => self.tts_stop(),
             "tts.next" => self.tts_step_sentence(true),
             "tts.prev" => self.tts_step_sentence(false),

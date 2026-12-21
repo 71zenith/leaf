@@ -26,6 +26,11 @@ enum TtsCommand {
         speed: f32,
         model_dir: PathBuf,
     },
+    Prefetch {
+        text: String,
+        voice: String,
+        model_dir: PathBuf,
+    },
     Stop,
 }
 
@@ -82,6 +87,14 @@ impl TtsBackend for PocketOnnxBackend {
             text,
             voice,
             speed,
+            model_dir,
+        });
+    }
+
+    fn prefetch_sentence(&self, text: String, voice: String, model_dir: PathBuf) {
+        let _ = self.cmd_tx.send(TtsCommand::Prefetch {
+            text,
+            voice,
             model_dir,
         });
     }
@@ -744,6 +757,8 @@ impl LoadedModel {
     }
 }
 
+type PrefetchedAudio = (String, String, PathBuf, Vec<f32>, u32);
+
 fn worker_loop(
     cmd_rx: Receiver<TtsCommand>,
     events_tx: AsyncSender<WorkerEvent>,
@@ -752,10 +767,46 @@ fn worker_loop(
     volume_bits: Arc<AtomicU32>,
 ) {
     let mut loaded: Option<LoadedModel> = None;
+    let mut prefetched: Option<PrefetchedAudio> = None;
+    let mut pending_cmd: Option<TtsCommand> = None;
 
-    while let Ok(cmd) = cmd_rx.recv() {
+    loop {
+        let cmd = match pending_cmd.take() {
+            Some(c) => c,
+            None => match cmd_rx.recv() {
+                Ok(c) => c,
+                Err(_) => break,
+            },
+        };
         match cmd {
-            TtsCommand::Stop => {}
+            TtsCommand::Stop => {
+                prefetched = None;
+            }
+            TtsCommand::Prefetch {
+                text,
+                voice,
+                model_dir,
+            } => {
+                if active_seq.load(Ordering::Acquire) == 0 {
+                    continue;
+                }
+                if loaded.as_ref().is_none_or(|m| m.model_dir != model_dir) {
+                    if let Ok(model) = load_model(&model_dir) {
+                        loaded = Some(model);
+                    } else {
+                        continue;
+                    }
+                }
+                let seq = active_seq.load(Ordering::Acquire);
+                if seq == 0 {
+                    continue;
+                }
+                if let Some(model) = loaded.as_mut()
+                    && let Ok((pcm, sr)) = model.synthesize(&text, &voice, &active_seq, seq)
+                {
+                    prefetched = Some((text, voice, model_dir, pcm, sr));
+                }
+            }
             TtsCommand::Start {
                 seq,
                 text,
@@ -784,17 +835,28 @@ fn worker_loop(
                     continue;
                 };
 
-                tracing::debug!(seq, %voice, speed, chars = text.len(), "TTS synthesizing");
-                let (raw_pcm, sample_rate) = match model.synthesize(&text, &voice, &active_seq, seq)
-                {
-                    Ok(res) => res,
-                    Err(message) => {
-                        tracing::warn!(%message, "TTS synthesis failed");
-                        send_event(
-                            &events_tx,
-                            WorkerEvent::Tts(TtsEvent::Error { seq, message }),
-                        );
-                        continue;
+                let cached = prefetched.take().and_then(|(pt, pv, pd, pcm, sr)| {
+                    if pt == text && pv == voice && pd == model_dir {
+                        Some((pcm, sr))
+                    } else {
+                        None
+                    }
+                });
+                let (raw_pcm, sample_rate) = if let Some(hit) = cached {
+                    tracing::debug!(seq, %voice, speed, "TTS using prefetched audio");
+                    hit
+                } else {
+                    tracing::debug!(seq, %voice, speed, chars = text.len(), "TTS synthesizing");
+                    match model.synthesize(&text, &voice, &active_seq, seq) {
+                        Ok(res) => res,
+                        Err(message) => {
+                            tracing::warn!(%message, "TTS synthesis failed");
+                            send_event(
+                                &events_tx,
+                                WorkerEvent::Tts(TtsEvent::Error { seq, message }),
+                            );
+                            continue;
+                        }
                     }
                 };
                 if active_seq.load(Ordering::Acquire) != seq {
@@ -808,6 +870,10 @@ fn worker_loop(
                     &active_seq,
                     &paused,
                     &volume_bits,
+                    &cmd_rx,
+                    model,
+                    &mut prefetched,
+                    &mut pending_cmd,
                 ) {
                     tracing::warn!(%message, "TTS audio playback failed");
                     send_event(
@@ -816,7 +882,7 @@ fn worker_loop(
                     );
                     continue;
                 }
-                if active_seq.load(Ordering::Acquire) == seq {
+                if active_seq.load(Ordering::Acquire) == seq && pending_cmd.is_none() {
                     send_event(
                         &events_tx,
                         WorkerEvent::Tts(TtsEvent::SentenceFinished { seq }),
@@ -827,6 +893,7 @@ fn worker_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn play_pcm_blocking(
     samples: &[f32],
     sample_rate: u32,
@@ -834,6 +901,10 @@ fn play_pcm_blocking(
     active_seq: &AtomicU64,
     paused: &AtomicBool,
     volume_bits: &AtomicU32,
+    cmd_rx: &Receiver<TtsCommand>,
+    model: &mut LoadedModel,
+    prefetched: &mut Option<PrefetchedAudio>,
+    pending_cmd: &mut Option<TtsCommand>,
 ) -> Result<(), String> {
     if samples.is_empty() {
         return Ok(());
@@ -856,6 +927,27 @@ fn play_pcm_blocking(
             sink.pause();
         } else {
             sink.play();
+        }
+        while let Ok(next_cmd) = cmd_rx.try_recv() {
+            match next_cmd {
+                TtsCommand::Prefetch {
+                    text,
+                    voice,
+                    model_dir,
+                } => {
+                    if model.model_dir == model_dir
+                        && active_seq.load(Ordering::Acquire) == seq
+                        && let Ok((pcm, sr)) = model.synthesize(&text, &voice, active_seq, seq)
+                    {
+                        *prefetched = Some((text, voice, model_dir, pcm, sr));
+                    }
+                }
+                other => {
+                    sink.stop();
+                    *pending_cmd = Some(other);
+                    return Ok(());
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(25));
     }

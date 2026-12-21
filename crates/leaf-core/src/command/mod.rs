@@ -409,6 +409,7 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         "Set dictionary sort priority (:dict.priority <title> <num>)",
     ),
     CommandSpec::new("tts.toggle", "Start, pause, or resume TTS read aloud"),
+    CommandSpec::new("tts.read_selection", "Read only the active selection aloud"),
     CommandSpec::new("tts.stop", "Stop TTS read aloud"),
     CommandSpec::new("tts.next", "Skip to next TTS sentence"),
     CommandSpec::new("tts.prev", "Skip to previous TTS sentence"),

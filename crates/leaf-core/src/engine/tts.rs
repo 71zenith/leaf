@@ -9,6 +9,7 @@ pub(super) struct TtsState {
     pub(super) sentence_idx: usize,
     pub(super) sentences: Vec<TtsSentence>,
     pub(super) seq: u64,
+    pub(super) one_shot: bool,
 }
 
 impl AppState {
@@ -99,8 +100,17 @@ impl AppState {
             self.jump_to_page(self.active_slot, sentence.page_idx, 0.0, false);
         }
         self.tts_backend.set_volume(self.config.raw.tts.volume);
-        self.tts_backend
-            .start_sentence(seq, sentence.text, voice, speed, model_dir);
+        self.tts_backend.start_sentence(
+            seq,
+            sentence.text,
+            voice.clone(),
+            speed,
+            model_dir.clone(),
+        );
+        if let Some(next) = self.tts.sentences.get(self.tts.sentence_idx + 1) {
+            self.tts_backend
+                .prefetch_sentence(next.text.clone(), voice, model_dir);
+        }
     }
 
     /// Start reading from the active visual cursor/selection (or active
@@ -156,9 +166,57 @@ impl AppState {
                 self.tts.page_idx = page_idx;
                 self.tts.sentence_idx = sentence_idx;
                 self.tts.sentences = sentences;
+                self.tts.one_shot = false;
                 self.tts_start_current();
             }
         }
+    }
+
+    /// Read only the active visual or mouse selection aloud, stopping when done.
+    pub fn tts_read_selection(&mut self) {
+        if !self.config.raw.tts.enabled {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "TTS disabled",
+                "Set [tts] enabled = true in config.toml",
+            );
+            return;
+        }
+        let extracted: Option<(BufferId, u32, String)> = if let Some((first, last)) =
+            self.visual_bounds()
+            && let Some(v) = &self.visual
+        {
+            let bid = v.buffer_id;
+            let linewise = v.kind == crate::pane::visual::VisualKind::Line;
+            let txt = self.visual_range_text(first, last, linewise);
+            (!txt.trim().is_empty()).then_some((bid, first.page, txt))
+        } else if let Some(sel) = self.selection.clone() {
+            let bid = sel.version.buffer_id;
+            let page = sel.ordered().0.0;
+            self.selection_yank_text(&sel)
+                .filter(|t| !t.trim().is_empty())
+                .map(|txt| (bid, page, txt))
+        } else {
+            None
+        };
+        let Some((buffer_id, page_idx, selected)) = extracted else {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "No selection",
+                "Select text first to read it aloud",
+            );
+            return;
+        };
+        let sentences = crate::tts::chunk_plain_text(page_idx, &selected);
+        if sentences.is_empty() {
+            return;
+        }
+        self.tts.buffer_id = Some(buffer_id);
+        self.tts.page_idx = page_idx;
+        self.tts.sentence_idx = 0;
+        self.tts.sentences = sentences;
+        self.tts.one_shot = true;
+        self.tts_start_current();
     }
 
     pub fn tts_stop(&mut self) {
@@ -190,6 +248,10 @@ impl AppState {
             if self.tts.sentence_idx + 1 < self.tts.sentences.len() {
                 self.tts.sentence_idx += 1;
                 self.tts_start_current();
+                return;
+            }
+            if self.tts.one_shot {
+                self.tts_stop();
                 return;
             }
             let Some(page_count) = self.buffers.get(buffer_id).map(Buffer::page_count) else {

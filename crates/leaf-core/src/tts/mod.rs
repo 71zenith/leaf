@@ -53,6 +53,7 @@ pub enum TtsEvent {
 /// Seam between `AppState` and the TTS synthesis/playback engine.
 pub trait TtsBackend: Send + Sync {
     fn start_sentence(&self, seq: u64, text: String, voice: String, speed: f32, model_dir: PathBuf);
+    fn prefetch_sentence(&self, _text: String, _voice: String, _model_dir: PathBuf) {}
     fn set_paused(&self, paused: bool);
     fn set_volume(&self, volume: f32);
     fn stop(&self);
@@ -102,6 +103,11 @@ pub enum RecordedTtsCall {
         speed: f32,
         model_dir: PathBuf,
     },
+    Prefetch {
+        text: String,
+        voice: String,
+        model_dir: PathBuf,
+    },
     Pause(bool),
     Volume(f32),
     Stop,
@@ -140,6 +146,17 @@ impl TtsBackend for RecordingTtsBackend {
                 text,
                 voice,
                 speed,
+                model_dir,
+            });
+    }
+
+    fn prefetch_sentence(&self, text: String, voice: String, model_dir: PathBuf) {
+        self.calls
+            .lock()
+            .expect("tts recording lock poisoned")
+            .push(RecordedTtsCall::Prefetch {
+                text,
+                voice,
                 model_dir,
             });
     }
@@ -244,6 +261,45 @@ fn is_page_number_line(line: &str) -> bool {
         return is_number_token(left) && is_number_token(right);
     }
     false
+}
+
+/// Split plain selected text into speakable sentences (no char-range highlight).
+pub fn chunk_plain_text(page_idx: u32, raw: &str) -> Vec<TtsSentence> {
+    let mut sentences = Vec::new();
+    let chars: Vec<char> = raw.chars().collect();
+    let mut buf = String::new();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch.is_whitespace() {
+            if !buf.is_empty() && !buf.ends_with(' ') {
+                buf.push(' ');
+            }
+            continue;
+        }
+        buf.push(ch);
+        if is_sentence_terminator(ch) {
+            let next_is_digit = chars.get(idx + 1).is_some_and(char::is_ascii_digit);
+            if !next_is_digit {
+                let trimmed = buf.trim();
+                if !trimmed.is_empty() {
+                    sentences.push(TtsSentence {
+                        page_idx,
+                        char_range: 0..0,
+                        text: trimmed.to_owned(),
+                    });
+                }
+                buf.clear();
+            }
+        }
+    }
+    let trimmed = buf.trim();
+    if !trimmed.is_empty() {
+        sentences.push(TtsSentence {
+            page_idx,
+            char_range: 0..0,
+            text: trimmed.to_owned(),
+        });
+    }
+    sentences
 }
 
 /// Split a page's extracted character boxes into speakable sentences,

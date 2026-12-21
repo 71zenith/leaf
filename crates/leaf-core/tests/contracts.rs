@@ -868,6 +868,12 @@ fn tts_lifecycle_advances_sentences_pages_and_stops_on_close() {
             _ => None,
         })
         .expect("expected Start call");
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, RecordedTtsCall::Prefetch { text, .. } if text.contains("Second sentence."))),
+        "expected Prefetch for second sentence in {calls:?}"
+    );
 
     // Highlight rects exist for the spoken sentence on page 0.
     let key0 = app.buffers().get(buffer_id).unwrap().page_key(0);

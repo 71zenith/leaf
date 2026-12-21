@@ -247,6 +247,7 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC r" = "mode.region_select"
 "SPC o" = { cmd = "pipe.ocr", desc = "ocr region" }
 "SPC a a" = { cmd = "tts.toggle", desc = "toggle read aloud" }
+"SPC a r" = { cmd = "tts.read_selection", desc = "read selection" }
 "SPC a s" = { cmd = "tts.stop", desc = "stop read aloud" }
 "SPC a n" = { cmd = "tts.next", desc = "next sentence" }
 "SPC a p" = { cmd = "tts.prev", desc = "previous sentence" }
