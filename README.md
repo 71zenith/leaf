@@ -1,52 +1,36 @@
 # leaf
 
-A minimal, keyboard-first reader for PDF, EPUB, and `.cbz` comics.
-Built on MuPDF (safe Rust `mupdf` crate) with a custom `wgpu` shader
-viewport. Linux only.
+A minimal, keyboard-first reader for PDF, EPUB, and `.cbz` comics built on MuPDF (safe Rust `mupdf` crate) with a custom `wgpu` shader viewport. Linux only.
 
 ## Build & run
 
 ```sh
-nix develop        # or direnv allow — provides the Rust toolchain/linkers
+nix develop        # or direnv allow — provides the Rust toolchain and native libs
 cargo build --release
 ./target/release/leaf [path ...]
 ```
 
-Files opened on the command line appear in panes; with no files, leaf
-starts on the welcome screen (`SPC f f` opens a file dialog, or use
-`:open <path>` from the Ex prompt).
+Files passed on the command line open in panes. With no arguments, `leaf` starts on the welcome screen (`SPC f f` opens a file dialog, or run `:open <path>` from the Ex prompt).
 
 ## Usage
 
-Everything is a command: keys, the command palette (`SPC SPC`), and
-Ex commands (`:`) all enqueue the same registered dot-namespaced
-commands, so anything you can press you can also type and bind.
-`defaults/config.toml` is the annotated reference for every option
-and default keybinding; copy the sections you want to override into
-`~/.config/leaf/config.toml` (deep-merged over the defaults, so
-partial files are fine). Highlights:
+Keys, the command palette (`SPC SPC`), and Ex commands (`:`) all enqueue the same registered dot-namespaced commands, so anything you can press you can also type and bind. `defaults/config.toml` documents every option and default binding; copy overrides to `~/.config/leaf/config.toml` (deep-merged over defaults).
 
-- `SPC f l` library (calibre-backed when configured), `SPC b`
-  bookmarks, `SPC t q` quick settings, `SPC t z` zen mode
-- Visual mode (`v`/`V`) for char/line selection, `y` yanks to the
-  clipboard; `SPC s y` replays the yank ring
-- `/` search, `SPC o` OCR/image pipes via user-configured external
-  argv programs (`[pipes.*]`, whole-token substitution only)
-- EPUBs use fixed virtual pages with publisher CSS winning;
-  `[epub] enabled/font_family/user_css/margin/...` tune the baseline
+- `SPC f l` library (Calibre-backed when configured), `SPC b` bookmarks, `SPC t q` quick settings, `SPC t z` zen mode
+- Visual mode (`v`/`V`) for char/line selection, `y` yanks to clipboard, `SPC s y` replays the yank ring
+- `/` search, `SPC o` OCR/image pipes via external argv programs (`[pipes.*]`, whole-token substitution only)
+- EPUBs render as fixed virtual pages where publisher CSS wins; tune the baseline under `[epub]`
 
 ## Development
 
-`AGENTS.md` holds the UI direction and the code standards every
-change must meet. The pre-commit gate is:
+Crates: `leaf-core` (engine, no UI dependencies) and `leaf-ui` (`iced`/`wgpu` frontend). See `AGENTS.md` for UI direction, invariants, and code standards, and `GLOSSARY.md` for domain terms.
+
+Run the gate inside the nix devshell:
 
 ```sh
 ./scripts/check.sh            # fmt --check + clippy -D warnings + tests
 ./scripts/check.sh --release  # + release build
 ```
-
-Run it inside the nix devshell. Crates: `leaf-core` (engine, no UI
-dependencies) and `leaf-ui` (iced/wgpu frontend).
 
 ## License
 

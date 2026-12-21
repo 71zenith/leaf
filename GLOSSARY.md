@@ -1,6 +1,6 @@
 # leaf
 
-A keyboard-first reader for paginated and reflowable documents, where input belongs to one surface at a time.
+A keyboard-first reader for paginated and reflowable documents, where input belongs to one **surface** at a time.
 
 ## Language
 
@@ -8,5 +8,33 @@ A keyboard-first reader for paginated and reflowable documents, where input belo
 Anything that can capture input: the **exclusive surface**, the **picker**, or the **float**.
 
 **exclusive surface**:
-The one input owner below the picker and the float: a document pane, the welcome pane, the library pane, or a document submode.
+The single input owner below the **picker** and the **float**: a document **pane**, the welcome **pane**, the library **pane**, or a document submode.
 _Avoid_: mode
+
+**picker**:
+An exclusive modal list that filters and dispatches a command on confirmation.
+_Avoid_: modal, popup, palette
+
+**float**:
+A scoped overlay anchored above the **exclusive surface** that is either passive (hover) or focused for input.
+_Avoid_: tooltip, popover
+
+**buffer**:
+A single opened document and its backing state, independent of where it is displayed.
+_Avoid_: doc, document handle
+
+**pane**:
+A viewport region displaying one **buffer**, the welcome screen, or the library.
+_Avoid_: split, window, view
+
+**spread**:
+A horizontal group of one or more pages laid out side by side as a single row.
+_Avoid_: page pair, row
+
+**tile**:
+A rasterized page image at a specific zoom level and **reload epoch**, cached for display.
+_Avoid_: bitmap, texture, page image
+
+**reload epoch**:
+A monotonically increasing counter for a **buffer** that invalidates stale **tile**s and caches after a file reload.
+_Avoid_: generation, version
