@@ -1,0 +1,237 @@
+use super::*;
+
+impl AppState {
+    pub fn enter_link_hints(&mut self, peek_only: bool) {
+        let (pane_id, buffer_id, viewport_w, viewport_h) = {
+            let p = self.active_pane();
+            (p.id, p.buffer_id, p.last_viewport.0, p.last_viewport.1)
+        };
+        let Some(buffer_id) = buffer_id else {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "No open buffer",
+                "Open a document to follow links",
+            );
+            return;
+        };
+
+        let visible_pages = {
+            let Some(layout) = self.try_active_layout() else {
+                return;
+            };
+            let mut pages = Vec::new();
+            for row in &layout.rows {
+                for p in &row.pages {
+                    let px = p.doc_x - layout.scroll_x;
+                    let py = p.doc_y - layout.scroll_y;
+                    if px + p.width_px >= 0.0
+                        && px <= viewport_w
+                        && py + p.height_px >= 0.0
+                        && py <= viewport_h
+                    {
+                        pages.push((p.page_idx, px, py, p.width_px, p.height_px));
+                    }
+                }
+            }
+            pages
+        };
+
+        // Links and images share the hint alphabet: an image hint
+        // copies the image (follow mode) or peeks it (peek mode).
+        let hint_version = self.buffers.get(buffer_id).map(|b| b.version()).unwrap_or(
+            crate::buffer::BufferVersion::new(buffer_id, crate::buffer::ReloadEpoch(0)),
+        );
+        let mut candidates: Vec<(PageLink, [f32; 4], Option<[f32; 4]>)> = Vec::new();
+        for (page_idx, px, py, page_w, page_h) in visible_pages {
+            let links = self.ensure_page_links(buffer_id, page_idx).to_vec();
+            for link in links {
+                let lx = px + link.rect_norm[0] * page_w;
+                let ly = py + link.rect_norm[1] * page_h;
+                let lw = ((link.rect_norm[2] - link.rect_norm[0]) * page_w).max(4.0);
+                let lh = ((link.rect_norm[3] - link.rect_norm[1]) * page_h).max(4.0);
+                if lx + lw >= 0.0 && lx <= viewport_w && ly + lh >= 0.0 && ly <= viewport_h {
+                    candidates.push((link, [lx, ly, lw, lh], None));
+                }
+            }
+            if let Some(images) = self.ensure_page_images(buffer_id, page_idx) {
+                for rect in images.iter() {
+                    let lx = px + rect[0] * page_w;
+                    let ly = py + rect[1] * page_h;
+                    let lw = ((rect[2] - rect[0]) * page_w).max(4.0);
+                    let lh = ((rect[3] - rect[1]) * page_h).max(4.0);
+                    if lx + lw >= 0.0 && lx <= viewport_w && ly + lh >= 0.0 && ly <= viewport_h {
+                        let synthetic = PageLink {
+                            rect_norm: *rect,
+                            source_page: page_idx,
+                            target: LinkTarget::Internal {
+                                page_idx,
+                                norm_x: Some((rect[0] + rect[2]) * 0.5),
+                                norm_y: Some((rect[1] + rect[3]) * 0.5),
+                            },
+                            uri: String::new(),
+                        };
+                        candidates.push((synthetic, [lx, ly, lw, lh], Some(*rect)));
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            self.push_toast(
+                NotifySeverity::Info,
+                "No visible links or images",
+                "No hyperlinks or images found on visible pages",
+            );
+            return;
+        }
+
+        let labels = generate_hint_labels_with_alphabet(
+            candidates.len(),
+            &self.config.raw.general.hint_chars,
+        );
+        let items = candidates
+            .into_iter()
+            .zip(labels)
+            .map(|((link, pane_rect, image_rect), label)| LinkHintItem {
+                label,
+                version: hint_version,
+                link,
+                pane_rect,
+                image_rect,
+            })
+            .collect();
+
+        self.link_hints = Some(LinkHintState {
+            pane_id,
+            peek_only,
+            typed: String::new(),
+            items,
+        });
+    }
+
+    pub(super) fn on_link_hint_backspace(&mut self) {
+        if let Some(hints) = &mut self.link_hints {
+            hints.typed.pop();
+        }
+    }
+
+    pub(super) fn on_link_hint_char(&mut self, ch: char) {
+        let Some(hints) = &mut self.link_hints else {
+            self.exit_submode_to_base();
+            return;
+        };
+        let mut next_typed = hints.typed.clone();
+        next_typed.push(ch);
+        if !hints.has_prefix(&next_typed) {
+            return;
+        }
+        hints.typed = next_typed;
+        let Some(matched) = hints.exact_match(&hints.typed).cloned() else {
+            return;
+        };
+
+        let pane_id = hints.pane_id;
+        let peek_only = hints.peek_only;
+        let image_rect = matched.image_rect;
+        self.exit_submode_to_base();
+
+        if let Some(rect) = image_rect {
+            if peek_only {
+                self.open_link_peek_float(
+                    pane_id,
+                    &matched.link,
+                    matched.pane_rect,
+                    FloatTier::Focused,
+                );
+                if let Some(slot) = self.slot_for_pane_id(pane_id) {
+                    self.schedule_renders_for_slot(slot);
+                }
+                return;
+            }
+            // Follow mode on an image hint copies the image itself
+            // (RGBA pixels to the clipboard). Rasterization runs on a
+            // helper thread (it opens its own document handle); the
+            // result returns as WorkerEvent::ImageCopied and is
+            // version-checked there, so a reload landing meanwhile
+            // can't apply this rect to new content.
+            let page = matched.link.source_page;
+            let version = matched.version;
+            let Some(buffer_id) = self.layout.pane_by_id(pane_id).and_then(|p| p.buffer_id) else {
+                return;
+            };
+            let Some(buffer) = self.buffers.get(buffer_id) else {
+                return;
+            };
+            if buffer.version() != version {
+                self.push_toast(
+                    NotifySeverity::Warn,
+                    "Image copy failed",
+                    "Document changed since the hint was shown",
+                );
+                return;
+            }
+            let path = buffer.path.clone();
+            let format = buffer.format;
+            let epub_cfg = self.config.raw.epub.clone();
+            let mu_idx = buffer.mupdf_page_index(page as usize);
+            let region_copy_dpi = self.config.raw.render.region_copy_dpi;
+            let region_copy_max_edge = self.config.raw.render.region_copy_max_edge;
+            let tx = self.worker_events_tx.clone();
+            let spawn_result = std::thread::Builder::new()
+                .name("leaf-image-copy".to_owned())
+                .spawn(move || {
+                    let result = crate::pipe::rasterize_page_region_rgba(
+                        &path,
+                        format,
+                        &epub_cfg,
+                        mu_idx,
+                        rect,
+                        region_copy_dpi,
+                        region_copy_max_edge,
+                    )
+                    .map(|(rgba, w, h)| (std::sync::Arc::from(rgba), w, h))
+                    .map_err(|e| e.to_string());
+                    crate::render::pool::send_event(
+                        &tx,
+                        WorkerEvent::ImageCopied {
+                            pane_id,
+                            version,
+                            result,
+                        },
+                    );
+                });
+            if spawn_result.is_err() {
+                self.push_toast(
+                    NotifySeverity::Warn,
+                    "Image copy failed",
+                    "Could not start the image rasterizer thread",
+                );
+            }
+            return;
+        }
+
+        if peek_only {
+            let is_internal = matches!(matched.link.target, LinkTarget::Internal { .. });
+            self.peek_link(
+                pane_id,
+                &matched.link,
+                matched.pane_rect,
+                FloatTier::Focused,
+            );
+            if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {
+                self.schedule_renders_for_slot(slot);
+            }
+        } else {
+            match matched.link.target {
+                LinkTarget::External(url) => {
+                    self.launch_external_url(&url);
+                }
+                internal @ LinkTarget::Internal { .. } => {
+                    if let Some(slot) = self.slot_for_pane_id(pane_id) {
+                        self.follow_link_target(slot, internal);
+                    }
+                }
+            }
+        }
+    }
+}

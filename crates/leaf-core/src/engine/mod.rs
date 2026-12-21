@@ -1,8 +1,10 @@
+mod bookmarks;
 mod commands;
 mod dict;
 mod input;
 mod layout;
 mod library;
+mod link_hints;
 mod navigation;
 mod open_path;
 mod picker;
