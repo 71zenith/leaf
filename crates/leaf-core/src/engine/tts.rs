@@ -62,10 +62,20 @@ impl AppState {
     }
 
     fn load_tts_sentences(&mut self, buffer_id: BufferId, page_idx: u32) -> Vec<TtsSentence> {
+        let is_epub = self
+            .buffers
+            .get(buffer_id)
+            .is_some_and(|b| b.format == crate::buffer::DocFormat::Epub);
+        let filter = crate::tts::TtsFilterOptions {
+            skip_headers_footers: self.config.raw.tts.skip_headers_footers,
+            header_margin: self.config.raw.tts.header_margin,
+            footer_margin: self.config.raw.tts.footer_margin,
+            apply_margin_bands: !is_epub,
+        };
         let Some(text) = self.ensure_page_text(buffer_id, page_idx) else {
             return Vec::new();
         };
-        crate::tts::chunk_page_sentences(page_idx, text)
+        crate::tts::chunk_page_sentences_filtered(page_idx, text, filter)
     }
 
     fn tts_start_current(&mut self) {

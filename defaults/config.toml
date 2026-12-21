@@ -150,6 +150,9 @@ voice = "alba"                     # built-in Pocket TTS preset voice
 speed = 1.0                        # playback speed (0.5..=2.0, pitch-preserving WSOLA)
 volume = 1.0                       # playback volume (0.0..=2.0)
 auto_scroll = true                 # follow spoken sentence across pages
+skip_headers_footers = true        # skip running headers, footers, and page numbers
+header_margin = 0.08               # top margin fraction treated as header on fixed-layout pages (0.0..=0.25)
+footer_margin = 0.08               # bottom margin fraction treated as footer on fixed-layout pages (0.0..=0.25)
 
 [floats]
 version_width = 420.0              # app.version float preferred width (px)

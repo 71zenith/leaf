@@ -166,21 +166,107 @@ impl TtsBackend for RecordingTtsBackend {
     }
 }
 
+/// Options controlling which lines are excluded from TTS sentence chunking.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TtsFilterOptions {
+    pub skip_headers_footers: bool,
+    pub header_margin: f32,
+    pub footer_margin: f32,
+    pub apply_margin_bands: bool,
+}
+
+impl Default for TtsFilterOptions {
+    fn default() -> Self {
+        Self {
+            skip_headers_footers: false,
+            header_margin: 0.08,
+            footer_margin: 0.08,
+            apply_margin_bands: true,
+        }
+    }
+}
+
 fn is_sentence_terminator(ch: char) -> bool {
     matches!(ch, '.' | '!' | '?' | '。' | '！' | '？')
+}
+
+fn is_roman_numeral(s: &str) -> bool {
+    if s.is_empty() || s.len() > 12 {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    const TABLE: &[&str] = &[
+        "m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i",
+    ];
+    const MAX_REPEATS: &[usize] = &[3, 1, 1, 1, 3, 1, 1, 1, 3, 1, 1, 1, 3];
+    for (sym, &max_rep) in TABLE.iter().zip(MAX_REPEATS.iter()) {
+        let mut count = 0;
+        while let Some(after) = rest.strip_prefix(sym) {
+            count += 1;
+            if count > max_rep {
+                return false;
+            }
+            rest = after;
+        }
+    }
+    rest.is_empty()
+}
+
+fn is_number_token(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty() && (t.bytes().all(|b| b.is_ascii_digit()) || is_roman_numeral(t))
+}
+
+fn is_page_number_line(line: &str) -> bool {
+    let cleaned = line
+        .trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(c, '-' | '–' | '—' | '|' | '•' | '·' | '[' | ']' | '(' | ')')
+        })
+        .trim();
+    if cleaned.is_empty() {
+        return false;
+    }
+    if is_number_token(cleaned) {
+        return true;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    for prefix in ["page ", "p. ", "p "] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            return is_number_token(rest);
+        }
+    }
+    if let Some((left, right)) = lower.split_once('/') {
+        return is_number_token(left) && is_number_token(right);
+    }
+    if let Some((left, right)) = lower.split_once(" of ") {
+        return is_number_token(left) && is_number_token(right);
+    }
+    false
 }
 
 /// Split a page's extracted character boxes into speakable sentences,
 /// preserving exact `Range<usize>` indices into `text.chars` for live
 /// sentence highlighting via `merge_line_union_rects`.
 pub fn chunk_page_sentences(page_idx: u32, text: &PageTextData) -> Vec<TtsSentence> {
+    chunk_page_sentences_filtered(page_idx, text, TtsFilterOptions::default())
+}
+
+/// Split a page's extracted character boxes into speakable sentences while
+/// optionally skipping running headers, footers, and standalone page numbers.
+pub fn chunk_page_sentences_filtered(
+    page_idx: u32,
+    text: &PageTextData,
+    filter: TtsFilterOptions,
+) -> Vec<TtsSentence> {
     if text.chars.is_empty() {
         return Vec::new();
     }
     let mut sentences = Vec::new();
     let mut start: Option<usize> = None;
     let mut buf = String::new();
-    let mut prev_block = text.chars[0].block_idx;
+    let mut prev_block: Option<usize> = None;
 
     let flush = |sentences: &mut Vec<TtsSentence>,
                  start: &mut Option<usize>,
@@ -201,33 +287,76 @@ pub fn chunk_page_sentences(page_idx: u32, text: &PageTextData) -> Vec<TtsSenten
         buf.clear();
     };
 
-    for (idx, box_ch) in text.chars.iter().enumerate() {
-        let ch = box_ch.ch;
-        if box_ch.block_idx != prev_block {
-            flush(&mut sentences, &mut start, idx, &mut buf);
-            prev_block = box_ch.block_idx;
+    let mut line_start = 0usize;
+    while line_start < text.chars.len() {
+        let block_idx = text.chars[line_start].block_idx;
+        let line_idx = text.chars[line_start].line_idx;
+        let mut line_end = line_start + 1;
+        while line_end < text.chars.len()
+            && text.chars[line_end].block_idx == block_idx
+            && text.chars[line_end].line_idx == line_idx
+        {
+            line_end += 1;
         }
-        if ch.is_whitespace() {
-            if start.is_some() && !buf.ends_with(' ') {
-                buf.push(' ');
+
+        let skip = if filter.skip_headers_footers {
+            let mut y0 = f32::INFINITY;
+            let mut y1 = f32::NEG_INFINITY;
+            let mut line_buf = String::new();
+            for box_ch in &text.chars[line_start..line_end] {
+                if !box_ch.ch.is_whitespace() {
+                    y0 = y0.min(box_ch.rect_norm[1]);
+                    y1 = y1.max(box_ch.rect_norm[3]);
+                }
+                line_buf.push(box_ch.ch);
             }
+            let has_bounds = y0.is_finite() && y1.is_finite();
+            let in_margin = filter.apply_margin_bands
+                && has_bounds
+                && ((filter.header_margin > 0.0 && y1 <= filter.header_margin)
+                    || (filter.footer_margin > 0.0 && y0 >= 1.0 - filter.footer_margin));
+            in_margin || is_page_number_line(&line_buf)
+        } else {
+            false
+        };
+
+        if skip {
+            flush(&mut sentences, &mut start, line_start, &mut buf);
+            prev_block = None;
+            line_start = line_end;
             continue;
         }
-        if start.is_none() {
-            start = Some(idx);
-        }
-        buf.push(ch);
 
-        if is_sentence_terminator(ch) {
-            // Avoid splitting decimals like "3.14".
-            let next_is_digit = text
-                .chars
-                .get(idx + 1)
-                .is_some_and(|n| n.ch.is_ascii_digit());
-            if !next_is_digit {
-                flush(&mut sentences, &mut start, idx + 1, &mut buf);
+        if prev_block.is_some_and(|p| p != block_idx) {
+            flush(&mut sentences, &mut start, line_start, &mut buf);
+        }
+        prev_block = Some(block_idx);
+
+        for idx in line_start..line_end {
+            let ch = text.chars[idx].ch;
+            if ch.is_whitespace() {
+                if start.is_some() && !buf.ends_with(' ') {
+                    buf.push(' ');
+                }
+                continue;
+            }
+            if start.is_none() {
+                start = Some(idx);
+            }
+            buf.push(ch);
+
+            if is_sentence_terminator(ch) {
+                // Avoid splitting decimals like "3.14".
+                let next_is_digit = text
+                    .chars
+                    .get(idx + 1)
+                    .is_some_and(|n| n.ch.is_ascii_digit());
+                if !next_is_digit {
+                    flush(&mut sentences, &mut start, idx + 1, &mut buf);
+                }
             }
         }
+        line_start = line_end;
     }
     flush(&mut sentences, &mut start, text.chars.len(), &mut buf);
     sentences
@@ -253,6 +382,30 @@ mod tests {
         PageTextData { chars }
     }
 
+    fn page_with_lines(lines: &[(&str, f32, f32, usize, usize)]) -> PageTextData {
+        let mut chars = Vec::new();
+        for &(text, y0, y1, block_idx, line_idx) in lines {
+            for ch in text.chars() {
+                chars.push(TextCharBox {
+                    ch,
+                    rect_norm: [0.1, y0, 0.9, y1],
+                    block_idx,
+                    line_idx,
+                });
+            }
+        }
+        PageTextData { chars }
+    }
+
+    fn default_enabled_filter() -> TtsFilterOptions {
+        TtsFilterOptions {
+            skip_headers_footers: true,
+            header_margin: 0.08,
+            footer_margin: 0.08,
+            apply_margin_bands: true,
+        }
+    }
+
     #[test]
     fn chunks_sentences_and_tracks_exact_char_ranges() {
         let page = page_from(&["Hello world. Second sentence!", "Pi is 3.14 here。Done"]);
@@ -274,5 +427,72 @@ mod tests {
     fn empty_or_whitespace_page_produces_no_sentences() {
         assert!(chunk_page_sentences(0, &PageTextData::default()).is_empty());
         assert!(chunk_page_sentences(0, &page_from(&["   \t  "])).is_empty());
+    }
+
+    #[test]
+    fn skips_header_and_footer_margin_bands_with_exact_ranges() {
+        let header = "Running Header";
+        let body = "Body text begins.";
+        let footer = "Copyright 2026";
+        let page = page_with_lines(&[
+            (header, 0.02, 0.06, 0, 0),
+            (body, 0.20, 0.24, 1, 0),
+            (footer, 0.94, 0.98, 2, 0),
+        ]);
+        let sents = chunk_page_sentences_filtered(0, &page, default_enabled_filter());
+        assert_eq!(sents.len(), 1);
+        assert_eq!(sents[0].text, body);
+        let expected_start = header.chars().count();
+        let expected_end = expected_start + body.chars().count();
+        assert_eq!(sents[0].char_range, expected_start..expected_end);
+    }
+
+    #[test]
+    fn skips_standalone_page_numbers_but_keeps_numbers_in_body() {
+        let page = page_with_lines(&[
+            ("42", 0.30, 0.34, 0, 0),
+            ("xiv", 0.35, 0.39, 1, 0),
+            ("XII", 0.40, 0.44, 2, 0),
+            ("Page 12", 0.45, 0.49, 3, 0),
+            ("p. 3", 0.50, 0.54, 4, 0),
+            ("12 / 120", 0.55, 0.59, 5, 0),
+            ("12 of 120", 0.60, 0.64, 6, 0),
+            ("— 7 —", 0.65, 0.69, 7, 0),
+            ("Chapter 4 begins.", 0.70, 0.74, 8, 0),
+            ("In 1984 it rained.", 0.75, 0.79, 9, 0),
+        ]);
+        let sents = chunk_page_sentences_filtered(0, &page, default_enabled_filter());
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["Chapter 4 begins.", "In 1984 it rained."]);
+    }
+
+    #[test]
+    fn epub_mode_keeps_margin_body_lines_but_skips_page_numbers() {
+        let page = page_with_lines(&[
+            ("First body line.", 0.02, 0.06, 0, 0),
+            ("Last body line.", 0.94, 0.98, 1, 0),
+            ("99", 0.96, 0.99, 2, 0),
+        ]);
+        let filter = TtsFilterOptions {
+            skip_headers_footers: true,
+            header_margin: 0.08,
+            footer_margin: 0.08,
+            apply_margin_bands: false,
+        };
+        let sents = chunk_page_sentences_filtered(0, &page, filter);
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["First body line.", "Last body line."]);
+    }
+
+    #[test]
+    fn disabled_filter_reads_all_lines() {
+        let page = page_with_lines(&[
+            ("Header", 0.02, 0.06, 0, 0),
+            ("42", 0.50, 0.54, 1, 0),
+            ("Body.", 0.60, 0.64, 2, 0),
+        ]);
+        let sents = chunk_page_sentences_filtered(0, &page, TtsFilterOptions::default());
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["Header", "42", "Body."]);
     }
 }

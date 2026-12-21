@@ -513,6 +513,9 @@ pub struct TtsConfig {
     pub speed: f32,
     pub volume: f32,
     pub auto_scroll: bool,
+    pub skip_headers_footers: bool,
+    pub header_margin: f32,
+    pub footer_margin: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
