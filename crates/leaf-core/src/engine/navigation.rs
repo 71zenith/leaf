@@ -163,7 +163,87 @@ impl AppState {
         }
     }
 
+    pub fn crop_margins(&self) -> bool {
+        self.crop_margins
+    }
+
+    pub fn toggle_crop_margins(&mut self) {
+        self.crop_margins = !self.crop_margins;
+        if self.crop_margins
+            && let Some(buffer_id) = self.active_pane().buffer_id
+        {
+            let page = self.active_pane().active_page;
+            let _ = self.ensure_page_text(buffer_id, page);
+        }
+        let state = if self.crop_margins { "ON" } else { "OFF" };
+        self.push_toast(NotifySeverity::Info, "Margin crop", state);
+        self.stage_visible_gpu_tiles(false);
+    }
+
+    /// Compute normalized UV crop bounds for `page_key` when margin crop is enabled.
+    pub fn page_crop_uv(&self, page_key: &crate::buffer::PageKey) -> [f32; 4] {
+        if !self.crop_margins {
+            return [0.0, 0.0, 1.0, 1.0];
+        }
+        let mut x0 = f32::INFINITY;
+        let mut y0 = f32::INFINITY;
+        let mut x1 = f32::NEG_INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        if let Some(text) = self.text_cache.peek(page_key) {
+            for ch in &text.chars {
+                if !ch.ch.is_whitespace() {
+                    x0 = x0.min(ch.rect_norm[0]);
+                    y0 = y0.min(ch.rect_norm[1]);
+                    x1 = x1.max(ch.rect_norm[2]);
+                    y1 = y1.max(ch.rect_norm[3]);
+                }
+            }
+        }
+        if let Some(images) = self.image_cache.peek(page_key) {
+            for r in images.iter() {
+                x0 = x0.min(r[0]);
+                y0 = y0.min(r[1]);
+                x1 = x1.max(r[2]);
+                y1 = y1.max(r[3]);
+            }
+        }
+        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
+            return [0.0, 0.0, 1.0, 1.0];
+        }
+        let pad = 0.02;
+        let cx0 = (x0 - pad).clamp(0.0, 1.0);
+        let cy0 = (y0 - pad).clamp(0.0, 1.0);
+        let cx1 = (x1 + pad).clamp(0.0, 1.0);
+        let cy1 = (y1 + pad).clamp(0.0, 1.0);
+        if cx1 - cx0 < 0.25 || cy1 - cy0 < 0.25 {
+            [0.0, 0.0, 1.0, 1.0]
+        } else {
+            [cx0, cy0, cx1, cy1]
+        }
+    }
+
+    pub fn sync_scroll(&self) -> bool {
+        self.sync_scroll
+    }
+
+    pub fn toggle_sync_scroll(&mut self) {
+        self.sync_scroll = !self.sync_scroll;
+        let state = if self.sync_scroll { "ON" } else { "OFF" };
+        self.push_toast(NotifySeverity::Info, "Sync scroll", state);
+    }
+
     pub fn scroll_pane_by(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
+        self.scroll_pane_by_inner(slot, dx, dy);
+        if self.sync_scroll && self.layout.is_dual() {
+            let other = match slot {
+                SplitSlot::Primary => SplitSlot::Secondary,
+                SplitSlot::Secondary => SplitSlot::Primary,
+            };
+            self.scroll_pane_by_inner(other, dx, dy);
+        }
+    }
+
+    fn scroll_pane_by_inner(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
         let pane_id = self.layout.active_pane(slot).id;
         self.clear_hover_for_pane(pane_id);
         let Some(layout) = self.try_layout_for(slot) else {
@@ -252,6 +332,17 @@ impl AppState {
     }
 
     pub fn turn_row(&mut self, slot: SplitSlot, row_delta: isize) {
+        self.turn_row_inner(slot, row_delta);
+        if self.sync_scroll && self.layout.is_dual() {
+            let other = match slot {
+                SplitSlot::Primary => SplitSlot::Secondary,
+                SplitSlot::Secondary => SplitSlot::Primary,
+            };
+            self.turn_row_inner(other, row_delta);
+        }
+    }
+
+    fn turn_row_inner(&mut self, slot: SplitSlot, row_delta: isize) {
         let pane = self.layout.active_pane(slot);
         let Some(buffer_id) = pane.buffer_id else {
             return;

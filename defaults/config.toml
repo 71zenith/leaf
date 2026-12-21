@@ -200,6 +200,7 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC w v" = { cmd = "pane.split_vertical", desc = "split" }
 "SPC w w" = { cmd = "pane.focus_next", desc = "next pane" }
 "SPC w x" = { cmd = "pane.swap", desc = "swap panes" }
+"SPC w s" = { cmd = "pane.toggle_sync_scroll", desc = "sync scroll" }
 "SPC w <" = { cmd = "pane.shrink", desc = "shrink pane" }
 "SPC w >" = { cmd = "pane.grow", desc = "grow pane" }
 "SPC w q" = { cmd = "pane.close", desc = "close pane" }
@@ -242,6 +243,7 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC t o" = "view.toggle_spread_offset"
 "SPC t p" = "view.toggle_scroll_mode"
 "SPC t r" = "view.toggle_direction"
+"SPC t c" = { cmd = "view.toggle_crop", desc = "crop margins" }
 "SPC t t" = "picker.toc"
 "K" = { cmd = "dict.lookup_selection", desc = "dictionary lookup" }
 "SPC m" = "mode.magnify"

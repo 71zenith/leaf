@@ -271,6 +271,8 @@ pub struct AppState {
     pointer_drag_moved: bool,
     pointer_drag_origin: Option<(f32, f32)>,
     last_library_click: Option<(Instant, PaneId, String)>,
+    crop_margins: bool,
+    sync_scroll: bool,
     /// Char hit at press time when the press landed on a link (no
     /// selection is created then); a subsequent drag anchors there,
     /// not at the threshold-crossing point.
@@ -475,6 +477,8 @@ impl AppState {
             pointer_drag_moved: false,
             pointer_drag_origin: None,
             last_library_click: None,
+            crop_margins: false,
+            sync_scroll: false,
             selection_press_anchor: None,
             pending_open_seq: 0,
             pending_open_by_pane: HashMap::new(),

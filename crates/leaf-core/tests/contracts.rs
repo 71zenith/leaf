@@ -1031,3 +1031,35 @@ fn background_cli_buffer_and_session_restore() {
         std::fs::canonicalize(&pdf2).unwrap()
     );
 }
+
+#[test]
+fn crop_margins_and_sync_scroll_contracts() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("crop-sync.pdf");
+    write_text_pdf(&pdf, &["page one text", "page two text", "page three text"]);
+    let bid = app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    let key0 = app.buffers().get(bid).unwrap().page_key(0);
+
+    // Margin crop starts off and returns full page UV.
+    assert!(!app.crop_margins());
+    assert_eq!(app.page_crop_uv(&key0), [0.0, 0.0, 1.0, 1.0]);
+    let _ = cmd(&mut app, "view.toggle_crop");
+    assert!(app.crop_margins());
+    let _ = cmd(&mut app, "view.toggle_crop");
+    assert!(!app.crop_margins());
+    assert_eq!(app.page_crop_uv(&key0), [0.0, 0.0, 1.0, 1.0]);
+
+    // Sync scroll mirrors turn_row across both panes in Dual layout.
+    app.split_active();
+    app.set_active_slot(SplitSlot::Primary);
+    assert!(!app.sync_scroll());
+    let _ = cmd(&mut app, "pane.toggle_sync_scroll");
+    assert!(app.sync_scroll());
+    app.turn_row(SplitSlot::Primary, 1);
+    assert_eq!(app.layout().active_pane(SplitSlot::Primary).active_page, 1);
+    assert_eq!(
+        app.layout().active_pane(SplitSlot::Secondary).active_page,
+        1
+    );
+}

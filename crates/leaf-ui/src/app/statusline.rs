@@ -89,6 +89,12 @@ impl LeafApp {
             if view.direction == leaf_core::pane::ReadingDirection::Rtl {
                 scroll_flags.push("RTL");
             }
+            if self.engine.crop_margins() {
+                scroll_flags.push("CROP");
+            }
+            if self.engine.sync_scroll() && self.engine.layout().is_dual() {
+                scroll_flags.push("SYNC");
+            }
 
             data.search_counter = self.engine.search().status_badge();
             data.selection_active = self

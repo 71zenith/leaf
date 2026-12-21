@@ -193,6 +193,7 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         "Cycle zoom mode: fit-width, fit-page, 100%",
     ),
     CommandSpec::with_aliases("view.toggle_zen", "Toggle Zen Mode chrome", &["zen"]),
+    CommandSpec::new("view.toggle_crop", "Toggle smart page margin crop"),
     CommandSpec::with_aliases(
         "view.settings_menu",
         "Toggle the header quick-settings menu",
@@ -217,6 +218,10 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("pane.focus_left", "Focus left split pane"),
     CommandSpec::new("pane.focus_right", "Focus right split pane"),
     CommandSpec::new("pane.swap", "Swap primary and secondary panes"),
+    CommandSpec::new(
+        "pane.toggle_sync_scroll",
+        "Toggle synchronized dual-pane scrolling",
+    ),
     CommandSpec::new("pane.shrink", "Decrease primary split ratio"),
     CommandSpec::new("pane.grow", "Increase primary split ratio"),
     CommandSpec::with_aliases(

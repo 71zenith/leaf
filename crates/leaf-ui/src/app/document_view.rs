@@ -167,7 +167,7 @@ impl LeafApp {
                         width: p.width_px,
                         height: p.height_px,
                     },
-                    uv_rect: [0.0, 0.0, 1.0, 1.0],
+                    uv_rect: self.engine.page_crop_uv(&buffer.page_key(p.page_idx)),
                     shader_mode: view.shader,
                 });
 

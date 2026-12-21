@@ -243,6 +243,9 @@ impl AppState {
             "view.toggle_zen" => {
                 self.zen_mode = !self.zen_mode;
             }
+            "view.toggle_crop" => {
+                self.toggle_crop_margins();
+            }
             "view.settings_menu" => {
                 self.toggle_settings_menu();
             }
@@ -510,6 +513,9 @@ impl AppState {
                 self.layout.swap_panes();
                 self.after_pane_switch();
                 self.schedule_all_pane_renders();
+            }
+            "pane.toggle_sync_scroll" => {
+                self.toggle_sync_scroll();
             }
             "pane.shrink" => {
                 self.layout.adjust_ratio(-0.05);
