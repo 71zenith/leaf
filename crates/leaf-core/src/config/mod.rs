@@ -511,6 +511,7 @@ pub struct TtsConfig {
     pub model_dir: String,
     pub voice: String,
     pub speed: f32,
+    pub volume: f32,
     pub auto_scroll: bool,
 }
 

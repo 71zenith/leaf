@@ -126,6 +126,7 @@ impl ConfigFile {
             self.tts.voice = defaults.tts.voice.clone();
         }
         clamp!(tts.speed, 0.5, 2.0);
+        clamp!(tts.volume, 0.0, 2.0);
 
         clamp!(floats.version_width, 120.0, 1200.0);
         clamp!(floats.version_height, 80.0, 900.0);

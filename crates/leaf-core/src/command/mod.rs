@@ -414,6 +414,8 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("tts.prev", "Skip to previous TTS sentence"),
     CommandSpec::new("tts.speed_up", "Increase TTS playback speed"),
     CommandSpec::new("tts.speed_down", "Decrease TTS playback speed"),
+    CommandSpec::new("tts.volume_up", "Increase TTS playback volume"),
+    CommandSpec::new("tts.volume_down", "Decrease TTS playback volume"),
     CommandSpec::new("tts.voice", "Choose a built-in TTS voice preset"),
     CommandSpec::new(
         "visual.enter",

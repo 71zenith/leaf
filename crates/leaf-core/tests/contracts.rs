@@ -858,13 +858,16 @@ fn tts_lifecycle_advances_sentences_pages_and_stops_on_close() {
     assert_eq!(app.tts_playback_state(), TtsPlaybackState::Playing);
     assert_eq!(app.tts_status_label().as_deref(), Some("TTS 1.0x"));
     let calls = backend.take_calls();
-    let seq1 = match &calls[0] {
-        RecordedTtsCall::Start { seq, text, .. } => {
-            assert!(text.contains("First sentence."));
-            *seq
-        }
-        other => panic!("expected Start, got {other:?}"),
-    };
+    let seq1 = calls
+        .iter()
+        .find_map(|c| match c {
+            RecordedTtsCall::Start { seq, text, .. } => {
+                assert!(text.contains("First sentence."));
+                Some(*seq)
+            }
+            _ => None,
+        })
+        .expect("expected Start call");
 
     // Highlight rects exist for the spoken sentence on page 0.
     let key0 = app.buffers().get(buffer_id).unwrap().page_key(0);
@@ -881,13 +884,16 @@ fn tts_lifecycle_advances_sentences_pages_and_stops_on_close() {
     // Advance sentence on finish, then across to page 1.
     app.handle_worker_event(WorkerEvent::Tts(TtsEvent::SentenceFinished { seq: seq1 }));
     let calls = backend.take_calls();
-    let seq2 = match &calls[0] {
-        RecordedTtsCall::Start { seq, text, .. } => {
-            assert!(text.contains("Second sentence."));
-            *seq
-        }
-        other => panic!("expected Start, got {other:?}"),
-    };
+    let seq2 = calls
+        .iter()
+        .find_map(|c| match c {
+            RecordedTtsCall::Start { seq, text, .. } => {
+                assert!(text.contains("Second sentence."));
+                Some(*seq)
+            }
+            _ => None,
+        })
+        .expect("expected Start call");
     app.handle_worker_event(WorkerEvent::Tts(TtsEvent::SentenceFinished { seq: seq2 }));
     assert_eq!(app.active_pane().active_page, 1);
 
@@ -900,6 +906,16 @@ fn tts_lifecycle_advances_sentences_pages_and_stops_on_close() {
         let _ = cmd(&mut app, "tts.speed_down");
     }
     assert_eq!(app.config().raw.tts.speed, 0.5);
+
+    // Volume adjustment clamps cleanly to 0.0..=2.0.
+    for _ in 0..20 {
+        let _ = cmd(&mut app, "tts.volume_up");
+    }
+    assert_eq!(app.config().raw.tts.volume, 2.0);
+    for _ in 0..30 {
+        let _ = cmd(&mut app, "tts.volume_down");
+    }
+    assert_eq!(app.config().raw.tts.volume, 0.0);
 
     // Closing the spoken buffer stops TTS.
     let _ = cmd(&mut app, "pane.close");

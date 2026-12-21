@@ -487,6 +487,8 @@ impl AppState {
             "tts.prev" => self.tts_step_sentence(false),
             "tts.speed_up" => self.tts_adjust_speed(0.1),
             "tts.speed_down" => self.tts_adjust_speed(-0.1),
+            "tts.volume_up" => self.tts_adjust_volume(0.1),
+            "tts.volume_down" => self.tts_adjust_volume(-0.1),
             "tts.voice" => self.open_picker(PickerSource::TtsVoices),
             "sys.pipe" => {
                 if self.require_open_doc() {

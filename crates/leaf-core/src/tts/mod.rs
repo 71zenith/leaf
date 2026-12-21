@@ -1,3 +1,4 @@
+pub mod tokenizer;
 pub mod wsola;
 
 #[cfg(feature = "tts")]
@@ -11,11 +12,9 @@ use futures::channel::mpsc::Sender;
 
 use crate::text::PageTextData;
 
-/// Built-in Pocket TTS preset voices (matching `assets.json` in the INT8
+/// Built-in Pocket TTS preset voices (matching `en/assets.json` in the INT8
 /// ONNX export). Voice cloning is intentionally excluded.
-pub const BUILTIN_VOICES: &[&str] = &[
-    "alba", "marius", "javert", "jean", "fantine", "cosette", "eponine", "azelma",
-];
+pub const BUILTIN_VOICES: &[&str] = &["alba", "anna", "michael", "liat", "omer"];
 
 /// Default sample rate emitted by Pocket TTS Mimi decoder (mono f32 PCM).
 pub const POCKET_TTS_SAMPLE_RATE: u32 = 24_000;
@@ -55,6 +54,7 @@ pub enum TtsEvent {
 pub trait TtsBackend: Send + Sync {
     fn start_sentence(&self, seq: u64, text: String, voice: String, speed: f32, model_dir: PathBuf);
     fn set_paused(&self, paused: bool);
+    fn set_volume(&self, volume: f32);
     fn stop(&self);
 }
 
@@ -73,6 +73,7 @@ impl TtsBackend for StubTtsBackend {
     ) {
     }
     fn set_paused(&self, _paused: bool) {}
+    fn set_volume(&self, _volume: f32) {}
     fn stop(&self) {}
 }
 
@@ -102,6 +103,7 @@ pub enum RecordedTtsCall {
         model_dir: PathBuf,
     },
     Pause(bool),
+    Volume(f32),
     Stop,
 }
 
@@ -147,6 +149,13 @@ impl TtsBackend for RecordingTtsBackend {
             .lock()
             .expect("tts recording lock poisoned")
             .push(RecordedTtsCall::Pause(paused));
+    }
+
+    fn set_volume(&self, volume: f32) {
+        self.calls
+            .lock()
+            .expect("tts recording lock poisoned")
+            .push(RecordedTtsCall::Volume(volume));
     }
 
     fn stop(&self) {

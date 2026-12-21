@@ -88,6 +88,7 @@ impl AppState {
         {
             self.jump_to_page(self.active_slot, sentence.page_idx, 0.0, false);
         }
+        self.tts_backend.set_volume(self.config.raw.tts.volume);
         self.tts_backend
             .start_sentence(seq, sentence.text, voice, speed, model_dir);
     }
@@ -227,6 +228,18 @@ impl AppState {
         if self.tts.playback == TtsPlaybackState::Playing {
             self.tts_start_current();
         }
+    }
+
+    pub fn tts_adjust_volume(&mut self, delta: f32) {
+        let next = ((self.config.raw.tts.volume + delta) * 10.0).round() / 10.0;
+        let clamped = next.clamp(0.0, 2.0);
+        self.config.raw.tts.volume = clamped;
+        self.tts_backend.set_volume(clamped);
+        self.push_toast(
+            NotifySeverity::Info,
+            "TTS volume",
+            format!("{}%", (clamped * 100.0).round() as u32),
+        );
     }
 
     pub(super) fn tts_set_voice(&mut self, voice: String) {

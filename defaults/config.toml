@@ -148,6 +148,7 @@ enabled = true
 model_dir = ""                     # empty = $XDG_DATA_HOME/leaf/tts
 voice = "alba"                     # built-in Pocket TTS preset voice
 speed = 1.0                        # playback speed (0.5..=2.0, pitch-preserving WSOLA)
+volume = 1.0                       # playback volume (0.0..=2.0)
 auto_scroll = true                 # follow spoken sentence across pages
 
 [floats]
@@ -246,6 +247,8 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC a p" = { cmd = "tts.prev", desc = "previous sentence" }
 "SPC a +" = { cmd = "tts.speed_up", desc = "faster TTS" }
 "SPC a -" = { cmd = "tts.speed_down", desc = "slower TTS" }
+"SPC a ]" = { cmd = "tts.volume_up", desc = "louder TTS" }
+"SPC a [" = { cmd = "tts.volume_down", desc = "quieter TTS" }
 "SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
 
 [keymap.welcome]
