@@ -322,6 +322,67 @@ impl AppState {
         }
     }
 
+    /// Pointer left the window (or window lost focus): clear hover state
+    /// and schedule the Tier-1 hover grace timer via `pending_effects`.
+    pub fn on_pointer_left(&mut self) {
+        self.clear_hovered_link();
+        if let Some(f) = &mut self.float
+            && f.tier == FloatTier::Hover
+        {
+            f.pointer_over_link = false;
+        }
+        self.float_pointer_exit();
+    }
+
+    /// Resolve the best cached tile and page aspect ratio for an active
+    /// `PdfLinkPeek` float on `pane`.
+    pub fn peek_float_tile(
+        &self,
+        pane: &Pane,
+        doc_layout: Option<&ComputedLayout>,
+    ) -> (Option<crate::render::TileId>, Option<f32>) {
+        let Some(f) = &self.float else {
+            return (None, None);
+        };
+        let FloatPayload::PdfLinkPeek {
+            buffer_id,
+            target_page,
+            ..
+        } = &f.payload
+        else {
+            return (None, None);
+        };
+        let Some(target_buffer) = self.buffers.get(*buffer_id) else {
+            return (None, None);
+        };
+        let aspect = target_buffer
+            .page_sizes
+            .get(*target_page as usize)
+            .map(|s| s.width / s.height.max(1.0));
+        let scale = if Some(target_buffer.id) == pane.buffer_id {
+            doc_layout.map(|l| l.scale).unwrap_or(1.0)
+        } else {
+            crate::pane::compute_layout_with_metrics(
+                target_buffer,
+                &pane.effective_view(),
+                pane.anchor,
+                pane.just_jumped,
+                pane.last_viewport.0,
+                pane.last_viewport.1,
+                self.layout_metrics(),
+            )
+            .scale
+        };
+        let bucket = crate::pane::quantize_zoom_bucket(scale, self.scale_factor);
+        let tile_id = self.tiles.best_available_with_epoch_fallback_cached(
+            target_buffer.id,
+            target_buffer.reload_epoch,
+            *target_page,
+            bucket,
+        );
+        (tile_id, aspect)
+    }
+
     pub fn link_rect_in_pane(&self, pane_id: PaneId, link: &PageLink) -> Option<[f32; 4]> {
         self.page_norm_rect_to_pane(pane_id, link.source_page, link.rect_norm)
     }

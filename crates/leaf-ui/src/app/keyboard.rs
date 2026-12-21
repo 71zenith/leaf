@@ -5,8 +5,6 @@ use iced::keyboard::{self, Modifiers};
 use iced::mouse;
 use iced::window;
 
-use leaf_core::NotifySeverity;
-use leaf_core::float::FloatTier;
 use leaf_core::keymap::OverlayTier;
 
 use crate::input::{physical_key_to_code, to_raw_key_input};
@@ -60,13 +58,7 @@ impl LeafApp {
     /// start the Tier-1 hover grace timer, mirroring the engine's
     /// move-off-link path (`on_pane_pointer_moved` with no link).
     pub(super) fn clear_hover_on_pointer_left(&mut self) -> Task<Message> {
-        self.engine.clear_hovered_link();
-        if let Some(f) = self.engine.float_mut()
-            && f.tier == FloatTier::Hover
-        {
-            f.pointer_over_link = false;
-        }
-        self.engine.float_pointer_exit();
+        self.engine.on_pointer_left();
         self.apply_effects()
     }
 
@@ -132,34 +124,15 @@ impl LeafApp {
                 }
                 window::Event::Unfocused => {
                     self.modifiers = Modifiers::empty();
-                    self.engine.input_router_mut().on_unfocused();
+                    self.engine.on_window_unfocused();
                     self.engine.on_window_focus_change(false);
                     self.clear_hover_on_pointer_left()
                 }
                 window::Event::FileDropped(path) => {
                     let slot = self.slot_at_cursor();
-                    let prev_slot = self.engine.active_slot();
-                    self.engine.set_active_slot(slot);
-                    self.engine.after_pane_switch();
-                    match self.engine.open_path_on_worker_in_slot(&path, slot) {
-                        Ok(Some(_)) => {
-                            self.sync_pane_viewports();
-                            self.engine.stage_visible_gpu_tiles(false);
-                            return self.apply_effects();
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            self.engine.set_active_slot(prev_slot);
-                            self.engine.after_pane_switch();
-                            self.engine.push_toast(
-                                NotifySeverity::Error,
-                                "Drop failed",
-                                err.to_string(),
-                            );
-                            return self.apply_effects();
-                        }
-                    }
-                    Task::none()
+                    self.engine.open_dropped_file(&path, slot);
+                    self.sync_pane_viewports();
+                    self.apply_effects()
                 }
                 _ => Task::none(),
             },

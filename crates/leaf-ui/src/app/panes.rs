@@ -1,6 +1,6 @@
 use iced::Rectangle;
 
-use leaf_core::pane::{PaneId, SplitLayout, SplitMetrics, SplitSlot};
+use leaf_core::pane::{PaneId, SplitMetrics, SplitSlot};
 
 use super::LeafApp;
 
@@ -65,35 +65,8 @@ impl LeafApp {
         }
     }
 
-    pub(super) fn slot_for_pane(&self, id: PaneId) -> Option<SplitSlot> {
-        match &self.engine.layout() {
-            SplitLayout::Single(p) => (p.id == id).then_some(SplitSlot::Primary),
-            SplitLayout::Dual {
-                primary, secondary, ..
-            } => {
-                if primary.id == id {
-                    Some(SplitSlot::Primary)
-                } else if secondary.id == id {
-                    Some(SplitSlot::Secondary)
-                } else {
-                    None
-                }
-            }
-        }
-    }
-
     pub(super) fn focus_pane_by_id(&mut self, id: PaneId) {
-        if let Some(slot) = self.slot_for_pane(id) {
-            let changed = self.engine.active_slot() != slot;
-            self.engine.set_active_slot(slot);
-            if let Some(buffer_id) = self.engine.active_pane().buffer_id {
-                self.engine.buffers_mut().touch_mru(buffer_id);
-            }
-            if changed {
-                self.engine.input_router_mut().resolver.clear();
-                self.engine.after_pane_switch();
-            }
-        }
+        self.engine.focus_pane(id);
     }
 
     pub(super) fn sync_pane_viewports(&mut self) {

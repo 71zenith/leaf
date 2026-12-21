@@ -1,6 +1,24 @@
 use super::*;
 
 impl AppState {
+    /// Focus the pane with `pane_id`, touching its buffer MRU and clearing
+    /// pending chord state when the active slot changes.
+    pub fn focus_pane(&mut self, pane_id: PaneId) -> bool {
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return false;
+        };
+        let changed = self.active_slot != slot;
+        self.set_active_slot(slot);
+        if let Some(buffer_id) = self.active_pane().buffer_id {
+            self.buffers.touch_mru(buffer_id);
+        }
+        if changed {
+            self.input_router.resolver.clear();
+            self.after_pane_switch();
+        }
+        changed
+    }
+
     pub fn split_active(&mut self) {
         if self.layout.is_dual() {
             return;

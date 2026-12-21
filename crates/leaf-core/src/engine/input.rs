@@ -324,4 +324,16 @@ impl AppState {
             self.stage_visible_gpu_tiles(false);
         }
     }
+
+    pub fn on_window_unfocused(&mut self) {
+        self.input_router.on_unfocused();
+    }
+
+    pub fn on_which_key_timer(&mut self, seq: u64) -> bool {
+        self.input_router.resolver.on_which_key_timer(seq)
+    }
+
+    pub fn on_which_key_hide_timer(&mut self, seq: u64) {
+        self.input_router.resolver.hide_which_key(seq);
+    }
 }

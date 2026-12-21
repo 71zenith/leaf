@@ -13,10 +13,8 @@ use iced::{Element, Length, Point, Size, Subscription, Task};
 
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
-use leaf_core::float::FloatPayload;
 use leaf_core::pane::{
     ComputedLayout, Pane, PaneContent, PaneId, SplitLayout, SplitSlot, compute_layout_with_metrics,
-    quantize_zoom_bucket,
 };
 use leaf_core::render::WorkerEvent;
 use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity};
@@ -123,14 +121,7 @@ pub struct LeafApp {
 
 impl LeafApp {
     fn open_initial_path(engine: &mut AppState, path: &Path, slot: SplitSlot) {
-        let is_epub = leaf_core::buffer::DocFormat::detect(path).ok()
-            == Some(leaf_core::buffer::DocFormat::Epub);
-        let result = if is_epub {
-            engine.open_path_on_worker_in_slot(path, slot).map(|_| ())
-        } else {
-            engine.open_path_in_slot(path, slot).map(|_| ())
-        };
-        if let Err(err) = result {
+        if let Err(err) = engine.open_path_in_slot_auto(path, slot) {
             let label = match slot {
                 SplitSlot::Primary => "failed to open initial file",
                 SplitSlot::Secondary => "failed to open second file",
@@ -474,12 +465,7 @@ impl LeafApp {
             }
             Message::FontLoaded(_) => Task::none(),
             Message::WhichKeyTimer(seq) => {
-                if self
-                    .engine
-                    .input_router_mut()
-                    .resolver
-                    .on_which_key_timer(seq)
-                {
+                if self.engine.on_which_key_timer(seq) {
                     delayed_task(
                         Duration::from_millis(
                             self.engine.config().raw.general.which_key_hide_delay_ms,
@@ -516,7 +502,7 @@ impl LeafApp {
                 self.apply_effects()
             }
             Message::WhichKeyHideTimer(seq) => {
-                self.engine.input_router_mut().resolver.hide_which_key(seq);
+                self.engine.on_which_key_hide_timer(seq);
                 Task::none()
             }
             Message::HoverGraceTimer(seq) => {
@@ -968,59 +954,8 @@ impl LeafApp {
             && let Some(f) = &self.engine.float()
             && f.pane_id == pane.id
         {
-            let peek_page_aspect = match &f.payload {
-                FloatPayload::PdfLinkPeek {
-                    buffer_id,
-                    target_page,
-                    ..
-                } => self
-                    .engine
-                    .buffers()
-                    .get(*buffer_id)
-                    .and_then(|target_buffer| {
-                        target_buffer
-                            .page_sizes
-                            .get(*target_page as usize)
-                            .map(|s| s.width / s.height.max(1.0))
-                    }),
-                _ => None,
-            };
-            let peek_tile_id = match &f.payload {
-                FloatPayload::PdfLinkPeek {
-                    buffer_id,
-                    target_page,
-                    ..
-                } => self
-                    .engine
-                    .buffers()
-                    .get(*buffer_id)
-                    .and_then(|target_buffer| {
-                        let scale = if Some(target_buffer.id) == buffer.map(|b| b.id) {
-                            doc_layout.as_ref().map(|l| l.scale).unwrap_or(1.0)
-                        } else {
-                            compute_layout_with_metrics(
-                                target_buffer,
-                                &view,
-                                pane.anchor,
-                                pane.just_jumped,
-                                pane.last_viewport.0,
-                                pane.last_viewport.1,
-                                metrics,
-                            )
-                            .scale
-                        };
-                        let bucket = quantize_zoom_bucket(scale, self.engine.scale_factor());
-                        self.engine
-                            .tiles()
-                            .best_available_with_epoch_fallback_cached(
-                                target_buffer.id,
-                                target_buffer.reload_epoch,
-                                *target_page,
-                                bucket,
-                            )
-                    }),
-                _ => None,
-            };
+            let (peek_tile_id, peek_page_aspect) =
+                self.engine.peek_float_tile(pane, doc_layout.as_deref());
             pane_layers.push(floating_surface_card(
                 ui,
                 f,

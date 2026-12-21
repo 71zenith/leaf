@@ -5,6 +5,35 @@ impl AppState {
         self.open_path_in_slot(raw_path, self.active_slot)
     }
 
+    /// Open `raw_path` in `slot`, routing EPUBs through the worker pool and
+    /// fixed-layout formats synchronously.
+    pub fn open_path_in_slot_auto(&mut self, raw_path: &Path, slot: SplitSlot) -> Result<()> {
+        if DocFormat::detect(raw_path).ok() == Some(DocFormat::Epub) {
+            self.open_path_on_worker_in_slot(raw_path, slot).map(|_| ())
+        } else {
+            self.open_path_in_slot(raw_path, slot).map(|_| ())
+        }
+    }
+
+    /// Open a drag-dropped file in `target_slot`, restoring the previous
+    /// active slot and toasting if opening fails.
+    pub fn open_dropped_file(&mut self, raw_path: &Path, target_slot: SplitSlot) {
+        let prev_slot = self.active_slot;
+        self.set_active_slot(target_slot);
+        self.after_pane_switch();
+        match self.open_path_on_worker_in_slot(raw_path, target_slot) {
+            Ok(Some(_)) => {
+                self.stage_visible_gpu_tiles(false);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                self.set_active_slot(prev_slot);
+                self.after_pane_switch();
+                self.push_toast(NotifySeverity::Error, "Drop failed", err.to_string());
+            }
+        }
+    }
+
     fn canonicalize_open_path(raw_path: &Path) -> Result<PathBuf> {
         let expanded = expand_tilde(raw_path);
         let abs = if expanded.is_absolute() {

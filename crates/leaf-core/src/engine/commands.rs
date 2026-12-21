@@ -91,14 +91,9 @@ impl AppState {
             }
             "file.open" => {
                 if let Some(path_str) = inv.args.first() {
-                    let path = Path::new(path_str);
-                    let res = if DocFormat::detect(path).ok() == Some(DocFormat::Epub) {
-                        self.open_path_on_worker_in_slot(path, self.active_slot)
-                            .map(|_| ())
-                    } else {
-                        self.open_path_in_active_pane(path).map(|_| ())
-                    };
-                    if let Err(err) = res {
+                    if let Err(err) =
+                        self.open_path_in_slot_auto(Path::new(path_str), self.active_slot)
+                    {
                         self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                     }
                 } else {
