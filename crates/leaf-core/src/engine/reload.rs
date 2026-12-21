@@ -185,10 +185,7 @@ impl AppState {
     /// cache cannot be forgotten on reload. Tiles are excluded on
     /// purpose (see `finish_buffer_reload`).
     fn prune_versions(&mut self, buffer_id: BufferId, new_epoch: crate::buffer::ReloadEpoch) {
-        self.measure_requested_set()
-            .retain(|key| version_survives_reload(&key.version, buffer_id, new_epoch));
-        self.failed_measures
-            .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
+        self.render_tracker.prune_reload(buffer_id, new_epoch);
         self.text_cache
             .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
         self.image_cache

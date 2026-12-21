@@ -62,8 +62,8 @@ impl AppState {
                         .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize))
                         .is_some_and(|sz| !sz.measured);
                     if unmeasured {
-                        let now = self.clock.now();
-                        self.failed_tiles.insert(tile_id, now);
+                        self.render_tracker
+                            .record_tile_failure(tile_id, self.clock.now());
                     }
                     for pane in self.layout.iter() {
                         if pane.buffer_id == Some(tile_id.buffer_id) {
@@ -80,7 +80,7 @@ impl AppState {
                 {
                     return;
                 }
-                self.failed_tiles.remove(&tile_id);
+                self.render_tracker.clear_tile_failure(&tile_id);
                 self.tiles.evict_older_epochs_for_page(
                     tile_id.buffer_id,
                     tile_id.page_idx,
@@ -107,18 +107,11 @@ impl AppState {
                     crate::buffer::BufferVersion::new(buffer_id, reload_epoch),
                     page_idx as u32,
                 );
-                self.measure_requested_set().remove(&page_key);
+                self.render_tracker
+                    .finish_measure(page_key, size.measured, self.clock.now());
                 if !size.measured {
-                    if self.failed_measures.len() > 8192 {
-                        self.failed_measures.clear();
-                    }
-                    let now = self.clock.now();
-                    self.failed_measures.insert(page_key, now);
                     return;
                 }
-                self.failed_measures.remove(&page_key);
-                self.failed_tiles
-                    .retain(|t, _| !(t.buffer_id == buffer_id && t.page_idx == page_idx as u32));
                 let mut size_changed = false;
                 let mut aspect_changed = false;
                 if let Some(buffer) = self.buffers.get_mut(buffer_id)
@@ -157,11 +150,8 @@ impl AppState {
                 error,
             } => {
                 tracing::warn!(?tile_id, %error, "worker failed to rasterize page");
-                if self.failed_tiles.len() > 8192 {
-                    self.failed_tiles.clear();
-                }
-                let now = self.clock.now();
-                self.failed_tiles.insert(tile_id, now);
+                self.render_tracker
+                    .record_tile_failure(tile_id, self.clock.now());
             }
             WorkerEvent::SearchProgress {
                 buffer_id,

@@ -1,14 +1,6 @@
 use super::*;
 
 impl AppState {
-    pub(super) fn measure_requested_set(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashSet<crate::buffer::PageKey>> {
-        self.measure_requested
-            .lock()
-            .expect("measure_requested lock poisoned")
-    }
-
     pub(super) fn make_measure_job(
         buffer: &Buffer,
         reload_epoch: crate::buffer::ReloadEpoch,
@@ -28,15 +20,13 @@ impl AppState {
     /// Mark `jobs` as requested and enqueue them (attach/reload path;
     /// the lazy path adds failed-probe backoff on top of this set).
     pub(super) fn enqueue_measure_jobs(&self, jobs: Vec<MeasurePageJob>) {
-        {
-            let mut requested = self.measure_requested_set();
-            for job in &jobs {
-                requested.insert(crate::buffer::PageKey::new(
+        self.render_tracker
+            .mark_measures_requested(jobs.iter().map(|job| {
+                crate::buffer::PageKey::new(
                     crate::buffer::BufferVersion::new(job.buffer_id, job.reload_epoch),
                     job.logical_page as u32,
-                ));
-            }
-        }
+                )
+            }));
         if let Some(mailbox) = self.worker_mailbox() {
             mailbox.enqueue_measure_jobs(jobs);
         }
@@ -63,19 +53,10 @@ impl AppState {
         let key = buffer.page_key(page_idx);
         // Backoff after a failed probe (mirrors the failed-tile
         // negative cache): a corrupt page must not churn workers.
-        let now = self.clock.now();
-        if self
-            .failed_measures
-            .get(&key)
-            .is_some_and(|t| now.saturating_duration_since(*t) < std::time::Duration::from_secs(5))
+        if !self
+            .render_tracker
+            .try_request_measure(key, self.clock.now())
         {
-            return;
-        }
-        let newly = {
-            let mut requested = self.measure_requested_set();
-            requested.insert(key)
-        };
-        if !newly {
             return;
         }
         if let Some(mailbox) = self.worker_mailbox() {
@@ -88,10 +69,8 @@ impl AppState {
     }
 
     pub(super) fn tile_failed_recently(&self, tile_id: &TileId) -> bool {
-        let now = self.clock.now();
-        self.failed_tiles
-            .get(tile_id)
-            .is_some_and(|t| now.saturating_duration_since(*t) < std::time::Duration::from_secs(5))
+        self.render_tracker
+            .is_tile_backed_off(tile_id, self.clock.now())
     }
 
     fn make_tile_job(

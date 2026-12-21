@@ -72,12 +72,7 @@ impl AppState {
         {
             w.unwatch(&removed.path);
         }
-        self.failed_tiles
-            .retain(|t, _| t.buffer_id != closed_buffer_id);
-        self.failed_measures
-            .retain(|key, _| key.version.buffer_id != closed_buffer_id);
-        self.measure_requested_set()
-            .retain(|key| key.version.buffer_id != closed_buffer_id);
+        self.render_tracker.prune_buffer(closed_buffer_id);
         self.text_cache
             .retain(|key, _| key.version.buffer_id != closed_buffer_id);
         self.image_cache

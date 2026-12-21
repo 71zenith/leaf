@@ -9,6 +9,7 @@ mod pointer;
 mod presence;
 mod reload;
 mod render;
+mod render_tracker;
 mod search;
 mod settings;
 mod surface;
@@ -234,16 +235,7 @@ pub struct AppState {
     hover_grace_seq: u64,
     last_pane_cursor_pos: Option<(f32, f32)>,
     click_state: Option<(Instant, PaneId, (f32, f32), u8)>,
-    /// Negative cache: tiles whose rasterization just failed, with the
-    /// failure instant. Scheduling skips them briefly instead of
-    /// re-decoding a corrupt page on every scroll/mouse-move.
-    failed_tiles: HashMap<TileId, Instant>,
-    /// Pages with a measure job already enqueued (lazy measurement on
-    /// approach): (buffer, epoch, logical page).
-    measure_requested: std::sync::Mutex<std::collections::HashSet<crate::buffer::PageKey>>,
-    /// Last failed lazy-measure probe per page: suppresses immediate
-    /// re-probes (a permanently corrupt page must not churn workers).
-    failed_measures: HashMap<crate::buffer::PageKey, Instant>,
+    render_tracker: render_tracker::RenderTracker,
     library_reload_seq: u64,
     library_applied_seq: u64,
     pipe_seq: u64,
@@ -439,9 +431,7 @@ impl AppState {
             hover_grace_seq: 0,
             last_pane_cursor_pos: None,
             click_state: None,
-            failed_tiles: HashMap::new(),
-            measure_requested: std::sync::Mutex::new(std::collections::HashSet::new()),
-            failed_measures: HashMap::new(),
+            render_tracker: render_tracker::RenderTracker::new(),
             library_reload_seq: 0,
             library_applied_seq: 0,
             pipe_seq: 0,
