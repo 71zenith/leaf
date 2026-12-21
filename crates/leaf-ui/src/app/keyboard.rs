@@ -175,7 +175,8 @@ impl LeafApp {
                     match self.engine.open_path_on_worker_in_slot(&path, slot) {
                         Ok(Some(_)) => {
                             self.sync_pane_viewports();
-                            self.stage_missing_gpu_tiles();
+                            self.engine.stage_visible_gpu_tiles(false);
+                            return self.apply_effects();
                         }
                         Ok(None) => {}
                         Err(err) => {
@@ -558,7 +559,7 @@ impl LeafApp {
                         * delta_lines as f32;
                     self.engine
                         .scroll_pane_by(self.engine.active_slot(), 0.0, step);
-                    self.stage_missing_gpu_tiles();
+                    self.engine.stage_visible_gpu_tiles(false);
                     return self.apply_effects();
                 }
                 let cols = self

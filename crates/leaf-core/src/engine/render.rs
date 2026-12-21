@@ -309,4 +309,130 @@ impl AppState {
         self.tile_requests
             .set_pane_requests(pane.id, visible_jobs, prefetch_jobs);
     }
+
+    fn row_is_visible(
+        document_y: f32,
+        height_px: f32,
+        visible_doc_top: f32,
+        visible_doc_bottom: f32,
+    ) -> bool {
+        document_y + height_px >= visible_doc_top && document_y <= visible_doc_bottom
+    }
+
+    /// Reconcile GPU tile residency with CPU cache evictions and empty
+    /// caches, emitting `ClearAllTiles` / `TileEvicted` via `pending_effects`.
+    pub(super) fn flush_tile_evictions(&mut self) {
+        let orphan_clear = self.tiles.is_empty() && !self.gpu_resident_tiles.is_empty();
+        if orphan_clear {
+            self.gpu_resident_tiles.clear();
+            self.last_staged_pages.clear();
+            self.pending_effects.push(EngineEffect::ClearAllTiles);
+        }
+        let evictions = self.tiles.take_evictions();
+        if !evictions.is_empty() {
+            for tile_id in &evictions {
+                self.gpu_resident_tiles.remove(tile_id);
+            }
+            self.pending_effects
+                .push(EngineEffect::TileEvicted(evictions));
+        }
+    }
+
+    /// Stage any CPU-cached tiles visible in active panes that are not
+    /// yet marked GPU-resident, emitting `UploadTile` / `ClearAllTiles`
+    /// through `pending_effects`.
+    pub fn stage_visible_gpu_tiles(&mut self, skip_if_unchanged: bool) {
+        if self.tiles.is_empty() && !self.gpu_resident_tiles.is_empty() {
+            self.gpu_resident_tiles.clear();
+            self.last_staged_pages.clear();
+            self.pending_effects.push(EngineEffect::ClearAllTiles);
+        }
+        let metrics = self.layout_metrics();
+        let pane_slots = [SplitSlot::Primary, SplitSlot::Secondary];
+        let mut uploads = Vec::new();
+        for slot in pane_slots {
+            if slot == SplitSlot::Secondary && !self.layout.is_dual() {
+                continue;
+            }
+            let pane = self.layout.active_pane(slot);
+            let pane_id = pane.id;
+            let Some(buffer_id) = pane.buffer_id else {
+                self.last_staged_pages.remove(&pane_id);
+                continue;
+            };
+            let Some(buffer) = self.buffers.get(buffer_id) else {
+                self.last_staged_pages.remove(&pane_id);
+                continue;
+            };
+            let Some(layout) = self.try_layout_for(slot) else {
+                continue;
+            };
+            let _ = metrics;
+            let (viewport_width, viewport_height) = pane.last_viewport;
+            let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
+            let epoch = buffer.reload_epoch;
+            let (_, display_scroll_y) = crate::pane::effective_display_scroll(
+                pane,
+                &layout,
+                viewport_width,
+                viewport_height,
+            );
+            let visible_doc_top = layout.scroll_y.min(display_scroll_y) - 20.0;
+            let visible_doc_bottom = layout.scroll_y.max(display_scroll_y) + viewport_height + 20.0;
+            let mut min_visible_page = u32::MAX;
+            let mut max_visible_page = 0u32;
+            for row in &layout.rows {
+                if !Self::row_is_visible(
+                    row.doc_y,
+                    row.height_px,
+                    visible_doc_top,
+                    visible_doc_bottom,
+                ) {
+                    continue;
+                }
+                for page in &row.pages {
+                    min_visible_page = min_visible_page.min(page.page_idx);
+                    max_visible_page = max_visible_page.max(page.page_idx);
+                }
+            }
+            if min_visible_page == u32::MAX {
+                continue;
+            }
+            let staged_signature = (buffer.id, epoch, min_visible_page, max_visible_page, bucket);
+            if skip_if_unchanged && self.last_staged_pages.get(&pane_id) == Some(&staged_signature)
+            {
+                continue;
+            }
+            self.last_staged_pages.insert(pane_id, staged_signature);
+            for row in &layout.rows {
+                if !Self::row_is_visible(
+                    row.doc_y,
+                    row.height_px,
+                    visible_doc_top,
+                    visible_doc_bottom,
+                ) {
+                    continue;
+                }
+                for page in &row.pages {
+                    if let Some(tile_id) = self.tiles.best_available_with_epoch_fallback_cached(
+                        buffer.id,
+                        epoch,
+                        page.page_idx,
+                        bucket,
+                    ) && !self.gpu_resident_tiles.contains(&tile_id)
+                        && let Some(cached) = self.tiles.get_cached(&tile_id)
+                    {
+                        self.gpu_resident_tiles.insert(tile_id);
+                        uploads.push(EngineEffect::UploadTile {
+                            tile_id,
+                            width: cached.width,
+                            height: cached.height,
+                            rgba: Arc::clone(&cached.rgba),
+                        });
+                    }
+                }
+            }
+        }
+        self.pending_effects.extend(uploads);
+    }
 }

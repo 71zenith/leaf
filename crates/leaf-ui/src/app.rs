@@ -10,9 +10,7 @@ use iced::keyboard::Modifiers;
 use iced::widget::{column, container, image as iced_image, operation, row, space, stack};
 use iced::window;
 use iced::{Element, Length, Point, Size, Subscription, Task};
-use rustc_hash::FxHashSet;
 
-use leaf_core::buffer::{BufferId, ReloadEpoch};
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
 use leaf_core::float::{FloatPayload, FloatTier};
@@ -20,7 +18,7 @@ use leaf_core::pane::{
     ComputedLayout, Pane, PaneContent, PaneId, ScrollMode, SplitLayout, SplitSlot,
     compute_layout_with_metrics, quantize_zoom_bucket,
 };
-use leaf_core::render::{TileId, WorkerEvent};
+use leaf_core::render::WorkerEvent;
 use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity};
 
 use crate::theme::{UiTheme, build_iced_theme, load_custom_font_bytes, to_iced_color};
@@ -104,8 +102,6 @@ pub enum Message {
 pub struct LeafApp {
     engine: AppState,
     gpu_sync: SharedGpuSync,
-    gpu_resident_tiles: FxHashSet<TileId>,
-    last_staged_pages: HashMap<PaneId, (BufferId, ReloadEpoch, u32, u32, u16)>,
     cover_handles: HashMap<String, iced_image::Handle>,
     last_library_click: Option<(Instant, PaneId, String)>,
     /// Last keyboard-driven picker navigation; hover rows arriving
@@ -189,8 +185,6 @@ impl LeafApp {
         let mut app = Self {
             engine,
             gpu_sync,
-            gpu_resident_tiles: FxHashSet::default(),
-            last_staged_pages: HashMap::new(),
             cover_handles: HashMap::new(),
             last_library_click: None,
             last_picker_key_nav: None,
@@ -357,7 +351,7 @@ impl LeafApp {
                 self.engine.handle_worker_event(ev);
                 if opened_ok {
                     self.sync_pane_viewports();
-                    self.stage_missing_gpu_tiles();
+                    self.engine.stage_visible_gpu_tiles(false);
                 }
                 self.cover_handles
                     .retain(|k, _| self.engine.cover_cache().contains(k));
@@ -474,7 +468,7 @@ impl LeafApp {
                             } else {
                                 self.engine.scroll_pane_by(slot, dx, dy);
                             }
-                            self.stage_missing_gpu_tiles();
+                            self.engine.stage_visible_gpu_tiles(false);
                             return self.apply_effects();
                         }
                     }
@@ -492,7 +486,8 @@ impl LeafApp {
                         }
                         if let Some(slot) = self.slot_for_pane(pane_id) {
                             self.engine.step_zoom(slot, factor, Some(cursor_pane_pos));
-                            self.stage_missing_gpu_tiles();
+                            self.engine.stage_visible_gpu_tiles(false);
+                            return self.apply_effects();
                         }
                     }
                 }
@@ -506,7 +501,8 @@ impl LeafApp {
                     {
                         Ok(Some(_)) => {
                             self.sync_pane_viewports();
-                            self.stage_missing_gpu_tiles();
+                            self.engine.stage_visible_gpu_tiles(false);
+                            return self.apply_effects();
                         }
                         Ok(None) => {}
                         Err(err) => {
@@ -534,8 +530,8 @@ impl LeafApp {
                     .unwrap_or(1.0 / 60.0);
                 let still = self.engine.step_smooth_scroll(dt);
                 self.last_anim_instant = if still { Some(now) } else { None };
-                self.stage_missing_gpu_tiles_if_needed(true);
-                Task::none()
+                self.engine.stage_visible_gpu_tiles(true);
+                self.apply_effects()
             }
             Message::FontLoaded(_) => Task::none(),
             Message::WhichKeyTimer(seq) => {
@@ -678,7 +674,7 @@ impl LeafApp {
                     if is_double {
                         self.engine.open_selected_library_item(false);
                         self.sync_pane_viewports();
-                        self.stage_missing_gpu_tiles();
+                        self.engine.stage_visible_gpu_tiles(false);
                         return self.apply_effects();
                     }
                     self.engine.request_visible_covers_for_pane_id(pid);
@@ -730,7 +726,7 @@ impl LeafApp {
         self.engine.process_commands();
         self.refresh_themes();
         self.sync_pane_viewports();
-        self.stage_missing_gpu_tiles();
+        self.engine.stage_visible_gpu_tiles(false);
         let mut task = self.apply_effects();
         if self.engine.config().raw.theme.font_path != prev_font_path
             && let Some(bytes) = self
@@ -791,7 +787,14 @@ impl LeafApp {
                     ));
                 }
                 EngineEffect::TileEvicted(evictions) => {
-                    self.push_gpu_evictions(evictions);
+                    if !evictions.is_empty() {
+                        let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
+                        sync.ops.extend(evictions.into_iter().map(GpuSyncOp::Evict));
+                    }
+                }
+                EngineEffect::ClearAllTiles => {
+                    let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
+                    sync.ops.push(GpuSyncOp::ClearAll);
                 }
                 EngineEffect::UploadTile {
                     tile_id,
@@ -799,7 +802,6 @@ impl LeafApp {
                     height,
                     rgba,
                 } => {
-                    self.gpu_resident_tiles.insert(tile_id);
                     let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
                     sync.ops.push(GpuSyncOp::Upload(PendingTextureUpload {
                         tile_id,

@@ -118,6 +118,9 @@ pub enum EngineEffect {
     Quit,
     OpenFileDialog,
     TileEvicted(Vec<TileId>),
+    /// The CPU tile cache emptied while the GPU still held residents;
+    /// drop all GPU textures in lockstep.
+    ClearAllTiles,
     /// A worker raster was accepted into the cache and should be
     /// uploaded to the GPU. The engine owns the accept/reject
     /// decision; the UI only performs the upload.
@@ -236,6 +239,8 @@ pub struct AppState {
     last_pane_cursor_pos: Option<(f32, f32)>,
     click_state: Option<(Instant, PaneId, (f32, f32), u8)>,
     render_tracker: render_tracker::RenderTracker,
+    gpu_resident_tiles: HashSet<TileId>,
+    last_staged_pages: HashMap<PaneId, (BufferId, crate::buffer::ReloadEpoch, u32, u32, u16)>,
     library_reload_seq: u64,
     library_applied_seq: u64,
     pipe_seq: u64,
@@ -432,6 +437,8 @@ impl AppState {
             last_pane_cursor_pos: None,
             click_state: None,
             render_tracker: render_tracker::RenderTracker::new(),
+            gpu_resident_tiles: HashSet::new(),
+            last_staged_pages: HashMap::new(),
             library_reload_seq: 0,
             library_applied_seq: 0,
             pipe_seq: 0,
@@ -485,11 +492,7 @@ impl AppState {
         if (clamped - self.scale_factor).abs() > 0.01 {
             self.scale_factor = clamped;
             self.tiles.evict_all();
-            let evictions = self.tiles.take_evictions();
-            if !evictions.is_empty() {
-                self.pending_effects
-                    .push(EngineEffect::TileEvicted(evictions));
-            }
+            self.flush_tile_evictions();
             self.schedule_all_pane_renders();
         }
     }

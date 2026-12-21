@@ -22,11 +22,8 @@ impl AppState {
         }
 
         effects.append(&mut self.pending_effects);
-        let evictions = self.tiles.take_evictions();
-        if !evictions.is_empty() {
-            effects.push(EngineEffect::TileEvicted(evictions));
-        }
         self.pending_effects = effects;
+        self.flush_tile_evictions();
     }
 
     pub(super) fn execute_command(

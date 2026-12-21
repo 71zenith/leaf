@@ -622,3 +622,58 @@ fn with_parts_records_tile_requests_and_uses_the_injected_clock() {
         "failed tile retries once the injected clock passes backoff"
     );
 }
+
+#[test]
+fn gpu_residency_tracks_uploads_and_emits_clear_all() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("residency.pdf");
+    write_text_pdf(&pdf, &["page one", "page two"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    let pane_id = app.active_pane().id;
+    let buffer_id = app.active_pane().buffer_id.unwrap();
+    let epoch = app.buffers().get(buffer_id).unwrap().reload_epoch;
+    app.set_pane_viewport_deferring_rerender(pane_id, 800.0, 600.0, false);
+    let live = TileId {
+        buffer_id,
+        reload_epoch: epoch,
+        page_idx: 0,
+        zoom_bucket: 100,
+    };
+    let rgba: Arc<[u8]> = Arc::from(vec![255u8; 4]);
+
+    app.handle_worker_event(WorkerEvent::TileRendered {
+        pane_id,
+        tile_id: live,
+        width: 1,
+        height: 1,
+        rgba,
+    });
+    let effects = app.drain_pending_effects();
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        EngineEffect::UploadTile { tile_id, .. } if *tile_id == live
+    )));
+
+    // Staging with no new tiles must not re-upload already resident tiles.
+    app.stage_visible_gpu_tiles(false);
+    assert!(
+        !app.drain_pending_effects()
+            .iter()
+            .any(|e| matches!(e, EngineEffect::UploadTile { .. }))
+    );
+
+    // Changing scale factor empties the CPU cache and emits ClearAllTiles + TileEvicted.
+    app.set_scale_factor(2.0);
+    let effects = app.drain_pending_effects();
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, EngineEffect::ClearAllTiles))
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, EngineEffect::TileEvicted(ids) if ids.contains(&live)))
+    );
+}

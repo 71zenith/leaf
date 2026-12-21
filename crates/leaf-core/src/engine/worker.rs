@@ -7,11 +7,7 @@ impl AppState {
     /// worker-originated notifications.
     pub fn handle_worker_event(&mut self, event: WorkerEvent) {
         self.handle_worker_event_inner(event);
-        let evictions = self.tiles.take_evictions();
-        if !evictions.is_empty() {
-            self.pending_effects
-                .push(EngineEffect::TileEvicted(evictions));
-        }
+        self.flush_tile_evictions();
     }
 
     fn handle_worker_event_inner(&mut self, event: WorkerEvent) {
@@ -86,6 +82,7 @@ impl AppState {
                     tile_id.page_idx,
                     tile_id.reload_epoch,
                 );
+                self.gpu_resident_tiles.insert(tile_id);
                 self.pending_effects.push(EngineEffect::UploadTile {
                     tile_id,
                     width,
