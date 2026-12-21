@@ -13,35 +13,27 @@ use std::collections::BTreeMap;
 
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::BindingValue;
-use leaf_core::picker::{PickerCandidate, PickerState};
+use leaf_core::picker::{PickerCandidate, PickerEdit, PickerState};
 
 use super::{sharp_card_style, solid_fill};
 use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color};
 
-/// Two alternating TextInput ids, keyed by `PickerState::query_generation`
-/// parity. Programmatic query changes (clear-line, delete-word, boot
-/// injection) bump the generation; swapping ids recreates the widget
-/// state so iced re-syncs the displayed text — with a stable id, iced's
-/// cached layout never re-runs TextInput's value sync for externally
-/// set queries and the input keeps showing stale/empty text.
-pub const PICKER_INPUT_IDS: [&str; 2] = ["leaf-picker-input-a", "leaf-picker-input-b"];
+/// Stable TextInput id used solely as the focus and IME shell;
+/// `leaf-core`'s `PickerState` owns the query string and cursor.
+pub const PICKER_INPUT_ID: &str = "leaf-picker-input";
 
-pub fn picker_input_id(generation: u64) -> &'static str {
-    PICKER_INPUT_IDS[(generation % 2) as usize]
+pub fn picker_input_id(_generation: u64) -> &'static str {
+    PICKER_INPUT_ID
 }
 
 struct InterceptedInput<'a, M> {
     inner: Element<'a, M>,
     ime_preedit: bool,
     on_command: fn(CommandInvocation) -> M,
+    on_edit: fn(PickerEdit) -> M,
     picker_bindings: &'a BTreeMap<String, BindingValue>,
-    /// Engine query snapshot: the overlay renders THIS (single
-    /// source of truth), because iced's TextInput does not
-    /// re-shape externally-set values in this rev (overwrite()
-    /// does not dirty the paragraph cache). The inner TextInput
-    /// keeps editing/IME/focus duty with transparent text.
     query: String,
-    generation: u64,
+    cursor: usize,
     placeholder: String,
     font: iced::Font,
     text_size: f32,
@@ -55,9 +47,7 @@ impl<'a, M> widget::Meta for InterceptedInput<'a, M> {}
 
 #[derive(Default)]
 struct InterceptedState {
-    cursor: usize,
     preedit: String,
-    generation: u64,
 }
 
 impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, M> {
@@ -147,7 +137,11 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
             shell.capture_event();
             return;
         }
-        self.track_cursor(tree, event, layout, cursor);
+        if let Some(edit) = self.intercept_edit(event, layout, cursor, tree) {
+            shell.publish((self.on_edit)(edit));
+            shell.capture_event();
+            return;
+        }
         self.inner.update(
             &mut tree.children[0],
             event,
@@ -173,15 +167,14 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
 }
 
 impl<'a, M> InterceptedInput<'a, M> {
-    /// Mirror the inner editor's cursor for overlay rendering.
-    /// Generation changes (programmatic query sets) reset it to end.
-    fn track_cursor(&self, tree: &mut Tree, event: &Event, layout: Layout, cursor: mouse::Cursor) {
+    fn intercept_edit(
+        &self,
+        event: &Event,
+        layout: Layout,
+        cursor: mouse::Cursor,
+        tree: &mut Tree,
+    ) -> Option<PickerEdit> {
         let state = tree.state.downcast_mut::<InterceptedState>();
-        if state.generation != self.generation {
-            state.generation = self.generation;
-            state.cursor = self.query.chars().count();
-            state.preedit.clear();
-        }
         let query_chars = self.query.chars().count();
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -189,48 +182,46 @@ impl<'a, M> InterceptedInput<'a, M> {
                 modifiers,
                 ..
             }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
-                state.cursor =
-                    (state.cursor + text.chars().count()).min(query_chars + text.chars().count());
+                Some(PickerEdit::Insert(text.to_string()))
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 modified_key: Key::Named(named),
+                modifiers,
                 ..
-            }) => match named {
-                Named::Backspace | Named::ArrowLeft => {
-                    state.cursor = state.cursor.saturating_sub(1);
-                }
-                Named::ArrowRight => {
-                    state.cursor = (state.cursor + 1).min(query_chars);
-                }
-                Named::Home => state.cursor = 0,
-                Named::End => state.cursor = query_chars,
-                _ => {}
+            }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => match named {
+                Named::Space => Some(PickerEdit::Insert(" ".to_owned())),
+                Named::Backspace => Some(PickerEdit::Backspace),
+                Named::Delete => Some(PickerEdit::Delete),
+                Named::ArrowLeft => Some(PickerEdit::MoveLeft),
+                Named::ArrowRight => Some(PickerEdit::MoveRight),
+                Named::Home => Some(PickerEdit::Home),
+                Named::End => Some(PickerEdit::End),
+                _ => None,
             },
             Event::InputMethod(iced::advanced::input_method::Event::Commit(text)) => {
-                state.cursor =
-                    (state.cursor + text.chars().count()).min(query_chars + text.chars().count());
                 state.preedit.clear();
+                Some(PickerEdit::Insert(text.clone()))
             }
             Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
                 state.preedit.clone_from(text);
+                None
             }
             Event::InputMethod(iced::advanced::input_method::Event::Closed) => {
                 state.preedit.clear();
+                None
             }
             Event::Mouse(mouse::Event::ButtonPressed(_)) => {
-                // Position from the click x (monospace advance), so
-                // the overlay cursor matches the editor's own
-                // click-to-position instead of jumping to the end.
-                if let Some(point) = cursor.position() {
+                let col = if let Some(point) = cursor.position() {
                     let rel = point.x - (layout.bounds().x + SPACING_XS);
-                    state.cursor = (rel / self.char_advance.max(1.0))
+                    (rel / self.char_advance.max(1.0))
                         .round()
-                        .clamp(0.0, query_chars as f32) as usize;
+                        .clamp(0.0, query_chars as f32) as usize
                 } else {
-                    state.cursor = query_chars;
-                }
+                    query_chars
+                };
+                Some(PickerEdit::SetCursor(col))
             }
-            _ => {}
+            _ => None,
         }
     }
 
@@ -243,9 +234,6 @@ impl<'a, M> InterceptedInput<'a, M> {
     ) {
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<InterceptedState>();
-        if state.generation != self.generation && !self.query.is_empty() {
-            // No event since the programmatic change: cursor at end.
-        }
         let text_x = bounds.x + SPACING_XS;
         let text_y = bounds.y + SPACING_XS;
         let avail_w = (bounds.width - SPACING_XS * 2.0).max(1.0);
@@ -293,11 +281,7 @@ impl<'a, M> InterceptedInput<'a, M> {
             return;
         }
         let query_chars = self.query.chars().count();
-        let cursor = if state.generation == self.generation {
-            state.cursor.min(query_chars)
-        } else {
-            query_chars
-        };
+        let cursor = self.cursor.min(query_chars);
         let before: String = self.query.chars().take(cursor).collect();
         let after: String = self.query.chars().skip(cursor).collect();
         let mut x = text_x;
@@ -425,7 +409,8 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     max_card_width: f32,
     window_width: f32,
     ime_preedit: bool,
-    on_query: fn(String) -> M,
+    on_edit: fn(PickerEdit) -> M,
+    on_noop: fn(String) -> M,
     on_command: fn(CommandInvocation) -> M,
     on_backdrop_click: M,
     on_card_click: M,
@@ -474,9 +459,9 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .padding([SPACING_SM, SPACING_MD])
     .align_y(Vertical::Center);
 
-    let input = text_input(picker.source.query_placeholder(), &picker.query)
-        .id(picker_input_id(picker.query_generation))
-        .on_input(on_query)
+    let input = text_input(picker.source.query_placeholder(), "")
+        .id(PICKER_INPUT_ID)
+        .on_input(on_noop)
         .font(font)
         .size(theme.sizes.picker_prompt)
         .padding([SPACING_XS, SPACING_XS])
@@ -491,13 +476,14 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             selection: active_background,
         });
 
-    let intercepted = InterceptedInput {
+    let intercepted_input: Element<'a, M> = InterceptedInput {
         inner: input._boxed(),
         ime_preedit,
         on_command,
+        on_edit,
         picker_bindings,
         query: picker.query.clone(),
-        generation: picker.query_generation,
+        cursor: picker.query_cursor,
         placeholder: picker.source.query_placeholder().to_owned(),
         font,
         text_size: theme.sizes.picker_prompt,
@@ -505,19 +491,8 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         text_color: prompt_color,
         placeholder_color: marginalia_color,
         cursor_color: prompt_color,
-    };
-    // Type-swap on programmatic query changes (generation parity):
-    // iced matches tree nodes by type, so alternating plain/container
-    // wrappers recreates the TextInput state and forces the layout
-    // value-sync that external query sets otherwise never trigger.
-    let intercepted_input: Element<'a, M> = if picker.query_generation.is_multiple_of(2) {
-        intercepted._boxed()
-    } else {
-        container(intercepted)
-            .width(Length::Fill)
-            .style(|_| container::Style::default())
-            ._boxed()
-    };
+    }
+    ._boxed();
 
     let prompt_row = row![
         text(picker.source.prompt_prefix())

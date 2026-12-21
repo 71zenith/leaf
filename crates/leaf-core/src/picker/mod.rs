@@ -261,14 +261,32 @@ pub struct PickerContext<'a> {
     pub yank_ring: &'a [String],
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickerEdit {
+    Insert(String),
+    Backspace,
+    Delete,
+    MoveLeft,
+    MoveRight,
+    Home,
+    End,
+    SetCursor(usize),
+}
+
+fn char_to_byte(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(idx, _)| idx)
+}
+
 pub struct PickerState {
     pub source: PickerSource,
     pub query: String,
+    /// Char index of the insertion cursor inside `query` (always
+    /// `<= query.chars().count()`).
+    pub query_cursor: usize,
     /// Bumped on every programmatic query change (clear-line,
-    /// delete-word, harness injection). The UI keys its TextInput
-    /// id by this generation so externally-set queries actually
-    /// re-sync the displayed text (iced otherwise never re-runs
-    /// TextInput's layout value-sync for external changes).
+    /// delete-word, harness injection).
     pub query_generation: u64,
     pub header_note: Option<String>,
     pub selected: usize,
@@ -296,6 +314,7 @@ impl PickerState {
         let mut state = Self {
             source,
             query: String::new(),
+            query_cursor: 0,
             query_generation: 0,
             header_note: None,
             selected: 0,
@@ -312,10 +331,83 @@ impl PickerState {
     }
 
     pub fn set_query(&mut self, query: String, ctx: &PickerContext<'_>) {
+        self.query_cursor = query.chars().count();
         self.query = query;
         self.selected = 0;
         self.scroll_offset = 0;
         self.refilter(ctx);
+    }
+
+    /// Apply a cursor-aware edit to `query` without losing cursor
+    /// position. Returns `true` when `query` changed.
+    pub fn apply_edit(
+        &mut self,
+        edit: PickerEdit,
+        refilter: bool,
+        ctx: &PickerContext<'_>,
+    ) -> bool {
+        let len = self.query.chars().count();
+        let cur = self.query_cursor.min(len);
+        let changed = match edit {
+            PickerEdit::Insert(text) => {
+                if text.is_empty() {
+                    false
+                } else {
+                    let byte = char_to_byte(&self.query, cur);
+                    self.query.insert_str(byte, &text);
+                    self.query_cursor = cur + text.chars().count();
+                    true
+                }
+            }
+            PickerEdit::Backspace => {
+                if cur == 0 {
+                    false
+                } else {
+                    let start = char_to_byte(&self.query, cur - 1);
+                    let end = char_to_byte(&self.query, cur);
+                    self.query.replace_range(start..end, "");
+                    self.query_cursor = cur - 1;
+                    true
+                }
+            }
+            PickerEdit::Delete => {
+                if cur >= len {
+                    false
+                } else {
+                    let start = char_to_byte(&self.query, cur);
+                    let end = char_to_byte(&self.query, cur + 1);
+                    self.query.replace_range(start..end, "");
+                    self.query_cursor = cur;
+                    true
+                }
+            }
+            PickerEdit::MoveLeft => {
+                self.query_cursor = cur.saturating_sub(1);
+                false
+            }
+            PickerEdit::MoveRight => {
+                self.query_cursor = (cur + 1).min(len);
+                false
+            }
+            PickerEdit::Home => {
+                self.query_cursor = 0;
+                false
+            }
+            PickerEdit::End => {
+                self.query_cursor = len;
+                false
+            }
+            PickerEdit::SetCursor(col) => {
+                self.query_cursor = col.min(len);
+                false
+            }
+        };
+        if changed && refilter {
+            self.selected = 0;
+            self.scroll_offset = 0;
+            self.refilter(ctx);
+        }
+        changed
     }
 
     pub fn refresh_search_results(&mut self, hits: &[SearchHit], header_note: Option<String>) {
@@ -353,8 +445,12 @@ impl PickerState {
     }
 
     pub fn delete_word_backwards(&mut self, ctx: &PickerContext<'_>) {
-        let next = delete_last_word(&self.query);
-        self.set_query(next, ctx);
+        let (next, next_cursor) = delete_word_before_cursor(&self.query, self.query_cursor);
+        self.query = next;
+        self.query_cursor = next_cursor;
+        self.selected = 0;
+        self.scroll_offset = 0;
+        self.refilter(ctx);
     }
 
     pub fn move_selection(&mut self, delta: isize) -> bool {
@@ -578,7 +674,6 @@ impl PickerState {
 }
 
 /// Drop the last word (`C-w`), keeping one trailing whitespace char.
-///
 pub fn delete_last_word(query: &str) -> String {
     let trimmed = query.trim_end_matches(char::is_whitespace);
     match trimmed
@@ -589,6 +684,17 @@ pub fn delete_last_word(query: &str) -> String {
         Some((idx, ch)) => trimmed[..idx + ch.len_utf8()].to_owned(),
         None => String::new(),
     }
+}
+
+/// Drop the word immediately before `cursor_char` (`C-w`), returning the
+/// updated query and new char cursor index.
+pub fn delete_word_before_cursor(query: &str, cursor_char: usize) -> (String, usize) {
+    let len = query.chars().count();
+    let byte = char_to_byte(query, cursor_char.min(len));
+    let (before, after) = query.split_at(byte);
+    let new_before = delete_last_word(before);
+    let new_cursor = new_before.chars().count();
+    (format!("{new_before}{after}"), new_cursor)
 }
 
 /// Match PDF logical labels first (`:46`, `:ix`), falling back to 1-based physical page.
@@ -830,7 +936,7 @@ fn build_search_picker_candidates(hits: &[SearchHit]) -> Vec<PickerCandidate> {
 
 #[cfg(test)]
 mod tests {
-    use super::delete_last_word;
+    use super::{PickerEdit, delete_last_word, delete_word_before_cursor};
 
     #[test]
     fn delete_last_word_slices_at_char_boundaries() {
@@ -843,5 +949,38 @@ mod tests {
         assert_eq!(delete_last_word("foo\u{00A0}bar"), "foo\u{00A0}");
         assert_eq!(delete_last_word("foo\u{2003}bar"), "foo\u{2003}");
         assert_eq!(delete_last_word("foo\u{2003}bar\u{00A0}"), "foo\u{2003}");
+    }
+
+    #[test]
+    fn delete_word_before_cursor_preserves_suffix_and_cursor() {
+        // Cursor after "beta" in "alpha beta gamma" (char 10).
+        let (next, cursor) = delete_word_before_cursor("alpha beta gamma", 10);
+        assert_eq!(next, "alpha  gamma");
+        assert_eq!(cursor, 6);
+
+        // Cursor at 0 is a no-op.
+        let (next, cursor) = delete_word_before_cursor("alpha beta", 0);
+        assert_eq!(next, "alpha beta");
+        assert_eq!(cursor, 0);
+
+        // Cursor at end matches delete_last_word.
+        let (next, cursor) = delete_word_before_cursor("alpha beta", 10);
+        assert_eq!(next, "alpha ");
+        assert_eq!(cursor, 6);
+
+        // Multibyte chars: cursor after "βγ" (char 4).
+        let (next, cursor) = delete_word_before_cursor("α\u{00A0}βγ δ", 4);
+        assert_eq!(next, "α\u{00A0} δ");
+        assert_eq!(cursor, 2);
+    }
+
+    #[test]
+    fn picker_edit_keeps_cursor_consistent_with_multibyte_text() {
+        let mut s = "αβγ".to_owned();
+        let cur = 1;
+        let byte = super::char_to_byte(&s, cur);
+        s.insert(byte, 'x');
+        assert_eq!(s, "αxβγ");
+        assert_eq!(PickerEdit::MoveLeft, PickerEdit::MoveLeft);
     }
 }

@@ -161,21 +161,39 @@ impl AppState {
         }
     }
 
+    /// Apply a cursor-aware edit to the active picker's query.
+    pub fn edit_picker_query(&mut self, edit: crate::picker::PickerEdit) {
+        let is_search = self.picker.as_ref().is_some_and(|p| p.source.is_search());
+        let mut changed = false;
+        let mut next_query = String::new();
+        self.with_active_picker(|picker_ref, ctx| {
+            changed = picker_ref.apply_edit(edit, !is_search, ctx);
+            if is_search && changed {
+                next_query = picker_ref.query.clone();
+            }
+        });
+        if is_search && changed {
+            let next_cursor = self.picker.as_ref().map_or(0, |p| p.query_cursor);
+            self.update_picker_query(next_query);
+            if let Some(picker) = &mut self.picker {
+                picker.query_cursor = next_cursor;
+            }
+        }
+    }
+
     pub fn picker_delete_word(&mut self) {
         if let Some(picker) = &self.picker
             && picker.source.is_search()
         {
-            let next = crate::picker::delete_last_word(&picker.query);
+            let (next, next_cursor) =
+                crate::picker::delete_word_before_cursor(&picker.query, picker.query_cursor);
             self.update_picker_query(next);
             if let Some(picker) = &mut self.picker {
-                picker.query_generation += 1;
+                picker.query_cursor = next_cursor;
             }
             return;
         }
         self.with_active_picker(|picker_ref, ctx| picker_ref.delete_word_backwards(ctx));
-        if let Some(picker) = &mut self.picker {
-            picker.query_generation += 1;
-        }
     }
 
     pub fn move_picker_selection(&mut self, delta: isize) {

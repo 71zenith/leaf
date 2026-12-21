@@ -84,7 +84,8 @@ pub enum Message {
     FloatMouseEnter,
     FloatMouseExit,
     FloatPromoteFocus,
-    PickerQueryChanged(String),
+    PickerEdit(leaf_core::picker::PickerEdit),
+    PickerIgnoreInput(#[expect(dead_code)] String),
     PickerCommand(CommandInvocation),
     PickerSelectRow(usize),
     PickerBackdropDismiss,
@@ -599,12 +600,13 @@ impl LeafApp {
                 }
                 self.apply_effects()
             }
-            Message::PickerQueryChanged(q) => {
-                self.engine.update_picker_query(q);
+            Message::PickerEdit(edit) => {
+                self.engine.edit_picker_query(edit);
                 // Drain a possible ScheduleSearchDebounce effect so the
                 // timer task actually spawns.
                 self.apply_effects()
             }
+            Message::PickerIgnoreInput(_) => Task::none(),
             Message::PickerCommand(command) => {
                 if matches!(command.name.as_str(), "picker.next" | "picker.prev") {
                     self.last_picker_key_nav = Some(Instant::now());
@@ -892,7 +894,8 @@ impl LeafApp {
                 self.engine.config().raw.picker.max_width,
                 self.window_size.width,
                 self.engine.input_router().ime_preedit_active,
-                Message::PickerQueryChanged,
+                Message::PickerEdit,
+                Message::PickerIgnoreInput,
                 Message::PickerCommand,
                 Message::PickerBackdropDismiss,
                 Message::Noop,
