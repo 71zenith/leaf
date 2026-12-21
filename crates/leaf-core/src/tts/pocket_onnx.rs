@@ -951,6 +951,39 @@ fn play_pcm_blocking(
         }
         std::thread::sleep(Duration::from_millis(25));
     }
+
+    // Brief natural pause between sentences while still honoring stop/pause/prefetch.
+    const SENTENCE_PAUSE_MS: u64 = 350;
+    let mut waited_ms = 0u64;
+    while waited_ms < SENTENCE_PAUSE_MS {
+        if active_seq.load(Ordering::Acquire) != seq {
+            return Ok(());
+        }
+        while let Ok(next_cmd) = cmd_rx.try_recv() {
+            match next_cmd {
+                TtsCommand::Prefetch {
+                    text,
+                    voice,
+                    model_dir,
+                } => {
+                    if model.model_dir == model_dir
+                        && active_seq.load(Ordering::Acquire) == seq
+                        && let Ok((pcm, sr)) = model.synthesize(&text, &voice, active_seq, seq)
+                    {
+                        *prefetched = Some((text, voice, model_dir, pcm, sr));
+                    }
+                }
+                other => {
+                    *pending_cmd = Some(other);
+                    return Ok(());
+                }
+            }
+        }
+        if !paused.load(Ordering::Acquire) {
+            waited_ms += 25;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
     Ok(())
 }
 
