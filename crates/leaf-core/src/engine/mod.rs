@@ -165,6 +165,10 @@ pub enum EngineEffect {
         seq: u64,
         delay_ms: u64,
     },
+    ScheduleSelectionEdgeTick {
+        pane_id: PaneId,
+        delay_ms: u64,
+    },
 }
 
 /// Per-page image rects (normalized) for `f`-hint image targeting.
@@ -266,6 +270,7 @@ pub struct AppState {
     pipe_finished_seq: u64,
     pointer_drag_moved: bool,
     pointer_drag_origin: Option<(f32, f32)>,
+    last_library_click: Option<(Instant, PaneId, String)>,
     /// Char hit at press time when the press landed on a link (no
     /// selection is created then); a subsequent drag anchors there,
     /// not at the threshold-crossing point.
@@ -469,6 +474,7 @@ impl AppState {
             pipe_finished_seq: 0,
             pointer_drag_moved: false,
             pointer_drag_origin: None,
+            last_library_click: None,
             selection_press_anchor: None,
             pending_open_seq: 0,
             pending_open_by_pane: HashMap::new(),

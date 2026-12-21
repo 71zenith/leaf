@@ -66,10 +66,8 @@ impl LeafApp {
         {
             f.pointer_over_link = false;
         }
-        if let Some(seq) = self.engine.float_pointer_exit() {
-            return self.spawn_hover_grace_timer(seq);
-        }
-        Task::none()
+        self.engine.float_pointer_exit();
+        self.apply_effects()
     }
 
     pub(super) fn handle_iced_event(

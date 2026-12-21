@@ -922,3 +922,46 @@ fn tts_lifecycle_advances_sentences_pages_and_stops_on_close() {
     assert_eq!(app.tts_playback_state(), TtsPlaybackState::Stopped);
     assert!(app.tts_status_label().is_none());
 }
+
+#[test]
+fn library_double_click_uses_clock_and_wheel_zoom_respects_picker() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = XdgDirs::from_root(tmp.path());
+    let (tx, _rx) = channel(64);
+    let (clock, clock_handle) = leaf_core::clock::test_clock();
+    let tile_requests: Arc<dyn TileRequests> = Arc::new(RecordingMailbox::new());
+    let mut app = AppState::with_parts(
+        xdg,
+        Config::default(),
+        tx,
+        clock_handle,
+        tile_requests,
+        None,
+    );
+
+    let pdf = tmp.path().join("dblclick.pdf");
+    write_text_pdf(&pdf, &["hello world"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    let key = leaf_core::library::local_book_key(&pdf);
+    let pane_id = app.active_pane().id;
+
+    // Wheel zoom while picker is open is a no-op.
+    let _ = cmd(&mut app, "picker.commands");
+    assert!(app.picker().is_some());
+    let zoom_before = app.active_pane().effective_view().zoom_mode;
+    app.handle_wheel_zoom(pane_id, 2.0, (100.0, 100.0));
+    assert_eq!(app.active_pane().effective_view().zoom_mode, zoom_before);
+    let _ = cmd(&mut app, "picker.cancel");
+
+    // Library double-click within 380ms opens the book; spaced clicks do not.
+    app.open_library_in_active_pane();
+    assert!(app.active_pane().is_library());
+    app.on_library_item_click(pane_id, &key);
+    assert!(app.active_pane().is_library());
+    clock.advance(std::time::Duration::from_millis(500));
+    app.on_library_item_click(pane_id, &key);
+    assert!(app.active_pane().is_library());
+    clock.advance(std::time::Duration::from_millis(200));
+    app.on_library_item_click(pane_id, &key);
+    assert!(!app.active_pane().is_library());
+}

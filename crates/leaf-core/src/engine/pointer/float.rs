@@ -250,16 +250,30 @@ impl AppState {
         }
     }
 
-    pub fn float_pointer_exit(&mut self) -> Option<u64> {
+    pub fn float_pointer_exit(&mut self) {
         if let Some(f) = &mut self.float {
             f.pointer_over_card = false;
             if f.tier == FloatTier::Hover && !f.pointer_over_link {
                 self.hover_grace_seq += 1;
                 f.hover_seq = self.hover_grace_seq;
-                return Some(f.hover_seq);
+                self.pending_effects
+                    .push(EngineEffect::StartHoverGraceTimer(f.hover_seq));
             }
         }
-        None
+    }
+
+    /// Clicking an already-focused link peek jumps to its target;
+    /// otherwise promote the float to focused.
+    pub fn on_float_click(&mut self) {
+        let peek_focused = self
+            .float
+            .as_ref()
+            .is_some_and(|f| f.tier == FloatTier::Focused && f.jump_target().is_some());
+        if peek_focused {
+            self.handle_float_jump();
+        } else {
+            self.promote_float_to_focused();
+        }
     }
 
     pub fn on_hover_grace_timer(&mut self, seq: u64) {

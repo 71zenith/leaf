@@ -309,4 +309,19 @@ impl AppState {
             self.request_visible_covers_for_pane_id(pane_id);
         }
     }
+
+    /// Handle wheel zoom across picker, magnify lens, and document zoom.
+    pub fn handle_wheel_zoom(&mut self, pane_id: PaneId, factor: f32, cursor_pane_pos: (f32, f32)) {
+        if self.picker.is_some() {
+            return;
+        }
+        if self.mode() == InputMode::Magnify {
+            self.zoom_magnify(factor > 1.0);
+            return;
+        }
+        if let Some(slot) = self.slot_for_pane_id(pane_id) {
+            self.step_zoom(slot, factor, Some(cursor_pane_pos));
+            self.stage_visible_gpu_tiles(false);
+        }
+    }
 }

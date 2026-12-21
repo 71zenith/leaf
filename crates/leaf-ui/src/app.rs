@@ -103,7 +103,6 @@ pub struct LeafApp {
     engine: AppState,
     gpu_sync: SharedGpuSync,
     cover_handles: HashMap<String, iced_image::Handle>,
-    last_library_click: Option<(Instant, PaneId, String)>,
     /// Last keyboard-driven picker navigation; hover rows arriving
     /// shortly after are ignored so resting-mouse jitter cannot
     /// snap the selection back during C-n/C-p/arrow navigation.
@@ -206,7 +205,6 @@ impl LeafApp {
             engine,
             gpu_sync,
             cover_handles: HashMap::new(),
-            last_library_click: None,
             last_picker_key_nav: None,
             worker_rx_handle: WorkerStreamHandle {
                 id: 1,
@@ -389,9 +387,6 @@ impl LeafApp {
                         self.focus_pane_by_id(pid);
                     }
                     ViewportInteraction::PointerMoved { pane_id, pos } => {
-                        if self.engine.picker().is_some() {
-                            return Task::none();
-                        }
                         let mods = (
                             self.modifiers.shift(),
                             self.modifiers.alt(),
@@ -399,54 +394,25 @@ impl LeafApp {
                         );
                         self.engine
                             .on_pane_pointer_moved_with_mods(pane_id, pos, mods);
-                        let mut task = self.apply_effects();
-                        // Dragging near the pane edge: start the
-                        // auto-scroll ticker (it self-sustains while
-                        // the pointer stays in the edge zone).
-                        if self.engine.selection_edge_dir(pane_id).is_some()
-                            || self.engine.visual_edge_dir(pane_id).is_some()
-                        {
-                            let edge_ms = self.engine.config().raw.view.edge_scroll_ms;
-                            task = Task::batch([
-                                task,
-                                delayed_task(
-                                    Duration::from_millis(edge_ms),
-                                    pane_id,
-                                    Message::SelectionEdgeTick,
-                                ),
-                            ]);
-                        }
-                        return task;
+                        return self.apply_effects();
                     }
                     ViewportInteraction::PointerLeft => {
                         return self.clear_hover_on_pointer_left();
                     }
                     ViewportInteraction::RightClick { pane_id, pos } => {
-                        if self.engine.picker().is_some() {
-                            return Task::none();
-                        }
                         self.engine.on_pane_right_click(pane_id, pos);
                         return self.apply_effects();
                     }
                     ViewportInteraction::MiddleClick { pane_id, pos } => {
-                        if self.engine.picker().is_some() {
-                            return Task::none();
-                        }
                         self.engine.on_pane_middle_click(pane_id, pos);
                         return self.apply_effects();
                     }
                     ViewportInteraction::PointerDown { pane_id, pos } => {
-                        if self.engine.picker().is_some() {
-                            return Task::none();
-                        }
                         self.engine.analytics_on_input();
                         self.engine.on_pane_pointer_down(pane_id, pos);
                         return self.apply_effects();
                     }
                     ViewportInteraction::PointerUp { pane_id, pos } => {
-                        if self.engine.picker().is_some() {
-                            return Task::none();
-                        }
                         self.engine.on_pane_pointer_up(pane_id, pos);
                         return self.apply_effects();
                     }
@@ -459,18 +425,9 @@ impl LeafApp {
                         factor,
                         cursor_pane_pos,
                     } => {
-                        if self.engine.picker().is_some() {
-                            return Task::none();
-                        }
-                        if self.engine.mode() == InputMode::Magnify {
-                            self.engine.zoom_magnify(factor > 1.0);
-                            return Task::none();
-                        }
-                        if let Some(slot) = self.slot_for_pane(pane_id) {
-                            self.engine.step_zoom(slot, factor, Some(cursor_pane_pos));
-                            self.engine.stage_visible_gpu_tiles(false);
-                            return self.apply_effects();
-                        }
+                        self.engine
+                            .handle_wheel_zoom(pane_id, factor, cursor_pane_pos);
+                        return self.apply_effects();
                     }
                 }
                 Task::none()
@@ -555,22 +512,8 @@ impl LeafApp {
                 self.finish_engine_step(self.engine.config().raw.theme.font_path.clone())
             }
             Message::SelectionEdgeTick(pane_id) => {
-                let stepped = self.engine.selection_edge_step(pane_id)
-                    || self.engine.visual_edge_step(pane_id);
-                let drain = self.apply_effects();
-                if stepped {
-                    let edge_ms = self.engine.config().raw.view.edge_scroll_ms;
-                    Task::batch([
-                        drain,
-                        delayed_task(
-                            Duration::from_millis(edge_ms),
-                            pane_id,
-                            Message::SelectionEdgeTick,
-                        ),
-                    ])
-                } else {
-                    drain
-                }
+                self.engine.pointer_edge_step(pane_id);
+                self.apply_effects()
             }
             Message::WhichKeyHideTimer(seq) => {
                 self.engine.input_router_mut().resolver.hide_which_key(seq);
@@ -597,27 +540,11 @@ impl LeafApp {
                 Task::none()
             }
             Message::FloatMouseExit => {
-                if let Some(seq) = self.engine.float_pointer_exit() {
-                    return self.spawn_hover_grace_timer(seq);
-                }
-                Task::none()
+                self.engine.float_pointer_exit();
+                self.apply_effects()
             }
             Message::FloatPromoteFocus => {
-                // Clicking an already-focused link peek jumps to its
-                // target (mouse equivalent of RET); otherwise promote.
-                let peek_focused = matches!(
-                    self.engine.float().map(|f| f.tier),
-                    Some(leaf_core::float::FloatTier::Focused)
-                ) && self
-                    .engine
-                    .float()
-                    .as_ref()
-                    .is_some_and(|f| f.jump_target().is_some());
-                if peek_focused {
-                    self.engine.handle_float_jump();
-                } else {
-                    self.engine.promote_float_to_focused();
-                }
+                self.engine.on_float_click();
                 self.apply_effects()
             }
             Message::PickerEdit(edit) => {
@@ -646,29 +573,9 @@ impl LeafApp {
             }
             Message::LibraryClickItem(pid, key) => {
                 self.focus_pane_by_id(pid);
-                let now = Instant::now();
-                let is_double = self.last_library_click.as_ref().is_some_and(|(t, p, k)| {
-                    *p == pid && *k == key && now.duration_since(*t) <= Duration::from_millis(380)
-                });
-                self.last_library_click = Some((now, pid, key.clone()));
-
-                if let Some(slot) = self.slot_for_pane(pid) {
-                    let (viewport_width, viewport_height) =
-                        self.engine.layout().active_pane(slot).last_viewport;
-                    if let Some(library) =
-                        self.engine.layout_mut().active_pane_mut(slot).library_mut()
-                    {
-                        let _ = library.select_by_key(&key, viewport_width, viewport_height);
-                    }
-                    if is_double {
-                        self.engine.open_selected_library_item(false);
-                        self.sync_pane_viewports();
-                        self.engine.stage_visible_gpu_tiles(false);
-                        return self.apply_effects();
-                    }
-                    self.engine.request_visible_covers_for_pane_id(pid);
-                }
-                Task::none()
+                self.engine.on_library_item_click(pid, &key);
+                self.sync_pane_viewports();
+                self.apply_effects()
             }
             #[cfg(feature = "qa-harness")]
             Message::TakeScreenshot(out_path) => {
@@ -830,6 +737,13 @@ impl LeafApp {
                         Duration::from_millis(delay_ms),
                         seq,
                         Message::SearchDebounceTimer,
+                    ));
+                }
+                EngineEffect::ScheduleSelectionEdgeTick { pane_id, delay_ms } => {
+                    tasks.push(delayed_task(
+                        Duration::from_millis(delay_ms),
+                        pane_id,
+                        Message::SelectionEdgeTick,
                     ));
                 }
                 EngineEffect::ScheduleDiscordDebounce { seq, delay_secs } => {

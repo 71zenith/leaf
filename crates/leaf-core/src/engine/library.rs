@@ -395,4 +395,27 @@ impl AppState {
         self.refresh_selection_or_search_flag();
         self.push_toast(NotifySeverity::Ok, "Removed from Leaf Library", title);
     }
+
+    /// Select a library item by key, opening it on a double-click within 380ms
+    /// measured via the injected `Clock`.
+    pub fn on_library_item_click(&mut self, pane_id: PaneId, key: &str) {
+        let now = self.clock.now();
+        let is_double = self.last_library_click.as_ref().is_some_and(|(t, p, k)| {
+            *p == pane_id && k == key && now.duration_since(*t) <= Duration::from_millis(380)
+        });
+        self.last_library_click = Some((now, pane_id, key.to_owned()));
+
+        if let Some(slot) = self.slot_for_pane_id(pane_id) {
+            let (viewport_width, viewport_height) = self.layout.active_pane(slot).last_viewport;
+            if let Some(library) = self.layout.active_pane_mut(slot).library_mut() {
+                let _ = library.select_by_key(key, viewport_width, viewport_height);
+            }
+            if is_double {
+                self.open_selected_library_item(false);
+                self.stage_visible_gpu_tiles(false);
+            } else {
+                self.request_visible_covers_for_pane_id(pane_id);
+            }
+        }
+    }
 }
