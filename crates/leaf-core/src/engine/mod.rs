@@ -792,10 +792,92 @@ impl AppState {
         if let Some(d) = &mut self.discord {
             d.shutdown();
         }
+        if self.config.raw.general.restore_session {
+            self.save_session_snapshot();
+        }
         if let Some(store) = &self.store {
             store.flush_sync();
         }
         sweep_pid_temp_dir();
+    }
+
+    fn session_file_path(&self) -> PathBuf {
+        self.xdg.state_dir.join("session.json")
+    }
+
+    fn save_session_snapshot(&self) {
+        #[derive(serde::Serialize)]
+        struct SessionSnapshot {
+            primary: Option<PathBuf>,
+            secondary: Option<PathBuf>,
+            ratio: f32,
+            active_secondary: bool,
+        }
+        let path_for = |bid: Option<BufferId>| {
+            bid.and_then(|id| self.buffers.get(id))
+                .map(|b| b.path.clone())
+        };
+        let (primary, secondary, ratio) = match &self.layout {
+            SplitLayout::Single(p) => (path_for(p.buffer_id), None, 0.5),
+            SplitLayout::Dual {
+                primary,
+                secondary,
+                ratio,
+            } => (
+                path_for(primary.buffer_id),
+                path_for(secondary.buffer_id),
+                *ratio,
+            ),
+        };
+        let snap = SessionSnapshot {
+            primary,
+            secondary,
+            ratio,
+            active_secondary: self.active_slot == SplitSlot::Secondary,
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&snap) {
+            let path = self.session_file_path();
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(path, json);
+        }
+    }
+
+    /// Reopen the previous session's panes/split when `[general] restore_session = true`.
+    pub fn restore_last_session(&mut self) {
+        #[derive(serde::Deserialize)]
+        struct SessionSnapshot {
+            primary: Option<PathBuf>,
+            secondary: Option<PathBuf>,
+            ratio: f32,
+            active_secondary: bool,
+        }
+        if !self.config.raw.general.restore_session {
+            return;
+        }
+        let Ok(raw) = std::fs::read_to_string(self.session_file_path()) else {
+            return;
+        };
+        let Ok(snap) = serde_json::from_str::<SessionSnapshot>(&raw) else {
+            return;
+        };
+        if let Some(primary) = snap.primary.filter(|p| p.exists()) {
+            let _ = self.open_path_in_slot_auto(&primary, SplitSlot::Primary);
+        }
+        if let Some(secondary) = snap.secondary.filter(|p| p.exists()) {
+            self.split_active();
+            if let SplitLayout::Dual { ratio, .. } = &mut self.layout {
+                *ratio = snap.ratio.clamp(0.15, 0.85);
+            }
+            let _ = self.open_path_in_slot_auto(&secondary, SplitSlot::Secondary);
+            let target = if snap.active_secondary {
+                SplitSlot::Secondary
+            } else {
+                SplitSlot::Primary
+            };
+            self.set_active_slot(target);
+        }
     }
 
     pub fn status_mode_label(&self) -> String {

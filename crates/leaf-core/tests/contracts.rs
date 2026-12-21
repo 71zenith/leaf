@@ -971,3 +971,63 @@ fn library_double_click_uses_clock_and_wheel_zoom_respects_picker() {
     app.on_library_item_click(pane_id, &key);
     assert!(!app.active_pane().is_library());
 }
+
+#[test]
+fn background_cli_buffer_and_session_restore() {
+    let tmp = TempDir::new().unwrap();
+    let pdf1 = tmp.path().join("one.pdf");
+    let pdf2 = tmp.path().join("two.pdf");
+    let pdf3 = tmp.path().join("three.pdf");
+    write_text_pdf(&pdf1, &["one"]);
+    write_text_pdf(&pdf2, &["two"]);
+    write_text_pdf(&pdf3, &["three"]);
+
+    let mut cfg = Config::default();
+    cfg.raw.general.restore_session = true;
+
+    let xdg = XdgDirs::from_root(tmp.path());
+    let (tx, _rx) = channel(64);
+    let (_clock, clock_handle) = leaf_core::clock::test_clock();
+    let mut app = AppState::with_parts(
+        xdg.clone(),
+        cfg.clone(),
+        tx,
+        clock_handle,
+        Arc::new(RecordingMailbox::new()),
+        None,
+    );
+    app.open_path_in_slot(&pdf1, SplitSlot::Primary).unwrap();
+    app.split_active();
+    app.open_path_in_slot(&pdf2, SplitSlot::Secondary).unwrap();
+    let bg_id = app.open_background_buffer(&pdf3).unwrap();
+    assert!(app.buffers().get(bg_id).is_some());
+    assert_eq!(
+        app.buffers()
+            .get(app.active_pane().buffer_id.unwrap())
+            .unwrap()
+            .path,
+        std::fs::canonicalize(&pdf2).unwrap()
+    );
+    app.shutdown_flush();
+
+    let (tx2, _rx2) = channel(64);
+    let (_clock2, clock_handle2) = leaf_core::clock::test_clock();
+    let mut restored = AppState::with_parts(
+        xdg,
+        cfg,
+        tx2,
+        clock_handle2,
+        Arc::new(RecordingMailbox::new()),
+        None,
+    );
+    restored.restore_last_session();
+    assert!(restored.layout().is_dual());
+    assert_eq!(
+        restored
+            .buffers()
+            .get(restored.active_pane().buffer_id.unwrap())
+            .unwrap()
+            .path,
+        std::fs::canonicalize(&pdf2).unwrap()
+    );
+}

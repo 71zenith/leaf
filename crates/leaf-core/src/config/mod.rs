@@ -135,6 +135,7 @@ pub struct GeneralConfig {
     pub fallback_viewport_height: f32,
     pub visual_walk_cap: usize,
     pub visual_probe_cap: usize,
+    pub restore_session: bool,
 }
 
 macro_rules! impl_section_defaults {

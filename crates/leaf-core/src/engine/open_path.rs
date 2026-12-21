@@ -15,6 +15,25 @@ impl AppState {
         }
     }
 
+    /// Open `raw_path` into the buffer pool without attaching it to a pane
+    /// (used for 3rd+ CLI positional files so they show up in `SPC ,`).
+    pub fn open_background_buffer(&mut self, raw_path: &Path) -> Result<BufferId> {
+        let canonical = Self::canonicalize_open_path(raw_path)?;
+        if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
+            return Ok(existing_id);
+        }
+        let (doc, snapshot) = open_mupdf_document(&canonical, &self.config.raw.epub)?;
+        let id = self.buffers.insert_or_replace(canonical, snapshot);
+        if let Some(buffer) = self.buffers.get(id) {
+            let epoch = buffer.reload_epoch;
+            self.main_docs.insert(buffer.version(), doc);
+            if let Some(mailbox) = self.worker_mailbox() {
+                mailbox.set_buffer_epoch(id, epoch);
+            }
+        }
+        Ok(id)
+    }
+
     /// Open a drag-dropped file in `target_slot`, restoring the previous
     /// active slot and toasting if opening fails.
     pub fn open_dropped_file(&mut self, raw_path: &Path, target_slot: SplitSlot) {

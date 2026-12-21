@@ -171,6 +171,14 @@ impl LeafApp {
             Self::open_initial_path(&mut engine, second, SplitSlot::Secondary);
             engine.set_active_slot(SplitSlot::Primary);
         }
+        for extra in cli.files.iter().skip(2) {
+            if let Err(err) = engine.open_background_buffer(extra) {
+                tracing::warn!(path = %extra.display(), %err, "failed to open extra CLI file");
+            }
+        }
+        if cli.files.is_empty() && !cli.library {
+            engine.restore_last_session();
+        }
         if cli.library && cli.files.is_empty() {
             engine.open_library_in_active_pane();
         }
