@@ -5,10 +5,9 @@ use iced::keyboard::{self, Modifiers};
 use iced::mouse;
 use iced::window;
 
+use leaf_core::NotifySeverity;
 use leaf_core::float::FloatTier;
 use leaf_core::keymap::{OverlayTier, RouteOutcome};
-use leaf_core::pane::SplitSlot;
-use leaf_core::{InputMode, NotifySeverity};
 
 use crate::input::{physical_key_to_code, to_raw_key_input};
 
@@ -375,70 +374,21 @@ impl LeafApp {
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 // Global release path: the viewport widget only sees in-bounds
                 // releases (and captures them), so an Ignored release here means
-                if self.engine.picker().is_some() || status != iced::event::Status::Ignored {
+                // the drag ended outside any viewport widget.
+                if status != iced::event::Status::Ignored {
                     return Task::none();
                 }
-                let in_region = self.engine.mode() == InputMode::RegionSelect
-                    && self
-                        .engine
-                        .region_select_state()
-                        .as_ref()
-                        .is_some_and(|r| r.start_pos.is_some());
-                let selection_buffer_id = self
-                    .engine
-                    .selection()
-                    .as_ref()
-                    .filter(|s| s.is_dragging)
-                    .map(|s| s.version.buffer_id);
-                let visual_drag = self.engine.mode() == InputMode::Visual
-                    && self.engine.has_pointer_drag_origin();
-                if !in_region && selection_buffer_id.is_none() && !visual_drag {
-                    return Task::none();
-                }
-                let pane_id = if in_region {
-                    self.engine
-                        .region_select_state()
-                        .as_ref()
-                        .map(|r| r.pane_id)
-                } else if visual_drag && selection_buffer_id.is_none() {
-                    Some(self.engine.active_pane().id)
-                } else if let Some(buffer_id) = selection_buffer_id {
-                    self.engine
-                        .layout()
-                        .iter()
-                        .iter()
-                        .find(|p| p.buffer_id == Some(buffer_id))
-                        .map(|p| p.id)
-                        .or(Some(self.engine.active_pane().id))
-                } else {
-                    None
-                };
-                let Some(pane_id) = pane_id else {
-                    return Task::none();
-                };
-                let Some(slot) = self.slot_for_pane(pane_id) else {
-                    return Task::none();
-                };
                 let content = self.content_bounds();
-                let ui = &self.ui_theme;
                 let progress_strip_height = if self.progress_bar_visible() {
-                    ui.progress_bar_height()
+                    self.ui_theme.progress_bar_height()
                 } else {
                     0.0
                 };
-                let rects = self.split_pane_rects();
-                let pane_rect = match slot {
-                    SplitSlot::Primary => rects[0],
-                    SplitSlot::Secondary => rects[1],
-                };
-                let pane_width = pane_rect[2];
-                let pane_x_offset = pane_rect[0] - content.x;
-                let pane_height = (content.height - progress_strip_height).max(1.0);
-                let pos = (
-                    (self.cursor_pos.x - content.x - pane_x_offset).clamp(0.0, pane_width.max(1.0)),
-                    (self.cursor_pos.y - content.y - progress_strip_height).clamp(0.0, pane_height),
+                self.engine.on_global_pointer_release(
+                    (self.cursor_pos.x, self.cursor_pos.y),
+                    [content.x, content.y, content.width, content.height],
+                    progress_strip_height,
                 );
-                self.engine.on_pane_pointer_up(pane_id, pos);
                 self.apply_effects()
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {

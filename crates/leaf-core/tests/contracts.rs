@@ -677,3 +677,32 @@ fn gpu_residency_tracks_uploads_and_emits_clear_all() {
             .any(|e| matches!(e, EngineEffect::TileEvicted(ids) if ids.contains(&live)))
     );
 }
+
+#[test]
+fn sync_pane_viewports_and_global_pointer_release_handle_dual_panes() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("dual.pdf");
+    write_text_pdf(&pdf, &["alpha bravo charlie"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    app.split_active();
+    app.open_path_in_slot(&pdf, SplitSlot::Secondary).unwrap();
+
+    let _ = app.sync_pane_viewports([0.0, 0.0, 1000.0, 600.0], 4.0, false);
+    let (pw, ph) = app.layout().active_pane(SplitSlot::Primary).last_viewport;
+    let (sw, sh) = app.layout().active_pane(SplitSlot::Secondary).last_viewport;
+    assert!(
+        (pw + sw - 1000.0).abs() <= 4.0,
+        "widths sum near bounds: {pw} + {sw}"
+    );
+    assert!((ph - 596.0).abs() < 0.01);
+    assert!((sh - 596.0).abs() < 0.01);
+
+    // Visual drag released outside the window terminates the drag origin.
+    let _ = cmd(&mut app, "visual.enter");
+    let pane_id = app.active_pane().id;
+    app.on_pane_pointer_down(pane_id, (20.0, 20.0));
+    assert!(app.has_pointer_drag_origin());
+    app.on_global_pointer_release((5000.0, 5000.0), [0.0, 0.0, 1000.0, 600.0], 4.0);
+    assert!(!app.has_pointer_drag_origin());
+}

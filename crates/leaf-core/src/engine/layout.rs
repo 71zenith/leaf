@@ -33,4 +33,43 @@ impl AppState {
     pub fn try_active_layout(&self) -> Option<Arc<ComputedLayout>> {
         self.try_layout_for(self.active_slot)
     }
+
+    /// Sync every pane's viewport dimensions from `content_bounds` and
+    /// refresh visible library covers. Returns true when any pane
+    /// deferred re-rasterization during an interactive resize.
+    pub fn sync_pane_viewports(
+        &mut self,
+        content_bounds: [f32; 4],
+        progress_strip_height: f32,
+        defer_if_cached: bool,
+    ) -> bool {
+        let pane_height = (content_bounds[3] - progress_strip_height).max(1.0);
+        let rects = self.layout.pane_rects(
+            content_bounds,
+            crate::pane::SplitMetrics {
+                scale_factor: self.scale_factor,
+            },
+        );
+        let pane_info: Vec<(PaneId, bool)> = self
+            .layout
+            .iter()
+            .iter()
+            .map(|p| (p.id, p.is_library()))
+            .collect();
+        let mut deferred = false;
+        for (idx, (id, is_library)) in pane_info.into_iter().enumerate() {
+            if let Some(rect) = rects.get(idx) {
+                deferred |= self.set_pane_viewport_deferring_rerender(
+                    id,
+                    rect[2],
+                    pane_height,
+                    defer_if_cached,
+                );
+                if is_library {
+                    self.request_visible_covers_for_pane_id(id);
+                }
+            }
+        }
+        deferred
+    }
 }

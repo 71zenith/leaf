@@ -584,6 +584,71 @@ impl AppState {
         self.visual_edge_dir(pane_id).is_some()
     }
 
+    /// Finish an active drag (region select, visual, or selection) when
+    /// the left mouse button is released outside any viewport widget.
+    pub fn on_global_pointer_release(
+        &mut self,
+        cursor_pos: (f32, f32),
+        content_bounds: [f32; 4],
+        progress_strip_height: f32,
+    ) {
+        if self.picker().is_some() {
+            return;
+        }
+        let in_region = self.mode() == InputMode::RegionSelect
+            && self
+                .region_select
+                .as_ref()
+                .is_some_and(|r| r.start_pos.is_some());
+        let selection_buffer_id = self
+            .selection
+            .as_ref()
+            .filter(|s| s.is_dragging)
+            .map(|s| s.version.buffer_id);
+        let visual_drag = self.mode() == InputMode::Visual && self.pointer_drag_origin.is_some();
+        if !in_region && selection_buffer_id.is_none() && !visual_drag {
+            return;
+        }
+        let pane_id = if in_region {
+            self.region_select.as_ref().map(|r| r.pane_id)
+        } else if visual_drag && selection_buffer_id.is_none() {
+            Some(self.active_pane().id)
+        } else if let Some(buffer_id) = selection_buffer_id {
+            self.layout
+                .iter()
+                .iter()
+                .find(|p| p.buffer_id == Some(buffer_id))
+                .map(|p| p.id)
+                .or(Some(self.active_pane().id))
+        } else {
+            None
+        };
+        let Some(pane_id) = pane_id else {
+            return;
+        };
+        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+            return;
+        };
+        let rects = self.layout.pane_rects(
+            content_bounds,
+            crate::pane::SplitMetrics {
+                scale_factor: self.scale_factor,
+            },
+        );
+        let pane_rect = match slot {
+            SplitSlot::Primary => rects[0],
+            SplitSlot::Secondary => rects[1],
+        };
+        let pane_width = pane_rect[2];
+        let pane_x_offset = pane_rect[0] - content_bounds[0];
+        let pane_height = (content_bounds[3] - progress_strip_height).max(1.0);
+        let pos = (
+            (cursor_pos.0 - content_bounds[0] - pane_x_offset).clamp(0.0, pane_width.max(1.0)),
+            (cursor_pos.1 - content_bounds[1] - progress_strip_height).clamp(0.0, pane_height),
+        );
+        self.on_pane_pointer_up(pane_id, pos);
+    }
+
     pub fn on_pane_pointer_up(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
         self.selection_press_anchor = None;
         if self.mode() == InputMode::RegionSelect {
