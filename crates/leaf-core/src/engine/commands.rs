@@ -27,6 +27,18 @@ impl AppState {
         self.flush_tile_evictions();
     }
 
+    fn reset_active_anchor_and_rerender(&mut self, sync_analytics: bool) {
+        let pane = self.active_pane_mut();
+        pane.anchor.anchor_page = pane.active_page;
+        pane.anchor.norm_y = 0.0;
+        pane.anchor.norm_x = 0.0;
+        pane.just_jumped = true;
+        if sync_analytics {
+            self.sync_analytics_for_active_pane(false);
+        }
+        self.schedule_renders_for_slot(self.active_slot);
+    }
+
     pub(super) fn execute_command(
         &mut self,
         inv: CommandInvocation,
@@ -276,23 +288,12 @@ impl AppState {
                     SpreadMode::Dual => SpreadMode::Single,
                 };
                 pane.overrides.spread = Some(next);
-                pane.anchor.anchor_page = pane.active_page;
-                pane.anchor.norm_y = 0.0;
-                pane.anchor.norm_x = 0.0;
-                pane.just_jumped = true;
-                self.sync_analytics_for_active_pane(false);
-                self.schedule_renders_for_slot(self.active_slot);
+                self.reset_active_anchor_and_rerender(true);
             }
             "view.toggle_spread_offset" => {
                 let pane = self.active_pane_mut();
-                let next = !pane.effective_view().spread_offset;
-                pane.overrides.spread_offset = Some(next);
-                pane.anchor.anchor_page = pane.active_page;
-                pane.anchor.norm_y = 0.0;
-                pane.anchor.norm_x = 0.0;
-                pane.just_jumped = true;
-                self.sync_analytics_for_active_pane(false);
-                self.schedule_renders_for_slot(self.active_slot);
+                pane.overrides.spread_offset = Some(!pane.effective_view().spread_offset);
+                self.reset_active_anchor_and_rerender(true);
             }
             "view.toggle_scroll_mode" => {
                 let pane = self.active_pane_mut();
@@ -301,11 +302,7 @@ impl AppState {
                     ScrollMode::Paged => ScrollMode::Continuous,
                 };
                 pane.overrides.scroll_mode = Some(next);
-                pane.anchor.anchor_page = pane.active_page;
-                pane.anchor.norm_y = 0.0;
-                pane.anchor.norm_x = 0.0;
-                pane.just_jumped = true;
-                self.schedule_renders_for_slot(self.active_slot);
+                self.reset_active_anchor_and_rerender(false);
             }
             "view.toggle_direction" => {
                 let pane = self.active_pane_mut();
@@ -435,21 +432,15 @@ impl AppState {
             "magnify.exit" => {
                 self.exit_submode_to_base();
             }
-            "magnify.left" => {
+            cmd @ ("magnify.left" | "magnify.right" | "magnify.up" | "magnify.down") => {
                 let n = self.config.raw.magnify.nudge_px;
-                self.nudge_magnify(-n, 0.0);
-            }
-            "magnify.right" => {
-                let n = self.config.raw.magnify.nudge_px;
-                self.nudge_magnify(n, 0.0);
-            }
-            "magnify.up" => {
-                let n = self.config.raw.magnify.nudge_px;
-                self.nudge_magnify(0.0, -n);
-            }
-            "magnify.down" => {
-                let n = self.config.raw.magnify.nudge_px;
-                self.nudge_magnify(0.0, n);
+                let (dx, dy) = match cmd {
+                    "magnify.left" => (-n, 0.0),
+                    "magnify.right" => (n, 0.0),
+                    "magnify.up" => (0.0, -n),
+                    _ => (0.0, n),
+                };
+                self.nudge_magnify(dx, dy);
             }
             "magnify.narrow" => self.resize_magnify(-32.0, 0.0),
             "magnify.wider" => self.resize_magnify(32.0, 0.0),
@@ -499,24 +490,14 @@ impl AppState {
                 self.split_active();
                 self.after_pane_switch();
             }
-            "pane.focus_next" => {
+            cmd @ ("pane.focus_next" | "pane.focus_left" | "pane.focus_right") => {
                 if self.layout.is_dual() {
-                    self.active_slot = match self.active_slot {
-                        SplitSlot::Primary => SplitSlot::Secondary,
-                        SplitSlot::Secondary => SplitSlot::Primary,
+                    self.active_slot = match cmd {
+                        "pane.focus_left" => SplitSlot::Primary,
+                        "pane.focus_right" => SplitSlot::Secondary,
+                        _ if self.active_slot == SplitSlot::Primary => SplitSlot::Secondary,
+                        _ => SplitSlot::Primary,
                     };
-                    self.after_pane_switch();
-                }
-            }
-            "pane.focus_left" => {
-                if self.layout.is_dual() {
-                    self.active_slot = SplitSlot::Primary;
-                    self.after_pane_switch();
-                }
-            }
-            "pane.focus_right" => {
-                if self.layout.is_dual() {
-                    self.active_slot = SplitSlot::Secondary;
                     self.after_pane_switch();
                 }
             }
@@ -599,43 +580,41 @@ impl AppState {
                     );
                 }
             },
-            "spread" => match val {
-                "single" => {
-                    pane.overrides.spread = Some(SpreadMode::Single);
+            "spread" => {
+                let mode = match val {
+                    "single" => Some(SpreadMode::Single),
+                    "dual" => Some(SpreadMode::Dual),
+                    _ => None,
+                };
+                if let Some(m) = mode {
+                    pane.overrides.spread = Some(m);
                     pane.anchor.norm_x = 0.0;
                     self.schedule_renders_for_slot(self.active_slot);
                 }
-                "dual" => {
-                    pane.overrides.spread = Some(SpreadMode::Dual);
+            }
+            "direction" => {
+                let dir = match val {
+                    "ltr" => Some(ReadingDirection::Ltr),
+                    "rtl" => Some(ReadingDirection::Rtl),
+                    _ => None,
+                };
+                if let Some(d) = dir {
+                    pane.overrides.direction = Some(d);
                     pane.anchor.norm_x = 0.0;
                     self.schedule_renders_for_slot(self.active_slot);
                 }
-                _ => {}
-            },
-            "direction" => match val {
-                "ltr" => {
-                    pane.overrides.direction = Some(ReadingDirection::Ltr);
-                    pane.anchor.norm_x = 0.0;
+            }
+            "scroll_mode" => {
+                let mode = match val {
+                    "continuous" => Some(ScrollMode::Continuous),
+                    "paged" => Some(ScrollMode::Paged),
+                    _ => None,
+                };
+                if let Some(m) = mode {
+                    pane.overrides.scroll_mode = Some(m);
                     self.schedule_renders_for_slot(self.active_slot);
                 }
-                "rtl" => {
-                    pane.overrides.direction = Some(ReadingDirection::Rtl);
-                    pane.anchor.norm_x = 0.0;
-                    self.schedule_renders_for_slot(self.active_slot);
-                }
-                _ => {}
-            },
-            "scroll_mode" => match val {
-                "continuous" => {
-                    pane.overrides.scroll_mode = Some(ScrollMode::Continuous);
-                    self.schedule_renders_for_slot(self.active_slot);
-                }
-                "paged" => {
-                    pane.overrides.scroll_mode = Some(ScrollMode::Paged);
-                    self.schedule_renders_for_slot(self.active_slot);
-                }
-                _ => {}
-            },
+            }
             "spread_offset" => {
                 if let Ok(b) = val.parse::<bool>() {
                     pane.overrides.spread_offset = Some(b);

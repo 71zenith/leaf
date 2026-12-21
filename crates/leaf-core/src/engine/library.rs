@@ -5,14 +5,10 @@ impl AppState {
     /// refresh visible covers — the shared tail of every `library.*`
     /// movement command arm.
     pub(super) fn with_active_library(&mut self, f: impl FnOnce(&mut LibraryState, f32, f32)) {
-        let (pid, viewport_w, viewport_h) = {
-            let p = self.active_pane();
-            (p.id, p.last_viewport.0, p.last_viewport.1)
-        };
-        if let Some(lib) = self.active_pane_mut().library_mut() {
-            f(lib, viewport_w, viewport_h);
-        }
-        self.request_visible_covers_for_pane_id(pid);
+        let _ = self.with_active_library_bool(|lib, w, h| {
+            f(lib, w, h);
+            false
+        });
     }
 
     /// Bool variant for `library.right`: `true` means "open the
@@ -121,31 +117,19 @@ impl AppState {
         let seq = self.library_reload_seq;
         let tx = self.worker_events_tx.clone();
         std::thread::spawn(move || {
-            let res = query_calibre_library(&lib_path);
-            match res {
-                Ok(calibre_books) => {
-                    crate::render::pool::send_event(
-                        &tx,
-                        WorkerEvent::LibraryLoaded {
-                            pane_id,
-                            seq,
-                            calibre_books,
-                            error: None,
-                        },
-                    );
-                }
-                Err(err) => {
-                    crate::render::pool::send_event(
-                        &tx,
-                        WorkerEvent::LibraryLoaded {
-                            pane_id,
-                            seq,
-                            calibre_books: Vec::new(),
-                            error: Some(err),
-                        },
-                    );
-                }
-            }
+            let (calibre_books, error) = match query_calibre_library(&lib_path) {
+                Ok(books) => (books, None),
+                Err(err) => (Vec::new(), Some(err)),
+            };
+            crate::render::pool::send_event(
+                &tx,
+                WorkerEvent::LibraryLoaded {
+                    pane_id,
+                    seq,
+                    calibre_books,
+                    error,
+                },
+            );
         });
     }
 

@@ -136,10 +136,35 @@ pub struct GeneralConfig {
     pub visual_probe_cap: usize,
 }
 
-impl Default for GeneralConfig {
-    fn default() -> Self {
-        section_default(&["general"])
-    }
+macro_rules! impl_section_defaults {
+    ($($ty:ty => $path:expr),+ $(,)?) => {
+        $(
+            impl Default for $ty {
+                fn default() -> Self {
+                    section_default($path)
+                }
+            }
+        )+
+    };
+}
+
+impl_section_defaults! {
+    GeneralConfig => &["general"],
+    ViewConfig => &["view"],
+    SearchConfig => &["search"],
+    MagnifyConfig => &["magnify"],
+    PickerConfig => &["picker"],
+    FloatsConfig => &["floats"],
+    WindowConfig => &["window"],
+    EpubConfig => &["epub"],
+    RenderConfig => &["render"],
+    MouseConfig => &["mouse"],
+    FontSizes => &["theme", "font_sizes"],
+    WelcomeConfig => &["welcome"],
+    CalibreConfig => &["calibre"],
+    DiscordConfig => &["discord"],
+    AnalyticsConfig => &["analytics"],
+    DictConfig => &["dict"],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,12 +195,6 @@ pub struct ViewConfig {
     pub show_progress_bar: bool,
 }
 
-impl Default for ViewConfig {
-    fn default() -> Self {
-        section_default(&["view"])
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchCaseMode {
@@ -194,12 +213,6 @@ pub struct SearchConfig {
     pub max_hits: usize,
 }
 
-impl Default for SearchConfig {
-    fn default() -> Self {
-        section_default(&["search"])
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MagnifyConfig {
     pub default_zoom: f32,
@@ -216,23 +229,11 @@ pub struct MagnifyConfig {
     pub box_max_height: f32,
 }
 
-impl Default for MagnifyConfig {
-    fn default() -> Self {
-        section_default(&["magnify"])
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PickerConfig {
     pub live_preview: bool,
     pub visible_rows: usize,
     pub max_width: f32,
-}
-
-impl Default for PickerConfig {
-    fn default() -> Self {
-        section_default(&["picker"])
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,22 +258,10 @@ pub struct FloatsConfig {
     pub dict_list_height: f32,
 }
 
-impl Default for FloatsConfig {
-    fn default() -> Self {
-        section_default(&["floats"])
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowConfig {
     pub width: f32,
     pub height: f32,
-}
-
-impl Default for WindowConfig {
-    fn default() -> Self {
-        section_default(&["window"])
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -291,12 +280,6 @@ pub struct EpubConfig {
     pub page_height: f32,
     pub margin: f32,
     pub font_size: f32,
-}
-
-impl Default for EpubConfig {
-    fn default() -> Self {
-        section_default(&["epub"])
-    }
 }
 
 impl EpubConfig {
@@ -344,12 +327,6 @@ pub struct RenderConfig {
     pub measure_anchor_window: usize,
 }
 
-impl Default for RenderConfig {
-    fn default() -> Self {
-        section_default(&["render"])
-    }
-}
-
 /// What a mouse button does on a document pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -382,12 +359,6 @@ pub struct MouseConfig {
     pub edge_step_ratio: f32,
 }
 
-impl Default for MouseConfig {
-    fn default() -> Self {
-        section_default(&["mouse"])
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FontSizes {
     pub header_title: f32,
@@ -400,12 +371,6 @@ pub struct FontSizes {
     pub picker_prompt: f32,
     pub picker_label: f32,
     pub picker_marginalia: f32,
-}
-
-impl Default for FontSizes {
-    fn default() -> Self {
-        section_default(&["theme", "font_sizes"])
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -470,12 +435,6 @@ pub struct WelcomeConfig {
     pub shortcuts: Vec<String>,
 }
 
-impl Default for WelcomeConfig {
-    fn default() -> Self {
-        section_default(&["welcome"])
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct KeymapConfig {
@@ -517,12 +476,6 @@ pub struct CalibreConfig {
     pub format_priority: Vec<String>,
 }
 
-impl Default for CalibreConfig {
-    fn default() -> Self {
-        section_default(&["calibre"])
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscordConfig {
     pub enabled: bool,
@@ -533,23 +486,11 @@ pub struct DiscordConfig {
     pub ignore_paths: Vec<String>,
 }
 
-impl Default for DiscordConfig {
-    fn default() -> Self {
-        section_default(&["discord"])
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnalyticsConfig {
     pub enabled: bool,
     pub statusline_eta: bool,
     pub ignore_paths: Vec<String>,
-}
-
-impl Default for AnalyticsConfig {
-    fn default() -> Self {
-        section_default(&["analytics"])
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -570,12 +511,6 @@ pub struct DictConfig {
     pub max_phrase_words: usize,
     pub float_max_width: f32,
     pub float_max_height: f32,
-}
-
-impl Default for DictConfig {
-    fn default() -> Self {
-        section_default(&["dict"])
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

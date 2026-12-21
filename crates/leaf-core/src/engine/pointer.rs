@@ -327,16 +327,6 @@ impl AppState {
             self.click_state = Some((now, pane_id, pane_pos, 1));
             return;
         }
-        // Pointer input must not spawn a mouse selection (or follow
-        // links) underneath keyboard submodes: stale hint rects and a
-        // parallel selection would corrupt both interactions.
-        if matches!(
-            self.mode(),
-            InputMode::Visual | InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
-        ) {
-            return;
-        }
-
         // Dismiss `dismiss_on_unhandled` Tier 3 float when clicking document outside it.
         if self
             .float
@@ -462,29 +452,17 @@ impl AppState {
     }
 
     /// Right-click: dismiss this pane's float, then the configured
-    /// `[mouse] right_click` action (`follow` default: yank inside
-    /// selection, else follow link; Visual allows only the yank).
-    pub fn on_pane_right_click(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
-        if self.float.as_ref().is_some_and(|f| f.pane_id == pane_id) {
-            self.float = None;
-            return;
-        }
-        if matches!(
-            self.mode(),
-            InputMode::Magnify
-                | InputMode::RegionSelect
-                | InputMode::LinkHints
-                | InputMode::MarkSet
-                | InputMode::MarkJump
-        ) {
-            return;
-        }
-        match self.config.raw.mouse.right_click {
+    fn dispatch_mouse_click_action(
+        &mut self,
+        action: crate::config::MouseClickAction,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) {
+        match action {
             crate::config::MouseClickAction::Follow => {
-                if self.yank_selection_if_clicked_inside(pane_id, pane_pos) {
-                    return;
-                }
-                if self.mode() == InputMode::Visual {
+                if self.yank_selection_if_clicked_inside(pane_id, pane_pos)
+                    || self.mode() == InputMode::Visual
+                {
                     return;
                 }
                 self.follow_link_at(pane_id, pane_pos);
@@ -504,6 +482,26 @@ impl AppState {
         }
     }
 
+    /// `[mouse] right_click` action (`follow` default: yank inside
+    /// selection, else follow link; Visual allows only the yank).
+    pub fn on_pane_right_click(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
+        if self.float.as_ref().is_some_and(|f| f.pane_id == pane_id) {
+            self.float = None;
+            return;
+        }
+        if matches!(
+            self.mode(),
+            InputMode::Magnify
+                | InputMode::RegionSelect
+                | InputMode::LinkHints
+                | InputMode::MarkSet
+                | InputMode::MarkJump
+        ) {
+            return;
+        }
+        self.dispatch_mouse_click_action(self.config.raw.mouse.right_click, pane_id, pane_pos);
+    }
+
     /// Middle-click: the configured `[mouse] middle_click` action
     /// (`peek` default). No-op in submodes and over focused floats.
     pub fn on_pane_middle_click(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
@@ -517,25 +515,7 @@ impl AppState {
         {
             return;
         }
-        match self.config.raw.mouse.middle_click {
-            crate::config::MouseClickAction::Peek => {
-                if !self.peek_link_or_image_at(pane_id, pane_pos) {
-                    self.yank_selection_if_clicked_inside(pane_id, pane_pos);
-                }
-            }
-            crate::config::MouseClickAction::Follow => {
-                if !self.yank_selection_if_clicked_inside(pane_id, pane_pos) {
-                    self.follow_link_at(pane_id, pane_pos);
-                }
-            }
-            crate::config::MouseClickAction::Yank => {
-                if self.selection.is_some() {
-                    self.yank_selection();
-                } else {
-                    self.peek_link_or_image_at(pane_id, pane_pos);
-                }
-            }
-        }
+        self.dispatch_mouse_click_action(self.config.raw.mouse.middle_click, pane_id, pane_pos);
     }
 
     /// Clear transient pointer-drag state (used on mode exits and
@@ -669,25 +649,22 @@ impl AppState {
             // (exits the submode, then falls through to the normal
             // release/follow path below); with `F` (peek_only) it
             // peeks instead, like the keyboard path.
-            if self.link_at_pane_pos(pane_id, pane_pos).is_some() {
+            if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos) {
                 let peek_only = self.link_hints.as_ref().is_some_and(|h| h.peek_only);
-                let clicked = self.link_at_pane_pos(pane_id, pane_pos);
                 self.exit_submode_to_base();
                 if peek_only {
                     self.pointer_drag_origin.take();
                     self.pointer_drag_moved = false;
-                    if let Some(link) = clicked {
-                        let is_internal = matches!(link.target, LinkTarget::Internal { .. });
-                        let anchor = self.link_rect_in_pane(pane_id, &link).unwrap_or([
-                            pane_pos.0,
-                            pane_pos.1,
-                            self.config.raw.floats.peek_anchor_width,
-                            self.config.raw.floats.peek_anchor_height,
-                        ]);
-                        self.peek_link(pane_id, &link, anchor, FloatTier::Focused);
-                        if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {
-                            self.schedule_renders_for_slot(slot);
-                        }
+                    let is_internal = matches!(link.target, LinkTarget::Internal { .. });
+                    let anchor = self.link_rect_in_pane(pane_id, &link).unwrap_or([
+                        pane_pos.0,
+                        pane_pos.1,
+                        self.config.raw.floats.peek_anchor_width,
+                        self.config.raw.floats.peek_anchor_height,
+                    ]);
+                    self.peek_link(pane_id, &link, anchor, FloatTier::Focused);
+                    if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {
+                        self.schedule_renders_for_slot(slot);
                     }
                     return;
                 }
