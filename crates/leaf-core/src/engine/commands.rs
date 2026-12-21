@@ -489,6 +489,9 @@ impl AppState {
             "tts.volume_up" => self.tts_adjust_volume(0.1),
             "tts.volume_down" => self.tts_adjust_volume(-0.1),
             "tts.voice" => self.open_picker(PickerSource::TtsVoices),
+            "highlight.add" => self.highlight_add(inv.args.join(" ")),
+            "picker.highlights" => self.open_picker(PickerSource::Highlights),
+            "highlight.export" => self.highlight_export_markdown(),
             "sys.pipe" => {
                 if self.require_open_doc() {
                     self.execute_sys_pipe(&inv.args);

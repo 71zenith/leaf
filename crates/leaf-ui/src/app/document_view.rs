@@ -249,6 +249,20 @@ impl LeafApp {
                     });
                 }
 
+                for r in self.engine.highlight_rects_for_page(buffer.id, p.page_idx) {
+                    let hl_rgb = ui.palette.base0a;
+                    overlay_rects.push(DrawSolidRect {
+                        rect: Rectangle {
+                            x: page_x + r[0] * p.width_px,
+                            y: page_y + r[1] * p.height_px,
+                            width: (r[2] - r[0]) * p.width_px,
+                            height: (r[3] - r[1]) * p.height_px,
+                        },
+                        color: [hl_rgb.r, hl_rgb.g, hl_rgb.b, 0.26],
+                        border_color: None,
+                    });
+                }
+
                 for r in self
                     .engine
                     .selection_line_rects(&buffer.page_key(p.page_idx))

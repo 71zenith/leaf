@@ -424,6 +424,12 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("tts.volume_down", "Decrease TTS playback volume"),
     CommandSpec::new("tts.voice", "Choose a built-in TTS voice preset"),
     CommandSpec::new(
+        "highlight.add",
+        "Highlight active selection with optional note",
+    ),
+    CommandSpec::new("picker.highlights", "Browse document highlights"),
+    CommandSpec::new("highlight.export", "Export document highlights as Markdown"),
+    CommandSpec::new(
         "visual.enter",
         "Enter visual mode (caret) to select text with the keyboard",
     ),

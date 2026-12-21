@@ -28,6 +28,7 @@ impl AppState {
             mru_ex_commands: &self.mru_ex_commands,
             search_hits: &self.search.hits,
             yank_ring: &self.yank_ring,
+            highlights: self.highlights.all(),
         }
     }
 
@@ -397,6 +398,10 @@ impl AppState {
             }
             PickerPayload::TtsVoice(voice) => {
                 self.tts_set_voice(voice);
+            }
+            PickerPayload::Highlight(entry) => {
+                let ny = entry.rects.first().map(|r| r[1]).unwrap_or(0.0);
+                self.jump_to_page(self.active_slot, entry.page, ny, true);
             }
         }
     }

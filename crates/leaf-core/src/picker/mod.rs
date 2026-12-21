@@ -25,6 +25,7 @@ pub enum PickerSource {
     SearchBackward,
     Yanks,
     TtsVoices,
+    Highlights,
 }
 
 impl PickerSource {
@@ -44,6 +45,7 @@ impl PickerSource {
             PickerSource::SearchBackward => "Search Backward",
             PickerSource::Yanks => "Yank Ring",
             PickerSource::TtsVoices => "TTS Voices",
+            PickerSource::Highlights => "Highlights",
         }
     }
 
@@ -60,6 +62,7 @@ impl PickerSource {
             PickerSource::Search | PickerSource::SearchBackward => "text to find",
             PickerSource::Yanks => "yanked text",
             PickerSource::TtsVoices => "voice preset",
+            PickerSource::Highlights => "filter highlights",
         }
     }
 
@@ -118,6 +121,13 @@ impl PickerSource {
                     "No voices available"
                 }
             }
+            PickerSource::Highlights => {
+                if has_query {
+                    "No matching highlights"
+                } else {
+                    "No highlights yet"
+                }
+            }
         }
     }
 
@@ -170,6 +180,7 @@ pub enum PickerPayload {
     },
     Yank(String),
     TtsVoice(String),
+    Highlight(crate::highlights::HighlightEntry),
 }
 
 #[derive(Debug, Clone)]
@@ -272,6 +283,7 @@ pub struct PickerContext<'a> {
     pub mru_ex_commands: &'a [String],
     pub search_hits: &'a [SearchHit],
     pub yank_ring: &'a [String],
+    pub highlights: &'a [crate::highlights::HighlightEntry],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -743,6 +755,27 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     voice.to_owned(),
                     note.to_owned(),
                     PickerPayload::TtsVoice(voice.to_owned()),
+                )
+            })
+            .collect(),
+        PickerSource::Highlights => ctx
+            .highlights
+            .iter()
+            .filter(|h| ctx.active_buffer.is_none_or(|b| b.path == h.doc_path))
+            .map(|h| {
+                let primary = if h.note.trim().is_empty() {
+                    sanitize_single_line(&h.text)
+                } else {
+                    format!(
+                        "{} — {}",
+                        sanitize_single_line(&h.note),
+                        sanitize_single_line(&h.text)
+                    )
+                };
+                RawCandidate::new(
+                    primary,
+                    format!("p.{}", h.page + 1),
+                    PickerPayload::Highlight(h.clone()),
                 )
             })
             .collect(),

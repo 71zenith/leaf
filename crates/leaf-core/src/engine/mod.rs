@@ -1,6 +1,7 @@
 mod bookmarks;
 mod commands;
 mod dict;
+mod highlights;
 mod input;
 mod layout;
 mod library;
@@ -226,6 +227,7 @@ pub struct AppState {
     toasts: ToastQueue,
     recent_files: Vec<RecentFileEntry>,
     bookmarks: BookmarkStore,
+    highlights: crate::highlights::HighlightStore,
     mru_ex_commands: Vec<String>,
     selection: Option<SelectionState>,
     visual: Option<crate::pane::visual::VisualState>,
@@ -403,6 +405,7 @@ impl AppState {
         let toast_max_items = config.raw.general.toast_max_items;
         let link_cache_pages = config.raw.render.link_cache_pages;
 
+        let highlights_path = xdg.data_dir.join("highlights.json");
         let tts_backend = crate::tts::default_tts_backend(worker_events_tx.clone());
         Self {
             xdg,
@@ -437,6 +440,7 @@ impl AppState {
             },
             recent_files: Vec::new(),
             bookmarks: BookmarkStore::default(),
+            highlights: crate::highlights::HighlightStore::load(highlights_path),
             mru_ex_commands: Vec::new(),
             selection: None,
             visual: None,

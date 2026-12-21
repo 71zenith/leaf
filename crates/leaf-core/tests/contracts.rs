@@ -1063,3 +1063,31 @@ fn crop_margins_and_sync_scroll_contracts() {
         1
     );
 }
+
+#[test]
+fn highlights_add_persist_and_export_markdown() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("hl.pdf");
+    write_text_pdf(&pdf, &["Highlight this sentence."]);
+    let bid = app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    let _ = app.ensure_page_text(bid, 0);
+
+    // Enter visual mode, select the line, and save highlight with a note.
+    let _ = cmd(&mut app, "visual.enter");
+    app.on_visual_key("v");
+    app.on_visual_key("$");
+    app.highlight_add("Key takeaway".to_owned());
+    assert!(!app.highlight_rects_for_page(bid, 0).is_empty());
+
+    // Export emits CopyToClipboard containing the quote and note.
+    let effects = cmd(&mut app, "highlight.export");
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            EngineEffect::CopyToClipboard(md)
+                if md.contains("Highlight") && md.contains("Key takeaway")
+        )),
+        "expected CopyToClipboard markdown in {effects:?}"
+    );
+}

@@ -259,6 +259,9 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC a ]" = { cmd = "tts.volume_up", desc = "louder TTS" }
 "SPC a [" = { cmd = "tts.volume_down", desc = "quieter TTS" }
 "SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
+"SPC h a" = { cmd = "highlight.add", desc = "highlight selection" }
+"SPC h l" = { cmd = "picker.highlights", desc = "highlights" }
+"SPC h e" = { cmd = "highlight.export", desc = "export highlights" }
 
 [keymap.welcome]
 "o" = { cmd = "file.open_dialog", desc = "open file" }
