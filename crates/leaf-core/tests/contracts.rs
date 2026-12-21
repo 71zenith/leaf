@@ -753,3 +753,36 @@ fn handle_key_press_and_wheel_route_picker_and_library_filter_in_core() {
     assert!(app.handle_key_press(&key(LogicalKey::Named(NamedKey::Escape), plain)));
     assert!(!app.is_library_filter_editing());
 }
+
+#[test]
+fn open_library_clears_stale_pane_tile_requests() {
+    let tmp = TempDir::new().unwrap();
+    let xdg = XdgDirs::from_root(tmp.path());
+    let (tx, _rx) = channel(64);
+    let (_clock, clock_handle) = leaf_core::clock::test_clock();
+    let recording = Arc::new(RecordingMailbox::new());
+    let tile_requests: Arc<dyn TileRequests> = recording.clone();
+    let mut app = AppState::with_parts(
+        xdg,
+        Config::default(),
+        tx,
+        clock_handle,
+        tile_requests,
+        None,
+    );
+
+    let pdf = tmp.path().join("lib-replace.pdf");
+    write_text_pdf(&pdf, &["page one"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    let pane_id = app.active_pane().id;
+    let _ = recording.take_requests();
+
+    app.open_library_in_active_pane();
+    let requests = recording.take_requests();
+    assert!(
+        requests
+            .iter()
+            .any(|req| matches!(req, TileRequest::ClearPane(id) if *id == pane_id)),
+        "expected ClearPane({pane_id:?}) in {requests:?}"
+    );
+}

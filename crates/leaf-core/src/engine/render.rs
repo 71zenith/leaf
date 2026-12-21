@@ -41,7 +41,7 @@ impl AppState {
         }
     }
 
-    fn clear_pane_render_state(&self, pane_id: PaneId) {
+    pub(super) fn clear_pane_render_state(&self, pane_id: PaneId) {
         self.tiles.clear_pane_protected(pane_id);
         self.tile_requests.clear_pane(pane_id);
     }
