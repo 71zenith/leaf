@@ -490,6 +490,7 @@ impl AppState {
             "tts.volume_down" => self.tts_adjust_volume(-0.1),
             "tts.voice" => self.open_picker(PickerSource::TtsVoices),
             "highlight.add" => self.highlight_add(inv.args.join(" ")),
+            "highlight.remove" => self.highlight_remove(inv.args.first().map(String::as_str)),
             "picker.highlights" => self.open_picker(PickerSource::Highlights),
             "highlight.export" => self.highlight_export_markdown(),
             "sys.pipe" => {

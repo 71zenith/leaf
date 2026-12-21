@@ -404,6 +404,11 @@ impl AppState {
                 self.schedule_renders_for_slot(self.active_slot);
             }
             "K" => self.lookup_visual_dict(),
+            "H" => {
+                self.highlight_add(String::new());
+                self.visual = None;
+                self.sync_mode_for_active_pane();
+            }
             "y" => self.visual_yank(count, effects),
             "Y" => self.visual_yank_line_end(count, effects),
             "f" | "F" | "t" | "T" => {

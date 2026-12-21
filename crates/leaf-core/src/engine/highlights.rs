@@ -58,6 +58,55 @@ impl AppState {
         }
     }
 
+    /// Remove a highlight by numeric id, or the most recent highlight on the
+    /// active pane's current page when no id is supplied.
+    pub fn highlight_remove(&mut self, id_arg: Option<&str>) {
+        if let Some(raw) = id_arg.map(str::trim).filter(|s| !s.is_empty()) {
+            match raw.parse::<u64>() {
+                Ok(id) => {
+                    if self.highlights.delete(id) {
+                        self.push_toast(
+                            NotifySeverity::Info,
+                            "Highlight removed",
+                            format!("#{id}"),
+                        );
+                    } else {
+                        self.push_toast(
+                            NotifySeverity::Warn,
+                            "Highlight not found",
+                            format!("#{id}"),
+                        );
+                    }
+                }
+                Err(_) => {
+                    self.push_toast(NotifySeverity::Warn, "Invalid highlight id", raw.to_owned());
+                }
+            }
+            return;
+        }
+        let Some(buffer_id) = self.active_pane().buffer_id else {
+            self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+            return;
+        };
+        let page = self.active_pane().active_page;
+        let Some(doc_path) = self.buffers.get(buffer_id).map(|b| b.path.clone()) else {
+            return;
+        };
+        if let Some(removed) = self.highlights.remove_last_on_page(&doc_path, page) {
+            self.push_toast(
+                NotifySeverity::Info,
+                "Highlight removed",
+                format!("p.{} (#{})", page + 1, removed.id),
+            );
+        } else {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "No highlights",
+                "No highlights on this page",
+            );
+        }
+    }
+
     pub fn highlight_export_markdown(&mut self) {
         let Some(buffer_id) = self.active_pane().buffer_id else {
             self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");

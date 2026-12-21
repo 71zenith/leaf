@@ -427,6 +427,10 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         "highlight.add",
         "Highlight active selection with optional note",
     ),
+    CommandSpec::new(
+        "highlight.remove",
+        "Remove a highlight by id or last on current page",
+    ),
     CommandSpec::new("picker.highlights", "Browse document highlights"),
     CommandSpec::new("highlight.export", "Export document highlights as Markdown"),
     CommandSpec::new(

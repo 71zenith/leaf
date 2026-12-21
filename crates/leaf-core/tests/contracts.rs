@@ -1090,4 +1090,15 @@ fn highlights_add_persist_and_export_markdown() {
         )),
         "expected CopyToClipboard markdown in {effects:?}"
     );
+
+    // Visual `H` highlights the selection and exits visual mode.
+    app.on_visual_key("H");
+    assert_eq!(app.mode(), InputMode::Normal);
+    assert_eq!(app.highlight_rects_for_page(bid, 0).len(), 2);
+
+    // `highlight.remove` drops the most recent highlight on the current page.
+    let _ = cmd(&mut app, "highlight.remove");
+    assert_eq!(app.highlight_rects_for_page(bid, 0).len(), 1);
+    let _ = cmd(&mut app, "highlight.remove");
+    assert!(app.highlight_rects_for_page(bid, 0).is_empty());
 }

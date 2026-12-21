@@ -254,12 +254,13 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC a s" = { cmd = "tts.stop", desc = "stop read aloud" }
 "SPC a n" = { cmd = "tts.next", desc = "next sentence" }
 "SPC a p" = { cmd = "tts.prev", desc = "previous sentence" }
-"SPC a +" = { cmd = "tts.speed_up", desc = "faster TTS" }
+"SPC a =" = { cmd = "tts.speed_up", desc = "faster TTS" }
 "SPC a -" = { cmd = "tts.speed_down", desc = "slower TTS" }
 "SPC a ]" = { cmd = "tts.volume_up", desc = "louder TTS" }
 "SPC a [" = { cmd = "tts.volume_down", desc = "quieter TTS" }
 "SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
 "SPC h a" = { cmd = "highlight.add", desc = "highlight selection" }
+"SPC h d" = { cmd = "highlight.remove", desc = "remove highlight" }
 "SPC h l" = { cmd = "picker.highlights", desc = "highlights" }
 "SPC h e" = { cmd = "highlight.export", desc = "export highlights" }
 
@@ -336,6 +337,7 @@ edge_step_ratio = 0.12             # drag edge auto-scroll step (fraction of pan
 "C-p" = "prev"
 "C-u" = "clear-line"
 "C-w" = "delete-word"
+"C-BS" = "delete-word"
 
 [keymap.filter]
 "ESC" = "cancel"

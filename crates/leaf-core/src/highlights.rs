@@ -95,6 +95,16 @@ impl HighlightStore {
         removed
     }
 
+    pub fn remove_last_on_page(&mut self, doc_path: &Path, page: u32) -> Option<HighlightEntry> {
+        let pos = self
+            .entries
+            .iter()
+            .rposition(|e| e.doc_path == doc_path && e.page == page)?;
+        let entry = self.entries.remove(pos);
+        self.save();
+        Some(entry)
+    }
+
     pub fn for_doc(&self, doc_path: &Path) -> Vec<HighlightEntry> {
         let mut out: Vec<HighlightEntry> = self
             .entries
