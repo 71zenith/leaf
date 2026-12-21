@@ -32,13 +32,17 @@ impl AppState {
         }
 
         let Some(buffer_id) = self.active_pane().buffer_id else {
+            self.search.query.clear();
             self.search.total_pages = 0;
             self.search.done = true;
             self.search.pending_jump = false;
+            self.refresh_selection_or_search_flag();
             return;
         };
         let Some(buffer) = self.buffers.get(buffer_id) else {
+            self.search.query.clear();
             self.search.pending_jump = false;
+            self.refresh_selection_or_search_flag();
             return;
         };
 

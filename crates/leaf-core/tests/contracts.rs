@@ -786,3 +786,14 @@ fn open_library_clears_stale_pane_tile_requests() {
         "expected ClearPane({pane_id:?}) in {requests:?}"
     );
 }
+
+#[test]
+fn start_search_without_open_buffer_keeps_query_clean() {
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    assert!(app.active_pane().buffer_id.is_none());
+
+    app.start_search_with_options("needle".to_owned(), false, false);
+    assert!(app.search().query.is_empty());
+    assert!(app.search().buffer_id.is_none());
+}
