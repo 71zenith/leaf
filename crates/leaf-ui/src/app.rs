@@ -13,10 +13,10 @@ use iced::{Element, Length, Point, Size, Subscription, Task};
 
 use leaf_core::command::CommandInvocation;
 use leaf_core::config::{Config, RgbColor, XdgDirs};
-use leaf_core::float::{FloatPayload, FloatTier};
+use leaf_core::float::FloatPayload;
 use leaf_core::pane::{
-    ComputedLayout, Pane, PaneContent, PaneId, ScrollMode, SplitLayout, SplitSlot,
-    compute_layout_with_metrics, quantize_zoom_bucket,
+    ComputedLayout, Pane, PaneContent, PaneId, SplitLayout, SplitSlot, compute_layout_with_metrics,
+    quantize_zoom_bucket,
 };
 use leaf_core::render::WorkerEvent;
 use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity};
@@ -120,7 +120,6 @@ pub struct LeafApp {
     home_user_color: RgbColor,
     resize_seq: u64,
     last_anim_instant: Option<Instant>,
-    wheel_accum: f32,
 }
 
 impl LeafApp {
@@ -203,7 +202,6 @@ impl LeafApp {
             home_user_color,
             resize_seq: 0,
             last_anim_instant: None,
-            wheel_accum: 0.0,
         };
         // Flush boot-time queued effects (initial toasts) through the
         // single delivery point.
@@ -432,45 +430,8 @@ impl LeafApp {
                         return self.apply_effects();
                     }
                     ViewportInteraction::WheelScroll { pane_id, dx, dy } => {
-                        if self.engine.picker().is_some() {
-                            // Mouse wheel drives the picker selection,
-                            // accumulated so trackpad pixel streams
-                            // don't spin one row per micro-event.
-                            self.wheel_accum += dy;
-                            let steps = self.wheel_accum.trunc();
-                            if steps != 0.0 {
-                                self.engine.move_picker_selection(steps as isize);
-                                self.wheel_accum -= steps;
-                            }
-                            return Task::none();
-                        }
-                        if let Some(f) = &self.engine.float()
-                            && (f.pointer_over_card
-                                || (f.tier == FloatTier::Focused && !f.dismiss_on_unhandled()))
-                        {
-                            let cols = self.engine.dict_wrap_cols_for_float(f);
-                            let f = self.engine.float_mut().expect("float checked");
-                            if dy > 0.0 {
-                                f.scroll_by(1, cols);
-                            } else if dy < 0.0 {
-                                f.scroll_by(-1, cols);
-                            }
-                            return Task::none();
-                        }
-                        if let Some(slot) = self.slot_for_pane(pane_id) {
-                            let view = self.engine.layout().active_pane(slot).effective_view();
-                            if view.scroll_mode == ScrollMode::Paged {
-                                if dy > 4.0 {
-                                    self.engine.turn_row(slot, 1);
-                                } else if dy < -4.0 {
-                                    self.engine.turn_row(slot, -1);
-                                }
-                            } else {
-                                self.engine.scroll_pane_by(slot, dx, dy);
-                            }
-                            self.engine.stage_visible_gpu_tiles(false);
-                            return self.apply_effects();
-                        }
+                        self.engine.handle_wheel_scroll(pane_id, dx, dy);
+                        return self.apply_effects();
                     }
                     ViewportInteraction::WheelZoom {
                         pane_id,
@@ -553,7 +514,10 @@ impl LeafApp {
                 }
             }
             Message::HeaderMenuToggle => self.dispatch_command("view.settings_menu"),
-            Message::SettingsAction(action) => self.handle_settings_action(action),
+            Message::SettingsAction(action) => {
+                self.engine.handle_settings_action(action);
+                self.finish_engine_step(self.engine.config().raw.theme.font_path.clone())
+            }
             Message::DictEntryClick(idx) => {
                 self.engine.activate_dict_entry(idx);
                 Task::none()
@@ -565,7 +529,10 @@ impl LeafApp {
             }
             Message::OpenTocPicker => self.dispatch_command("picker.toc"),
             Message::StatuslineModeClick => self.dispatch_command("picker.commands"),
-            Message::StatuslineZoomClick => self.handle_settings_action("zoom_cycle"),
+            Message::StatuslineZoomClick => {
+                self.engine.handle_settings_action("zoom_cycle");
+                self.finish_engine_step(self.engine.config().raw.theme.font_path.clone())
+            }
             Message::SelectionEdgeTick(pane_id) => {
                 let stepped = self.engine.selection_edge_step(pane_id)
                     || self.engine.visual_edge_step(pane_id);
@@ -724,6 +691,10 @@ impl LeafApp {
     fn process_engine_commands(&mut self) -> Task<Message> {
         let prev_font_path = self.engine.config().raw.theme.font_path.clone();
         self.engine.process_commands();
+        self.finish_engine_step(prev_font_path)
+    }
+
+    fn finish_engine_step(&mut self, prev_font_path: Option<String>) -> Task<Message> {
         self.refresh_themes();
         self.sync_pane_viewports();
         self.engine.stage_visible_gpu_tiles(false);
@@ -832,6 +803,13 @@ impl LeafApp {
                 }
                 EngineEffect::StartHoverGraceTimer(seq) => {
                     tasks.push(self.spawn_hover_grace_timer(seq));
+                }
+                EngineEffect::StartWhichKeyTimer { seq, delay_ms } => {
+                    tasks.push(delayed_task(
+                        Duration::from_millis(delay_ms),
+                        seq,
+                        Message::WhichKeyTimer,
+                    ));
                 }
                 EngineEffect::ScheduleSearchDebounce { seq, delay_ms } => {
                     tasks.push(delayed_task(

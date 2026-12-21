@@ -1,5 +1,6 @@
 mod commands;
 mod dict;
+mod input;
 mod layout;
 mod library;
 mod navigation;
@@ -140,6 +141,10 @@ pub enum EngineEffect {
         height: u32,
     },
     StartHoverGraceTimer(u64),
+    StartWhichKeyTimer {
+        seq: u64,
+        delay_ms: u64,
+    },
     ScheduleDiscordDebounce {
         seq: u64,
         delay_secs: u64,
@@ -236,6 +241,7 @@ pub struct AppState {
     pending_effects: Vec<EngineEffect>,
     worker_events_tx: Sender<WorkerEvent>,
     hover_grace_seq: u64,
+    wheel_accum: f32,
     last_pane_cursor_pos: Option<(f32, f32)>,
     click_state: Option<(Instant, PaneId, (f32, f32), u8)>,
     render_tracker: render_tracker::RenderTracker,
@@ -434,6 +440,7 @@ impl AppState {
             pending_effects: Vec::new(),
             worker_events_tx,
             hover_grace_seq: 0,
+            wheel_accum: 0.0,
             last_pane_cursor_pos: None,
             click_state: None,
             render_tracker: render_tracker::RenderTracker::new(),

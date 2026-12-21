@@ -706,3 +706,50 @@ fn sync_pane_viewports_and_global_pointer_release_handle_dual_panes() {
     app.on_global_pointer_release((5000.0, 5000.0), [0.0, 0.0, 1000.0, 600.0], 4.0);
     assert!(!app.has_pointer_drag_origin());
 }
+
+#[test]
+fn handle_key_press_and_wheel_route_picker_and_library_filter_in_core() {
+    use leaf_core::keymap::{LogicalKey, ModifiersState, NamedKey, RawKeyInput};
+
+    let key = |k: LogicalKey, modifiers: ModifiersState| RawKeyInput {
+        physical_code: None,
+        key: k,
+        modifiers,
+        is_repeat: false,
+    };
+    let plain = ModifiersState::default();
+    let ctrl = ModifiersState {
+        control: true,
+        ..Default::default()
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("input.pdf");
+    write_text_pdf(&pdf, &["alpha bravo"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    let pane_id = app.active_pane().id;
+
+    // Picker wheel accumulation: fractional deltas wait until |accum| >= 1.0.
+    let _ = cmd(&mut app, "picker.commands");
+    assert!(app.picker().is_some());
+    let before = app.picker().unwrap().selected;
+    app.handle_wheel_scroll(pane_id, 0.0, 0.4);
+    assert_eq!(app.picker().unwrap().selected, before);
+    app.handle_wheel_scroll(pane_id, 0.0, 0.7);
+    assert_ne!(app.picker().unwrap().selected, before);
+    assert!(app.handle_key_press(&key(LogicalKey::Named(NamedKey::Escape), plain)));
+    assert!(app.picker().is_none());
+
+    // Library filter key editing via handle_key_press.
+    let _ = cmd(&mut app, "library.open");
+    assert!(app.active_pane().is_library());
+    let _ = cmd(&mut app, "library.filter");
+    assert!(app.is_library_filter_editing());
+    app.handle_key_press(&key(LogicalKey::Character("a".to_owned()), plain));
+    app.handle_key_press(&key(LogicalKey::Character("b".to_owned()), plain));
+    app.handle_key_press(&key(LogicalKey::Named(NamedKey::Backspace), plain));
+    app.handle_key_press(&key(LogicalKey::Character("w".to_owned()), ctrl));
+    assert!(app.handle_key_press(&key(LogicalKey::Named(NamedKey::Escape), plain)));
+    assert!(!app.is_library_filter_editing());
+}

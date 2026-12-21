@@ -7,7 +7,7 @@ use iced::window;
 
 use leaf_core::NotifySeverity;
 use leaf_core::float::FloatTier;
-use leaf_core::keymap::{OverlayTier, RouteOutcome};
+use leaf_core::keymap::OverlayTier;
 
 use crate::input::{physical_key_to_code, to_raw_key_input};
 
@@ -15,34 +15,6 @@ use super::timers::delayed_task;
 use super::{LeafApp, Message};
 
 impl LeafApp {
-    pub(super) fn handle_settings_action(&mut self, action: &'static str) -> Task<Message> {
-        match action {
-            "toc" | "commands" | "recent" => {
-                self.engine.close_float();
-            }
-            _ => {}
-        }
-        let cmd = match action {
-            "zoom_cycle" => "view.cycle_zoom",
-            "shader" => "view.toggle_shader",
-            "spread" => "view.toggle_spread",
-            "direction" => "view.toggle_direction",
-            "scroll_mode" => "view.toggle_scroll_mode",
-            "smooth" => "view.toggle_smooth_scroll",
-            "zen" => "view.toggle_zen",
-            "toc" => "picker.toc",
-            "commands" => "picker.commands",
-            "recent" => "picker.recent",
-            _ => "",
-        };
-        if cmd.is_empty() {
-            return Task::none();
-        }
-        let task = self.dispatch_command(cmd);
-        self.engine.refresh_settings_menu();
-        task
-    }
-
     /// Move picker selection to `idx`. The bounds guard matters for
     /// clicks/hovers queued before a refresh shrank the candidate
     /// list: wrapping would land on an arbitrary row.
@@ -233,137 +205,17 @@ impl LeafApp {
                     if status == iced::event::Status::Captured {
                         return Task::none();
                     }
-                    self.engine.analytics_on_input();
-                    let tier = self.current_overlay_tier();
-                    if matches!(tier, OverlayTier::None)
-                        && !self.engine.input_router_mut().ime_preedit_active
-                        && self.engine.is_library_filter_editing()
-                    {
-                        // Configured filter bindings ([keymap.filter])
-                        // first; unmapped keys keep built-in behavior.
-                        let raw = to_raw_key_input(
-                            &modified_key,
-                            modifiers,
-                            physical_key_to_code(&physical_key),
-                            repeat,
-                        );
-                        let filter_action = leaf_core::keymap::canonicalize_key(&raw)
-                            .and_then(|tok| self.engine.config().raw.keymap.filter.get(&tok))
-                            .and_then(|v| match v {
-                                leaf_core::config::BindingValue::Command(c) => Some(c.clone()),
-                                leaf_core::config::BindingValue::Detailed { cmd, .. } => {
-                                    cmd.clone()
-                                }
-                                leaf_core::config::BindingValue::Chain(_) => None,
-                            });
-                        match filter_action.as_deref() {
-                            Some("cancel") => {
-                                self.suppress_repeat(physical_key_to_code(&physical_key));
-                                self.engine.handle_library_filter_cancel();
-                                return Task::none();
-                            }
-                            Some("confirm") => {
-                                self.suppress_repeat(physical_key_to_code(&physical_key));
-                                self.engine.handle_library_filter_submit();
-                                return Task::none();
-                            }
-                            Some("backspace") => {
-                                self.engine.handle_library_filter_backspace();
-                                return Task::none();
-                            }
-                            Some("delete-word") => {
-                                self.engine.handle_library_filter_delete_word();
-                                return Task::none();
-                            }
-                            Some("clear-line") => {
-                                self.engine.handle_library_filter_clear();
-                                return Task::none();
-                            }
-                            _ => {}
-                        }
-                        let plain = !modifiers.control() && !modifiers.alt() && !modifiers.logo();
-                        match &modified_key {
-                            keyboard::Key::Named(keyboard::key::Named::Escape) if plain => {
-                                self.suppress_repeat(physical_key_to_code(&physical_key));
-                                self.engine.handle_library_filter_cancel();
-                                return Task::none();
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::Enter) if plain => {
-                                self.suppress_repeat(physical_key_to_code(&physical_key));
-                                self.engine.handle_library_filter_submit();
-                                return Task::none();
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::Backspace)
-                                if modifiers.control() && !modifiers.alt() && !modifiers.logo() =>
-                            {
-                                self.engine.handle_library_filter_delete_word();
-                                return Task::none();
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::Backspace) if plain => {
-                                self.engine.handle_library_filter_backspace();
-                                return Task::none();
-                            }
-                            keyboard::Key::Named(keyboard::key::Named::Space) if plain => {
-                                self.engine.handle_library_filter_char(' ');
-                                return Task::none();
-                            }
-                            keyboard::Key::Character(s)
-                                if modifiers.control()
-                                    && !modifiers.alt()
-                                    && !modifiers.logo()
-                                    && s.eq_ignore_ascii_case("u") =>
-                            {
-                                self.engine.handle_library_filter_clear();
-                                return Task::none();
-                            }
-                            keyboard::Key::Character(s)
-                                if modifiers.control()
-                                    && !modifiers.alt()
-                                    && !modifiers.logo()
-                                    && s.eq_ignore_ascii_case("w") =>
-                            {
-                                self.engine.handle_library_filter_delete_word();
-                                return Task::none();
-                            }
-                            keyboard::Key::Character(s)
-                                if !modifiers.control()
-                                    && !modifiers.alt()
-                                    && !modifiers.logo() =>
-                            {
-                                for ch in s.chars() {
-                                    self.engine.handle_library_filter_char(ch);
-                                }
-                                return Task::none();
-                            }
-                            // While editing, keys are ours: swallow
-                            // everything except list navigation arrows,
-                            // which fall through to the library trie.
-                            _ => {
-                                if !matches!(
-                                    &modified_key,
-                                    keyboard::Key::Named(
-                                        keyboard::key::Named::ArrowUp
-                                            | keyboard::key::Named::ArrowDown
-                                    )
-                                ) {
-                                    return Task::none();
-                                }
-                            }
-                        }
-                    }
                     let raw = to_raw_key_input(
                         &modified_key,
                         modifiers,
                         physical_key_to_code(&physical_key),
                         repeat,
                     );
-                    let outcome = self.engine.route_key_press(&raw, tier);
-                    if matches!(outcome, RouteOutcome::DismissFloatAndRepass) {
-                        self.engine.close_float();
-                        let next_outcome = self.engine.route_key_press(&raw, OverlayTier::None);
-                        return self.handle_route_outcome(next_outcome, raw.physical_code);
+                    let prev_font_path = self.engine.config().raw.theme.font_path.clone();
+                    if self.engine.handle_key_press(&raw) {
+                        self.suppress_repeat(raw.physical_code);
                     }
-                    self.handle_route_outcome(outcome, raw.physical_code)
+                    self.finish_engine_step(prev_font_path)
                 }
             },
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
@@ -392,179 +244,13 @@ impl LeafApp {
                 self.apply_effects()
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                if self.engine.picker().is_some() || self.engine.float().is_some() {
-                    return Task::none();
-                }
                 let slot = self.slot_at_cursor();
-                let pane_id = self.engine.layout().active_pane(slot).id;
-                if self.engine.layout().active_pane(slot).is_library() {
-                    let line_height_px = self.engine.config().raw.view.wheel_scroll_px;
-                    let wheel_delta_y_px = match delta {
-                        mouse::ScrollDelta::Lines { y, .. } => -y * line_height_px,
-                        mouse::ScrollDelta::Pixels { y, .. } => -y,
-                    };
-                    let (viewport_width, viewport_height) =
-                        self.engine.layout().active_pane(slot).last_viewport;
-                    if let Some(library) =
-                        self.engine.layout_mut().active_pane_mut(slot).library_mut()
-                    {
-                        library.scroll_by_wheel(wheel_delta_y_px, viewport_width, viewport_height);
-                    }
-                    self.engine.request_visible_covers_for_pane_id(pane_id);
-                }
-                Task::none()
-            }
-            _ => Task::none(),
-        }
-    }
-
-    pub(super) fn handle_route_outcome(
-        &mut self,
-        outcome: RouteOutcome,
-        physical_code: Option<u32>,
-    ) -> Task<Message> {
-        match outcome {
-            RouteOutcome::ConsumedPending {
-                start_which_key_seq: Some(seq),
-            } => {
-                let delay = self.engine.config().raw.general.which_key_delay_ms;
-                delayed_task(Duration::from_millis(delay), seq, Message::WhichKeyTimer)
-            }
-            RouteOutcome::DispatchCommands { commands, count } => {
-                let modal_before = (
-                    self.engine.picker().is_some(),
-                    self.engine.mode(),
-                    self.engine.float().is_some(),
-                );
-                for (i, mut inv) in commands.into_iter().enumerate() {
-                    if i == 0 && inv.count.is_none() {
-                        inv.count = count;
-                    }
-                    self.engine.enqueue_command(inv);
-                }
-                let task = self.process_engine_commands();
-                // Arm autorepeat suppression ONLY when the dispatch
-                // changed modal state (picker opened, submode entered,
-                // float appeared). Arming every dispatch would kill
-                // hold-to-scroll/zoom/step for ordinary motions.
-                let modal_after = (
-                    self.engine.picker().is_some(),
-                    self.engine.mode(),
-                    self.engine.float().is_some(),
-                );
-                if modal_before != modal_after {
-                    self.suppress_repeat(physical_code);
-                }
-                task
-            }
-            RouteOutcome::Esc => {
-                self.suppress_repeat(physical_code);
-                self.engine.escape();
-                self.apply_effects()
-            }
-            RouteOutcome::LinkHintBackspace => {
-                self.engine.on_link_hint_backspace();
-                Task::none()
-            }
-            RouteOutcome::VisualKey(token) => {
-                // Arm autorepeat suppression when this press can be
-                // satisfied/cancelled by its own repeats (toggles and
-                // pending operators/find/g/object) or re-fires K.
-                let visual_pending = self.engine.visual().as_ref().is_some_and(|v| {
-                    v.yank_pending
-                        || v.pending_g
-                        || v.pending_find.is_some()
-                        || v.pending_obj_around.is_some()
-                });
-                if visual_pending || matches!(token.as_str(), "v" | "V" | "K") {
-                    self.suppress_repeat(physical_code);
-                }
-                self.engine.on_visual_key(&token);
-                self.apply_effects()
-            }
-            RouteOutcome::LinkHintChar(ch) => {
-                // First press exits hint mode; arm suppression so its
-                // repeats don't execute as Normal-mode keys.
-                self.suppress_repeat(physical_code);
-                self.engine.on_link_hint_char(ch);
-                self.apply_effects()
-            }
-            RouteOutcome::MarkRegisterKey(ch) => {
-                self.suppress_repeat(physical_code);
-                self.engine.on_mark_register_key(ch);
-                self.apply_effects()
-            }
-            RouteOutcome::FloatScroll { delta_lines } => {
-                // A focused link-peek float has no scroll state: j/k
-                // scrolls the document (and drops the peek) instead of
-                // being swallowed for nothing.
-                if delta_lines.abs() <= 9
-                    && matches!(
-                        self.engine.float().map(|f| &f.payload),
-                        Some(leaf_core::float::FloatPayload::PdfLinkPeek { .. })
-                    )
-                {
-                    self.engine.close_float();
-                    let step = self.engine.active_pane().effective_view().scroll_step_px
-                        * delta_lines as f32;
-                    self.engine
-                        .scroll_pane_by(self.engine.active_slot(), 0.0, step);
-                    self.engine.stage_visible_gpu_tiles(false);
-                    return self.apply_effects();
-                }
-                let cols = self
-                    .engine
-                    .float()
-                    .as_ref()
-                    .map(|f| self.engine.dict_wrap_cols_for_float(f))
-                    .unwrap_or(50);
-                if let Some(f) = self.engine.float_mut() {
-                    f.scroll_by(delta_lines as isize, cols);
-                }
-                Task::none()
-            }
-            RouteOutcome::FloatEntryStep { delta } => {
-                let cols = self
-                    .engine
-                    .float()
-                    .as_ref()
-                    .map(|f| self.engine.dict_wrap_cols_for_float(f))
-                    .unwrap_or(50);
-                if let Some(f) = self.engine.float_mut() {
-                    f.step_entry(delta as isize, cols);
-                }
-                Task::none()
-            }
-            RouteOutcome::FloatYank => {
-                self.suppress_repeat(physical_code);
-                self.engine.handle_float_yank();
-                self.apply_effects()
-            }
-            RouteOutcome::FloatJump => {
-                let settings_selected = match self.engine.float().map(|f| &f.payload) {
-                    Some(leaf_core::float::FloatPayload::SettingsMenu { selected, .. }) => {
-                        Some(*selected)
-                    }
-                    _ => None,
+                let line_height_px = self.engine.config().raw.view.wheel_scroll_px;
+                let dy_px = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => -y * line_height_px,
+                    mouse::ScrollDelta::Pixels { y, .. } => -y,
                 };
-                if let Some(selected) = settings_selected {
-                    // Entity actions (toggles, cycles) must not repeat
-                    // while Enter is held.
-                    self.suppress_repeat(physical_code);
-                    let action = leaf_core::float::SETTINGS_MENU_ACTIONS
-                        .get(selected)
-                        .copied()
-                        .unwrap_or("shader");
-                    return self.handle_settings_action(action);
-                }
-                self.suppress_repeat(physical_code);
-                self.engine.handle_float_jump();
-                self.apply_effects()
-            }
-            RouteOutcome::Ignored => {
-                if self.engine.mode() == leaf_core::InputMode::Visual {
-                    self.engine.clear_visual_pendings();
-                }
+                self.engine.handle_global_wheel_scroll(slot, dy_px);
                 Task::none()
             }
             _ => Task::none(),
