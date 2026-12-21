@@ -21,6 +21,7 @@ pub mod search;
 pub mod selection;
 pub mod store;
 pub mod text;
+pub mod tts;
 
 pub use clock::{Clock, SystemClock, TestClock};
 pub use config::expand_tilde;

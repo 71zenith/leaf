@@ -143,6 +143,13 @@ scan_context_lines = 1             # context lines around a dictionary hit (each
 float_max_width = 560.0
 float_max_height = 360.0
 
+[tts]
+enabled = true
+model_dir = ""                     # empty = $XDG_DATA_HOME/leaf/tts
+voice = "alba"                     # built-in Pocket TTS preset voice
+speed = 1.0                        # playback speed (0.5..=2.0, pitch-preserving WSOLA)
+auto_scroll = true                 # follow spoken sentence across pages
+
 [floats]
 version_width = 420.0              # app.version float preferred width (px)
 version_height = 140.0             # app.version float preferred height (px)
@@ -233,6 +240,13 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC m" = "mode.magnify"
 "SPC r" = "mode.region_select"
 "SPC o" = { cmd = "pipe.ocr", desc = "ocr region" }
+"SPC a a" = { cmd = "tts.toggle", desc = "toggle read aloud" }
+"SPC a s" = { cmd = "tts.stop", desc = "stop read aloud" }
+"SPC a n" = { cmd = "tts.next", desc = "next sentence" }
+"SPC a p" = { cmd = "tts.prev", desc = "previous sentence" }
+"SPC a +" = { cmd = "tts.speed_up", desc = "faster TTS" }
+"SPC a -" = { cmd = "tts.speed_down", desc = "slower TTS" }
+"SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
 
 [keymap.welcome]
 "o" = { cmd = "file.open_dialog", desc = "open file" }

@@ -170,6 +170,7 @@ pub enum WorkerEvent {
         height: u32,
         rgba: Arc<[u8]>,
     },
+    Tts(crate::tts::TtsEvent),
     CoverFailed {
         generation: u64,
         item_key: String,

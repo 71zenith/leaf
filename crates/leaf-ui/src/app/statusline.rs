@@ -26,6 +26,7 @@ impl LeafApp {
             scroll_flags: Vec::new(),
             shader_label: None,
             eta_label: None,
+            tts_label: self.engine.tts_status_label(),
             hovered_link: None,
             pending_keys: self.engine.input_router().resolver.pending_display(),
             zoom_label: String::new(),

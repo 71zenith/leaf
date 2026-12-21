@@ -30,6 +30,7 @@ pub struct StatuslineData<'a> {
     pub scroll_flags: Vec<&'a str>,
     pub shader_label: Option<&'a str>,
     pub eta_label: Option<String>,
+    pub tts_label: Option<String>,
     pub hovered_link: Option<String>,
     pub pending_keys: Option<String>,
     pub zoom_label: String,
@@ -96,6 +97,19 @@ pub fn statusline<'a, M: Clone + 'a>(
 
     // Search counter lives in the right-hand numeric cluster (with ETA/zoom/
     // pages), not next to the mode label. Included before ETA when it fits.
+    let mut include_tts = false;
+    if let Some(tts) = &data.tts_label
+        && !tts.is_empty()
+    {
+        let extra = item_width(tts.chars().count(), mandatory_gaps);
+        if used_px + extra <= right_max_px {
+            include_tts = true;
+            used_px += extra;
+            mandatory_chars += tts.chars().count();
+            mandatory_gaps += 1;
+        }
+    }
+
     let mut include_counter = false;
     if let Some(counter) = &data.search_counter
         && !counter.is_empty()
@@ -132,6 +146,15 @@ pub fn statusline<'a, M: Clone + 'a>(
     {
         right_row = right_row.push(status_text(
             pending.clone(),
+            font,
+            size,
+            to_iced_color(palette.base0d),
+        ));
+    }
+
+    if include_tts && let Some(tts) = &data.tts_label {
+        right_row = right_row.push(status_text(
+            tts.clone(),
             font,
             size,
             to_iced_color(palette.base0d),

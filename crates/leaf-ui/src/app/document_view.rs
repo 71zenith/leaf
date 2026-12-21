@@ -220,6 +220,31 @@ impl LeafApp {
 
                 for r in self
                     .engine
+                    .tts_highlight_rects(&buffer.page_key(p.page_idx))
+                {
+                    overlay_rects.push(DrawSolidRect {
+                        rect: Rectangle {
+                            x: page_x + r[0] * p.width_px,
+                            y: page_y + r[1] * p.height_px,
+                            width: (r[2] - r[0]) * p.width_px,
+                            height: (r[3] - r[1]) * p.height_px,
+                        },
+                        color: [
+                            selection_rgb.r,
+                            selection_rgb.g,
+                            selection_rgb.b,
+                            if is_dark { 0.18 } else { 0.24 },
+                        ],
+                        border_color: if is_dark {
+                            Some([selection_rgb.r, selection_rgb.g, selection_rgb.b, 0.85])
+                        } else {
+                            None
+                        },
+                    });
+                }
+
+                for r in self
+                    .engine
                     .selection_line_rects(&buffer.page_key(p.page_idx))
                 {
                     overlay_rects.push(DrawSolidRect {

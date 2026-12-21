@@ -27,6 +27,7 @@ impl AppState {
             mailbox.set_buffer_epoch(buffer_id, new_epoch);
         }
         self.prune_versions(buffer_id, new_epoch);
+        self.tts_stop_if_buffer(buffer_id);
         // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
         // they are the zero-flicker fallback until their new-epoch
         // replacements land.

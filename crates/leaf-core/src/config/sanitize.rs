@@ -121,6 +121,12 @@ impl ConfigFile {
         clamp!(dict.float_max_width, 220.0, 1000.0);
         clamp!(dict.float_max_height, 160.0, 900.0);
 
+        self.tts.voice = self.tts.voice.trim().to_owned();
+        if self.tts.voice.is_empty() {
+            self.tts.voice = defaults.tts.voice.clone();
+        }
+        clamp!(tts.speed, 0.5, 2.0);
+
         clamp!(floats.version_width, 120.0, 1200.0);
         clamp!(floats.version_height, 80.0, 900.0);
         clamp!(floats.pipe_width, 120.0, 1200.0);

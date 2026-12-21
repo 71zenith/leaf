@@ -25,6 +25,7 @@ impl AppState {
         let active_id = self.active_pane().id;
         match &self.layout {
             SplitLayout::Single(_) => {
+                self.tts_stop();
                 effects.push(EngineEffect::Quit);
             }
             SplitLayout::Dual {
@@ -73,6 +74,7 @@ impl AppState {
             w.unwatch(&removed.path);
         }
         self.render_tracker.prune_buffer(closed_buffer_id);
+        self.tts_stop_if_buffer(closed_buffer_id);
         self.text_cache
             .retain(|key, _| key.version.buffer_id != closed_buffer_id);
         self.image_cache

@@ -1,4 +1,6 @@
 [features]
+default = ["tts"]
+tts = ["leaf-core/tts"]
 # Screenshot/boot-command QA harness (LEAF_BOOT_COMMANDS,
 # LEAF_SCREENSHOT_AFTER_MS). Off by default; never in release builds.
 qa-harness = []

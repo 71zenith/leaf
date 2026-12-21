@@ -516,6 +516,9 @@ impl AppState {
                     }
                 }
             }
+            WorkerEvent::Tts(ev) => {
+                self.handle_tts_event(ev);
+            }
             WorkerEvent::DictImportFinished { results } => {
                 self.reopen_dict_reader();
                 for res in results {

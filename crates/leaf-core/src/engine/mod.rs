@@ -14,6 +14,7 @@ mod render_tracker;
 mod search;
 mod settings;
 mod surface;
+mod tts;
 mod visual;
 mod worker;
 
@@ -271,6 +272,8 @@ pub struct AppState {
     pending_open_by_pane: HashMap<PaneId, (u64, PathBuf, Option<JumpTarget>)>,
     dict_reader: Option<DictReader>,
     last_dict_scan: Option<(BufferId, u32, std::ops::Range<usize>)>,
+    tts: tts::TtsState,
+    tts_backend: Arc<dyn crate::tts::TtsBackend>,
 }
 
 impl AppState {
@@ -391,6 +394,7 @@ impl AppState {
         let toast_max_items = config.raw.general.toast_max_items;
         let link_cache_pages = config.raw.render.link_cache_pages;
 
+        let tts_backend = crate::tts::default_tts_backend(worker_events_tx.clone());
         Self {
             xdg,
             config,
@@ -468,6 +472,8 @@ impl AppState {
             pending_open_by_pane: HashMap::new(),
             dict_reader: None,
             last_dict_scan: None,
+            tts: tts::TtsState::default(),
+            tts_backend,
         }
     }
 

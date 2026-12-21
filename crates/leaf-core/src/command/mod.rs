@@ -408,6 +408,13 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         "dict.priority",
         "Set dictionary sort priority (:dict.priority <title> <num>)",
     ),
+    CommandSpec::new("tts.toggle", "Start, pause, or resume TTS read aloud"),
+    CommandSpec::new("tts.stop", "Stop TTS read aloud"),
+    CommandSpec::new("tts.next", "Skip to next TTS sentence"),
+    CommandSpec::new("tts.prev", "Skip to previous TTS sentence"),
+    CommandSpec::new("tts.speed_up", "Increase TTS playback speed"),
+    CommandSpec::new("tts.speed_down", "Decrease TTS playback speed"),
+    CommandSpec::new("tts.voice", "Choose a built-in TTS voice preset"),
     CommandSpec::new(
         "visual.enter",
         "Enter visual mode (caret) to select text with the keyboard",

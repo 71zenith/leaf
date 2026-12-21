@@ -52,6 +52,10 @@
 
             # rfd's xdg-desktop-portal backend dlopens libdbus at runtime
             dbus
+
+            # Pocket TTS ONNX runtime (load-dynamic) and audio output
+            onnxruntime
+            alsa-lib
           ];
 
           # bindgen (used by mupdf-sys/clang-sys) invokes libclang directly,
@@ -59,6 +63,7 @@
           # Everything is derived from nixpkgs attributes — no store hashes.
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
           BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.glibc.dev}/include -I${pkgs.llvmPackages.clang}/resource-root/include";
+          ORT_DYLIB_PATH = "${pkgs.onnxruntime}/lib/libonnxruntime.so";
 
           # winit/ash/xkbcommon-dl dlopen libwayland-client, libvulkan and
           # libxkbcommon at runtime, and rfd's portal backend dlopens
@@ -70,6 +75,8 @@
             vulkan-loader
             libxkbcommon
             dbus
+            onnxruntime
+            alsa-lib
           ])}";
 
           shellHook = ''
@@ -79,6 +86,8 @@
               libxkbcommon
               libX11
               dbus
+              onnxruntime
+              alsa-lib
             ])}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           '';
         };

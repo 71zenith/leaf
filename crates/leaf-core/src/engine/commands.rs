@@ -481,6 +481,13 @@ impl AppState {
             "dict.priority" => {
                 self.cmd_priority_dict(&inv.args);
             }
+            "tts.toggle" => self.tts_toggle(),
+            "tts.stop" => self.tts_stop(),
+            "tts.next" => self.tts_step_sentence(true),
+            "tts.prev" => self.tts_step_sentence(false),
+            "tts.speed_up" => self.tts_adjust_speed(0.1),
+            "tts.speed_down" => self.tts_adjust_speed(-0.1),
+            "tts.voice" => self.open_picker(PickerSource::TtsVoices),
             "sys.pipe" => {
                 if self.require_open_doc() {
                     self.execute_sys_pipe(&inv.args);

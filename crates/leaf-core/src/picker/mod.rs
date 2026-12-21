@@ -22,6 +22,7 @@ pub enum PickerSource {
     Search,
     SearchBackward,
     Yanks,
+    TtsVoices,
 }
 
 impl PickerSource {
@@ -40,6 +41,7 @@ impl PickerSource {
             PickerSource::Search => "Search",
             PickerSource::SearchBackward => "Search Backward",
             PickerSource::Yanks => "Yank Ring",
+            PickerSource::TtsVoices => "TTS Voices",
         }
     }
 
@@ -55,6 +57,7 @@ impl PickerSource {
             PickerSource::Bookmarks => "bookmark label",
             PickerSource::Search | PickerSource::SearchBackward => "text to find",
             PickerSource::Yanks => "yanked text",
+            PickerSource::TtsVoices => "voice preset",
         }
     }
 
@@ -104,6 +107,13 @@ impl PickerSource {
                     "No matching yanks"
                 } else {
                     "Yank ring is empty"
+                }
+            }
+            PickerSource::TtsVoices => {
+                if has_query {
+                    "No matching voices"
+                } else {
+                    "No voices available"
                 }
             }
         }
@@ -157,6 +167,7 @@ pub enum PickerPayload {
         hit_idx: usize,
     },
     Yank(String),
+    TtsVoice(String),
 }
 
 #[derive(Debug, Clone)]
@@ -904,6 +915,21 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     sanitize_single_line(text),
                     format!("{} chars", text.chars().count()),
                     PickerPayload::Yank(text.clone()),
+                )
+            })
+            .collect(),
+        PickerSource::TtsVoices => crate::tts::BUILTIN_VOICES
+            .iter()
+            .map(|&voice| {
+                let note = if ctx.config.raw.tts.voice == voice {
+                    "active"
+                } else {
+                    "preset"
+                };
+                RawCandidate::new(
+                    voice.to_owned(),
+                    note.to_owned(),
+                    PickerPayload::TtsVoice(voice.to_owned()),
                 )
             })
             .collect(),

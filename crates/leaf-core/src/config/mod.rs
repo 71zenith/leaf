@@ -81,6 +81,7 @@ fn backfill_section_defaults(base: &mut toml::Value) {
         &["discord"],
         &["analytics"],
         &["dict"],
+        &["tts"],
         &["floats"],
         &["mouse"],
         &["welcome"],
@@ -165,6 +166,7 @@ impl_section_defaults! {
     DiscordConfig => &["discord"],
     AnalyticsConfig => &["analytics"],
     DictConfig => &["dict"],
+    TtsConfig => &["tts"],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -504,6 +506,15 @@ pub enum DictScanModifier {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TtsConfig {
+    pub enabled: bool,
+    pub model_dir: String,
+    pub voice: String,
+    pub speed: f32,
+    pub auto_scroll: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DictConfig {
     pub enabled: bool,
     pub scan_context_lines: usize,
@@ -558,6 +569,7 @@ pub struct ConfigFile {
     pub discord: DiscordConfig,
     pub analytics: AnalyticsConfig,
     pub dict: DictConfig,
+    pub tts: TtsConfig,
     pub floats: FloatsConfig,
     pub welcome: WelcomeConfig,
     pub keymap: KeymapConfig,

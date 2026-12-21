@@ -395,6 +395,9 @@ impl AppState {
                     format!("{yank_chars} chars"),
                 );
             }
+            PickerPayload::TtsVoice(voice) => {
+                self.tts_set_voice(voice);
+            }
         }
     }
 

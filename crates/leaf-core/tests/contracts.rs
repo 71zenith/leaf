@@ -833,3 +833,76 @@ fn config_source_persists_across_reload_and_cli_page_jump() {
     app.set_zen_mode(true);
     assert!(app.zen_mode());
 }
+
+#[test]
+fn tts_lifecycle_advances_sentences_pages_and_stops_on_close() {
+    use leaf_core::tts::{RecordedTtsCall, RecordingTtsBackend, TtsEvent, TtsPlaybackState};
+
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let backend = Arc::new(RecordingTtsBackend::new());
+    app.set_tts_backend(backend.clone());
+
+    let pdf = tmp.path().join("tts.pdf");
+    write_text_pdf(
+        &pdf,
+        &["First sentence. Second sentence.", "Next page here."],
+    );
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    let pane_id = app.active_pane().id;
+    let buffer_id = app.active_pane().buffer_id.unwrap();
+    let _ = pane_id;
+
+    // Start TTS on page 0.
+    let _ = cmd(&mut app, "tts.toggle");
+    assert_eq!(app.tts_playback_state(), TtsPlaybackState::Playing);
+    assert_eq!(app.tts_status_label().as_deref(), Some("TTS 1.0x"));
+    let calls = backend.take_calls();
+    let seq1 = match &calls[0] {
+        RecordedTtsCall::Start { seq, text, .. } => {
+            assert!(text.contains("First sentence."));
+            *seq
+        }
+        other => panic!("expected Start, got {other:?}"),
+    };
+
+    // Highlight rects exist for the spoken sentence on page 0.
+    let key0 = app.buffers().get(buffer_id).unwrap().page_key(0);
+    assert!(!app.tts_highlight_rects(&key0).is_empty());
+
+    // Pause and resume.
+    let _ = cmd(&mut app, "tts.toggle");
+    assert_eq!(app.tts_playback_state(), TtsPlaybackState::Paused);
+    assert_eq!(app.tts_status_label().as_deref(), Some("TTS PAUSED"));
+    let _ = cmd(&mut app, "tts.toggle");
+    assert_eq!(app.tts_playback_state(), TtsPlaybackState::Playing);
+    let _ = backend.take_calls();
+
+    // Advance sentence on finish, then across to page 1.
+    app.handle_worker_event(WorkerEvent::Tts(TtsEvent::SentenceFinished { seq: seq1 }));
+    let calls = backend.take_calls();
+    let seq2 = match &calls[0] {
+        RecordedTtsCall::Start { seq, text, .. } => {
+            assert!(text.contains("Second sentence."));
+            *seq
+        }
+        other => panic!("expected Start, got {other:?}"),
+    };
+    app.handle_worker_event(WorkerEvent::Tts(TtsEvent::SentenceFinished { seq: seq2 }));
+    assert_eq!(app.active_pane().active_page, 1);
+
+    // Speed adjustment clamps cleanly to 0.5..=2.0.
+    for _ in 0..20 {
+        let _ = cmd(&mut app, "tts.speed_up");
+    }
+    assert_eq!(app.config().raw.tts.speed, 2.0);
+    for _ in 0..30 {
+        let _ = cmd(&mut app, "tts.speed_down");
+    }
+    assert_eq!(app.config().raw.tts.speed, 0.5);
+
+    // Closing the spoken buffer stops TTS.
+    let _ = cmd(&mut app, "pane.close");
+    assert_eq!(app.tts_playback_state(), TtsPlaybackState::Stopped);
+    assert!(app.tts_status_label().is_none());
+}
