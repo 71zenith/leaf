@@ -208,6 +208,9 @@ impl AppState {
             return OperatorRange::Exclusive;
         }
         let pos = cursor.idx;
+        if text.chars.is_empty() || pos >= text.chars.len() {
+            return OperatorRange::Exclusive;
+        }
         let cls = crate::pane::visual::char_class(&text, pos, big);
         let word_start = cls != 0
             && (pos == 0

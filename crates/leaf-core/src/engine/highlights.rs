@@ -153,7 +153,7 @@ impl AppState {
         let Some((first, last)) = self.visual_bounds() else {
             return Vec::new();
         };
-        let (from, to) = if page == first.page && page == last.page {
+        let (mut from, mut to) = if page == first.page && page == last.page {
             (first.idx, last.idx)
         } else if page == first.page {
             (first.idx, text.chars.len().saturating_sub(1))
@@ -162,6 +162,26 @@ impl AppState {
         } else {
             (0, text.chars.len().saturating_sub(1))
         };
+        if self
+            .visual
+            .as_ref()
+            .is_some_and(|v| v.kind == crate::pane::visual::VisualKind::Line)
+        {
+            from = crate::pane::visual::visual_range(
+                text,
+                crate::pane::visual::VisualKind::Line,
+                from,
+                from,
+            )
+            .0;
+            to = crate::pane::visual::visual_range(
+                text,
+                crate::pane::visual::VisualKind::Line,
+                to,
+                to,
+            )
+            .1;
+        }
         if from > to || to >= text.chars.len() {
             return Vec::new();
         }

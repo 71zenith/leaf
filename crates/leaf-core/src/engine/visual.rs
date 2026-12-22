@@ -389,11 +389,7 @@ impl AppState {
             "g" => {
                 if let Some(v) = &mut self.visual {
                     v.pending_g = true;
-                    v.count = if count > 1 || v.count.is_some() {
-                        Some(count)
-                    } else {
-                        None
-                    };
+                    v.count = if has_count { Some(count) } else { None };
                 }
             }
             "v" => self.toggle_visual(VisualKind::Char),

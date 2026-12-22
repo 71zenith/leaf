@@ -110,7 +110,7 @@ impl AppState {
         let (viewport_w, viewport_h) = pane.last_viewport;
         let (display_scroll_x, display_scroll_y) =
             crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
-        for row in &layout.rows {
+        for row in layout.rows.iter() {
             for p in &row.pages {
                 if p.page_idx == page_idx {
                     let px = p.doc_x - display_scroll_x;
@@ -169,7 +169,9 @@ impl AppState {
             }
         } else {
             let clamped_page = clamp_page(target_page, buffer);
-            let sz = buffer.page_sizes[clamped_page as usize];
+            let Some(&sz) = buffer.page_sizes.get(clamped_page as usize) else {
+                return;
+            };
             let Some(layout) = self.try_layout_for(slot) else {
                 return;
             };

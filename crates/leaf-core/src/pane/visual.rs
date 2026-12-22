@@ -456,6 +456,9 @@ pub fn visual_word_object(
 }
 
 pub fn visual_exclusive_end(text: &PageTextData, pos: usize) -> usize {
+    if pos == 0 || text.chars.is_empty() {
+        return 0;
+    }
     if line_start(text, pos) == pos {
         line_last(text, line_start(text, pos - 1))
     } else {
@@ -530,7 +533,10 @@ pub fn visual_page_entry(
             }
             if matches!(motion, VisualMotion::WordEnd | VisualMotion::BigWordEnd) {
                 let kind = char_class(text, idx, big);
-                while idx + 1 < n && char_class(text, idx + 1, big) == kind {
+                while idx + 1 < n
+                    && line_key(text, idx + 1) == line_key(text, idx)
+                    && char_class(text, idx + 1, big) == kind
+                {
                     idx += 1;
                 }
             }
