@@ -323,6 +323,7 @@ pub fn chunk_page_sentences_filtered(
     let mut start: Option<usize> = None;
     let mut buf = String::new();
     let mut prev_block: Option<usize> = None;
+    let mut prev_line_bounds: Option<(f32, f32)> = None;
 
     let flush = |sentences: &mut Vec<TtsSentence>,
                  start: &mut Option<usize>,
@@ -355,23 +356,31 @@ pub fn chunk_page_sentences_filtered(
             line_end += 1;
         }
 
-        let skip = if filter.skip_headers_footers {
-            let mut y0 = f32::INFINITY;
-            let mut y1 = f32::NEG_INFINITY;
-            let mut line_buf = String::new();
-            for box_ch in &text.chars[line_start..line_end] {
-                if !box_ch.ch.is_whitespace() {
-                    y0 = y0.min(box_ch.rect_norm[1]);
-                    y1 = y1.max(box_ch.rect_norm[3]);
-                }
-                line_buf.push(box_ch.ch);
+        let mut y0 = f32::INFINITY;
+        let mut y1 = f32::NEG_INFINITY;
+        let mut line_buf = if filter.skip_headers_footers {
+            Some(String::new())
+        } else {
+            None
+        };
+        for box_ch in &text.chars[line_start..line_end] {
+            if !box_ch.ch.is_whitespace() {
+                y0 = y0.min(box_ch.rect_norm[1]);
+                y1 = y1.max(box_ch.rect_norm[3]);
             }
-            let has_bounds = y0.is_finite() && y1.is_finite();
+            if let Some(ref mut lb) = line_buf {
+                lb.push(box_ch.ch);
+            }
+        }
+        let has_bounds = y0.is_finite() && y1.is_finite();
+        let line_h = if has_bounds { (y1 - y0).max(0.0) } else { 0.0 };
+
+        let skip = if let Some(ref lb) = line_buf {
             let in_margin = filter.apply_margin_bands
                 && has_bounds
                 && ((filter.header_margin > 0.0 && y1 <= filter.header_margin)
                     || (filter.footer_margin > 0.0 && y0 >= 1.0 - filter.footer_margin));
-            in_margin || is_page_number_line(&line_buf)
+            in_margin || is_page_number_line(lb)
         } else {
             false
         };
@@ -379,14 +388,33 @@ pub fn chunk_page_sentences_filtered(
         if skip {
             flush(&mut sentences, &mut start, line_start, &mut buf);
             prev_block = None;
+            prev_line_bounds = None;
             line_start = line_end;
             continue;
         }
 
         if prev_block.is_some_and(|p| p != block_idx) {
             flush(&mut sentences, &mut start, line_start, &mut buf);
+        } else if prev_block == Some(block_idx) {
+            let break_line = match (prev_line_bounds, has_bounds) {
+                (Some((py0, py1)), true) => {
+                    let prev_h = (py1 - py0).max(0.0);
+                    let max_h = prev_h.max(line_h);
+                    let min_h = prev_h.min(line_h);
+                    let vertical_gap = max_h > 0.0 && (y0 - py1) > max_h * 0.6;
+                    let font_jump = min_h > 0.0 && (max_h / min_h) >= 1.25;
+                    vertical_gap || font_jump
+                }
+                _ => false,
+            };
+            if break_line {
+                flush(&mut sentences, &mut start, line_start, &mut buf);
+            } else if start.is_some() && !buf.ends_with(' ') {
+                buf.push(' ');
+            }
         }
         prev_block = Some(block_idx);
+        prev_line_bounds = has_bounds.then_some((y0, y1));
 
         for idx in line_start..line_end {
             let ch = text.chars[idx].ch;
@@ -550,5 +578,35 @@ mod tests {
         let sents = chunk_page_sentences_filtered(0, &page, TtsFilterOptions::default());
         let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, vec!["Header", "42", "Body."]);
+    }
+
+    #[test]
+    fn splits_headline_and_paragraph_in_same_block_by_font_height_or_gap() {
+        let font_jump = page_with_lines(&[
+            ("Chapter One", 0.10, 0.16, 0, 0),
+            ("The first sentence.", 0.17, 0.20, 0, 1),
+        ]);
+        let sents = chunk_page_sentences(0, &font_jump);
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["Chapter One", "The first sentence."]);
+
+        let vertical_gap = page_with_lines(&[
+            ("Section Title", 0.10, 0.13, 0, 0),
+            ("Paragraph starts here.", 0.16, 0.19, 0, 1),
+        ]);
+        let sents = chunk_page_sentences(0, &vertical_gap);
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["Section Title", "Paragraph starts here."]);
+    }
+
+    #[test]
+    fn joins_wrapped_lines_in_same_block_with_space() {
+        let page = page_with_lines(&[
+            ("This sentence wraps", 0.20, 0.23, 0, 0),
+            ("onto the next line.", 0.235, 0.265, 0, 1),
+        ]);
+        let sents = chunk_page_sentences(0, &page);
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["This sentence wraps onto the next line."]);
     }
 }

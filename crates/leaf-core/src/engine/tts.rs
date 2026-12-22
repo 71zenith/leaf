@@ -277,6 +277,9 @@ impl AppState {
                 self.tts_start_current();
                 return;
             }
+            if self.tts.one_shot {
+                return;
+            }
             let mut prev_page = self.tts.page_idx as isize - 1;
             while prev_page >= 0 {
                 let sents = self.load_tts_sentences(buffer_id, prev_page as u32);
