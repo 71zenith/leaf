@@ -715,7 +715,8 @@ impl Config {
 
         let mut compiled_rules = Vec::with_capacity(raw.rules.len());
         for rule in &raw.rules {
-            let matcher = GlobBuilder::new(&rule.pattern)
+            let expanded = expand_tilde(Path::new(&rule.pattern));
+            let matcher = GlobBuilder::new(&expanded.to_string_lossy())
                 .case_insensitive(true)
                 .build()?
                 .compile_matcher();

@@ -557,6 +557,7 @@ fn flush_all_pending(conn: &Connection, pending: &mut HashMap<PathBuf, (Instant,
         }
     }
     if started_tx && let Err(e) = conn.execute_batch("COMMIT") {
+        let _ = conn.execute_batch("ROLLBACK");
         tracing::error!(%e, "sqlite flush COMMIT failed");
     }
 }

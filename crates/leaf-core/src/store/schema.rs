@@ -22,8 +22,11 @@ fn migrate_path_storage(conn: &Connection) {
         let res = migrate_path_storage_inner(conn);
         match &res {
             Ok(()) => {
-                conn.pragma_update(None, "user_version", 2)?;
-                conn.execute_batch("COMMIT")?;
+                conn.pragma_update(None, "user_version", 2)
+                    .and_then(|()| conn.execute_batch("COMMIT"))
+                    .inspect_err(|_| {
+                        let _ = conn.execute_batch("ROLLBACK");
+                    })?;
             }
             Err(_) => {
                 let _ = conn.execute_batch("ROLLBACK");
