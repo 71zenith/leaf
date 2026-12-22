@@ -19,10 +19,12 @@ pub enum PickerSource {
     Buffers,
     Toc,
     Annotations,
+    Highlights,
     Search { backward: bool },
     Yanks,
     TtsVoices,
     Dicts,
+    Workspaces,
 }
 
 impl PickerSource {
@@ -41,11 +43,13 @@ impl PickerSource {
             PickerSource::Buffers => "Buffers",
             PickerSource::Toc => "Table of Contents",
             PickerSource::Annotations => "Annotations",
+            PickerSource::Highlights => "Highlights",
             PickerSource::Search { backward: false } => "Search",
             PickerSource::Search { backward: true } => "Search Backward",
             PickerSource::Yanks => "Yank Ring",
             PickerSource::TtsVoices => "TTS Voices",
-            PickerSource::Dicts => "Dictionaries",
+            PickerSource::Dicts => "Dictionaries (RET toggle · C-RET remove)",
+            PickerSource::Workspaces => "Workspaces (RET load · C-RET delete)",
         }
     }
 
@@ -58,10 +62,12 @@ impl PickerSource {
             PickerSource::Buffers => "buffer or recent file",
             PickerSource::Toc => "chapter title",
             PickerSource::Annotations => "bookmark or highlight",
+            PickerSource::Highlights => "highlight text, note, or color",
             PickerSource::Search { .. } => "text to find",
             PickerSource::Yanks => "yanked text",
             PickerSource::TtsVoices => "voice preset",
             PickerSource::Dicts => "dictionary title",
+            PickerSource::Workspaces => "workspace name",
         }
     }
 
@@ -98,6 +104,13 @@ impl PickerSource {
                     "No bookmarks or highlights yet"
                 }
             }
+            PickerSource::Highlights => {
+                if has_query {
+                    "No matching highlights"
+                } else {
+                    "No highlights yet (SPC h a)"
+                }
+            }
             PickerSource::Search { .. } => "No matches",
             PickerSource::Yanks => {
                 if has_query {
@@ -120,6 +133,13 @@ impl PickerSource {
                     "No dictionaries installed (:dict.import <zip>)"
                 }
             }
+            PickerSource::Workspaces => {
+                if has_query {
+                    "No matching workspaces"
+                } else {
+                    "No saved workspaces (:workspace.save <name>)"
+                }
+            }
         }
     }
 
@@ -135,7 +155,10 @@ impl PickerSource {
     pub fn supports_live_preview(self) -> bool {
         matches!(
             self,
-            PickerSource::Toc | PickerSource::Search { .. } | PickerSource::Annotations
+            PickerSource::Toc
+                | PickerSource::Search { .. }
+                | PickerSource::Annotations
+                | PickerSource::Highlights
         )
     }
 }
@@ -171,6 +194,7 @@ pub enum PickerPayload {
     TtsVoice(String),
     Highlight(crate::highlights::HighlightEntry),
     Dict(String),
+    Workspace(String),
 }
 
 #[derive(Debug, Clone)]
@@ -275,6 +299,7 @@ pub struct PickerContext<'a> {
     pub yank_ring: &'a [String],
     pub highlights: &'a [crate::highlights::HighlightEntry],
     pub dicts: &'a [crate::dict::DictMetadata],
+    pub workspaces: &'a std::collections::BTreeMap<String, crate::store::WorkspaceRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -568,9 +593,17 @@ pub fn delete_word_before_cursor(query: &str, cursor_char: usize) -> (String, us
 fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
     match source {
         PickerSource::Commands { .. } => {
-            // Map command name -> first keybinding chord for Marginalia display.
+            // Map command name -> first keybinding chord for Marginalia display
+            // (`normal` bindings take precedence over `global`).
             let mut key_by_cmd: HashMap<&str, String> = HashMap::new();
-            for (seq, binding_value) in &ctx.config.raw.keymap.normal {
+            for (seq, binding_value) in ctx
+                .config
+                .raw
+                .keymap
+                .normal
+                .iter()
+                .chain(ctx.config.raw.keymap.global.iter())
+            {
                 let cmd_name = match binding_value {
                     crate::config::BindingValue::Command(c) => Some(c.as_str()),
                     crate::config::BindingValue::Detailed {
@@ -691,7 +724,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 .map(|entry| {
                     let indent = "  ".repeat(entry.depth.min(6));
                     RawCandidate::new(
-                        sanitize_single_line(&format!("{indent}{}", entry.title)),
+                        format!("{indent}{}", sanitize_single_line(&entry.title)),
                         format!("p.{}", entry.page_idx + 1),
                         PickerPayload::Toc {
                             page_idx: entry.page_idx,
@@ -742,12 +775,33 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 };
                 out.push(RawCandidate::new(
                     primary,
-                    format!("hl · p.{}", h.page + 1),
+                    format!("hl · {} · p.{}", h.color.label(), h.page + 1),
                     PickerPayload::Highlight(h.clone()),
                 ));
             }
             out
         }
+        PickerSource::Highlights => ctx
+            .highlights
+            .iter()
+            .filter(|h| ctx.active_buffer.is_none_or(|b| b.path == h.doc_path))
+            .map(|h| {
+                let primary = if h.note.trim().is_empty() {
+                    sanitize_single_line(&h.text)
+                } else {
+                    format!(
+                        "{} — {}",
+                        sanitize_single_line(&h.note),
+                        sanitize_single_line(&h.text)
+                    )
+                };
+                RawCandidate::new(
+                    primary,
+                    format!("{} · p.{}", h.color.label(), h.page + 1),
+                    PickerPayload::Highlight(h.clone()),
+                )
+            })
+            .collect(),
         PickerSource::Search { .. } => Vec::new(),
         PickerSource::Yanks => ctx
             .yank_ring
@@ -784,6 +838,24 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     d.title.clone(),
                     format!("[{state}] prio {} · {} entries", d.priority, d.entry_count),
                     PickerPayload::Dict(d.title.clone()),
+                )
+            })
+            .collect(),
+        PickerSource::Workspaces => ctx
+            .workspaces
+            .values()
+            .map(|ws| {
+                let layout = if ws.dual { "dual" } else { "single" };
+                let primary = ws
+                    .primary_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "empty".to_owned());
+                RawCandidate::new(
+                    ws.name.clone(),
+                    format!("{layout} · {primary} p.{}", ws.primary_page + 1),
+                    PickerPayload::Workspace(ws.name.clone()),
                 )
             })
             .collect(),

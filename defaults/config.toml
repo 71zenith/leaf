@@ -51,6 +51,8 @@ spread = "single"                  # "single" | "dual"
 direction = "ltr"                  # "ltr" | "rtl"
 spread_offset = false              # isolate cover page on first row in dual mode
 shader = "none"                    # "none" | "dark" | "sepia"
+preserve_images = true             # keep embedded images uninverted in dark/sepia mode
+highlight_color = "yellow"         # default color for highlight.add ("yellow"|"green"|"blue"|"red"|"purple")
 
 # UI chrome toggles
 zen_mode = false                   # hide header, progress bar, and statusline
@@ -92,6 +94,7 @@ magnify_click_exit = true          # plain click exits magnify
 
 [search]
 case_mode = "smart"                # "smart" | "insensitive" | "sensitive"
+whole_word = false                 # match whole words only
 incremental = true                 # live-search as you type (false = Enter only)
 wrap = true                        # wrap n/N search across book boundaries
 
@@ -113,6 +116,7 @@ nudge_px = 24.0                    # keyboard h/j/k/l reticle step (px)
 enabled = true
 scan_modifier = "shift"
 max_phrase_words = 4
+ocr_pipe = "ocr"                   # pipe name under [pipes.*] used by dict.ocr
 
 [tts]
 enabled = true
@@ -120,6 +124,9 @@ model_dir = ""                     # empty = $XDG_DATA_HOME/leaf/tts
 voice = "alba"                     # built-in Pocket TTS preset voice
 speed = 1.0                        # playback speed (0.5..=2.0, pitch-preserving WSOLA)
 volume = 1.0                       # playback volume (0.0..=2.0)
+pause_ms = 140                     # inter-sentence pause in ms (0..=2000)
+clause_split_chars = 160           # split long sentences at clause boundaries (60..=1000)
+prefetch_sentences = 3             # lookahead sentences synthesized ahead (1..=5)
 auto_scroll = true                 # follow spoken sentence across pages
 skip_headers_footers = true        # skip running headers, footers, and page numbers
 
@@ -157,20 +164,29 @@ args = ["{selection}"]
 "C-o" = "nav.jump_back"
 "C-i" = "nav.jump_forward"
 "q" = { cmd = "pane.close", desc = "close pane" }
-"'" = "mark.jump_prompt"
+"'" = { cmd = "mark.jump_prompt", desc = "jump to mark" }
 "SPC SPC" = { cmd = "picker.commands", desc = "command palette" }
 "SPC ," = { cmd = "picker.buffers", desc = "buffers" }
 "SPC b" = { cmd = "picker.annotations", desc = "annotations" }
 "SPC f f" = { cmd = "file.open_dialog", desc = "open file" }
 "SPC f r" = { cmd = "picker.buffers", desc = "recent files" }
 "SPC f l" = { cmd = "library.open", desc = "library" }
+"SPC f y" = { cmd = "file.copy_path", desc = "copy file path" }
+"SPC f o" = { cmd = "file.reveal", desc = "reveal in folder" }
 "SPC s y" = { cmd = "picker.yanks", desc = "yank ring" }
+"SPC s c" = { cmd = "search.toggle_case", desc = "cycle search case" }
+"SPC s w" = { cmd = "search.toggle_whole_word", desc = "toggle whole word" }
+"SPC s x" = { cmd = "search.clear", desc = "clear search" }
+"SPC S s" = { cmd = "session.toggle", desc = "toggle session" }
+"SPC S x" = { cmd = "session.stop", desc = "stop session" }
+"SPC S i" = { cmd = "session.stats", desc = "session stats" }
 "SPC t z" = { cmd = "view.toggle_zen", desc = "zen mode" }
 "SPC t q" = { cmd = "view.settings_menu", desc = "quick settings" }
 "SPC w v" = { cmd = "pane.split_vertical", desc = "split" }
 "SPC w w" = { cmd = "pane.focus_next", desc = "next pane" }
 "SPC w x" = { cmd = "pane.swap", desc = "swap panes" }
 "SPC w s" = { cmd = "pane.toggle_sync_scroll", desc = "sync scroll" }
+"SPC w S" = { cmd = "workspace.save", desc = "save workspace" }
 "SPC w <" = { cmd = "pane.shrink", desc = "shrink pane" }
 "SPC w >" = { cmd = "pane.grow", desc = "grow pane" }
 "SPC w q" = { cmd = "pane.close", desc = "close pane" }
@@ -187,6 +203,11 @@ args = ["{selection}"]
 "Right" = "nav.scroll_right"
 "PageDown" = "nav.next_page"
 "PageUp" = "nav.prev_page"
+"] ]" = { cmd = "nav.next_chapter", desc = "next chapter" }
+"[ [" = { cmd = "nav.prev_chapter", desc = "prev chapter" }
+"] d" = { cmd = "diff.next", desc = "next diff page" }
+"[ d" = { cmd = "diff.prev", desc = "prev diff page" }
+"%" = { cmd = "nav.goto_percent", desc = "jump to percent" }
 "C-d" = "nav.half_page_down"
 "C-u" = "nav.half_page_up"
 "g g" = "nav.goto_first"
@@ -206,15 +227,18 @@ args = ["{selection}"]
 "N" = "search.prev"
 "f" = "link.follow"
 "F" = "link.peek"
-"m" = "mark.set_prompt"
-"SPC t d" = "view.toggle_shader"
-"SPC t m" = "view.toggle_smooth_scroll"
-"SPC t s" = "view.toggle_spread"
-"SPC t o" = "view.toggle_spread_offset"
-"SPC t p" = "view.toggle_scroll_mode"
-"SPC t r" = "view.toggle_direction"
+"m" = { cmd = "mark.set_prompt", desc = "set mark" }
+"SPC t d" = { cmd = "view.toggle_shader", desc = "cycle shader" }
+"SPC t m" = { cmd = "view.toggle_smooth_scroll", desc = "smooth scroll" }
+"SPC t s" = { cmd = "view.toggle_spread", desc = "toggle spread" }
+"SPC t o" = { cmd = "view.toggle_spread_offset", desc = "cover offset" }
+"SPC t p" = { cmd = "view.toggle_scroll_mode", desc = "scroll mode" }
+"SPC t r" = { cmd = "view.toggle_direction", desc = "reading direction" }
 "SPC t c" = { cmd = "view.toggle_crop", desc = "crop margins" }
-"SPC t t" = "picker.toc"
+"SPC t h" = { cmd = "view.toggle_header", desc = "toggle header" }
+"SPC t b" = { cmd = "view.toggle_statusline", desc = "toggle statusline" }
+"SPC t g" = { cmd = "view.toggle_progress_bar", desc = "toggle progress bar" }
+"SPC t t" = { cmd = "picker.toc", desc = "table of contents" }
 "K" = { cmd = "dict.lookup", desc = "dictionary lookup" }
 "SPC m" = "mode.magnify"
 "SPC r" = "mode.region_select"
@@ -224,14 +248,27 @@ args = ["{selection}"]
 "SPC a s" = { cmd = "tts.stop", desc = "stop read aloud" }
 "SPC a n" = { cmd = "tts.next", desc = "next sentence" }
 "SPC a p" = { cmd = "tts.prev", desc = "previous sentence" }
+"SPC a }" = { cmd = "tts.next_paragraph", desc = "next paragraph" }
+"SPC a {" = { cmd = "tts.prev_paragraph", desc = "previous paragraph" }
+"SPC w l" = { cmd = "picker.workspaces", desc = "load workspace" }
+"SPC d o" = { cmd = "dict.ocr", desc = "OCR -> dictionary" }
+"SPC t D" = { cmd = "diff.toggle", desc = "toggle document diff" }
+"SPC t i" = { cmd = "view.toggle_preserve_images", desc = "preserve images" }
 "SPC a =" = { cmd = "tts.speed_up", desc = "faster TTS" }
 "SPC a -" = { cmd = "tts.speed_down", desc = "slower TTS" }
 "SPC a ]" = { cmd = "tts.volume_up", desc = "louder TTS" }
 "SPC a [" = { cmd = "tts.volume_down", desc = "quieter TTS" }
 "SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
 "SPC h a" = { cmd = "highlight.add", desc = "highlight selection" }
+"SPC h 1" = { cmd = "highlight.add yellow", desc = "highlight yellow" }
+"SPC h 2" = { cmd = "highlight.add green", desc = "highlight green" }
+"SPC h 3" = { cmd = "highlight.add blue", desc = "highlight blue" }
+"SPC h 4" = { cmd = "highlight.add red", desc = "highlight red" }
+"SPC h 5" = { cmd = "highlight.add purple", desc = "highlight purple" }
+"SPC h c" = { cmd = "highlight.set_color", desc = "cycle highlight color" }
 "SPC h d" = { cmd = "highlight.remove", desc = "remove highlight" }
-"SPC h l" = { cmd = "picker.annotations", desc = "highlights" }
+"SPC h l" = { cmd = "picker.annotations", desc = "annotations" }
+"SPC h f" = { cmd = "picker.highlights", desc = "highlights only" }
 "SPC h e" = { cmd = "highlight.export", desc = "export highlights" }
 
 [keymap.welcome]

@@ -367,12 +367,17 @@ fn resolve_scale_with_metrics(
 }
 
 pub fn row_index_for_page(rows: &[SpreadRow], page_idx: u32) -> usize {
-    // Out-of-range pages (e.g. a stale anchor after a reload shrinks the
-    // book) fall back to the last row, not the first. Empty input keeps
-    // the previous `0` (handled by callers' empty guards / saturating_sub).
-    rows.iter()
-        .position(|r| r.contains_page(page_idx))
-        .unwrap_or_else(|| rows.len().saturating_sub(1))
+    // Rows are built in strictly increasing `min_page()` order; binary-search
+    // instead of scanning linearly on large documents. Out-of-range pages
+    // (e.g. a stale anchor after a reload shrinks the book) fall back to the
+    // last row, not the first.
+    let idx = rows.partition_point(|r| r.min_page() <= page_idx);
+    if let Some(cand) = idx.checked_sub(1)
+        && rows[cand].contains_page(page_idx)
+    {
+        return cand;
+    }
+    rows.len().saturating_sub(1)
 }
 
 /// Pick the active page inside a row by largest visible vertical slice
@@ -438,15 +443,49 @@ impl ComputedLayout {
         )
     }
 
+    /// Slice of rows intersecting the vertical document band `[top, bottom]`
+    /// in O(log N) via `partition_point` (rows are ordered by `doc_y`).
+    pub fn visible_rows_in_band(&self, top: f32, bottom: f32) -> &[PositionedRow] {
+        let start = self
+            .rows
+            .partition_point(|row| row.doc_y + row.height_px < top);
+        let end = start + self.rows[start..].partition_point(|row| row.doc_y <= bottom);
+        &self.rows[start..end]
+    }
+
+    /// Page under document coordinates `(doc_x, doc_y)`, found in O(log N).
+    pub fn page_at_doc_point(&self, doc_x: f32, doc_y: f32) -> Option<&PositionedPage> {
+        for row in self.visible_rows_in_band(doc_y, doc_y) {
+            for p in &row.pages {
+                if doc_x >= p.doc_x
+                    && doc_x <= p.doc_x + p.width_px
+                    && doc_y >= p.doc_y
+                    && doc_y <= p.doc_y + p.height_px
+                {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    /// Locate a positioned page by index in O(log N) (rows are ordered by min page).
+    pub fn find_page(&self, page_idx: u32) -> Option<&PositionedPage> {
+        let idx = self
+            .rows
+            .partition_point(|r| r.pages.iter().map(|p| p.page_idx).min().unwrap_or(0) <= page_idx);
+        let row = self.rows.get(idx.checked_sub(1)?)?;
+        row.pages.iter().find(|p| p.page_idx == page_idx)
+    }
+
     /// Page indices of every row intersecting the viewport, in row
     /// order (duplicates possible when a page spans rows — callers
     /// only test membership).
     pub fn visible_page_indices(&self) -> Vec<u32> {
         let top = self.scroll_y;
         let bottom = top + self.viewport_h;
-        self.rows
+        self.visible_rows_in_band(top, bottom)
             .iter()
-            .filter(|row| row.doc_y + row.height_px >= top && row.doc_y <= bottom)
             .flat_map(|row| row.pages.iter().map(|page| page.page_idx))
             .collect()
     }
@@ -795,12 +834,12 @@ pub fn anchor_from_scroll(
         &layout.rows[0]
     } else {
         // Pick the row whose interval covers `scroll_y`, or the first row whose padded bottom > scroll_y.
+        let idx = layout.rows.partition_point(|candidate| {
+            candidate.doc_y + candidate.height_px - CONTINUOUS_TOP_PAD_PX * 0.5 <= scroll_y
+        });
         layout
             .rows
-            .iter()
-            .find(|candidate| {
-                candidate.doc_y + candidate.height_px - CONTINUOUS_TOP_PAD_PX * 0.5 > scroll_y
-            })
+            .get(idx)
             .or_else(|| layout.rows.last())
             .unwrap_or(&layout.rows[0])
     };
@@ -850,10 +889,14 @@ pub fn zoom_around_cursor_with_metrics(
     let doc_cursor_x = old_layout.scroll_x + cursor_x;
     let doc_cursor_y = old_layout.scroll_y + cursor_y;
 
-    // Locate target row in old layout closest to doc_cursor_y.
-    let target_row_pos = old_layout
+    // Locate target row in old layout closest to doc_cursor_y in O(log N).
+    let idx = old_layout
         .rows
-        .iter()
+        .partition_point(|r| r.doc_y + r.height_px < doc_cursor_y);
+    let target_row_pos = [idx.checked_sub(1), Some(idx)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| old_layout.rows.get(i))
         .min_by(|a, b| {
             let da = distance_to_interval(doc_cursor_y, a.doc_y, a.doc_y + a.height_px);
             let db = distance_to_interval(doc_cursor_y, b.doc_y, b.doc_y + b.height_px);
@@ -888,6 +931,10 @@ pub fn zoom_around_cursor_with_metrics(
         viewport_h,
         metrics,
     );
+
+    if new_layout.rows.is_empty() {
+        return (ZoomMode::Manual(clamped_scale), old_anchor);
+    }
 
     let new_row = if old_view.scroll_mode == ScrollMode::Paged {
         &new_layout.rows[0]
@@ -987,6 +1034,7 @@ mod tests {
             direction,
             spread_offset,
             shader: crate::pane::ShaderMode::None,
+            preserve_images: true,
             smooth_scroll: false,
             scroll_step_px: 64.0,
         };

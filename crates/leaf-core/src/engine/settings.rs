@@ -6,6 +6,7 @@ impl AppState {
         FloatPayload::SettingsMenu {
             selected: 0,
             shader: view.shader.label().unwrap_or("NONE").to_owned(),
+            preserve_images: view.preserve_images,
             zoom: match view.zoom_mode {
                 crate::pane::ZoomMode::FitWidth => "FIT-W".to_owned(),
                 crate::pane::ZoomMode::FitPage => "FIT-P".to_owned(),
@@ -16,6 +17,7 @@ impl AppState {
             paged: view.scroll_mode == crate::pane::ScrollMode::Paged,
             smooth: view.smooth_scroll,
             zen: self.zen_mode,
+            diff: self.diff_active(),
         }
     }
 

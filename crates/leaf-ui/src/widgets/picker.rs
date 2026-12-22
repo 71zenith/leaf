@@ -26,7 +26,7 @@ struct InterceptedInput<'a, M> {
     inner: Element<'a, M>,
     ime_preedit: bool,
     on_command: fn(CommandInvocation) -> M,
-    on_edit: fn(PickerEdit) -> M,
+    on_edit: fn(PickerEdit, Option<u32>) -> M,
     picker_bindings: &'a BTreeMap<String, BindingValue>,
     query: String,
     cursor: usize,
@@ -133,8 +133,8 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
             shell.capture_event();
             return;
         }
-        if let Some(edit) = self.intercept_edit(event, layout, cursor, tree) {
-            shell.publish((self.on_edit)(edit));
+        if let Some((edit, repeat_code)) = self.intercept_edit(event, layout, cursor, tree) {
+            shell.publish((self.on_edit)(edit, repeat_code));
             shell.capture_event();
             return;
         }
@@ -169,44 +169,54 @@ impl<'a, M> InterceptedInput<'a, M> {
         layout: Layout,
         cursor: mouse::Cursor,
         tree: &mut Tree,
-    ) -> Option<PickerEdit> {
+    ) -> Option<(PickerEdit, Option<u32>)> {
         let state = tree.state.downcast_mut::<InterceptedState>();
         let query_chars = self.query.chars().count();
         match event {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 modified_key: Key::Character(text),
                 modifiers,
+                physical_key,
+                repeat,
                 ..
             }) if !self.ime_preedit
                 && !modifiers.control()
                 && !modifiers.alt()
                 && !modifiers.logo() =>
             {
-                Some(PickerEdit::Insert(text.to_string()))
+                let repeat_code = (*repeat)
+                    .then(|| crate::input::physical_key_to_code(physical_key))
+                    .flatten();
+                Some((PickerEdit::Insert(text.to_string()), repeat_code))
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 modified_key: Key::Named(named),
                 modifiers,
+                physical_key,
+                repeat,
                 ..
             }) if !self.ime_preedit
                 && !modifiers.control()
                 && !modifiers.alt()
                 && !modifiers.logo() =>
             {
+                let repeat_code = (*repeat)
+                    .then(|| crate::input::physical_key_to_code(physical_key))
+                    .flatten();
                 match named {
-                    Named::Space => Some(PickerEdit::Insert(" ".to_owned())),
-                    Named::Backspace => Some(PickerEdit::Backspace),
-                    Named::Delete => Some(PickerEdit::Delete),
-                    Named::ArrowLeft => Some(PickerEdit::MoveLeft),
-                    Named::ArrowRight => Some(PickerEdit::MoveRight),
-                    Named::Home => Some(PickerEdit::Home),
-                    Named::End => Some(PickerEdit::End),
+                    Named::Space => Some((PickerEdit::Insert(" ".to_owned()), repeat_code)),
+                    Named::Backspace => Some((PickerEdit::Backspace, None)),
+                    Named::Delete => Some((PickerEdit::Delete, None)),
+                    Named::ArrowLeft => Some((PickerEdit::MoveLeft, None)),
+                    Named::ArrowRight => Some((PickerEdit::MoveRight, None)),
+                    Named::Home => Some((PickerEdit::Home, None)),
+                    Named::End => Some((PickerEdit::End, None)),
                     _ => None,
                 }
             }
             Event::InputMethod(iced::advanced::input_method::Event::Commit(text)) => {
                 state.preedit.clear();
-                Some(PickerEdit::Insert(text.clone()))
+                Some((PickerEdit::Insert(text.clone()), None))
             }
             Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
                 state.preedit.clone_from(text);
@@ -220,14 +230,18 @@ impl<'a, M> InterceptedInput<'a, M> {
                 if cursor.is_over(layout.bounds()) =>
             {
                 let col = if let Some(point) = cursor.position() {
-                    let rel = point.x - (layout.bounds().x + SPACING_XS);
+                    let bounds = layout.bounds();
+                    let avail_w = (bounds.width - SPACING_XS * 2.0 - 2.0).max(1.0);
+                    let cur_px = self.cursor.min(query_chars) as f32 * self.char_advance;
+                    let scroll_x = (cur_px - avail_w).max(0.0);
+                    let rel = point.x - (bounds.x + SPACING_XS) + scroll_x;
                     (rel / self.char_advance.max(1.0))
                         .round()
                         .clamp(0.0, query_chars as f32) as usize
                 } else {
                     query_chars
                 };
-                Some(PickerEdit::SetCursor(col))
+                Some((PickerEdit::SetCursor(col), None))
             }
             _ => None,
         }
@@ -292,7 +306,10 @@ impl<'a, M> InterceptedInput<'a, M> {
         let cursor = self.cursor.min(query_chars);
         let before: String = self.query.chars().take(cursor).collect();
         let after: String = self.query.chars().skip(cursor).collect();
-        let mut x = text_x;
+        let avail_w = (bounds.width - SPACING_XS * 2.0 - 2.0).max(1.0);
+        let cursor_offset_px = cursor as f32 * self.char_advance;
+        let scroll_x = (cursor_offset_px - avail_w).max(0.0);
+        let mut x = text_x - scroll_x;
         if !before.is_empty() {
             renderer.fill_text(
                 mk_text(before),
@@ -300,9 +317,9 @@ impl<'a, M> InterceptedInput<'a, M> {
                 self.text_color,
                 clip,
             );
-            x += cursor as f32 * self.char_advance;
+            x += cursor_offset_px;
         }
-        draw_cursor(renderer, x);
+        draw_cursor(renderer, x.clamp(text_x, text_x + avail_w));
         if !state.preedit.is_empty() {
             renderer.fill_text(
                 mk_text(state.preedit.clone()),
@@ -417,7 +434,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     max_card_width: f32,
     window_width: f32,
     ime_preedit: bool,
-    on_edit: fn(PickerEdit) -> M,
+    on_edit: fn(PickerEdit, Option<u32>) -> M,
     on_noop: fn(String) -> M,
     on_command: fn(CommandInvocation) -> M,
     on_backdrop_click: M,
@@ -673,7 +690,7 @@ fn render_highlighted_label<'a, M: 'a>(
     }
 
     let truncated = super::truncate_ellipsis(&candidate.primary, max_chars);
-    let max_hit_idx = if truncated.len() == candidate.primary.len() {
+    let max_hit_idx = if truncated == candidate.primary {
         usize::MAX
     } else {
         max_chars.saturating_sub(1)

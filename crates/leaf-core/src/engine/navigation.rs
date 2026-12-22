@@ -407,6 +407,44 @@ impl AppState {
         self.persist_pane_doc_state(slot);
     }
 
+    /// Jump to the next or previous TOC chapter from the active page (`]]` / `[[`).
+    pub fn step_chapter(&mut self, forward: bool) {
+        let slot = self.active_slot;
+        let pane = self.layout.active_pane(slot);
+        let Some(buffer_id) = pane.buffer_id else {
+            return;
+        };
+        let active_page = pane.active_page;
+        let Some(buffer) = self.buffers.get(buffer_id) else {
+            return;
+        };
+        if buffer.toc.is_empty() {
+            self.push_toast(
+                NotifySeverity::Info,
+                "No chapters",
+                "Document has no table of contents",
+            );
+            return;
+        }
+        let target = if forward {
+            buffer
+                .toc
+                .iter()
+                .find(|e| e.page_idx > active_page)
+                .map(|e| (e.page_idx, e.norm_y))
+        } else {
+            buffer
+                .toc
+                .iter()
+                .rev()
+                .find(|e| e.page_idx < active_page)
+                .map(|e| (e.page_idx, e.norm_y))
+        };
+        if let Some((page, norm_y)) = target {
+            self.jump_to_page(slot, page, norm_y, true);
+        }
+    }
+
     pub fn jump_to_page(
         &mut self,
         slot: SplitSlot,

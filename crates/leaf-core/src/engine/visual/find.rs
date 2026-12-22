@@ -96,7 +96,7 @@ impl AppState {
         if let Some(v) = &mut self.visual {
             v.yank_pending = false;
         }
-        let Some(text) = self.ensure_page_text(buffer_id, page).cloned() else {
+        let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
             return;
         };
         if text.chars.is_empty() {
@@ -127,6 +127,317 @@ impl AppState {
         self.schedule_renders_for_slot(self.active_slot);
     }
 
+    /// Paragraph text object (`ip` / `ap`): selects the contiguous MuPDF text
+    /// block (`block_idx`) containing the visual cursor.
+    pub(super) fn visual_select_paragraph(&mut self, count: u32, effects: &mut Vec<EngineEffect>) {
+        let Some(visual_state) = self.visual.clone() else {
+            return;
+        };
+        let yank = visual_state.yank_pending;
+        let count = if yank {
+            visual_state.yank_count.saturating_mul(count.max(1))
+        } else {
+            count.max(1)
+        };
+        let buffer_id = visual_state.buffer_id;
+        let page = visual_state.cursor.page;
+        if let Some(v) = &mut self.visual {
+            v.yank_pending = false;
+        }
+        let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
+            return;
+        };
+        if text.chars.is_empty() {
+            return;
+        }
+        let cur = visual_state.cursor.idx.min(text.chars.len() - 1);
+        let start_block = text.chars[cur].block_idx;
+        let first = text
+            .chars
+            .iter()
+            .position(|c| c.block_idx == start_block)
+            .unwrap_or(cur);
+        let mut last = cur;
+        let mut blocks_seen = 1u32;
+        let mut cur_block = start_block;
+        for (i, ch) in text.chars.iter().enumerate().skip(first) {
+            if ch.block_idx != cur_block {
+                if blocks_seen >= count.max(1) {
+                    break;
+                }
+                cur_block = ch.block_idx;
+                blocks_seen += 1;
+            }
+            last = i;
+        }
+        self.apply_visual_object_span(page, first, last, yank, effects);
+    }
+
+    /// Sentence text object (`is` / `as`) in visual mode.
+    pub(super) fn visual_select_sentence(
+        &mut self,
+        around: bool,
+        count: u32,
+        effects: &mut Vec<EngineEffect>,
+    ) {
+        let Some(visual_state) = self.visual.clone() else {
+            return;
+        };
+        let yank = visual_state.yank_pending;
+        let count = if yank {
+            visual_state.yank_count.saturating_mul(count.max(1))
+        } else {
+            count.max(1)
+        };
+        let buffer_id = visual_state.buffer_id;
+        let page = visual_state.cursor.page;
+        if let Some(v) = &mut self.visual {
+            v.yank_pending = false;
+        }
+        let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
+            return;
+        };
+        if text.chars.is_empty() {
+            return;
+        }
+        let n = text.chars.len();
+        let cur = visual_state.cursor.idx.min(n - 1);
+        let is_term = |c: char| matches!(c, '.' | '!' | '?');
+        let start_block = text.chars[cur].block_idx;
+        let mut first = cur;
+        while first > 0 {
+            let prev = &text.chars[first - 1];
+            if prev.block_idx != start_block || is_term(prev.ch) {
+                break;
+            }
+            first -= 1;
+        }
+        while first < cur && text.chars[first].ch.is_whitespace() {
+            first += 1;
+        }
+        let mut last = cur;
+        let mut remaining = count;
+        while last + 1 < n {
+            let ch = text.chars[last].ch;
+            if is_term(ch) {
+                remaining -= 1;
+                if remaining == 0 {
+                    break;
+                }
+            }
+            if text.chars[last + 1].block_idx != text.chars[last].block_idx {
+                remaining = remaining.saturating_sub(1);
+                if remaining == 0 {
+                    break;
+                }
+            }
+            last += 1;
+        }
+        if around {
+            while last + 1 < n
+                && text.chars[last + 1].block_idx == text.chars[last].block_idx
+                && text.chars[last + 1].ch.is_whitespace()
+            {
+                last += 1;
+            }
+        }
+        self.apply_visual_object_span(page, first, last, yank, effects);
+    }
+
+    /// Delimited quote/bracket text object (`i"` / `a"` / `i(` / `a(` / `i[` / `a[` / `i{` / `a{`).
+    pub(super) fn visual_select_delimited(
+        &mut self,
+        open: char,
+        close: char,
+        around: bool,
+        effects: &mut Vec<EngineEffect>,
+    ) {
+        let Some(visual_state) = self.visual.clone() else {
+            return;
+        };
+        let yank = visual_state.yank_pending;
+        let buffer_id = visual_state.buffer_id;
+        let page = visual_state.cursor.page;
+        if let Some(v) = &mut self.visual {
+            v.yank_pending = false;
+        }
+        let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
+            return;
+        };
+        if text.chars.is_empty() {
+            return;
+        }
+        let n = text.chars.len();
+        let cur = visual_state.cursor.idx.min(n - 1);
+        let (left, right) = if open == close {
+            let l = (0..=cur).rev().find(|&i| text.chars[i].ch == open);
+            let r = (cur + 1..n).find(|&i| text.chars[i].ch == close);
+            match (l, r) {
+                (Some(l), Some(r)) => (l, r),
+                _ => return,
+            }
+        } else {
+            let mut depth = 0i32;
+            let mut l_found = None;
+            for i in (0..=cur).rev() {
+                let ch = text.chars[i].ch;
+                if ch == close && i != cur {
+                    depth += 1;
+                } else if ch == open {
+                    if depth == 0 {
+                        l_found = Some(i);
+                        break;
+                    }
+                    depth -= 1;
+                }
+            }
+            let Some(l) = l_found else {
+                return;
+            };
+            let mut depth = 0i32;
+            let mut r_found = None;
+            for i in (l + 1)..n {
+                let ch = text.chars[i].ch;
+                if ch == open {
+                    depth += 1;
+                } else if ch == close {
+                    if depth == 0 {
+                        r_found = Some(i);
+                        break;
+                    }
+                    depth -= 1;
+                }
+            }
+            let Some(r) = r_found else {
+                return;
+            };
+            (l, r)
+        };
+        let (first, last) = if around {
+            (left, right)
+        } else if left < right.saturating_sub(1) {
+            (left + 1, right - 1)
+        } else {
+            return;
+        };
+        self.apply_visual_object_span(page, first, last, yank, effects);
+    }
+
+    fn apply_visual_object_span(
+        &mut self,
+        page: u32,
+        first: usize,
+        last: usize,
+        yank: bool,
+        effects: &mut Vec<EngineEffect>,
+    ) {
+        if yank {
+            let first_pos = VisualPos { page, idx: first };
+            self.visual_copy_range(first_pos, VisualPos { page, idx: last }, false, effects);
+            if let Some(v) = &mut self.visual {
+                v.flash = Some((first_pos, VisualPos { page, idx: last }));
+                v.cursor = first_pos;
+                v.anchor = first_pos;
+                v.curswant = -1.0;
+            }
+            self.visual_ensure_visible();
+            self.schedule_renders_for_slot(self.active_slot);
+            return;
+        }
+        if let Some(v) = &mut self.visual {
+            v.kind = VisualKind::Char;
+            v.anchor = VisualPos { page, idx: first };
+            v.cursor = VisualPos { page, idx: last };
+            v.curswant = -1.0;
+        }
+        self.visual_ensure_visible();
+        self.refresh_selection_or_search_flag();
+        self.schedule_renders_for_slot(self.active_slot);
+    }
+
+    /// Set a bookmark register (`m<a-z>`) at the current visual cursor position.
+    pub(super) fn visual_set_mark(&mut self, register: char) {
+        let Some(v) = self.visual.clone() else {
+            return;
+        };
+        let Some(buffer) = self.buffers.get(v.buffer_id) else {
+            return;
+        };
+        let path = buffer.path.clone();
+        let title = buffer.title.clone();
+        let (norm_x, norm_y) = self
+            .ensure_page_text_arc(v.buffer_id, v.cursor.page)
+            .and_then(|t| {
+                t.chars
+                    .get(v.cursor.idx)
+                    .map(|c| (c.rect_norm[0], c.rect_norm[1]))
+            })
+            .unwrap_or((0.0, 0.0));
+        let scope_path = register.is_ascii_lowercase().then(|| path.clone());
+        let entry = crate::bookmarks::BookmarkEntry {
+            scope_path,
+            register,
+            target_path: path,
+            title,
+            label: format!("p.{}", v.cursor.page + 1),
+            page: v.cursor.page,
+            norm_y,
+            norm_x,
+            updated_at: self.clock.unix_secs(),
+        };
+        self.bookmarks.insert(entry.clone());
+        if let Some(store) = &self.store {
+            store.upsert_bookmark(entry);
+        }
+        self.push_toast(
+            NotifySeverity::Info,
+            format!("Mark '{register}' set"),
+            format!("p.{}", v.cursor.page + 1),
+        );
+    }
+
+    /// Jump/extend the visual cursor to a mark register (`'<a-z>` / `` `<a-z> ``).
+    pub(super) fn visual_jump_mark(&mut self, register: char) {
+        let Some(v) = self.visual.clone() else {
+            return;
+        };
+        let Some(path) = self.buffers.get(v.buffer_id).map(|b| b.path.clone()) else {
+            return;
+        };
+        let entry = if register.is_ascii_lowercase() {
+            self.bookmarks.get_for_doc(Some(&path), register).cloned()
+        } else {
+            self.bookmarks
+                .get_for_doc(None, register)
+                .filter(|b| b.target_path == path)
+                .cloned()
+        };
+        let Some(entry) = entry else {
+            self.push_toast(
+                NotifySeverity::Warn,
+                format!("Mark '{register}' not set"),
+                "No mark in current document",
+            );
+            return;
+        };
+        let target_idx = self
+            .ensure_page_text_arc(v.buffer_id, entry.page)
+            .map(|t| crate::pane::visual::visual_index_at(&t, entry.norm_x, entry.norm_y))
+            .unwrap_or(0);
+        if let Some(vis) = &mut self.visual {
+            vis.cursor = VisualPos {
+                page: entry.page,
+                idx: target_idx,
+            };
+            if vis.kind == VisualKind::Caret {
+                vis.anchor = vis.cursor;
+            }
+            vis.curswant = -1.0;
+        }
+        self.visual_ensure_visible();
+        self.schedule_renders_for_slot(self.active_slot);
+    }
+
     pub(in crate::engine) fn visual_ensure_visible(&mut self) {
         let Some(visual_state) = self.visual.clone() else {
             return;
@@ -150,7 +461,7 @@ impl AppState {
             return;
         }
         let caret_page = visual_state.cursor.page;
-        let text = self.ensure_page_text(buffer_id, caret_page).cloned();
+        let text = self.ensure_page_text_arc(buffer_id, caret_page);
         let caret_norm_y = text
             .as_ref()
             .filter(|t| !t.chars.is_empty())

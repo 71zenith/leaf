@@ -311,10 +311,12 @@ impl AppState {
         let target_slot = if in_split {
             if !self.layout.is_dual() {
                 self.split_active();
-            }
-            match self.active_slot {
-                SplitSlot::Primary => SplitSlot::Secondary,
-                SplitSlot::Secondary => SplitSlot::Primary,
+                SplitSlot::Secondary
+            } else {
+                match self.active_slot {
+                    SplitSlot::Primary => SplitSlot::Secondary,
+                    SplitSlot::Secondary => SplitSlot::Primary,
+                }
             }
         } else {
             self.active_slot

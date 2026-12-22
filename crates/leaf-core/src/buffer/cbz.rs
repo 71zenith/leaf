@@ -2,8 +2,6 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::path::Path;
 
-use zip::ZipArchive;
-
 use crate::error::{LeafError, Result};
 
 const MUPDF_CBZ_EXTS: &[&str] = &[
@@ -29,12 +27,8 @@ pub(crate) fn remap_page_index(remap: Option<&[usize]>, logical_page: usize) -> 
 /// mirror MuPDF's internal `mucbz.c` index order, filter `__MACOSX` / `._*` junk
 /// and non-image entries, and sort logical pages using `natord`.
 pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
-    // Validate as a zip the way the zip crate would (error parity).
-    let _archive = ZipArchive::new(File::open(path)?)?;
-
-    // Entry names exactly as MuPDF's unzip.c decodes them (see
-    // read_mupdf_entry_names): MuPDF sorts/pages by the *decoded*
-    // name, so raw CD bytes would misorder legacy-encoded archives.
+    // Entry names decoded directly from the ZIP central directory in a single
+    // pass (validating EOCD/ZIP64/CD headers and mirroring MuPDF's unzip.c).
     let mupdf_names = read_mupdf_entry_names(path)?;
     let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(mupdf_names.len());
     for raw in mupdf_names {

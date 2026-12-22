@@ -216,6 +216,14 @@ impl LeafApp {
                 self.apply_effects()
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if self.engine.picker().is_some() {
+                    let dy_rows = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => -y,
+                        mouse::ScrollDelta::Pixels { y, .. } => -y / 24.0,
+                    };
+                    self.engine.handle_picker_wheel(dy_rows);
+                    return Task::none();
+                }
                 let slot = self.slot_at_cursor();
                 let line_height_px = self.engine.config().raw.view.wheel_scroll_px;
                 let dy_px = match delta {

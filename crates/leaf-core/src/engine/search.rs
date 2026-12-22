@@ -50,6 +50,8 @@ impl AppState {
             crate::search::is_query_case_sensitive(&trimmed, self.config.raw.search.case_mode);
         let max_hits = crate::config::constants::SEARCH_MAX_HITS;
         let total_pages = buffer.page_count();
+        let start_page =
+            (self.active_pane().active_page as usize).min(total_pages.saturating_sub(1));
         let job = SearchDocumentJob {
             buffer_id,
             generation: buffer_generation(buffer_id),
@@ -60,8 +62,10 @@ impl AppState {
             format: buffer.format,
             query: trimmed,
             case_sensitive,
+            whole_word: self.search_whole_word,
             max_hits,
             total_pages,
+            start_page,
             cbz_remap: buffer.cbz_remap.clone(),
         };
 

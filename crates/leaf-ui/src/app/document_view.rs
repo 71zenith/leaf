@@ -53,7 +53,8 @@ impl LeafApp {
             let py = page_pos.doc_y - display_scroll_y;
             let link_x = px + item.link.rect_norm[0] * page_pos.width_px;
             let link_y = py + item.link.rect_norm[1] * page_pos.height_px;
-            let badge_width = (item.label.len() as f32 * char_advance + 2.0 * SPACING_XS).ceil();
+            let badge_width =
+                (item.label.chars().count() as f32 * char_advance + 2.0 * SPACING_XS).ceil();
             let clamped_x = link_x.clamp(
                 SPACING_XS,
                 (viewport_width - badge_width - SPACING_XS).max(SPACING_XS),
@@ -63,8 +64,10 @@ impl LeafApp {
                 (viewport_height - badge_height - SPACING_XS).max(SPACING_XS),
             );
 
-            let typed_len = hints.typed.len().min(item.label.len());
-            let (typed_part, remaining_part) = item.label.split_at(typed_len);
+            let (typed_part, remaining_part) = match item.label.strip_prefix(&hints.typed) {
+                Some(rest) => (hints.typed.as_str(), rest),
+                None => ("", item.label.as_str()),
+            };
             let mut label_row = row![].align_y(Vertical::Center);
             if !typed_part.is_empty() {
                 label_row = label_row.push(
@@ -126,7 +129,7 @@ impl LeafApp {
         let is_dark = view.shader == leaf_core::pane::ShaderMode::Dark;
         let selection_rgb = ui.palette.base0d;
         let active_hit_rgb = ui.palette.base0a;
-        let show_search_for_pane = self.engine.active_pane().buffer_id == Some(buffer.id);
+        let show_search_for_pane = self.engine.search().buffer_id == Some(buffer.id);
 
         let mut pages = Vec::new();
         let mut frame_rects = Vec::new();
@@ -163,6 +166,8 @@ impl LeafApp {
                     );
                 let page_x = p.doc_x - display_scroll_x;
                 let page_y = p.doc_y - display_scroll_y;
+                let page_key = buffer.page_key(p.page_idx);
+                let crop_uv = self.engine.page_crop_uv(&page_key);
                 pages.push(DrawPageQuad {
                     tile_id,
                     rect: Rectangle {
@@ -171,9 +176,45 @@ impl LeafApp {
                         width: p.width_px,
                         height: p.height_px,
                     },
-                    uv_rect: self.engine.page_crop_uv(&buffer.page_key(p.page_idx)),
+                    uv_rect: crop_uv,
                     shader_mode: view.shader,
                 });
+
+                // Preserve embedded images in original colors when Dark/Sepia
+                // shader is active and `preserve_images` is enabled.
+                if view.shader != leaf_core::pane::ShaderMode::None
+                    && view.preserve_images
+                    && buffer.format != leaf_core::buffer::DocFormat::Cbz
+                    && let Some(images) = self.engine.cached_page_images(&page_key)
+                {
+                    let [cx, cy, cw, ch] = crop_uv;
+                    let cw = cw.max(1e-4);
+                    let ch = ch.max(1e-4);
+                    for &[ix0, iy0, ix1, iy1] in images {
+                        let vx0 = ix0.max(cx);
+                        let vy0 = iy0.max(cy);
+                        let vx1 = ix1.min(cx + cw);
+                        let vy1 = iy1.min(cy + ch);
+                        if vx1 <= vx0 + 1e-4 || vy1 <= vy0 + 1e-4 {
+                            continue;
+                        }
+                        let rx0 = (vx0 - cx) / cw;
+                        let ry0 = (vy0 - cy) / ch;
+                        let rw = (vx1 - vx0) / cw;
+                        let rh = (vy1 - vy0) / ch;
+                        pages.push(DrawPageQuad {
+                            tile_id,
+                            rect: Rectangle {
+                                x: page_x + rx0 * p.width_px,
+                                y: page_y + ry0 * p.height_px,
+                                width: rw * p.width_px,
+                                height: rh * p.height_px,
+                            },
+                            uv_rect: [vx0, vy0, vx1 - vx0, vy1 - vy0],
+                            shader_mode: leaf_core::pane::ShaderMode::None,
+                        });
+                    }
+                }
 
                 // Hovered link visual highlight (`base0D` tint + crisp 1px border).
                 if is_focused
@@ -253,8 +294,34 @@ impl LeafApp {
                     });
                 }
 
-                for r in self.engine.highlight_rects_for_page(buffer.id, p.page_idx) {
-                    let hl_rgb = ui.palette.base0a;
+                for (r, diff_kind) in self.engine.diff_rects_for_pane(pane.id, p.page_idx) {
+                    let diff_rgb = match diff_kind {
+                        leaf_core::engine::sessions::DiffKind::Changed => ui.palette.base0a,
+                        leaf_core::engine::sessions::DiffKind::OnlyHere => ui.palette.base0b,
+                    };
+                    overlay_rects.push(DrawSolidRect {
+                        rect: Rectangle {
+                            x: page_x + r[0] * p.width_px,
+                            y: page_y + r[1] * p.height_px,
+                            width: (r[2] - r[0]) * p.width_px,
+                            height: (r[3] - r[1]) * p.height_px,
+                        },
+                        color: [diff_rgb.r, diff_rgb.g, diff_rgb.b, 0.22],
+                        border_color: Some([diff_rgb.r, diff_rgb.g, diff_rgb.b, 0.70]),
+                    });
+                }
+
+                for (r, hl_color) in self
+                    .engine
+                    .colored_highlight_rects_for_page(buffer.id, p.page_idx)
+                {
+                    let hl_rgb = match hl_color {
+                        leaf_core::highlights::HighlightColor::Yellow => ui.palette.base0a,
+                        leaf_core::highlights::HighlightColor::Green => ui.palette.base0b,
+                        leaf_core::highlights::HighlightColor::Blue => ui.palette.base0d,
+                        leaf_core::highlights::HighlightColor::Red => ui.palette.base08,
+                        leaf_core::highlights::HighlightColor::Purple => ui.palette.base0e,
+                    };
                     overlay_rects.push(DrawSolidRect {
                         rect: Rectangle {
                             x: page_x + r[0] * p.width_px,
@@ -433,7 +500,7 @@ impl LeafApp {
 
         let program = ViewportProgram {
             pane_id: pane.id,
-            interactive: true,
+            interactive: self.engine.picker().is_none(),
             is_focused,
             over_link,
             is_region_select,
@@ -475,14 +542,8 @@ impl LeafApp {
         // Anchor on the lens box's clamped centre, not the raw reticle:
         // at pane edges the box is displaced inward.
         let (center_x, center_y) = (lens_x + lens_width * 0.5, lens_y + lens_height * 0.5);
-        let target_page = layout.rows.iter().flat_map(|r| r.pages.iter()).find(|p| {
-            let px = p.doc_x - display_scroll_x;
-            let py = p.doc_y - display_scroll_y;
-            center_x >= px
-                && center_x <= px + p.width_px
-                && center_y >= py
-                && center_y <= py + p.height_px
-        })?;
+        let target_page =
+            layout.page_at_doc_point(display_scroll_x + center_x, display_scroll_y + center_y)?;
 
         let px = target_page.doc_x - display_scroll_x;
         let py = target_page.doc_y - display_scroll_y;

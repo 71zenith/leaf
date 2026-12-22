@@ -192,9 +192,11 @@ fn extract_freq_meta(data: &Value) -> Option<(String, Option<i64>)> {
 }
 
 fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), String> {
+    let _ = connection.busy_timeout(std::time::Duration::from_millis(5000));
     connection
         .execute_batch(
-            "PRAGMA foreign_keys = ON;
+            "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
          CREATE TABLE IF NOT EXISTS dictionaries (
              id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -475,12 +477,12 @@ pub fn import_yomitan_zip(
         }
     }
 
-    if entry_count == 0 {
+    if entry_count == 0 && meta_count == 0 {
         // Nothing usable imported: failing here drops the transaction,
         // leaving any previous same-title dictionary intact (instead
         // of replacing it with an empty shell).
         return Err(format!(
-            "no term entries imported from \"{title}\" (no matching term banks or all rows malformed)"
+            "no term or metadata entries imported from \"{title}\" (no matching banks or all rows malformed)"
         ));
     }
 

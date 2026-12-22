@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use mupdf::Font;
@@ -17,6 +18,24 @@ thread_local! {
     // every installed font (the EPUB-open stall).
     static FONT_SOURCE: font_kit::source::SystemSource =
         font_kit::source::SystemSource::new();
+    // Active only while the current thread is inside an EPUB open/layout/render
+    // call, so `[epub] font_family` never hijacks PDF font substitution.
+    static EPUB_FONT_SCOPE_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) struct EpubFontScope;
+
+impl EpubFontScope {
+    pub(crate) fn enter() -> Self {
+        EPUB_FONT_SCOPE_DEPTH.with(|d| d.set(d.get().saturating_add(1)));
+        Self
+    }
+}
+
+impl Drop for EpubFontScope {
+    fn drop(&mut self) {
+        EPUB_FONT_SCOPE_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
 }
 
 #[derive(Clone)]
@@ -244,6 +263,48 @@ fn entry_with_glyph_using(
         .weight(if bold { Weight::BOLD } else { Weight::NORMAL })
         .style(if italic { Style::Italic } else { Style::Normal });
     const SMALL: u64 = 16_000_000;
+    // Cap unranked fallback probes so a missing exotic script never opens
+    // and parses hundreds of unrelated .ttf/.otf files from disk.
+    const MAX_UNRANKED_PROBES: usize = 12;
+
+    // For non-CJK scripts, try fontconfig generics BEFORE calling
+    // `all_families()`: a single match resolves Latin/Greek/Cyrillic/symbols
+    // without ever scanning the full system family list.
+    if !allow_large {
+        let generics: &[FamilyName] = if serif {
+            &[
+                FamilyName::Serif,
+                FamilyName::SansSerif,
+                FamilyName::Monospace,
+            ]
+        } else {
+            &[
+                FamilyName::SansSerif,
+                FamilyName::Serif,
+                FamilyName::Monospace,
+            ]
+        };
+        for generic in generics {
+            let Ok(handle) = source.select_best_match(std::slice::from_ref(generic), &style_props)
+            else {
+                continue;
+            };
+            if let font_kit::handle::Handle::Path { path, .. } = &handle
+                && std::fs::metadata(path)
+                    .map(|m| m.len() > SMALL)
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(loaded) = handle.load() else { continue };
+            if loaded.glyph_for_char(sample).is_some_and(|g| g != 0)
+                && let Some(entry) = entry_from_handle(&handle)
+            {
+                return Some(entry);
+            }
+        }
+    }
+
     let families = all_families();
     let covers = |family: &str, max_size: u64| -> Option<FontEntry> {
         let handle = source
@@ -300,41 +361,11 @@ fn entry_with_glyph_using(
                 return Some(entry);
             }
         }
-        return families.iter().filter_map(|f| covers(f, u64::MAX)).next();
-    }
-
-    // Fontconfig generics first: one match, usually the right small font.
-    let generics: &[FamilyName] = if serif {
-        &[
-            FamilyName::Serif,
-            FamilyName::SansSerif,
-            FamilyName::Monospace,
-        ]
-    } else {
-        &[
-            FamilyName::SansSerif,
-            FamilyName::Serif,
-            FamilyName::Monospace,
-        ]
-    };
-    for generic in generics {
-        let Ok(handle) = source.select_best_match(std::slice::from_ref(generic), &style_props)
-        else {
-            continue;
-        };
-        if let font_kit::handle::Handle::Path { path, .. } = &handle
-            && std::fs::metadata(path)
-                .map(|m| m.len() > SMALL)
-                .unwrap_or(false)
-        {
-            continue;
-        }
-        let Ok(loaded) = handle.load() else { continue };
-        if loaded.glyph_for_char(sample).is_some_and(|g| g != 0)
-            && let Some(entry) = entry_from_handle(&handle)
-        {
-            return Some(entry);
-        }
+        return families
+            .iter()
+            .take(MAX_UNRANKED_PROBES)
+            .filter_map(|f| covers(f, u64::MAX))
+            .next();
     }
 
     // Small faces first for non-CJK scripts.
@@ -343,7 +374,11 @@ fn entry_with_glyph_using(
             return Some(entry);
         }
     }
-    families.iter().filter_map(|f| covers(f, SMALL)).next()
+    families
+        .iter()
+        .take(MAX_UNRANKED_PROBES)
+        .filter_map(|f| covers(f, SMALL))
+        .next()
 }
 
 /// Family-name tokens used only to rank fallback candidates per script.
@@ -425,13 +460,22 @@ fn cached_font<K: Eq + std::hash::Hash + Clone>(
 
 /// EPUB reading-font override (`[epub] font_family`), pushed by the
 /// engine on config load/reload. `None` = publisher stacks decide.
+static HAS_EPUB_FONT_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static EPUB_FONT_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
 type EpubFontOverrideCache = Mutex<Option<HashMap<(String, bool, bool), Option<FontEntry>>>>;
 static EPUB_FONT_OVERRIDE_CACHE: EpubFontOverrideCache = Mutex::new(None);
 
 pub fn set_epub_font_family(family: Option<String>) {
     let family = family.filter(|name| !name.trim().is_empty());
-    *lock(&EPUB_FONT_OVERRIDE, "epub font override lock poisoned") = family;
+    let has_override = family.is_some();
+    {
+        // Write the value BEFORE publishing `HAS_EPUB_FONT_OVERRIDE` with
+        // Release ordering so concurrent workers never observe `true` before
+        // the new family string is stored.
+        let mut guard = lock(&EPUB_FONT_OVERRIDE, "epub font override lock poisoned");
+        *guard = family;
+        HAS_EPUB_FONT_OVERRIDE.store(has_override, Ordering::Release);
+    }
     if let Some(map) = lock(
         &EPUB_FONT_OVERRIDE_CACHE,
         "epub font override cache lock poisoned",
@@ -442,12 +486,23 @@ pub fn set_epub_font_family(family: Option<String>) {
     }
 }
 
+/// Initialize the calling thread's fontconfig `SystemSource` eagerly (called
+/// once on Worker 0 startup so the first EPUB open doesn't pay cold init).
+pub(crate) fn prewarm_font_source() {
+    init_mupdf_font_loader();
+    FONT_SOURCE.with(|_| {});
+}
+
 impl MupdfFontLoader for CachingFontLoader {
     fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
         // Reading-font override wins over the requested family; on
         // miss (family not installed) fall through to normal lookup.
         // Skip when exact metrics are required (e.g. PDF font substitution).
-        let override_family = if hints.needs_exact_metrics {
+        let in_epub = EPUB_FONT_SCOPE_DEPTH.with(|d| d.get() > 0);
+        let override_family = if !in_epub
+            || hints.needs_exact_metrics
+            || !HAS_EPUB_FONT_OVERRIDE.load(Ordering::Acquire)
+        {
             None
         } else {
             lock(&EPUB_FONT_OVERRIDE, "epub font override lock poisoned").clone()

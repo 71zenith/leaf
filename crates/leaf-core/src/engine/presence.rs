@@ -111,7 +111,14 @@ impl AppState {
         // The active row is what the renderer treats as current, so
         // analytics reads it from the layout rather than re-deriving
         // it from `pane.active_page`.
-        if let Some(row) = layout.rows.get(layout.active_row) {
+        // In Paged mode `layout.rows` holds only the single visible row at
+        // index 0 while `active_row` is its global row index; match by `row_idx`.
+        let row = layout
+            .rows
+            .iter()
+            .find(|r| r.row_idx == layout.active_row)
+            .or_else(|| layout.rows.first());
+        if let Some(row) = row {
             for page in &row.pages {
                 if pages.len() < 2 {
                     pages.push(page.page_idx as usize);
@@ -122,6 +129,7 @@ impl AppState {
     }
 
     pub fn sync_analytics_for_active_pane(&mut self, is_sequential: bool) {
+        self.session_record_current_page();
         let now = self.clock.now();
         let now_unix = self.clock.unix_secs();
         let pane = self.active_pane();

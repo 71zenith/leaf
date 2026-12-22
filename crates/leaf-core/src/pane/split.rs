@@ -189,6 +189,7 @@ mod tests {
                 direction: ReadingDirection::Ltr,
                 spread_offset: false,
                 shader: ShaderMode::None,
+                preserve_images: true,
                 smooth_scroll: false,
                 scroll_step_px: 64.0,
             },

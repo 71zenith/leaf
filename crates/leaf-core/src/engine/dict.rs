@@ -98,7 +98,7 @@ impl AppState {
         let mut text = String::with_capacity(window_end.saturating_sub(window_start) + 4);
         let mut char_to_page_text: Vec<Option<usize>> =
             Vec::with_capacity(window_end - window_start + 4);
-        let mut prev_line_key: Option<(usize, usize)> = None;
+        let mut prev_line_key: Option<(u32, u32)> = None;
         let mut target_char_idx = 0usize;
 
         for (page_text_idx, page_char) in page_text
@@ -372,7 +372,7 @@ impl AppState {
             let mut page_underline_rects: Vec<(u32, [f32; 4])> = Vec::new();
             let ((lo_p, _), (hi_p, _)) = sel.ordered();
             for page in lo_p..=hi_p {
-                let Some(text) = self.ensure_page_text(sel.version.buffer_id, page).cloned() else {
+                let Some(text) = self.ensure_page_text_arc(sel.version.buffer_id, page) else {
                     continue;
                 };
                 for r in sel.line_rects(page, &text) {
@@ -452,7 +452,7 @@ impl AppState {
         let buffer_id = vis.buffer_id;
         let pane_id = self.active_pane().id;
         let (first, last) = if vis.kind == crate::pane::visual::VisualKind::Caret {
-            let Some(text) = self.ensure_page_text(buffer_id, vis.cursor.page).cloned() else {
+            let Some(text) = self.ensure_page_text_arc(buffer_id, vis.cursor.page) else {
                 return;
             };
             if text.chars.is_empty() {
@@ -477,18 +477,28 @@ impl AppState {
         let mut rects: Vec<(u32, [f32; 4])> = Vec::new();
         let mut scan_win: Option<crate::dict::lookup::ScanWindow> = None;
         for page in first.page..=last.page {
-            let Some(text) = self.ensure_page_text(buffer_id, page).cloned() else {
+            let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
                 continue;
             };
             if text.chars.is_empty() {
                 continue;
             }
-            let lo = if page == first.page { first.idx } else { 0 };
-            let hi = if page == last.page {
+            let mut lo = if page == first.page { first.idx } else { 0 };
+            let mut hi = if page == last.page {
                 last.idx.min(text.chars.len() - 1)
             } else {
                 text.chars.len() - 1
             };
+            if vis.kind == crate::pane::visual::VisualKind::Line {
+                let (l, r) = crate::pane::visual::visual_range(
+                    &text,
+                    crate::pane::visual::VisualKind::Line,
+                    lo,
+                    hi,
+                );
+                lo = l;
+                hi = r;
+            }
             if lo <= hi {
                 let seg = crate::text::normalize_selected_text(&text.chars[lo..=hi]);
                 if !seg.is_empty() {
@@ -702,5 +712,75 @@ impl AppState {
                 self.push_toast(NotifySeverity::Error, "Priority update failed", err);
             }
         }
+    }
+
+    /// Enter region-select mode to OCR a cropped area and feed the recognized
+    /// text directly into the Yomitan dictionary lookup card.
+    pub fn enter_dict_ocr_region(&mut self) {
+        let pipe_name = self.config.raw.dict.ocr_pipe.trim().to_owned();
+        if !self.config.raw.pipes.contains_key(&pipe_name) && pipe_name != "ocr" {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "OCR pipe not configured",
+                format!("Configure [pipes.{pipe_name}] in config.toml first"),
+            );
+            return;
+        }
+        self.region_output_override = Some("dict".to_owned());
+        self.enter_region_select(Some(pipe_name));
+        self.push_toast(
+            NotifySeverity::Info,
+            "OCR -> Dictionary",
+            "Drag a box around text to recognize and look up",
+        );
+    }
+
+    /// Look up arbitrary recognized text (e.g. from OCR) in imported Yomitan
+    /// dictionaries and present the result as a focused Dictionary float.
+    pub fn lookup_text_in_dict(&mut self, raw: &str) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "OCR returned no text",
+                "Try selecting a tighter region around the text",
+            );
+            return;
+        }
+        let max_words = self.config.raw.dict.max_phrase_words;
+        let window = crate::dict::lookup::ScanWindow {
+            text: trimmed.to_owned(),
+            target_char_idx: 0,
+        };
+        let lookup = self
+            .dict_reader
+            .as_ref()
+            .and_then(|r| r.lookup_scan(&window, max_words));
+        let Some(result) = lookup else {
+            self.push_toast(
+                NotifySeverity::Info,
+                "No dictionary entry",
+                trimmed.chars().take(60).collect::<String>(),
+            );
+            return;
+        };
+        let pane_id = self.active_pane().id;
+        let (vw, vh) = self.active_pane().last_viewport;
+        self.float = Some(FloatSurfaceState {
+            tier: FloatTier::Focused,
+            pane_id,
+            anchor_pane_rect: [vw * 0.5, vh * 0.3, 1.0, 1.0],
+            preferred_w: 440.0,
+            preferred_h: 360.0,
+            pointer_over_card: false,
+            pointer_over_link: false,
+            hover_seq: self.hover_grace_seq,
+            payload: FloatPayload::Dictionary {
+                result,
+                scroll_line: 0,
+                active_entry: 0,
+                page_underline_rects: Vec::new(),
+            },
+        });
     }
 }

@@ -50,8 +50,59 @@ impl AppState {
     }
 
     /// Save the active visual or mouse selection as a persistent highlight
-    /// (with an optional short note).
+    /// (with an optional short note, using `[view] highlight_color`).
     pub fn highlight_add(&mut self, note: String) {
+        let default_color = self.config.raw.view.highlight_color;
+        self.highlight_add_colored(default_color, note);
+    }
+
+    /// Set or cycle the color of the last highlight on the active page.
+    pub fn highlight_set_color(&mut self, raw_color: Option<&str>) {
+        let explicit = match raw_color.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => match crate::highlights::HighlightColor::parse(raw) {
+                Some(c) => Some(c),
+                None => {
+                    self.push_toast(
+                        NotifySeverity::Warn,
+                        "Invalid highlight color",
+                        "Expected yellow|green|blue|red|purple",
+                    );
+                    return;
+                }
+            },
+            None => None,
+        };
+        let Some(buffer_id) = self.active_pane().buffer_id else {
+            self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+            return;
+        };
+        let page = self.active_pane().active_page;
+        let Some(doc_path) = self.buffers.get(buffer_id).map(|b| b.path.clone()) else {
+            return;
+        };
+        if let Some(updated) = self
+            .highlights
+            .set_color_last_on_page(&doc_path, page, explicit)
+        {
+            self.push_toast(
+                NotifySeverity::Ok,
+                format!("Highlight color: {}", updated.color.label()),
+                format!("p.{} (#{})", page + 1, updated.id),
+            );
+        } else {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "No highlights",
+                "No highlights on this page",
+            );
+        }
+    }
+
+    pub fn highlight_add_colored(
+        &mut self,
+        color: crate::highlights::HighlightColor,
+        note: String,
+    ) {
         let Some(ActiveSelection {
             buffer_id,
             page,
@@ -71,8 +122,12 @@ impl AppState {
         };
         let now_unix = self.clock.unix_secs();
         self.highlights
-            .add(doc_path, page, rects, text, note, now_unix);
-        self.push_toast(NotifySeverity::Ok, "Highlighted", format!("p.{}", page + 1));
+            .add_with_color(doc_path, page, rects, text, note, color, now_unix);
+        self.push_toast(
+            NotifySeverity::Ok,
+            format!("Highlighted ({})", color.label()),
+            format!("p.{}", page + 1),
+        );
     }
 
     pub fn highlight_rects_for_page(&self, buffer_id: BufferId, page: u32) -> Vec<[f32; 4]> {
@@ -80,6 +135,17 @@ impl AppState {
             return Vec::new();
         };
         self.highlights.rects_for_page(doc_path, page)
+    }
+
+    pub fn colored_highlight_rects_for_page(
+        &self,
+        buffer_id: BufferId,
+        page: u32,
+    ) -> Vec<([f32; 4], crate::highlights::HighlightColor)> {
+        let Some(doc_path) = self.buffers.get(buffer_id).map(|b| &b.path) else {
+            return Vec::new();
+        };
+        self.highlights.colored_rects_for_page(doc_path, page)
     }
 
     pub fn highlight_delete(&mut self, id: u64) {

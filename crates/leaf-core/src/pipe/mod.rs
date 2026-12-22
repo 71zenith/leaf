@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::channel::mpsc::Sender;
 
-use crate::buffer::{DocFormat, open_doc_with_epub_config, rasterize_mupdf_page, save_rgba_png};
+use crate::buffer::{DocFormat, open_doc_with_epub_config, save_rgba_png};
 use crate::config::{EpubConfig, PipeConfig};
 use crate::error::Result;
 use crate::pane::PaneId;
@@ -168,7 +168,7 @@ pub fn rasterize_page_region_rgba(
     } else {
         (pw, ph)
     };
-    let Some(samples) = rasterize_mupdf_page(
+    let Some(samples) = crate::buffer::rasterize_mupdf_page_for_format(
         &document,
         mupdf_page_idx,
         pw,
@@ -176,6 +176,8 @@ pub fn rasterize_page_region_rgba(
         &|| false,
         &mut None,
         &|_| {},
+        format,
+        false,
     )?
     else {
         return Err(crate::error::LeafError::Io(std::io::Error::other(
@@ -185,7 +187,12 @@ pub fn rasterize_page_region_rgba(
 
     let pw = pw as usize;
     let ph = ph as usize;
-    let stride = pw * 4;
+    let stride = pw.saturating_mul(4);
+    if pw == 0 || ph == 0 || samples.len() < ph.saturating_mul(stride) {
+        return Err(crate::error::LeafError::Io(std::io::Error::other(
+            "invalid region raster dimensions",
+        )));
+    }
     let x0 = ((norm_rect[0].clamp(0.0, 1.0) * pw as f32).floor() as usize).min(pw - 1);
     let y0 = ((norm_rect[1].clamp(0.0, 1.0) * ph as f32).floor() as usize).min(ph - 1);
     let x1 = ((norm_rect[2].clamp(0.0, 1.0) * pw as f32).ceil() as usize).clamp(x0 + 1, pw);
@@ -367,6 +374,7 @@ pub fn spawn_pipe_command(
                     }
                     if writer_failed {
                         let _ = child.kill();
+                        let _ = child.wait();
                         (None, Some("failed to start stdin writer thread".to_owned()))
                     } else {
                         // Capped reader threads + deadline poll: a runaway

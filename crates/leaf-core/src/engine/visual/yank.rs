@@ -20,7 +20,7 @@ impl AppState {
         };
         let mut out = String::new();
         for page in first.page..=last.page {
-            let Some(text) = self.ensure_page_text(buffer_id, page).cloned() else {
+            let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
                 continue;
             };
             if text.chars.is_empty() {
@@ -76,15 +76,20 @@ impl AppState {
         let Some((mut first, mut last)) = self.visual_bounds() else {
             return;
         };
-        if lines {
+        let linewise = lines
+            || self
+                .visual
+                .as_ref()
+                .is_some_and(|v| v.kind == VisualKind::Line);
+        if linewise {
             // Expand to whole lines (zathura visual_yank_selection(lines=true)).
             let buffer_id = self.visual.as_ref().expect("visual").buffer_id;
-            if let Some(t) = self.ensure_page_text(buffer_id, first.page).cloned()
+            if let Some(t) = self.ensure_page_text_arc(buffer_id, first.page)
                 && !t.chars.is_empty()
             {
                 first.idx = visual_range(&t, VisualKind::Line, first.idx, first.idx).0;
             }
-            if let Some(t) = self.ensure_page_text(buffer_id, last.page).cloned()
+            if let Some(t) = self.ensure_page_text_arc(buffer_id, last.page)
                 && !t.chars.is_empty()
             {
                 last.idx = visual_range(&t, VisualKind::Line, last.idx, last.idx).1;
@@ -117,8 +122,8 @@ impl AppState {
             (cursor, origin)
         };
         let buffer_id = visual_state.buffer_id;
-        let first_text = self.ensure_page_text(buffer_id, first.page)?.clone();
-        let last_text = self.ensure_page_text(buffer_id, last.page)?.clone();
+        let first_text = self.ensure_page_text_arc(buffer_id, first.page)?;
+        let last_text = self.ensure_page_text_arc(buffer_id, last.page)?;
         if first_text.chars.is_empty() || last_text.chars.is_empty() {
             return None;
         }
@@ -144,7 +149,7 @@ impl AppState {
                 let mut page = last.page;
                 while page > first.page {
                     page -= 1;
-                    let text = self.ensure_page_text(buffer_id, page)?.clone();
+                    let text = self.ensure_page_text_arc(buffer_id, page)?;
                     if text.chars.is_empty() {
                         continue;
                     }
@@ -201,7 +206,7 @@ impl AppState {
         }
         let buffer_id = visual_state.buffer_id;
         let cursor = visual_state.cursor;
-        let Some(text) = self.ensure_page_text(buffer_id, cursor.page).cloned() else {
+        let Some(text) = self.ensure_page_text_arc(buffer_id, cursor.page) else {
             return OperatorRange::Exclusive;
         };
         if cursor.page != origin.page {

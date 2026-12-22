@@ -31,6 +31,7 @@ impl AppState {
             yank_ring: &self.yank_ring,
             highlights: self.highlights.all(),
             dicts,
+            workspaces: &self.workspaces,
         }
     }
 
@@ -320,13 +321,15 @@ impl AppState {
             ) {
             if !self.layout.is_dual() {
                 self.split_active();
+                SplitSlot::Secondary
+            } else {
+                let other = match self.active_slot {
+                    SplitSlot::Primary => SplitSlot::Secondary,
+                    SplitSlot::Secondary => SplitSlot::Primary,
+                };
+                self.active_slot = other;
+                other
             }
-            let other = match self.active_slot {
-                SplitSlot::Primary => SplitSlot::Secondary,
-                SplitSlot::Secondary => SplitSlot::Primary,
-            };
-            self.active_slot = other;
-            other
         } else {
             self.active_slot
         };
@@ -420,6 +423,13 @@ impl AppState {
                     self.cmd_remove_dict(&title);
                 } else {
                     self.cmd_toggle_dict(&title);
+                }
+            }
+            PickerPayload::Workspace(name) => {
+                if secondary_action {
+                    self.workspace_delete(&name);
+                } else {
+                    self.workspace_load(&name);
                 }
             }
         }

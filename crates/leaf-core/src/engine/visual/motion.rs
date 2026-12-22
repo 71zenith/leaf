@@ -48,7 +48,7 @@ impl AppState {
                 }
                 page -= 1;
             }
-            let Some(text) = self.ensure_page_text(visual_state.buffer_id, page).cloned() else {
+            let Some(text) = self.ensure_page_text_arc(visual_state.buffer_id, page) else {
                 return false;
             };
             if let Some(pos) = visual_page_entry(&text, motion, visual_state.curswant) {
@@ -74,7 +74,7 @@ impl AppState {
         let total = self.buffer_page_count(visual_state.buffer_id);
         for i in 0..total {
             let page = if top { i } else { total - 1 - i };
-            let Some(text) = self.ensure_page_text(visual_state.buffer_id, page).cloned() else {
+            let Some(text) = self.ensure_page_text_arc(visual_state.buffer_id, page) else {
                 return false;
             };
             if text.chars.is_empty() {
@@ -244,7 +244,7 @@ impl AppState {
                 idx: 0,
             };
         }
-        if let Some(text) = self.ensure_page_text(buffer_id, effective_page).cloned()
+        if let Some(text) = self.ensure_page_text_arc(buffer_id, effective_page)
             && !text.chars.is_empty()
             && let Some(v) = &mut self.visual
         {
@@ -280,7 +280,7 @@ impl AppState {
             return 1;
         };
         let mut total = 0usize;
-        let mut prev: Option<(usize, usize)> = None;
+        let mut prev: Option<(u32, u32)> = None;
         for c in &text.chars {
             let k = (c.block_idx, c.line_idx);
             if prev != Some(k) {

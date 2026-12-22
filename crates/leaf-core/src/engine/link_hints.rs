@@ -20,7 +20,7 @@ impl AppState {
                 return;
             };
             let mut pages = Vec::new();
-            for row in layout.rows.iter() {
+            for row in layout.visible_rows_in_band(layout.scroll_y, layout.scroll_y + viewport_h) {
                 for p in &row.pages {
                     let px = p.doc_x - layout.scroll_x;
                     let py = p.doc_y - layout.scroll_y;

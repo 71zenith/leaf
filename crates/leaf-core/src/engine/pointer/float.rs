@@ -146,21 +146,15 @@ impl AppState {
         let (viewport_w, viewport_h) = pane.last_viewport;
         let (display_scroll_x, display_scroll_y) =
             crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
-        for row in layout.rows.iter() {
-            for p in &row.pages {
-                if p.page_idx == page_idx {
-                    let px = p.doc_x - display_scroll_x;
-                    let py = p.doc_y - display_scroll_y;
-                    return Some([
-                        px + rect_norm[0] * p.width_px,
-                        py + rect_norm[1] * p.height_px,
-                        (rect_norm[2] - rect_norm[0]) * p.width_px,
-                        (rect_norm[3] - rect_norm[1]) * p.height_px,
-                    ]);
-                }
-            }
-        }
-        None
+        let p = layout.find_page(page_idx)?;
+        let px = p.doc_x - display_scroll_x;
+        let py = p.doc_y - display_scroll_y;
+        Some([
+            px + rect_norm[0] * p.width_px,
+            py + rect_norm[1] * p.height_px,
+            (rect_norm[2] - rect_norm[0]) * p.width_px,
+            (rect_norm[3] - rect_norm[1]) * p.height_px,
+        ])
     }
 
     pub fn open_link_peek_float(

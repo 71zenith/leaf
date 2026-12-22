@@ -252,6 +252,8 @@ pub struct ViewConfig {
     pub direction: ReadingDirection,
     pub spread_offset: bool,
     pub shader: ShaderMode,
+    pub preserve_images: bool,
+    pub highlight_color: crate::highlights::HighlightColor,
     pub zen_mode: bool,
     pub show_header: bool,
     pub show_statusline: bool,
@@ -276,6 +278,7 @@ pub enum SearchCaseMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchConfig {
     pub case_mode: SearchCaseMode,
+    pub whole_word: bool,
     pub incremental: bool,
     pub wrap: bool,
 }
@@ -532,6 +535,9 @@ pub struct TtsConfig {
     pub voice: String,
     pub speed: f32,
     pub volume: f32,
+    pub pause_ms: u64,
+    pub clause_split_chars: usize,
+    pub prefetch_sentences: usize,
     pub auto_scroll: bool,
     pub skip_headers_footers: bool,
 }
@@ -541,6 +547,7 @@ pub struct DictConfig {
     pub enabled: bool,
     pub scan_modifier: DictScanModifier,
     pub max_phrase_words: usize,
+    pub ocr_pipe: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -618,6 +625,7 @@ pub struct PaneViewSettings {
     pub direction: ReadingDirection,
     pub spread_offset: bool,
     pub shader: ShaderMode,
+    pub preserve_images: bool,
     pub smooth_scroll: bool,
     pub scroll_step_px: f32,
 }
@@ -631,7 +639,10 @@ pub struct WindowOverrides {
     pub direction: Option<ReadingDirection>,
     pub spread_offset: Option<bool>,
     pub shader: Option<ShaderMode>,
+    pub preserve_images: Option<bool>,
     pub smooth_scroll: Option<bool>,
+    /// Last spoken `(page_idx, sentence_idx)` for resuming TTS on the same page.
+    pub tts_pos: Option<(u32, u32)>,
 }
 
 impl PaneViewSettings {
@@ -643,6 +654,7 @@ impl PaneViewSettings {
             direction: overrides.direction.unwrap_or(self.direction),
             spread_offset: overrides.spread_offset.unwrap_or(self.spread_offset),
             shader: overrides.shader.unwrap_or(self.shader),
+            preserve_images: overrides.preserve_images.unwrap_or(self.preserve_images),
             smooth_scroll: overrides.smooth_scroll.unwrap_or(self.smooth_scroll),
             scroll_step_px: self.scroll_step_px,
         }
@@ -686,14 +698,17 @@ impl Config {
         if let Some(user_str) = user_toml
             && !user_str.trim().is_empty()
         {
-            let user_val: toml::Value = toml::from_str(user_str)?;
-            if let Some(tbl) = user_val.as_table() {
-                raw_user_palette = tbl
-                    .get("theme")
-                    .and_then(|v| v.as_table())
-                    .and_then(|t| t.get("palette"))
-                    .and_then(|p| p.as_table())
-                    .cloned();
+            let mut user_val: toml::Value = toml::from_str(user_str)?;
+            if let Some(theme_tbl) = user_val
+                .as_table_mut()
+                .and_then(|t| t.get_mut("theme"))
+                .and_then(|v| v.as_table_mut())
+            {
+                // Strip partial `[theme.palette]` before `base_val.try_into()`
+                // so partial overrides merge cleanly over the base theme below.
+                raw_user_palette = theme_tbl
+                    .remove("palette")
+                    .and_then(|p| p.as_table().cloned());
             }
             deep_merge_toml(&mut base_val, user_val);
             backfill_section_defaults(&mut base_val);
@@ -798,6 +813,7 @@ impl Config {
             direction: self.raw.view.direction,
             spread_offset: self.raw.view.spread_offset,
             shader: self.raw.view.shader,
+            preserve_images: self.raw.view.preserve_images,
             smooth_scroll: self.raw.view.smooth_scroll,
             scroll_step_px: self.raw.view.scroll_step_px,
         };

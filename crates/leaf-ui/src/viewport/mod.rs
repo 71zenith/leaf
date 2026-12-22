@@ -262,13 +262,14 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 // Thread-local press record survives Tree recreation between
                 // press and release (peek-float stack switch); Tree state
-                // alone would lose it and fire the link.
-                let unfocused_down =
-                    state.pointer_down_unfocused || take_unfocused_press(self.pane_id);
-                if unfocused_down && cursor.position_in(bounds).is_some() {
+                // alone would lose it and fire the link. Always clear BOTH
+                // flags on release so an out-of-bounds release never leaks
+                // into a later cross-pane drag release.
+                let had_local = std::mem::take(&mut state.pointer_down_unfocused);
+                let had_tl = take_unfocused_press(self.pane_id);
+                if (had_local || had_tl) && cursor.position_in(bounds).is_some() {
                     // Focus-only click: consume the release without publishing
                     // PointerUp, so no link/selection action fires on it.
-                    state.pointer_down_unfocused = false;
                     return Some(shader::Action::capture());
                 }
                 if self.is_focused

@@ -176,7 +176,9 @@ impl AppState {
                     let step =
                         self.active_pane().effective_view().scroll_step_px * delta_lines as f32;
                     self.scroll_pane_by(self.active_slot, 0.0, step);
-                    self.stage_visible_gpu_tiles(false);
+                    // Skip redundant GPU staging when micro-scrolling within the same
+                    // visible page range (avoids per-pixel-event staging churn).
+                    self.stage_visible_gpu_tiles(true);
                     return false;
                 }
                 let cols = self
@@ -240,11 +242,13 @@ impl AppState {
         let cmd = match action {
             "zoom_cycle" => "view.cycle_zoom",
             "shader" => "view.toggle_shader",
+            "preserve_images" => "view.toggle_preserve_images",
             "spread" => "view.toggle_spread",
             "direction" => "view.toggle_direction",
             "scroll_mode" => "view.toggle_scroll_mode",
             "smooth" => "view.toggle_smooth_scroll",
             "zen" => "view.toggle_zen",
+            "diff" => "diff.toggle",
             "toc" => "picker.toc",
             "commands" => "picker.commands",
             "recent" => "picker.buffers",
@@ -259,17 +263,25 @@ impl AppState {
         self.stage_visible_gpu_tiles(false);
     }
 
+    /// Scroll the open picker by fractional row steps (1.0 = one row down).
+    pub fn handle_picker_wheel(&mut self, dy_rows: f32) {
+        if self.picker().is_none() {
+            return;
+        }
+        self.wheel_accum += dy_rows;
+        let steps = self.wheel_accum.trunc();
+        if steps != 0.0 {
+            self.move_picker_selection(steps as isize);
+            self.wheel_accum -= steps;
+        }
+    }
+
     /// Dispatch a wheel scroll event over the viewport: picker selection
     /// (accumulated across trackpad micro-events), scrollable float, or
     /// pane scroll / paged row turn.
     pub fn handle_wheel_scroll(&mut self, pane_id: PaneId, dx: f32, dy: f32) {
         if self.picker().is_some() {
-            self.wheel_accum += dy;
-            let steps = self.wheel_accum.trunc();
-            if steps != 0.0 {
-                self.move_picker_selection(steps as isize);
-                self.wheel_accum -= steps;
-            }
+            self.handle_picker_wheel(dy);
             return;
         }
         if let Some(f) = &self.float
@@ -296,7 +308,9 @@ impl AppState {
             } else {
                 self.scroll_pane_by(slot, dx, dy);
             }
-            self.stage_visible_gpu_tiles(false);
+            // Skip redundant GPU staging when micro-scrolling within the same
+            // visible page range (avoids per-pixel-event staging churn).
+            self.stage_visible_gpu_tiles(true);
         }
     }
 

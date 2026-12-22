@@ -91,7 +91,7 @@ impl AppState {
         let mut start_idx = 0usize;
         let mut found = false;
         while page < total {
-            if let Some(text) = self.ensure_page_text(buffer_id, page).cloned()
+            if let Some(text) = self.ensure_page_text_arc(buffer_id, page)
                 && !text.chars.is_empty()
             {
                 start_idx = self.visual_start_index(buffer_id, page, &text);
@@ -274,24 +274,46 @@ impl AppState {
         // consumed literally.
         let remapped = self.config.raw.keymap.visual_remap.get(token).cloned();
         let token: &str = remapped.as_deref().unwrap_or(token);
+        // Pending mark set (`m<a-z>`) or jump (`'<a-z>` / `` `<a-z> ``) inside Visual mode.
+        if let Some(is_set) = self.visual.as_ref().and_then(|v| v.pending_mark) {
+            if let Some(v) = &mut self.visual {
+                v.pending_mark = None;
+                v.count = None;
+            }
+            if token.chars().count() == 1
+                && let Some(ch) = token.chars().next()
+                && ch.is_ascii_alphabetic()
+            {
+                if is_set {
+                    self.visual_set_mark(ch);
+                } else {
+                    self.visual_jump_mark(ch);
+                }
+            }
+            return;
+        }
         // Pending text-object prefix (i/a).
         if let Some(around) = self.visual.as_ref().and_then(|v| v.pending_obj_around) {
-            match token {
-                "w" | "W" => {
-                    let count = match &mut self.visual {
-                        Some(v) => {
-                            let c = Self::visual_take_count(v);
-                            v.pending_obj_around = None;
-                            c
-                        }
-                        None => 1,
-                    };
-                    self.visual_select_word(token == "W", around, count, effects);
+            let count = match &mut self.visual {
+                Some(v) => {
+                    let c = Self::visual_take_count(v);
+                    v.pending_obj_around = None;
+                    c
                 }
+                None => 1,
+            };
+            match token {
+                "w" | "W" => self.visual_select_word(token == "W", around, count, effects),
+                "p" => self.visual_select_paragraph(count, effects),
+                "s" => self.visual_select_sentence(around, count, effects),
+                "\"" => self.visual_select_delimited('"', '"', around, effects),
+                "'" => self.visual_select_delimited('\'', '\'', around, effects),
+                "`" => self.visual_select_delimited('`', '`', around, effects),
+                "(" | ")" | "b" => self.visual_select_delimited('(', ')', around, effects),
+                "[" | "]" => self.visual_select_delimited('[', ']', around, effects),
+                "{" | "}" | "B" => self.visual_select_delimited('{', '}', around, effects),
                 _ => {
                     if let Some(v) = &mut self.visual {
-                        v.pending_obj_around = None;
-                        v.count = None;
                         v.yank_pending = false;
                     }
                 }
@@ -427,6 +449,16 @@ impl AppState {
                 if let Some(v) = &mut self.visual {
                     v.pending_obj_around = Some(true);
                     v.count = Some(count);
+                }
+            }
+            "m" => {
+                if let Some(v) = &mut self.visual {
+                    v.pending_mark = Some(true);
+                }
+            }
+            "'" | "`" => {
+                if let Some(v) = &mut self.visual {
+                    v.pending_mark = Some(false);
                 }
             }
             _ => {

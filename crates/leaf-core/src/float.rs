@@ -33,14 +33,16 @@ pub enum FloatTier {
 }
 
 /// Settings-menu row actions in display order (keyboard + mouse share it).
-pub const SETTINGS_MENU_ACTIONS: [&str; 10] = [
+pub const SETTINGS_MENU_ACTIONS: [&str; 12] = [
     "shader",
+    "preserve_images",
     "zoom_cycle",
     "spread",
     "direction",
     "scroll_mode",
     "smooth",
     "zen",
+    "diff",
     "toc",
     "recent",
     "commands",
@@ -66,12 +68,14 @@ pub enum FloatPayload {
     SettingsMenu {
         selected: usize,
         shader: String,
+        preserve_images: bool,
         zoom: String,
         spread: bool,
         rtl: bool,
         paged: bool,
         smooth: bool,
         zen: bool,
+        diff: bool,
     },
     Dictionary {
         result: LookupResult,

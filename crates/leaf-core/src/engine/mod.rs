@@ -15,6 +15,7 @@ mod reload;
 mod render;
 mod render_tracker;
 mod search;
+pub mod sessions;
 mod settings;
 mod surface;
 mod tts;
@@ -236,13 +237,19 @@ pub struct AppState {
     /// Monotonic seq for debounced search starts; stale timers are ignored.
     search_debounce_seq: u64,
     yank_ring: Vec<String>,
-    text_cache: crate::render::LruCache<crate::buffer::PageKey, PageTextData>,
+    text_cache: crate::render::LruCache<crate::buffer::PageKey, Arc<PageTextData>>,
     image_cache: ImageRectCache,
     link_cache: crate::render::LruCache<crate::buffer::PageKey, Vec<PageLink>>,
     main_docs: HashMap<crate::buffer::BufferVersion, mupdf::Document>,
     hovered_link: Option<(PaneId, PageLink)>,
     store: Option<StoreHandle>,
     saved_docs: HashMap<PathBuf, SavedDocState>,
+    epub_layout_cache: HashMap<PathBuf, crate::store::CachedEpubLayout>,
+    workspaces: std::collections::BTreeMap<String, crate::store::WorkspaceRecord>,
+    reading_session: Option<sessions::ReadingSession>,
+    diff_mode: bool,
+    search_whole_word: bool,
+    region_output_override: Option<String>,
     cover_cache: CoverCache,
     /// Library states parked when a pane switches to a document, so
     /// reopening the library restores scroll/filter/cursor instead
@@ -307,6 +314,8 @@ impl AppState {
             yank_ring,
             bookmarks: saved_bookmarks,
             page_dwell,
+            epub_layouts,
+            workspaces,
         } = initial_data;
 
         let mut bookmarks = BookmarkStore::default();
@@ -358,6 +367,8 @@ impl AppState {
         state.recent_files = recent_files;
         state.yank_ring = yank_ring;
         state.saved_docs = docs;
+        state.epub_layout_cache = epub_layouts;
+        state.workspaces = workspaces;
         state
     }
 
@@ -404,6 +415,7 @@ impl AppState {
         });
         let text_cache_pages = crate::config::constants::TEXT_CACHE_PAGES;
         let toast_max_items = config.raw.general.toast_max_items;
+        let search_whole_word = config.raw.search.whole_word;
         let link_cache_pages = crate::config::constants::LINK_CACHE_PAGES;
 
         let highlights_path = xdg.data_dir.join("highlights.json");
@@ -456,6 +468,12 @@ impl AppState {
             hovered_link: None,
             store,
             saved_docs: HashMap::new(),
+            epub_layout_cache: HashMap::new(),
+            workspaces: std::collections::BTreeMap::new(),
+            reading_session: None,
+            diff_mode: false,
+            search_whole_word,
+            region_output_override: None,
             cover_cache: CoverCache::default(),
             parked_libraries: HashMap::new(),
             swallow_next_pointer_up: false,

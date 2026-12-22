@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use image::{DynamicImage, ImageFormat, imageops::FilterType};
 
-use crate::buffer::{
-    DocFormat, build_cbz_page_remap, open_doc_with_epub_config, rasterize_mupdf_page,
-};
+use crate::buffer::{DocFormat, build_cbz_page_remap, open_doc_with_epub_config};
 use crate::config::EpubConfig;
 use crate::render::LruCache;
 
@@ -216,7 +214,7 @@ pub fn load_or_generate_cover(
     let tw = ((page_width * scale).round() as u32).clamp(1, COVER_MAX_W);
     let th = ((page_height * scale).round() as u32).clamp(1, COVER_MAX_H);
 
-    let Some(rgba) = rasterize_mupdf_page(
+    let Some(rgba) = crate::buffer::rasterize_mupdf_page_for_format(
         &document,
         mupdf_page_idx,
         tw,
@@ -224,6 +222,8 @@ pub fn load_or_generate_cover(
         &|| false,
         &mut None,
         &|_| {},
+        format,
+        false,
     )
     .map_err(|e| e.to_string())?
     else {

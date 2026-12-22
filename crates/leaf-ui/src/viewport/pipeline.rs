@@ -79,15 +79,21 @@ fn prepare_solid_color(color: [f32; 4], target_is_srgb: u32) -> [f32; 4] {
     }
 }
 
+/// Max recycled GPU textures kept in `ViewportPipeline::texture_pool` so
+/// uniform-size EPUB/PDF page scrolling reuses textures without unbounded VRAM.
+const MAX_POOLED_TEXTURES: usize = 16;
+
 struct GpuTile {
-    _texture: wgpu::Texture,
+    texture: wgpu::Texture,
     _view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
 }
 
 struct PreparedPageCall {
     tile_id: TileId,
-    pool_idx: usize,
+    dyn_offset: u32,
 }
 
 #[derive(Default)]
@@ -106,7 +112,7 @@ pub struct ViewportPipeline {
     last_target_size: (u32, u32),
     globals_buffer: wgpu::Buffer,
     sampler: wgpu::Sampler,
-    solid_bind_group: wgpu::BindGroup,
+    group0_bind_group: wgpu::BindGroup,
     solid_instance_buffer: wgpu::Buffer,
     solid_instance_cap: usize,
     solid_staging: Vec<SolidInstance>,
@@ -115,9 +121,13 @@ pub struct ViewportPipeline {
     page_pipeline: wgpu::RenderPipeline,
     solid_pipeline: wgpu::RenderPipeline,
     textures: FxHashMap<TileId, GpuTile>,
+    texture_pool: FxHashMap<(u32, u32), Vec<GpuTile>>,
+    texture_pool_count: usize,
     prepared: Mutex<FxHashMap<u64, FramePrepared>>,
-    page_pool: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
-    page_pool_cursor: usize,
+    page_uniform_buffer: wgpu::Buffer,
+    page_uniform_stride: usize,
+    page_uniform_cap: usize,
+    page_staging: Vec<u8>,
 }
 
 impl Pipeline for ViewportPipeline {
@@ -144,9 +154,13 @@ impl Pipeline for ViewportPipeline {
             mapped_at_creation: false,
         });
 
-        let dummy_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("leaf.viewport.dummy_page"),
-            size: std::mem::size_of::<PageUniform>() as u64,
+        let uniform_align = device.limits().min_uniform_buffer_offset_alignment.max(1) as usize;
+        let page_uniform_stride =
+            std::mem::size_of::<PageUniform>().div_ceil(uniform_align) * uniform_align;
+        let initial_page_cap = 32usize;
+        let page_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("leaf.viewport.page_uniforms"),
+            size: (initial_page_cap * page_uniform_stride) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -175,8 +189,10 @@ impl Pipeline for ViewportPipeline {
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                        has_dynamic_offset: true,
+                        min_binding_size: std::num::NonZeroU64::new(
+                            std::mem::size_of::<PageUniform>() as u64,
+                        ),
                     },
                     count: None,
                 },
@@ -266,24 +282,13 @@ impl Pipeline for ViewportPipeline {
             cache: None,
         });
 
-        let solid_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("leaf.viewport.solid_group0_bg"),
-            layout: &group0_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: dummy_buffer.as_entire_binding(),
-                },
-            ],
-        });
+        let group0_bind_group = Self::build_group0_bind_group(
+            device,
+            &group0_layout,
+            &globals_buffer,
+            &sampler,
+            &page_uniform_buffer,
+        );
 
         let initial_cap = 128usize;
         let solid_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -298,7 +303,7 @@ impl Pipeline for ViewportPipeline {
             last_target_size: (0, 0),
             globals_buffer,
             sampler,
-            solid_bind_group,
+            group0_bind_group,
             solid_instance_buffer,
             solid_instance_cap: initial_cap,
             solid_staging: Vec::with_capacity(initial_cap),
@@ -307,9 +312,13 @@ impl Pipeline for ViewportPipeline {
             page_pipeline,
             solid_pipeline,
             textures: FxHashMap::default(),
+            texture_pool: FxHashMap::default(),
+            texture_pool_count: 0,
             prepared: Mutex::new(FxHashMap::default()),
-            page_pool: Vec::new(),
-            page_pool_cursor: 0,
+            page_uniform_buffer,
+            page_uniform_stride,
+            page_uniform_cap: initial_page_cap,
+            page_staging: Vec::with_capacity(initial_page_cap * page_uniform_stride),
         }
     }
 
@@ -318,14 +327,42 @@ impl Pipeline for ViewportPipeline {
             prep.clear();
         }
         self.solid_staging.clear();
-        self.page_pool_cursor = 0;
-        if self.page_pool.len() > 64 {
-            self.page_pool.truncate(64);
-        }
+        self.page_staging.clear();
     }
 }
 
 impl ViewportPipeline {
+    fn build_group0_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        globals_buffer: &wgpu::Buffer,
+        sampler: &wgpu::Sampler,
+        page_uniform_buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("leaf.viewport.group0_bg"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: globals_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: page_uniform_buffer,
+                        offset: 0,
+                        size: std::num::NonZeroU64::new(std::mem::size_of::<PageUniform>() as u64),
+                    }),
+                },
+            ],
+        })
+    }
+
     fn push_solid(&mut self, rect_phys: [f32; 4], color: [f32; 4]) {
         self.solid_staging.push(SolidInstance {
             rect_phys,
@@ -333,44 +370,18 @@ impl ViewportPipeline {
         });
     }
 
-    fn make_page_call(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        tile_id: TileId,
-        uniform: PageUniform,
-    ) -> PreparedPageCall {
-        let pool_idx = self.page_pool_cursor;
-        if pool_idx == self.page_pool.len() {
-            let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("leaf.viewport.page_u"),
-                size: std::mem::size_of::<PageUniform>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let group0_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("leaf.viewport.page_group0_bg"),
-                layout: &self.group0_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.globals_buffer.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: uniform_buffer.as_entire_binding(),
-                    },
-                ],
-            });
-            self.page_pool.push((uniform_buffer, group0_bg));
+    fn push_page_call(&mut self, tile_id: TileId, uniform: PageUniform) -> PreparedPageCall {
+        let dyn_offset = self.page_staging.len() as u32;
+        let bytes = bytemuck::bytes_of(&uniform);
+        self.page_staging.extend_from_slice(bytes);
+        let pad = self.page_uniform_stride - bytes.len();
+        if pad > 0 {
+            self.page_staging.resize(self.page_staging.len() + pad, 0);
         }
-        queue.write_buffer(&self.page_pool[pool_idx].0, 0, bytemuck::bytes_of(&uniform));
-        self.page_pool_cursor += 1;
-        PreparedPageCall { tile_id, pool_idx }
+        PreparedPageCall {
+            tile_id,
+            dyn_offset,
+        }
     }
 }
 
@@ -424,10 +435,21 @@ impl Primitive for ViewportPrimitive {
             let upload = match op {
                 GpuSyncOp::ClearAll => {
                     pipeline.textures.clear();
+                    pipeline.texture_pool.clear();
+                    pipeline.texture_pool_count = 0;
                     continue;
                 }
                 GpuSyncOp::Evict(tid) => {
-                    pipeline.textures.remove(&tid);
+                    if let Some(tile) = pipeline.textures.remove(&tid)
+                        && pipeline.texture_pool_count < MAX_POOLED_TEXTURES
+                    {
+                        pipeline
+                            .texture_pool
+                            .entry((tile.width, tile.height))
+                            .or_default()
+                            .push(tile);
+                        pipeline.texture_pool_count += 1;
+                    }
                     continue;
                 }
                 GpuSyncOp::Upload(u) => u,
@@ -437,48 +459,80 @@ impl Primitive for ViewportPrimitive {
                 height: upload.height,
                 depth_or_array_layers: 1,
             };
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("leaf.page_tex"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &upload.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(upload.width * 4),
-                    rows_per_image: Some(upload.height),
-                },
-                size,
-            );
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("leaf.page_tex_bg"),
-                layout: &pipeline.tex_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                }],
-            });
-            pipeline.textures.insert(
-                upload.tile_id,
-                GpuTile {
-                    _texture: texture,
-                    _view: view,
-                    bind_group,
-                },
-            );
+            // Recycle an evicted texture of identical dimensions when available
+            // (fixed-size EPUB/PDF pages hit this on almost every scroll).
+            let recycled = pipeline
+                .texture_pool
+                .get_mut(&(upload.width, upload.height))
+                .and_then(|bucket| {
+                    let tile = bucket.pop()?;
+                    pipeline.texture_pool_count = pipeline.texture_pool_count.saturating_sub(1);
+                    Some(tile)
+                });
+            let gpu_tile = match recycled {
+                Some(tile) => {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &tile.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &upload.rgba,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(upload.width * 4),
+                            rows_per_image: Some(upload.height),
+                        },
+                        size,
+                    );
+                    tile
+                }
+                None => {
+                    let texture = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("leaf.page_tex"),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                    });
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &upload.rgba,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(upload.width * 4),
+                            rows_per_image: Some(upload.height),
+                        },
+                        size,
+                    );
+                    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("leaf.page_tex_bg"),
+                        layout: &pipeline.tex_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        }],
+                    });
+                    GpuTile {
+                        texture,
+                        _view: view,
+                        bind_group,
+                        width: upload.width,
+                        height: upload.height,
+                    }
+                }
+            };
+            pipeline.textures.insert(upload.tile_id, gpu_tile);
         }
 
         // 2. Clamp scissor strictly to (0, 0, target_w, target_h).
@@ -556,7 +610,7 @@ impl Primitive for ViewportPrimitive {
                     shader_mode: page.shader_mode.as_u32(),
                     _pad: [0; 3],
                 };
-                pages.push(pipeline.make_page_call(device, queue, tid, uniform));
+                pages.push(pipeline.push_page_call(tid, uniform));
                 continue;
             }
 
@@ -591,6 +645,27 @@ impl Primitive for ViewportPrimitive {
             }
         }
         let after_end = pipeline.solid_staging.len() as u32;
+
+        if !pipeline.page_staging.is_empty() {
+            let needed_pages = pipeline.page_staging.len() / pipeline.page_uniform_stride;
+            if needed_pages > pipeline.page_uniform_cap {
+                pipeline.page_uniform_cap = needed_pages.next_power_of_two();
+                pipeline.page_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("leaf.viewport.page_uniforms"),
+                    size: (pipeline.page_uniform_cap * pipeline.page_uniform_stride) as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                pipeline.group0_bind_group = ViewportPipeline::build_group0_bind_group(
+                    device,
+                    &pipeline.group0_layout,
+                    &pipeline.globals_buffer,
+                    &pipeline.sampler,
+                    &pipeline.page_uniform_buffer,
+                );
+            }
+            queue.write_buffer(&pipeline.page_uniform_buffer, 0, &pipeline.page_staging);
+        }
 
         if pipeline.solid_staging.len() > pipeline.solid_instance_cap {
             pipeline.solid_instance_cap = pipeline.solid_staging.len().next_power_of_two();
@@ -650,7 +725,7 @@ impl Primitive for ViewportPrimitive {
 
         if !prep.before_range.is_empty() {
             render_pass.set_pipeline(&pipeline.solid_pipeline);
-            render_pass.set_bind_group(0, &pipeline.solid_bind_group, &[]);
+            render_pass.set_bind_group(0, &pipeline.group0_bind_group, &[0]);
             render_pass.set_vertex_buffer(0, pipeline.solid_instance_buffer.slice(..));
             render_pass.draw(0..6, prep.before_range);
         }
@@ -659,7 +734,7 @@ impl Primitive for ViewportPrimitive {
             render_pass.set_pipeline(&pipeline.page_pipeline);
             for page in &prep.pages {
                 if let Some(gpu_tile) = pipeline.textures.get(&page.tile_id) {
-                    render_pass.set_bind_group(0, &pipeline.page_pool[page.pool_idx].1, &[]);
+                    render_pass.set_bind_group(0, &pipeline.group0_bind_group, &[page.dyn_offset]);
                     render_pass.set_bind_group(1, &gpu_tile.bind_group, &[]);
                     render_pass.draw(0..6, 0..1);
                 }
@@ -668,7 +743,7 @@ impl Primitive for ViewportPrimitive {
 
         if !prep.after_range.is_empty() {
             render_pass.set_pipeline(&pipeline.solid_pipeline);
-            render_pass.set_bind_group(0, &pipeline.solid_bind_group, &[]);
+            render_pass.set_bind_group(0, &pipeline.group0_bind_group, &[0]);
             render_pass.set_vertex_buffer(0, pipeline.solid_instance_buffer.slice(..));
             render_pass.draw(0..6, prep.after_range);
         }

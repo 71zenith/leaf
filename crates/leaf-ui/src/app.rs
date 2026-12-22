@@ -86,8 +86,8 @@ pub enum Message {
     FloatMouseEnter,
     FloatMouseExit,
     FloatPromoteFocus,
-    PickerEdit(leaf_core::picker::PickerEdit),
-    PickerIgnoreInput(#[expect(dead_code)] String),
+    PickerEdit(leaf_core::picker::PickerEdit, Option<u32>),
+    PickerIgnoreInput(String),
     PickerCommand(CommandInvocation),
     PickerSelectRow(usize),
     PickerBackdropDismiss,
@@ -412,7 +412,9 @@ impl LeafApp {
             Message::Viewport(interaction) => {
                 match interaction {
                     ViewportInteraction::FocusPane(pid) => {
-                        self.focus_pane_by_id(pid);
+                        if self.engine.picker().is_none() {
+                            self.focus_pane_by_id(pid);
+                        }
                     }
                     ViewportInteraction::PointerMoved { pane_id, pos } => {
                         let mods = (
@@ -573,13 +575,36 @@ impl LeafApp {
                 self.engine.on_float_click();
                 self.apply_effects()
             }
-            Message::PickerEdit(edit) => {
+            Message::PickerEdit(edit, repeat_code) => {
+                if repeat_code.is_some()
+                    && self
+                        .engine
+                        .input_router()
+                        .release_guard
+                        .should_ignore_repeat(repeat_code)
+                {
+                    return Task::none();
+                }
                 self.engine.edit_picker_query(edit);
                 // Drain a possible ScheduleSearchDebounce effect so the
                 // timer task actually spawns.
                 self.apply_effects()
             }
-            Message::PickerIgnoreInput(_) => Task::none(),
+            Message::PickerIgnoreInput(pasted) => {
+                // Regular typing and IME commits are intercepted before the
+                // inner TextInput; non-empty input arriving here comes from
+                // clipboard paste (Ctrl+V / Cmd+V).
+                let cleaned: String = pasted
+                    .chars()
+                    .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+                    .collect();
+                if cleaned.is_empty() {
+                    return Task::none();
+                }
+                self.engine
+                    .edit_picker_query(leaf_core::picker::PickerEdit::Insert(cleaned));
+                self.apply_effects()
+            }
             Message::PickerCommand(command) => {
                 if matches!(command.name.as_str(), "picker.next" | "picker.prev") {
                     self.last_picker_key_nav = Some(Instant::now());

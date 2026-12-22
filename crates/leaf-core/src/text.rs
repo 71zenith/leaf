@@ -7,8 +7,8 @@ use crate::error::Result;
 pub struct TextCharBox {
     pub ch: char,
     pub rect_norm: [f32; 4],
-    pub block_idx: usize,
-    pub line_idx: usize,
+    pub block_idx: u32,
+    pub line_idx: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -130,8 +130,8 @@ pub fn extract_page_text_from_doc(
                 chars.push(TextCharBox {
                     ch: structured_char.ch,
                     rect_norm: [x0, y0, x1, y1],
-                    block_idx,
-                    line_idx,
+                    block_idx: block_idx as u32,
+                    line_idx: line_idx as u32,
                 });
             }
         }
@@ -146,7 +146,7 @@ pub fn merge_line_union_rects<'a>(
     chars: impl IntoIterator<Item = &'a TextCharBox>,
 ) -> Vec<[f32; 4]> {
     let mut rects: Vec<[f32; 4]> = Vec::new();
-    let mut cur_key: Option<(usize, usize)> = None;
+    let mut cur_key: Option<(u32, u32)> = None;
     let mut cur_rect: Option<[f32; 4]> = None;
 
     for ch in chars {
@@ -377,8 +377,8 @@ mod tests {
         TextCharBox {
             ch,
             rect_norm: [x0, y0, x1, y1],
-            block_idx,
-            line_idx,
+            block_idx: block_idx as u32,
+            line_idx: line_idx as u32,
         }
     }
 

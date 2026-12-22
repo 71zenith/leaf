@@ -41,6 +41,15 @@ pub struct SearchHit {
 /// versa. Ligature expansion (compatibility) stays in
 /// `push_expanded_char`, applied per decomposed char.
 fn push_search_char(out: &mut String, ch: char, lowercase: bool) {
+    // Fast path for ASCII: no NFD decomposition, no ligatures, no ß folding.
+    if ch.is_ascii() {
+        out.push(if lowercase {
+            ch.to_ascii_lowercase()
+        } else {
+            ch
+        });
+        return;
+    }
     let mut any = false;
     unicode_normalization::char::decompose_canonical(ch, |d| {
         any = true;
@@ -78,6 +87,9 @@ pub fn normalize_search_query_with_case(raw: &str, case_sensitive: bool) -> Stri
 /// byte->source-char index map (shared by per-page and cross-page
 /// search). Caller guarantees `chars` is non-empty.
 fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<usize>) {
+    if chars.is_empty() {
+        return (String::new(), Vec::new());
+    }
     let mut hay = String::with_capacity(chars.len());
     // Byte index in `hay` -> char index in `text.chars`.
     let mut byte_to_char_idx: Vec<usize> = Vec::with_capacity(chars.len());
@@ -231,11 +243,12 @@ fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-pub(crate) fn search_page_with_haystack(
+pub(crate) fn search_page_with_haystack_opts(
     page_idx: u32,
     text: &PageTextData,
     haystack: &PageHaystack,
     norm_query: &str,
+    whole_word: bool,
 ) -> Vec<SearchHit> {
     if norm_query.is_empty() || text.chars.is_empty() {
         return Vec::new();
@@ -252,6 +265,22 @@ pub(crate) fn search_page_with_haystack(
     while let Some(rel) = hay[search_from..].find(norm_query) {
         let start_b = search_from + rel;
         let end_b = start_b + q_len;
+        if whole_word {
+            let left_ok = start_b == 0
+                || hay[..start_b]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            let right_ok = end_b >= hay.len()
+                || hay[end_b..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+            if !left_ok || !right_ok {
+                search_from = end_b.max(start_b + 1);
+                continue;
+            }
+        }
         if let (Some(&c_start), Some(&c_end)) = (
             byte_to_char_idx.get(start_b),
             byte_to_char_idx.get(end_b.saturating_sub(1)),
@@ -283,6 +312,15 @@ pub(crate) fn search_page_with_haystack(
     }
 
     hits
+}
+
+pub(crate) fn search_page_with_haystack(
+    page_idx: u32,
+    text: &PageTextData,
+    haystack: &PageHaystack,
+    norm_query: &str,
+) -> Vec<SearchHit> {
+    search_page_with_haystack_opts(page_idx, text, haystack, norm_query, false)
 }
 
 /// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
@@ -389,7 +427,9 @@ pub(crate) fn search_cross_page_with_haystack(
                 .unwrap_or(next_page_lo)
                 .min(cur_text.chars.len() - 1);
             let snippet_lo = lo.saturating_sub(24);
-            let next_snippet_hi = (next_page_hi + 36).min(cur_text.chars.len() - 1);
+            let next_snippet_hi = (next_page_hi + 36)
+                .min(cur_text.chars.len() - 1)
+                .max(next_page_lo);
             let mut snippet = snippet_text(&prev_text.chars[snippet_lo..=hi]);
             snippet.push(' ');
             snippet.push_str(&snippet_text(
@@ -650,5 +690,22 @@ impl SearchState {
         }
         let cur = self.active_hit.map(|i| i + 1).unwrap_or(1);
         Some(format!("{cur}/{}", self.hits.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_page_haystack_does_not_panic() {
+        let empty = PageTextData::default();
+        let hay_ci = PageHaystack::build(&empty, false);
+        let hay_cs = PageHaystack::build(&empty, true);
+        assert!(search_page_with_haystack(0, &empty, &hay_ci, "test").is_empty());
+        assert!(search_page_with_haystack(0, &empty, &hay_cs, "test").is_empty());
+        assert!(
+            search_cross_page_with_haystack(0, &empty, &hay_ci, &empty, &hay_ci, "test").is_empty()
+        );
     }
 }

@@ -698,6 +698,9 @@ impl LibraryState {
         };
         let target_flat_row = (cur_flat_row + count.max(1)).min(rows.len() - 1);
         let target_row = &rows[target_flat_row];
+        if target_row.items.is_empty() {
+            return;
+        }
         let target_column = self.preferred_column.min(target_row.items.len() - 1);
         self.select_item_index(target_row.items[target_column]);
         self.ensure_cursor_visible(pane_w, pane_h);
@@ -722,6 +725,9 @@ impl LibraryState {
         };
         let target_flat_row = cur_flat_row.saturating_sub(count.max(1));
         let target_row = &rows[target_flat_row];
+        if target_row.items.is_empty() {
+            return;
+        }
         let target_column = self.preferred_column.min(target_row.items.len() - 1);
         self.select_item_index(target_row.items[target_column]);
         self.ensure_cursor_visible(pane_w, pane_h);
@@ -1050,7 +1056,10 @@ impl ParsedLibraryFilter {
             }
         }
         if !self.authors.is_empty() {
-            let auth = item.authors_display().to_ascii_lowercase();
+            let auth = match &item.kind {
+                LibraryItemKind::Calibre { authors, .. } => authors.join(" ").to_ascii_lowercase(),
+                LibraryItemKind::Local { .. } => return false,
+            };
             if !self.authors.iter().all(|a| auth.contains(a.as_str())) {
                 return false;
             }

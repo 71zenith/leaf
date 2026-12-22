@@ -60,7 +60,11 @@ pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<S
                     fallback.push(ch);
                 }
             }
-            if fallback.len() >= 2 { fallback } else { seen }
+            if fallback.len() >= 2 {
+                fallback
+            } else {
+                vec!['a', 's', 'd', 'f']
+            }
         } else {
             seen
         }
@@ -70,7 +74,10 @@ pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<S
     let mut cap = base;
     while cap < count {
         width += 1;
-        cap *= base;
+        cap = cap.saturating_mul(base);
+        if cap == usize::MAX {
+            break;
+        }
     }
 
     let mut labels = Vec::with_capacity(count);
@@ -84,4 +91,18 @@ pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<S
         labels.push(label_chars.into_iter().collect());
     }
     labels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn degenerate_and_multibyte_hint_alphabets_do_not_panic() {
+        assert_eq!(generate_hint_labels_with_alphabet(4, "").len(), 4);
+        assert_eq!(generate_hint_labels_with_alphabet(4, "a").len(), 4);
+        let labels = generate_hint_labels_with_alphabet(4, "αβ");
+        assert_eq!(labels.len(), 4);
+        assert!(labels.iter().all(|l| l.chars().count() == 2));
+    }
 }

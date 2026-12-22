@@ -47,8 +47,12 @@ pub struct SearchDocumentJob {
     pub format: DocFormat,
     pub query: String,
     pub case_sensitive: bool,
+    pub whole_word: bool,
     pub max_hits: usize,
     pub total_pages: usize,
+    /// Page to scan first (typically the active pane's current page), wrapping
+    /// around `0..start_page` so on-screen hits appear immediately.
+    pub start_page: usize,
     pub cbz_remap: Option<Vec<usize>>,
 }
 
@@ -426,10 +430,21 @@ impl RenderMailbox {
         dropped
     }
 
-    pub fn pop_blocking(&self) -> Option<WorkerJob> {
-        // No EPUB taboo worker: pinning EPUB to worker 0 let one long
-        // search starve every visible EPUB tile while other workers
-        // idled. Any worker may open the document into its own cache.
+    /// Pop the highest-priority pending job eligible for `worker_idx`
+    /// (`worker_count` total workers), parking on `Condvar` when none is
+    /// eligible.
+    ///
+    /// When `worker_count > 1`, Worker 0 owns interactive EPUB work
+    /// (`OpenDocument`, `RenderPage`, `VerifyReload`) so a preopened,
+    /// laid-out EPUB handle is always reused without a second layout on
+    /// another worker, while Workers 1..N absorb long background work
+    /// (`SearchDocument`, `RenderCover`) so searches never starve visible
+    /// EPUB renders.
+    pub fn pop_blocking_for(&self, worker_idx: usize, worker_count: usize) -> Option<WorkerJob> {
+        let epub_owner = worker_idx == 0;
+        let allow_background_heavy = worker_count <= 1 || worker_idx != 0;
+        let allow_render = |job: &RenderPageJob| epub_owner || job.format != DocFormat::Epub;
+
         let mut guard = self.lock_state();
         loop {
             let state = &mut *guard;
@@ -442,6 +457,7 @@ impl RenderMailbox {
                 &state.pane_order,
                 &state.in_flight_tiles,
                 &state.wanted_by_pane,
+                &allow_render,
             ) {
                 state.in_flight_tiles.insert(job.tile_id);
                 return Some(WorkerJob::RenderPage {
@@ -450,22 +466,34 @@ impl RenderMailbox {
                 });
             }
 
-            if let Some(job) = state.background_open.pop_front() {
+            if let Some(pos) = state
+                .background_open
+                .iter()
+                .position(|j| epub_owner || j.format != DocFormat::Epub)
+                && let Some(job) = state.background_open.remove(pos)
+            {
                 return Some(WorkerJob::OpenDocument(job));
             }
 
-            if let Some(job) = state.background_reload.pop_front() {
+            if let Some(pos) = state
+                .background_reload
+                .iter()
+                .position(|j| epub_owner || j.format != DocFormat::Epub)
+                && let Some(job) = state.background_reload.remove(pos)
+            {
                 state
                     .reload_in_flight
                     .push((job.buffer_id, job.expected_epoch, job.seq));
                 return Some(WorkerJob::VerifyReload(job));
             }
 
-            state
-                .background_search
-                .retain(|job| job.active_search_gen.load(Ordering::Relaxed) == job.search_gen);
-            if let Some(job) = state.background_search.pop_front() {
-                return Some(WorkerJob::SearchDocument(job));
+            if allow_background_heavy {
+                state
+                    .background_search
+                    .retain(|job| job.active_search_gen.load(Ordering::Relaxed) == job.search_gen);
+                if let Some(job) = state.background_search.pop_front() {
+                    return Some(WorkerJob::SearchDocument(job));
+                }
             }
 
             if let Some(job) = pop_from_pane_queues(
@@ -473,6 +501,7 @@ impl RenderMailbox {
                 &state.pane_order,
                 &state.in_flight_tiles,
                 &state.wanted_by_pane,
+                &allow_render,
             ) {
                 state.in_flight_tiles.insert(job.tile_id);
                 return Some(WorkerJob::RenderPage {
@@ -485,7 +514,7 @@ impl RenderMailbox {
                 return Some(WorkerJob::MeasurePage(job));
             }
 
-            if let Some(job) = state.background_covers.pop_front() {
+            if allow_background_heavy && let Some(job) = state.background_covers.pop_front() {
                 return Some(WorkerJob::RenderCover(job));
             }
 
@@ -494,6 +523,10 @@ impl RenderMailbox {
                 .wait(guard)
                 .expect("mailbox condvar wait failed");
         }
+    }
+
+    pub fn pop_blocking(&self) -> Option<WorkerJob> {
+        self.pop_blocking_for(0, 1)
     }
 
     pub fn register_cookie(&self, tile_id: TileId, ptr: usize) {
@@ -666,19 +699,24 @@ fn pop_from_pane_queues(
     order: &VecDeque<PaneId>,
     in_flight: &HashSet<TileId>,
     wanted_by_pane: &HashMap<PaneId, HashSet<TileId>>,
+    allow: &impl Fn(&RenderPageJob) -> bool,
 ) -> Option<RenderPageJob> {
     let pop_valid = |queue: &mut VecDeque<RenderPageJob>| -> Option<RenderPageJob> {
-        let mut found = None;
-        while let Some(job) = queue.pop_front() {
-            if in_flight.contains(&job.tile_id)
-                || !wanted_by_pane.values().any(|s| s.contains(&job.tile_id))
+        let mut idx = 0;
+        while idx < queue.len() {
+            let tile_id = queue[idx].tile_id;
+            if in_flight.contains(&tile_id)
+                || !wanted_by_pane.values().any(|s| s.contains(&tile_id))
             {
+                queue.remove(idx);
                 continue;
             }
-            found = Some(job);
-            break;
+            if allow(&queue[idx]) {
+                return queue.remove(idx);
+            }
+            idx += 1;
         }
-        found
+        None
     };
 
     fn pop_valid_from(

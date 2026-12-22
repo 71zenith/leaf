@@ -79,7 +79,90 @@ impl AppState {
             return Ok(self.attach_existing_buffer_in_slot(&canonical, existing_id, slot));
         }
         let (doc, snapshot) = open_mupdf_document(&canonical, &self.config.raw.epub)?;
+        self.record_epub_layout_cache(&canonical, &snapshot);
         Ok(self.attach_snapshot_in_slot(canonical, snapshot, Some(doc), slot))
+    }
+
+    pub(in crate::engine) fn epub_layout_stamp(
+        path: &Path,
+        cfg: &crate::config::EpubConfig,
+    ) -> Option<(u64, String, String)> {
+        let meta = std::fs::metadata(path).ok()?;
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_default();
+        let config_key = format!(
+            "{}:{:x}:{:x}:{:x}:{:x}:{}:{}",
+            cfg.enabled as u8,
+            cfg.page_width.to_bits(),
+            cfg.page_height.to_bits(),
+            cfg.font_size.to_bits(),
+            cfg.margin.to_bits(),
+            cfg.font_family,
+            cfg.user_css,
+        );
+        Some((meta.len(), mtime_nanos, config_key))
+    }
+
+    fn cached_epub_snapshot(&self, canonical: &Path) -> Option<DocumentMetadataSnapshot> {
+        let cached = self.epub_layout_cache.get(canonical)?;
+        if cached.page_count == 0 {
+            return None;
+        }
+        let (file_len, mtime_nanos, config_key) =
+            Self::epub_layout_stamp(canonical, &self.config.raw.epub)?;
+        if cached.file_len != file_len
+            || cached.mtime_nanos != mtime_nanos
+            || cached.config_key != config_key
+        {
+            return None;
+        }
+        let page_count = cached.page_count as usize;
+        let fixed = crate::buffer::PageSizePt {
+            width: self.config.raw.epub.page_width.max(100.0),
+            height: self.config.raw.epub.page_height.max(100.0),
+            measured: true,
+        };
+        Some(DocumentMetadataSnapshot {
+            format: DocFormat::Epub,
+            title: cached.title.clone(),
+            page_sizes: vec![fixed; page_count],
+            page_labels: vec![None; page_count],
+            toc: cached.toc.clone(),
+            cbz_remap: None,
+        })
+    }
+
+    pub(in crate::engine) fn record_epub_layout_cache(
+        &mut self,
+        canonical: &Path,
+        snapshot: &DocumentMetadataSnapshot,
+    ) {
+        if snapshot.format != DocFormat::Epub || snapshot.page_sizes.is_empty() {
+            return;
+        }
+        let Some((file_len, mtime_nanos, config_key)) =
+            Self::epub_layout_stamp(canonical, &self.config.raw.epub)
+        else {
+            return;
+        };
+        let entry = crate::store::CachedEpubLayout {
+            canonical_path: canonical.to_path_buf(),
+            file_len,
+            mtime_nanos,
+            config_key,
+            title: snapshot.title.clone(),
+            page_count: snapshot.page_sizes.len() as u32,
+            toc: snapshot.toc.clone(),
+        };
+        self.epub_layout_cache
+            .insert(canonical.to_path_buf(), entry.clone());
+        if let Some(store) = &self.store {
+            store.save_epub_layout(entry);
+        }
     }
 
     /// Open a document asynchronously on the worker pool (returns `Ok(Some(id))`
@@ -112,6 +195,17 @@ impl AppState {
         }
 
         let format = DocFormat::detect(&canonical)?;
+        if format == DocFormat::Epub
+            && let Some(snapshot) = self.cached_epub_snapshot(&canonical)
+        {
+            self.pending_open_by_pane.remove(&pane_id);
+            self.pending_page_spec_by_pane.remove(&pane_id);
+            let buffer_id = self.attach_snapshot_in_slot(canonical, snapshot, None, slot);
+            if let Some(origin) = jump_origin {
+                self.layout.active_pane_mut(slot).jumplist.push(origin);
+            }
+            return Ok(Some(buffer_id));
+        }
         self.pending_open_seq = self.pending_open_seq.wrapping_add(1);
         let req_seq = self.pending_open_seq;
         self.pending_open_by_pane

@@ -67,8 +67,11 @@ pub struct VisualState {
     pub pending_g: bool,
     /// f/F/t/T typed: (forward, till), waiting for the target character.
     pub pending_find: Option<(bool, bool)>,
-    /// `i`/`a` typed: around flag, waiting for `w`/`W`.
+    /// `i`/`a` typed: around flag, waiting for `w`/`W`/`p`/`s`/quote/bracket.
     pub pending_obj_around: Option<bool>,
+    /// `m` (`Some(true)`) or `'` / `` ` `` (`Some(false)`) typed in visual mode,
+    /// waiting for a register character `a..=z`.
+    pub pending_mark: Option<bool>,
     /// Just-yanked range drawn briefly (zathura's yank flash), cleared on
     /// the next key.
     pub flash: Option<(VisualPos, VisualPos)>,
@@ -89,6 +92,7 @@ impl VisualState {
             pending_g: false,
             pending_find: None,
             pending_obj_around: None,
+            pending_mark: None,
             flash: None,
         }
     }
@@ -98,7 +102,7 @@ impl VisualState {
     }
 }
 
-fn line_key(text: &PageTextData, pos: usize) -> (usize, usize) {
+fn line_key(text: &PageTextData, pos: usize) -> (u32, u32) {
     let c = &text.chars[pos];
     (c.block_idx, c.line_idx)
 }
@@ -708,7 +712,7 @@ mod tests {
                     ch,
                     rect_norm: [x0, li as f32 * 0.1, x0 + 0.1, li as f32 * 0.1 + 0.1],
                     block_idx: 0,
-                    line_idx: li,
+                    line_idx: li as u32,
                 });
             }
         }

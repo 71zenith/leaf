@@ -300,6 +300,7 @@ impl DictReader {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .ok()?;
+        let _ = connection.busy_timeout(std::time::Duration::from_millis(5000));
         Some(Self { connection })
     }
 

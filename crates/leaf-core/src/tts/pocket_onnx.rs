@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender as StdSender};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -44,6 +44,8 @@ pub struct PocketOnnxBackend {
     active_seq: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
+    pause_ms: Arc<AtomicU64>,
+    prefetch_cap: Arc<AtomicUsize>,
 }
 
 impl PocketOnnxBackend {
@@ -52,14 +54,26 @@ impl PocketOnnxBackend {
         let active_seq = Arc::new(AtomicU64::new(0));
         let paused = Arc::new(AtomicBool::new(false));
         let volume_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let pause_ms = Arc::new(AtomicU64::new(140));
+        let prefetch_cap = Arc::new(AtomicUsize::new(3));
         let worker_seq = Arc::clone(&active_seq);
         let worker_paused = Arc::clone(&paused);
         let worker_volume = Arc::clone(&volume_bits);
+        let worker_pause_ms = Arc::clone(&pause_ms);
+        let worker_prefetch_cap = Arc::clone(&prefetch_cap);
 
         let _ = std::thread::Builder::new()
             .name("leaf-tts".to_owned())
             .spawn(move || {
-                worker_loop(cmd_rx, events_tx, worker_seq, worker_paused, worker_volume)
+                worker_loop(
+                    cmd_rx,
+                    events_tx,
+                    worker_seq,
+                    worker_paused,
+                    worker_volume,
+                    worker_pause_ms,
+                    worker_prefetch_cap,
+                )
             });
 
         Self {
@@ -67,6 +81,8 @@ impl PocketOnnxBackend {
             active_seq,
             paused,
             volume_bits,
+            pause_ms,
+            prefetch_cap,
         }
     }
 }
@@ -110,6 +126,14 @@ impl TtsBackend for PocketOnnxBackend {
             1.0
         };
         self.volume_bits.store(clamped.to_bits(), Ordering::Release);
+    }
+
+    fn set_pause_ms(&self, ms: u64) {
+        self.pause_ms.store(ms.min(2000), Ordering::Release);
+    }
+
+    fn set_prefetch_cap(&self, cap: usize) {
+        self.prefetch_cap.store(cap.clamp(1, 5), Ordering::Release);
     }
 
     fn stop(&self) {
@@ -758,6 +782,36 @@ impl LoadedModel {
 }
 
 type PrefetchedAudio = (String, String, PathBuf, Vec<f32>, u32);
+const PREFETCH_QUEUE_CAP: usize = 3;
+
+fn apply_edge_fade(samples: &mut [f32], sample_rate: u32) {
+    // 5ms linear fade-in/out removes click/pop transients between sentences.
+    let fade = ((sample_rate as usize) / 200).min(samples.len() / 2);
+    for i in 0..fade {
+        let gain = i as f32 / fade.max(1) as f32;
+        samples[i] *= gain;
+        let tail = samples.len() - 1 - i;
+        samples[tail] *= gain;
+    }
+}
+
+fn push_prefetch(
+    queue: &mut std::collections::VecDeque<PrefetchedAudio>,
+    item: PrefetchedAudio,
+    cap: usize,
+) {
+    if queue
+        .iter()
+        .any(|(t, v, d, _, _)| *t == item.0 && *v == item.1 && *d == item.2)
+    {
+        return;
+    }
+    let limit = cap.clamp(1, 5);
+    while queue.len() >= limit {
+        queue.pop_front();
+    }
+    queue.push_back(item);
+}
 
 fn worker_loop(
     cmd_rx: Receiver<TtsCommand>,
@@ -765,10 +819,17 @@ fn worker_loop(
     active_seq: Arc<AtomicU64>,
     paused: Arc<AtomicBool>,
     volume_bits: Arc<AtomicU32>,
+    pause_ms: Arc<AtomicU64>,
+    prefetch_cap: Arc<AtomicUsize>,
 ) {
     let mut loaded: Option<LoadedModel> = None;
-    let mut prefetched: Option<PrefetchedAudio> = None;
+    let mut prefetched: std::collections::VecDeque<PrefetchedAudio> =
+        std::collections::VecDeque::with_capacity(PREFETCH_QUEUE_CAP);
     let mut pending_cmd: Option<TtsCommand> = None;
+    // Keep one persistent audio output stream across sentences so we never
+    // re-open PipeWire/PulseAudio/ALSA between sentences (eliminates ~100ms
+    // gaps and audio clicks).
+    let mut audio_stream: Option<rodio::OutputStream> = None;
 
     loop {
         let cmd = match pending_cmd.take() {
@@ -780,7 +841,8 @@ fn worker_loop(
         };
         match cmd {
             TtsCommand::Stop => {
-                prefetched = None;
+                prefetched.clear();
+                audio_stream = None;
             }
             TtsCommand::Prefetch {
                 text,
@@ -788,6 +850,12 @@ fn worker_loop(
                 model_dir,
             } => {
                 if active_seq.load(Ordering::Acquire) == 0 {
+                    continue;
+                }
+                if prefetched
+                    .iter()
+                    .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
+                {
                     continue;
                 }
                 if loaded.as_ref().is_none_or(|m| m.model_dir != model_dir) {
@@ -804,7 +872,11 @@ fn worker_loop(
                 if let Some(model) = loaded.as_mut()
                     && let Ok((pcm, sr)) = model.synthesize(&text, &voice, &active_seq, seq)
                 {
-                    prefetched = Some((text, voice, model_dir, pcm, sr));
+                    push_prefetch(
+                        &mut prefetched,
+                        (text, voice, model_dir, pcm, sr),
+                        prefetch_cap.load(Ordering::Acquire),
+                    );
                 }
             }
             TtsCommand::Start {
@@ -835,13 +907,11 @@ fn worker_loop(
                     continue;
                 };
 
-                let cached = prefetched.take().and_then(|(pt, pv, pd, pcm, sr)| {
-                    if pt == text && pv == voice && pd == model_dir {
-                        Some((pcm, sr))
-                    } else {
-                        None
-                    }
-                });
+                let cached = prefetched
+                    .iter()
+                    .position(|(pt, pv, pd, _, _)| *pt == text && *pv == voice && *pd == model_dir)
+                    .and_then(|pos| prefetched.remove(pos))
+                    .map(|(_, _, _, pcm, sr)| (pcm, sr));
                 let (raw_pcm, sample_rate) = if let Some(hit) = cached {
                     tracing::debug!(seq, %voice, speed, "TTS using prefetched audio");
                     hit
@@ -862,20 +932,43 @@ fn worker_loop(
                 if active_seq.load(Ordering::Acquire) != seq {
                     continue;
                 }
-                let samples = wsola::time_stretch_mono(&raw_pcm, sample_rate, speed);
+                let mut samples = wsola::time_stretch_mono(&raw_pcm, sample_rate, speed);
+                apply_edge_fade(&mut samples, sample_rate);
+                if audio_stream.is_none() {
+                    match rodio::OutputStreamBuilder::open_default_stream() {
+                        Ok(s) => audio_stream = Some(s),
+                        Err(e) => {
+                            send_event(
+                                &events_tx,
+                                WorkerEvent::Tts(TtsEvent::Error {
+                                    seq,
+                                    message: format!("audio output unavailable: {e}"),
+                                }),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                let Some(stream) = audio_stream.as_ref() else {
+                    continue;
+                };
                 if let Err(message) = play_pcm_blocking(
+                    stream,
                     &samples,
                     sample_rate,
                     seq,
                     &active_seq,
                     &paused,
                     &volume_bits,
+                    &pause_ms,
+                    &prefetch_cap,
                     &cmd_rx,
                     model,
                     &mut prefetched,
                     &mut pending_cmd,
                 ) {
                     tracing::warn!(%message, "TTS audio playback failed");
+                    audio_stream = None;
                     send_event(
                         &events_tx,
                         WorkerEvent::Tts(TtsEvent::Error { seq, message }),
@@ -895,22 +988,23 @@ fn worker_loop(
 
 #[allow(clippy::too_many_arguments)]
 fn play_pcm_blocking(
+    stream: &rodio::OutputStream,
     samples: &[f32],
     sample_rate: u32,
     seq: u64,
     active_seq: &AtomicU64,
     paused: &AtomicBool,
     volume_bits: &AtomicU32,
+    pause_ms: &AtomicU64,
+    prefetch_cap: &AtomicUsize,
     cmd_rx: &Receiver<TtsCommand>,
     model: &mut LoadedModel,
-    prefetched: &mut Option<PrefetchedAudio>,
+    prefetched: &mut std::collections::VecDeque<PrefetchedAudio>,
     pending_cmd: &mut Option<TtsCommand>,
 ) -> Result<(), String> {
     if samples.is_empty() {
         return Ok(());
     }
-    let stream = rodio::OutputStreamBuilder::open_default_stream()
-        .map_err(|e| format!("audio output unavailable: {e}"))?;
     let sink = rodio::Sink::connect_new(stream.mixer());
     sink.set_volume(f32::from_bits(volume_bits.load(Ordering::Acquire)));
     let source = rodio::buffer::SamplesBuffer::new(1, sample_rate, samples.to_vec());
@@ -937,9 +1031,16 @@ fn play_pcm_blocking(
                 } => {
                     if model.model_dir == model_dir
                         && active_seq.load(Ordering::Acquire) == seq
+                        && !prefetched
+                            .iter()
+                            .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
                         && let Ok((pcm, sr)) = model.synthesize(&text, &voice, active_seq, seq)
                     {
-                        *prefetched = Some((text, voice, model_dir, pcm, sr));
+                        push_prefetch(
+                            prefetched,
+                            (text, voice, model_dir, pcm, sr),
+                            prefetch_cap.load(Ordering::Acquire),
+                        );
                     }
                 }
                 other => {
@@ -949,13 +1050,12 @@ fn play_pcm_blocking(
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(15));
     }
 
-    // Brief natural pause between sentences while still honoring stop/pause/prefetch.
-    const SENTENCE_PAUSE_MS: u64 = 350;
+    let sentence_pause_ms = pause_ms.load(Ordering::Acquire).min(2000);
     let mut waited_ms = 0u64;
-    while waited_ms < SENTENCE_PAUSE_MS {
+    while waited_ms < sentence_pause_ms {
         if active_seq.load(Ordering::Acquire) != seq {
             return Ok(());
         }
@@ -968,9 +1068,16 @@ fn play_pcm_blocking(
                 } => {
                     if model.model_dir == model_dir
                         && active_seq.load(Ordering::Acquire) == seq
+                        && !prefetched
+                            .iter()
+                            .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
                         && let Ok((pcm, sr)) = model.synthesize(&text, &voice, active_seq, seq)
                     {
-                        *prefetched = Some((text, voice, model_dir, pcm, sr));
+                        push_prefetch(
+                            prefetched,
+                            (text, voice, model_dir, pcm, sr),
+                            prefetch_cap.load(Ordering::Acquire),
+                        );
                     }
                 }
                 other => {

@@ -95,8 +95,13 @@ impl LeafApp {
             if self.engine.sync_scroll() && self.engine.layout().is_dual() {
                 scroll_flags.push("SYNC");
             }
+            if self.engine.diff_active() {
+                scroll_flags.push("DIFF");
+            }
 
-            data.search_counter = self.engine.search().status_badge();
+            data.search_counter = (self.engine.search().buffer_id == Some(buffer.id))
+                .then(|| self.engine.search().status_badge())
+                .flatten();
             data.selection_active = self
                 .engine
                 .selection()
@@ -117,14 +122,22 @@ impl LeafApp {
                         format!("-> p.{}", page_idx + 1)
                     }
                 });
+            let mut eta_parts = Vec::new();
+            if let Some(sess) = self.engine.session_status_label() {
+                eta_parts.push(sess);
+            }
             if self.engine.config().raw.analytics.enabled
                 && self.engine.config().raw.analytics.statusline_eta
                 && !self.engine.config().is_analytics_ignored(&buffer.path)
-            {
-                data.eta_label = self
+                && let Some(eta) = self
                     .engine
                     .analytics()
-                    .statusline_eta(buffer, pane.active_page);
+                    .statusline_eta(buffer, pane.active_page)
+            {
+                eta_parts.push(eta);
+            }
+            if !eta_parts.is_empty() {
+                data.eta_label = Some(eta_parts.join(" · "));
             }
         } else if let Some(library) = pane.library() {
             if library.filter_locked {

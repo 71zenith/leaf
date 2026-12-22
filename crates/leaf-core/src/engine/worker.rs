@@ -190,21 +190,26 @@ impl AppState {
                     };
                     if self.search.pending_jump {
                         let forward = !self.search.backward;
+                        const EPS: f32 = 2e-3;
                         let ready = if forward {
                             done || self.search.hits.iter().any(|h| {
                                 h.page_idx > cur_p
                                     || (h.page_idx == cur_p
-                                        && (h.norm_y > cur_y
-                                            || ((h.norm_y - cur_y).abs() <= 2e-3
-                                                && h.norm_x >= cur_x)))
+                                        && (h.norm_y > cur_y + EPS
+                                            || ((h.norm_y - cur_y).abs() <= EPS
+                                                && h.norm_x > cur_x + EPS)))
                             })
                         } else {
-                            done || (scanned_pages > cur_p
-                                && self
-                                    .search
-                                    .hits
-                                    .iter()
-                                    .any(|h| (h.page_idx, h.norm_y) < (cur_p, cur_y)))
+                            // Scans run `start_page..total` then `0..start_page`, so
+                            // `cur_p` is scanned first; any preceding page (`0..cur_p`)
+                            // finishes at `done`. Only jump early if `cur_p` itself has
+                            // a hit strictly before the anchor.
+                            done || self.search.hits.iter().any(|h| {
+                                h.page_idx == cur_p
+                                    && (h.norm_y < cur_y - EPS
+                                        || ((h.norm_y - cur_y).abs() <= EPS
+                                            && h.norm_x < cur_x - EPS))
+                            })
                         };
                         if ready {
                             let wrap = self.config.raw.search.wrap;
@@ -287,6 +292,10 @@ impl AppState {
                 if !matches {
                     return;
                 }
+                let reload_path = self.buffers.get(buffer_id).map(|b| b.path.clone());
+                if let Some(p) = reload_path {
+                    self.record_epub_layout_cache(&p, &snapshot);
+                }
                 if let Some(new_epoch) = self.buffers.apply_reload_snapshot(buffer_id, snapshot) {
                     self.finish_buffer_reload(buffer_id, new_epoch, 0);
                 }
@@ -315,6 +324,7 @@ impl AppState {
                 };
                 match result {
                     Ok(snapshot) => {
+                        self.record_epub_layout_cache(&path, &snapshot);
                         self.attach_snapshot_in_slot(path, snapshot, None, target_slot);
                         if let Some(origin) = jump_origin {
                             self.layout
@@ -390,6 +400,9 @@ impl AppState {
                                 title,
                                 "Output copied to Yank Ring",
                             );
+                        }
+                        "dict" => {
+                            self.lookup_text_in_dict(&stdout);
                         }
                         _ => {
                             self.open_centered_text_card(
@@ -534,6 +547,31 @@ impl AppState {
                             self.push_toast(NotifySeverity::Error, "Dict import failed", err);
                         }
                     }
+                }
+            }
+            WorkerEvent::PageMetadataReady {
+                version,
+                page_idx,
+                text,
+                links,
+                images,
+            } => {
+                let is_current = self
+                    .buffers
+                    .get(version.buffer_id)
+                    .is_some_and(|b| b.reload_epoch == version.epoch);
+                if !is_current {
+                    return;
+                }
+                let key = crate::buffer::PageKey::new(version, page_idx);
+                if let Some(data) = text {
+                    self.text_cache.insert(key, Arc::new(data));
+                }
+                if let Some(page_links) = links {
+                    self.link_cache.insert(key, page_links);
+                }
+                if let Some(page_images) = images {
+                    self.image_cache.insert(key, Arc::new(page_images));
                 }
             }
         }

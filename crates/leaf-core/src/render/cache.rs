@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::buffer::{BufferId, ReloadEpoch};
@@ -43,15 +43,17 @@ pub struct CachedTile {
     last_used_seq: Cell<u64>,
 }
 
-/// Small LRU map shared by the engine page-text/link caches and
-/// the worker text cache (formerly three hand-rolled copies).
+/// Bounded LRU map shared by engine page-text/link caches, layout caches,
+/// and cover cache. Uses a monotonic sequence index in a `BTreeMap` so
+/// promote, remove, and LRU eviction run in O(log N) instead of linear scans.
 #[derive(Debug)]
 pub struct LruCache<K, V>
 where
     K: Eq + std::hash::Hash + Clone,
 {
-    map: HashMap<K, V>,
-    order: std::collections::VecDeque<K>,
+    map: HashMap<K, (V, u64)>,
+    by_seq: BTreeMap<u64, K>,
+    next_seq: u64,
     capacity: usize,
 }
 
@@ -62,21 +64,33 @@ where
     pub fn new(capacity: usize) -> Self {
         Self {
             map: HashMap::new(),
-            order: std::collections::VecDeque::new(),
+            by_seq: BTreeMap::new(),
+            next_seq: 0,
             capacity,
         }
     }
 
-    fn promote(&mut self, key: &K) {
-        self.order.retain(|candidate| candidate != key);
-        self.order.push_back(key.clone());
+    fn alloc_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        seq
+    }
+
+    fn promote_existing(&mut self, key: &K) {
+        let new_seq = self.alloc_seq();
+        if let Some((_, seq_slot)) = self.map.get_mut(key) {
+            let old_seq = *seq_slot;
+            *seq_slot = new_seq;
+            self.by_seq.remove(&old_seq);
+            self.by_seq.insert(new_seq, key.clone());
+        }
     }
 
     pub fn get(&mut self, key: &K) -> Option<&V> {
         if self.map.contains_key(key) {
-            self.promote(key);
+            self.promote_existing(key);
         }
-        self.map.get(key)
+        self.map.get(key).map(|(v, _)| v)
     }
 
     /// Promote an existing key to most-recently-used; false when absent.
@@ -84,12 +98,12 @@ where
         if !self.map.contains_key(key) {
             return false;
         }
-        self.promote(key);
+        self.promote_existing(key);
         true
     }
 
     pub fn peek(&self, key: &K) -> Option<&V> {
-        self.map.get(key)
+        self.map.get(key).map(|(v, _)| v)
     }
 
     pub fn contains_key(&self, key: &K) -> bool {
@@ -102,13 +116,19 @@ where
 
     /// Insert like `insert`, returning keys evicted to honour capacity.
     pub(crate) fn insert_evicting(&mut self, key: K, value: V) -> Vec<K> {
+        if self.capacity == 0 {
+            return vec![key];
+        }
+        let new_seq = self.alloc_seq();
         // Existing key: replace value and promote to MRU (a fresh
         // write must not keep its old, possibly LRU-end, position).
-        self.map.insert(key.clone(), value);
-        self.promote(&key);
+        if let Some((_, old_seq)) = self.map.insert(key.clone(), (value, new_seq)) {
+            self.by_seq.remove(&old_seq);
+        }
+        self.by_seq.insert(new_seq, key);
         let mut evicted = Vec::new();
-        while self.order.len() > self.capacity {
-            let Some(old) = self.order.pop_front() else {
+        while self.by_seq.len() > self.capacity {
+            let Some((_, old)) = self.by_seq.pop_first() else {
                 break;
             };
             self.map.remove(&old);
@@ -117,27 +137,25 @@ where
         evicted
     }
 
-    pub fn retain(&mut self, keep: impl FnMut(&K, &mut V) -> bool) {
-        self.map.retain(keep);
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &mut V) -> bool) {
+        self.map.retain(|k, (v, _)| keep(k, v));
         let map = &self.map;
-        self.order.retain(|k| map.contains_key(k));
+        self.by_seq.retain(|_, k| map.contains_key(k));
     }
 
     pub fn remove(&mut self, key: &K) -> Option<V> {
-        let removed = self.map.remove(key);
-        if removed.is_some() {
-            self.order.retain(|k| k != key);
-        }
-        removed
+        let (value, seq) = self.map.remove(key)?;
+        self.by_seq.remove(&seq);
+        Some(value)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
-        self.map.iter()
+        self.map.iter().map(|(k, (v, _))| (k, v))
     }
 
     pub fn clear(&mut self) {
         self.map.clear();
-        self.order.clear();
+        self.by_seq.clear();
     }
 }
 
@@ -155,6 +173,10 @@ pub enum TileAcceptance {
 pub struct TileCache {
     entries: HashMap<TileId, CachedTile>,
     by_page: HashMap<(BufferId, u32), Vec<TileId>>,
+    /// Recency index (`last_used_seq -> TileId`) kept in lockstep with
+    /// `CachedTile::last_used_seq` so `evict_over_budget` finds the oldest
+    /// unprotected victim without scanning every cached tile.
+    by_seq: RefCell<BTreeMap<u64, TileId>>,
     total_bytes: usize,
     budget_bytes: usize,
     seq: Cell<u64>,
@@ -168,6 +190,7 @@ impl TileCache {
         Self {
             entries: HashMap::new(),
             by_page: HashMap::new(),
+            by_seq: RefCell::new(BTreeMap::new()),
             total_bytes: 0,
             budget_bytes: effective_mb.saturating_mul(1024 * 1024),
             seq: Cell::new(0),
@@ -201,12 +224,18 @@ impl TileCache {
 
     fn bump_recency(&self, id: &TileId) {
         if let Some(entry) = self.entries.get(id) {
-            entry.last_used_seq.set(self.next_seq());
+            let old_seq = entry.last_used_seq.get();
+            let new_seq = self.next_seq();
+            entry.last_used_seq.set(new_seq);
+            let mut by_seq = self.by_seq.borrow_mut();
+            by_seq.remove(&old_seq);
+            by_seq.insert(new_seq, *id);
         }
     }
 
     fn drop_entry(&mut self, victim: TileId) {
         if let Some(removed) = self.entries.remove(&victim) {
+            self.by_seq.get_mut().remove(&removed.last_used_seq.get());
             self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
             self.pending_evictions.push(victim);
             let page_key = (victim.buffer_id, victim.page_idx);
@@ -225,7 +254,7 @@ impl TileCache {
 
     pub fn get_cached(&self, id: &TileId) -> Option<&CachedTile> {
         let entry = self.entries.get(id)?;
-        entry.last_used_seq.set(self.next_seq());
+        self.bump_recency(id);
         Some(entry)
     }
 
@@ -292,6 +321,7 @@ impl TileCache {
     fn insert(&mut self, tile_id: TileId, width: u32, height: u32, rgba: Arc<[u8]>) {
         let byte_len = rgba.len();
         if let Some(prev) = self.entries.remove(&tile_id) {
+            self.by_seq.get_mut().remove(&prev.last_used_seq.get());
             self.total_bytes = self.total_bytes.saturating_sub(prev.byte_len);
         } else {
             self.by_page
@@ -301,6 +331,7 @@ impl TileCache {
         }
         let seq = self.next_seq();
         self.total_bytes = self.total_bytes.saturating_add(byte_len);
+        self.by_seq.get_mut().insert(seq, tile_id);
         self.entries.insert(
             tile_id,
             CachedTile {
@@ -350,20 +381,21 @@ impl TileCache {
             .collect();
         let is_protected = |id: &TileId| protected_tiles.contains(id);
         while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
-            // Prefer evicting tiles not visible in any active pane before falling back
-            // to visible tiles so memory budgets remain hard limits.
+            // Walk `by_seq` in oldest-first order: prefer evicting tiles not
+            // visible in any active pane before falling back to visible tiles
+            // so memory budgets remain hard limits.
             let oldest_unprotected = self
-                .entries
-                .iter()
-                .filter(|&(id, _)| Some(*id) != protect && !is_protected(id))
-                .min_by_key(|(_, entry)| entry.last_used_seq.get())
-                .map(|(id, _)| *id);
+                .by_seq
+                .get_mut()
+                .values()
+                .copied()
+                .find(|id| Some(*id) != protect && !is_protected(id));
             let victim = oldest_unprotected.or_else(|| {
-                self.entries
-                    .iter()
-                    .filter(|&(id, _)| Some(*id) != protect)
-                    .min_by_key(|(_, entry)| entry.last_used_seq.get())
-                    .map(|(id, _)| *id)
+                self.by_seq
+                    .get_mut()
+                    .values()
+                    .copied()
+                    .find(|id| Some(*id) != protect)
             });
             let Some(victim) = victim else {
                 break;

@@ -9,9 +9,38 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, params};
 
 use crate::bookmarks::BookmarkEntry;
+use crate::buffer::TocEntry;
 use crate::config::WindowOverrides;
 use crate::pane::ZoomMode;
 use crate::picker::RecentFileEntry;
+
+/// Cached EPUB pagination metadata keyed by `(file_len, mtime_nanos, config_key)`
+/// so reopening an unchanged EPUB displays chrome/progress/TOC immediately and
+/// skips the `OpenDocument -> DocumentOpened -> RenderPage` round-trip.
+#[derive(Debug, Clone)]
+pub struct CachedEpubLayout {
+    pub canonical_path: PathBuf,
+    pub file_len: u64,
+    pub mtime_nanos: String,
+    pub config_key: String,
+    pub title: String,
+    pub page_count: u32,
+    pub toc: Vec<TocEntry>,
+}
+
+/// Persistent named workspace snapshot (single or dual split + open pages).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkspaceRecord {
+    pub name: String,
+    pub dual: bool,
+    pub split_ratio: f32,
+    pub active_is_secondary: bool,
+    pub primary_path: Option<PathBuf>,
+    pub primary_page: u32,
+    pub secondary_path: Option<PathBuf>,
+    pub secondary_page: u32,
+    pub updated_at: i64,
+}
 
 #[derive(Debug, Clone)]
 pub struct SavedDocState {
@@ -44,6 +73,8 @@ pub struct InitialStoreData {
     pub yank_ring: Vec<String>,
     pub bookmarks: Vec<BookmarkEntry>,
     pub page_dwell: Vec<PageDwellRecord>,
+    pub epub_layouts: HashMap<PathBuf, CachedEpubLayout>,
+    pub workspaces: std::collections::BTreeMap<String, WorkspaceRecord>,
 }
 
 enum StoreMsg {
@@ -69,6 +100,9 @@ enum StoreMsg {
         file_path: PathBuf,
         pace_samples_json: String,
     },
+    SaveEpubLayout(CachedEpubLayout),
+    SaveWorkspace(WorkspaceRecord),
+    DeleteWorkspace(String),
     DeleteDocState(PathBuf),
     Flush(SyncSender<()>),
     Shutdown(SyncSender<()>),
@@ -182,6 +216,21 @@ impl StoreHandle {
                                 doc.pace_samples = samples;
                             }
                         }
+                        Ok(StoreMsg::SaveEpubLayout(layout)) => {
+                            if let Err(e) = write_epub_layout(&conn, &layout) {
+                                tracing::error!(%e, path = %layout.canonical_path.display(), "sqlite epub layout cache write failed");
+                            }
+                        }
+                        Ok(StoreMsg::SaveWorkspace(ws)) => {
+                            if let Err(e) = write_workspace(&conn, &ws) {
+                                tracing::error!(%e, name = %ws.name, "sqlite workspace save failed");
+                            }
+                        }
+                        Ok(StoreMsg::DeleteWorkspace(name)) => {
+                            if let Err(e) = conn.execute("DELETE FROM workspaces WHERE name = ?1", params![name]) {
+                                tracing::error!(%e, %name, "sqlite workspace delete failed");
+                            }
+                        }
                         Ok(StoreMsg::DeleteDocState(file_path)) => {
                             pending_docs.remove(&file_path);
                             if let Err(e) = delete_doc_state_row(&conn, &file_path) {
@@ -275,6 +324,18 @@ impl StoreHandle {
             file_path,
             pace_samples_json,
         });
+    }
+
+    pub fn save_epub_layout(&self, layout: CachedEpubLayout) {
+        self.send_logged(StoreMsg::SaveEpubLayout(layout));
+    }
+
+    pub fn save_workspace(&self, ws: WorkspaceRecord) {
+        self.send_logged(StoreMsg::SaveWorkspace(ws));
+    }
+
+    pub fn delete_workspace(&self, name: String) {
+        self.send_logged(StoreMsg::DeleteWorkspace(name));
     }
 
     pub fn delete_doc_state(&self, file_path: PathBuf) {
@@ -385,6 +446,17 @@ fn row_path(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<PathBuf> 
     Ok(path_from_bytes(&cell_bytes(
         &row.get::<_, rusqlite::types::Value>(index)?,
     )))
+}
+
+/// One nullable path column read as NULL -> `None`, else (TEXT | BLOB) -> `Some(PathBuf)`.
+fn row_opt_path(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<PathBuf>> {
+    match row.get::<_, rusqlite::types::Value>(index)? {
+        rusqlite::types::Value::Null => Ok(None),
+        val => {
+            let bytes = cell_bytes(&val);
+            Ok((!bytes.is_empty()).then(|| path_from_bytes(&bytes)))
+        }
+    }
 }
 
 /// One page/count column clamped to a non-negative `u32`.
@@ -543,7 +615,138 @@ fn load_initial_sync_with_options(
         }
     }
 
+    if let Ok(mut epub_stmt) = conn.prepare(
+        "SELECT canonical_path, file_len, mtime_nanos, config_key, title, page_count, toc_json
+         FROM epub_layout_cache
+         ORDER BY updated_at DESC
+         LIMIT 500",
+    ) && let Ok(e_rows) = epub_stmt.query_map([], |row| {
+        let canonical_path = row_path(row, 0)?;
+        let file_len: i64 = row.get(1)?;
+        let mtime_nanos: String = row.get(2)?;
+        let config_key: String = row.get(3)?;
+        let title: String = row.get(4)?;
+        let page_count = row_page(row, 5)?;
+        let toc_json: String = row.get(6)?;
+        let toc: Vec<TocEntry> = serde_json::from_str(&toc_json).unwrap_or_default();
+        Ok(CachedEpubLayout {
+            canonical_path,
+            file_len: file_len.max(0) as u64,
+            mtime_nanos,
+            config_key,
+            title,
+            page_count,
+            toc,
+        })
+    }) {
+        for layout in e_rows.flatten() {
+            if layout.page_count > 0 {
+                out.epub_layouts
+                    .insert(layout.canonical_path.clone(), layout);
+            }
+        }
+    }
+
+    if let Ok(mut ws_stmt) = conn.prepare(
+        "SELECT name, dual, split_ratio, active_is_secondary, primary_path, primary_page, secondary_path, secondary_page, updated_at
+         FROM workspaces
+         ORDER BY updated_at DESC",
+    ) && let Ok(ws_rows) = ws_stmt.query_map([], |row| {
+        let name: String = row.get(0)?;
+        let dual: i64 = row.get(1)?;
+        let split_ratio: f64 = row.get(2)?;
+        let active_is_secondary: i64 = row.get(3)?;
+        let primary_path = row_opt_path(row, 4)?;
+        let primary_page = row_page(row, 5)?;
+        let secondary_path = row_opt_path(row, 6)?;
+        let secondary_page = row_page(row, 7)?;
+        let updated_at: i64 = row.get(8)?;
+        Ok(WorkspaceRecord {
+            name,
+            dual: dual != 0,
+            split_ratio: (split_ratio as f32).clamp(0.15, 0.85),
+            active_is_secondary: active_is_secondary != 0,
+            primary_path,
+            primary_page,
+            secondary_path,
+            secondary_page,
+            updated_at,
+        })
+    }) {
+        for ws in ws_rows.flatten() {
+            out.workspaces.insert(ws.name.clone(), ws);
+        }
+    }
+
     Ok(out)
+}
+
+fn write_workspace(conn: &Connection, ws: &WorkspaceRecord) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO workspaces
+            (name, dual, split_ratio, active_is_secondary, primary_path, primary_page, secondary_path, secondary_page, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(name) DO UPDATE SET
+            dual = excluded.dual,
+            split_ratio = excluded.split_ratio,
+            active_is_secondary = excluded.active_is_secondary,
+            primary_path = excluded.primary_path,
+            primary_page = excluded.primary_page,
+            secondary_path = excluded.secondary_path,
+            secondary_page = excluded.secondary_page,
+            updated_at = excluded.updated_at",
+        params![
+            ws.name,
+            i64::from(ws.dual),
+            ws.split_ratio as f64,
+            i64::from(ws.active_is_secondary),
+            ws.primary_path.as_deref().map(path_param),
+            ws.primary_page as i64,
+            ws.secondary_path.as_deref().map(path_param),
+            ws.secondary_page as i64,
+            ws.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn write_epub_layout(conn: &Connection, layout: &CachedEpubLayout) -> rusqlite::Result<()> {
+    let toc_json = serde_json::to_string(&layout.toc).unwrap_or_else(|_| "[]".to_owned());
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    conn.execute(
+        "INSERT INTO epub_layout_cache
+            (canonical_path, file_len, mtime_nanos, config_key, title, page_count, toc_json, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(canonical_path) DO UPDATE SET
+            file_len = excluded.file_len,
+            mtime_nanos = excluded.mtime_nanos,
+            config_key = excluded.config_key,
+            title = excluded.title,
+            page_count = excluded.page_count,
+            toc_json = excluded.toc_json,
+            updated_at = excluded.updated_at",
+        params![
+            path_param(&layout.canonical_path),
+            layout.file_len as i64,
+            layout.mtime_nanos,
+            layout.config_key,
+            layout.title,
+            layout.page_count as i64,
+            toc_json,
+            now,
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM epub_layout_cache
+         WHERE canonical_path NOT IN (
+             SELECT canonical_path FROM epub_layout_cache ORDER BY updated_at DESC LIMIT 500
+         )",
+        [],
+    )?;
+    Ok(())
 }
 
 fn flush_all_pending(conn: &Connection, pending: &mut HashMap<PathBuf, (Instant, SavedDocState)>) {
@@ -713,6 +916,10 @@ fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result
         )?;
         conn.execute(
             "DELETE FROM bookmarks WHERE scope_path = ?1 OR target_path = ?1",
+            params![path_value],
+        )?;
+        conn.execute(
+            "DELETE FROM epub_layout_cache WHERE canonical_path = ?1",
             params![path_value],
         )?;
         Ok(())

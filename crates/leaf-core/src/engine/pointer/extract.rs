@@ -49,11 +49,11 @@ impl AppState {
         ))
     }
 
-    pub fn ensure_page_text(
+    pub(in crate::engine) fn ensure_page_text_arc(
         &mut self,
         buffer_id: BufferId,
         page_idx: u32,
-    ) -> Option<&PageTextData> {
+    ) -> Option<Arc<PageTextData>> {
         let (path, format, version, mu_idx) = self.page_extract_meta(buffer_id, page_idx)?;
         let key = crate::buffer::PageKey::new(version, page_idx);
         if !self.text_cache.contains_key(&key) {
@@ -64,10 +64,28 @@ impl AppState {
                 extract_page_text_from_doc(doc, mu_idx).ok()
             });
             if let Some(data) = extracted {
-                self.text_cache.insert(key, data);
+                self.text_cache.insert(key, Arc::new(data));
             }
         }
-        self.text_cache.get(&key)
+        self.text_cache.get(&key).map(Arc::clone)
+    }
+
+    pub fn ensure_page_text(
+        &mut self,
+        buffer_id: BufferId,
+        page_idx: u32,
+    ) -> Option<&PageTextData> {
+        let (path, format, version, mu_idx) = self.page_extract_meta(buffer_id, page_idx)?;
+        let key = crate::buffer::PageKey::new(version, page_idx);
+        if !self.text_cache.contains_key(&key) {
+            let extracted = self.with_main_doc(&path, format, version, |doc| {
+                extract_page_text_from_doc(doc, mu_idx).ok()
+            });
+            if let Some(data) = extracted {
+                self.text_cache.insert(key, Arc::new(data));
+            }
+        }
+        self.text_cache.get(&key).map(|arc| arc.as_ref())
     }
 
     pub fn ensure_page_links(&mut self, buffer_id: BufferId, page_idx: u32) -> &[PageLink] {
@@ -88,6 +106,12 @@ impl AppState {
             .get(&key)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
+    }
+
+    /// Read-only peek of cached page image rects (for render-time image
+    /// preservation in Dark/Sepia shader modes without triggering sync I/O).
+    pub fn cached_page_images(&self, key: &crate::buffer::PageKey) -> Option<&Vec<[f32; 4]>> {
+        self.image_cache.peek(key).map(|arc| arc.as_ref())
     }
 
     /// Images on a page (normalized rects), extracted on demand

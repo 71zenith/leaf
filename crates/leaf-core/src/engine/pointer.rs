@@ -44,8 +44,37 @@ impl AppState {
     }
 
     pub fn link_at_pane_pos(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> Option<PageLink> {
+        self.link_at_pane_pos_inner(pane_id, pane_pos, true)
+    }
+
+    /// Passive hover link lookup: avoids triggering a synchronous main-thread
+    /// EPUB layout when Worker 0 hasn't delivered `PageMetadataReady` yet.
+    fn link_at_pane_pos_hover(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+    ) -> Option<PageLink> {
+        self.link_at_pane_pos_inner(pane_id, pane_pos, false)
+    }
+
+    fn link_at_pane_pos_inner(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+        allow_sync_epub_open: bool,
+    ) -> Option<PageLink> {
         let slot = self.slot_for_pane_id(pane_id)?;
         let (page_key, nx, ny) = self.page_point_at_pane_pos(slot, pane_pos)?;
+        if !allow_sync_epub_open
+            && !self.link_cache.contains_key(&page_key)
+            && !self.main_docs.contains_key(&page_key.version)
+            && self
+                .buffers
+                .get(page_key.version.buffer_id)
+                .is_some_and(|b| b.format == DocFormat::Epub)
+        {
+            return None;
+        }
         let links = self.ensure_page_links(page_key.version.buffer_id, page_key.page);
         links
             .iter()
@@ -111,13 +140,18 @@ impl AppState {
                     .visual
                     .as_ref()
                     .is_some_and(|v| v.kind == VisualKind::Caret);
-                if (beyond || is_caret)
+                if (self.pointer_drag_moved || is_caret)
                     && let Some(slot) = self.slot_for_pane_id(pane_id)
                     && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
                     && self.move_visual_cursor_to_point(&page_key, nx, ny)
                 {
                     self.visual_ensure_visible();
                     self.schedule_renders_for_slot(slot);
+                }
+                if self.visual_edge_dir(pane_id).is_some() {
+                    let delay_ms = crate::config::constants::EDGE_SCROLL_MS;
+                    self.pending_effects
+                        .push(EngineEffect::ScheduleSelectionEdgeTick { pane_id, delay_ms });
                 }
             }
             return;
@@ -137,7 +171,7 @@ impl AppState {
         }
 
         let prev_link = self.hovered_link.as_ref().map(|(_, l)| l.clone());
-        let link = self.link_at_pane_pos(pane_id, pane_pos);
+        let link = self.link_at_pane_pos_hover(pane_id, pane_pos);
         self.hovered_link = link.clone().map(|l| (pane_id, l));
 
         // 250ms hover grace bridge over link OR Tier 1 card.
@@ -711,13 +745,20 @@ impl AppState {
         }
         self.refresh_selection_or_search_flag();
 
-        if had_press
-            && !was_drag
-            && valid_single_click
-            && let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
-            && let Some(slot) = self.slot_for_pane_id(pane_id)
-        {
-            self.follow_link_target(slot, link.target);
+        if had_press && !was_drag && valid_single_click {
+            if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)
+                && let Some(slot) = self.slot_for_pane_id(pane_id)
+            {
+                self.follow_link_target(slot, link.target);
+            } else if self.tts_playback_state() != crate::tts::TtsPlaybackState::Stopped
+                && let Some(slot) = self.slot_for_pane_id(pane_id)
+                && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
+                && let Some(text) =
+                    self.ensure_page_text_arc(page_key.version.buffer_id, page_key.page)
+                && let Some(idx) = hit_test_char(&text, nx, ny)
+            {
+                self.tts_jump_to_char(page_key.version.buffer_id, page_key.page, idx);
+            }
         }
     }
 

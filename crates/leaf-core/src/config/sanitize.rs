@@ -64,6 +64,10 @@ impl ConfigFile {
         clamp!(calibre.card_width, 110.0, 280.0);
         self.discord.debounce_secs = self.discord.debounce_secs.clamp(1, 300);
         self.dict.max_phrase_words = self.dict.max_phrase_words.clamp(1, 8);
+        self.dict.ocr_pipe = self.dict.ocr_pipe.trim().to_owned();
+        if self.dict.ocr_pipe.is_empty() {
+            self.dict.ocr_pipe = defaults.dict.ocr_pipe.clone();
+        }
 
         self.tts.voice = self.tts.voice.trim().to_owned();
         if self.tts.voice.is_empty() {
@@ -71,6 +75,9 @@ impl ConfigFile {
         }
         clamp!(tts.speed, 0.5, 2.0);
         clamp!(tts.volume, 0.0, 2.0);
+        self.tts.pause_ms = self.tts.pause_ms.min(2000);
+        self.tts.clause_split_chars = self.tts.clause_split_chars.clamp(60, 1000);
+        self.tts.prefetch_sentences = self.tts.prefetch_sentences.clamp(1, 5);
 
         clamp_font!(chrome, picker, overlay, caption);
     }

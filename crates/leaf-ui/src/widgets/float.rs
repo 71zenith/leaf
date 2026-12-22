@@ -164,12 +164,14 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         FloatPayload::SettingsMenu {
             selected,
             shader,
+            preserve_images,
             zoom,
             spread,
             rtl,
             paged,
             smooth,
             zen,
+            diff,
         } => {
             let label_color = to_iced_color(palette.base04);
             let value_color = to_iced_color(palette.base0d);
@@ -180,8 +182,9 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             // Row actions come from core's SETTINGS_MENU_ACTIONS by
             // position — the widget only supplies labels/values, so
             // keyboard and mouse dispatch can never drift apart.
-            let rows: [(&str, String); 10] = [
+            let rows: [(&str, String); 12] = [
                 ("Shader", shader.clone()),
+                ("Preserve images", on_off(*preserve_images).to_owned()),
                 ("Zoom", zoom.clone()),
                 ("Spread", on_off(*spread).to_owned()),
                 ("Direction", if *rtl { "RTL" } else { "LTR" }.to_owned()),
@@ -191,6 +194,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 ),
                 ("Smooth scroll", on_off(*smooth).to_owned()),
                 ("Zen", on_off(*zen).to_owned()),
+                ("Document diff", on_off(*diff).to_owned()),
                 ("Table of contents", String::new()),
                 ("Recent files", String::new()),
                 ("Command palette", String::new()),

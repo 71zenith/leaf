@@ -11,7 +11,7 @@ use mupdf::{
 };
 
 use crate::buffer::cbz::{CbzIndex, build_cbz_page_remap, remap_page_index};
-use crate::buffer::fonts::init_mupdf_font_loader;
+use crate::buffer::fonts::{EpubFontScope, init_mupdf_font_loader};
 use crate::config::EpubConfig;
 use crate::error::{LeafError, Result};
 
@@ -50,22 +50,32 @@ impl DocFormat {
             }
             let head = &head[..n];
             if head.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
-                // ZIP container: EPUB has mimetype as the FIRST entry
-                // (spec) or a META-INF/container.xml near the front;
-                // anything else zipped is a CBZ. A stray root entry
-                // literally named mimetype in a comic must not flip
-                // it to EPUB, hence the first-entry requirement.
+                // Fast O(1) spec-compliant EPUB check: first ZIP local file
+                // header has stored compression (method 0 at bytes 8..10),
+                // filename_len == 8 ("mimetype" at 30..38), and payload
+                // "application/epub+zip" right after any extra field.
+                if head.len() >= 58
+                    && head[8..10] == [0, 0]
+                    && u16::from_le_bytes([head[26], head[27]]) == 8
+                    && &head[30..38] == b"mimetype"
+                {
+                    let extra_len = u16::from_le_bytes([head[28], head[29]]) as usize;
+                    let payload_start = 38 + extra_len;
+                    if head
+                        .get(payload_start..payload_start + 20)
+                        .is_some_and(|p| p == b"application/epub+zip")
+                    {
+                        return Ok(DocFormat::Epub);
+                    }
+                }
+                // Fallback for non-spec EPUBs (missing leading mimetype) vs CBZ:
+                // check for META-INF/container.xml via the central directory.
                 use std::io::{BufReader, Seek, SeekFrom};
                 let is_epub = f
                     .seek(SeekFrom::Start(0))
                     .ok()
                     .and_then(|_| zip::ZipArchive::new(BufReader::new(f)).ok())
-                    .is_some_and(|mut a| {
-                        let first_is_mimetype = a
-                            .by_index_raw(0)
-                            .is_ok_and(|e| e.name().is_ok_and(|name| name == "mimetype"));
-                        first_is_mimetype || a.by_name("META-INF/container.xml").is_ok()
-                    });
+                    .is_some_and(|mut a| a.by_name("META-INF/container.xml").is_ok());
                 return Ok(if is_epub {
                     DocFormat::Epub
                 } else {
@@ -111,7 +121,7 @@ impl Default for PageSizePt {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TocEntry {
     pub title: String,
     pub depth: usize,
@@ -143,6 +153,7 @@ pub fn open_doc_with_epub_config(
 ) -> Result<Document> {
     init_mupdf_font_loader();
     if format == DocFormat::Epub {
+        let _epub_font_scope = EpubFontScope::enter();
         let css = epub_cfg.build_user_css();
         // Hold `EPUB_LAYOUT_LOCK` across CSS check, Document::open, AND Document::layout
         // so concurrent callers never interleave global MuPDF `fz_user_css` state.
@@ -176,8 +187,21 @@ pub fn open_mupdf_document(
     if !path.exists() {
         return Err(LeafError::FileNotFound(path.to_path_buf()));
     }
-
     let format = DocFormat::detect(path)?;
+    open_mupdf_document_with_format(path, format, epub_cfg)
+}
+
+/// Like `open_mupdf_document`, skipping redundant `DocFormat::detect` when the
+/// caller has already sniffed the format (e.g. `OpenDocumentJob`).
+pub(crate) fn open_mupdf_document_with_format(
+    path: &Path,
+    format: DocFormat,
+    epub_cfg: &EpubConfig,
+) -> Result<(Document, DocumentMetadataSnapshot)> {
+    if !path.exists() {
+        return Err(LeafError::FileNotFound(path.to_path_buf()));
+    }
+
     let cbz_index: Option<CbzIndex> = if format == DocFormat::Cbz {
         Some(build_cbz_page_remap(path)?)
     } else {
@@ -283,13 +307,22 @@ pub fn open_mupdf_document(
             if document.is_pdf()
                 && let Ok(pdf_doc) = PdfDocument::try_from(document.clone())
             {
-                // Label lookup is per-page MuPDF work; cap the eager
-                // pass (statusline falls back to page numbers beyond).
-                for (i, slot) in page_labels.iter_mut().take(100_000).enumerate() {
-                    if let Ok(label) = pdf_doc.page_label(i) {
-                        let trimmed = label.trim();
-                        if !trimmed.is_empty() {
-                            *slot = Some(trimmed.to_owned());
+                // Skip per-page FFI calls altogether when the PDF catalog has
+                // no /PageLabels dictionary (true for most PDFs).
+                let has_page_labels = pdf_doc
+                    .catalog()
+                    .ok()
+                    .and_then(|cat| cat.get_dict("PageLabels").ok().flatten())
+                    .is_some_and(|obj| !obj.is_null().unwrap_or(true));
+                if has_page_labels {
+                    // Label lookup is per-page MuPDF work; cap the eager
+                    // pass (statusline falls back to page numbers beyond).
+                    for (i, slot) in page_labels.iter_mut().take(100_000).enumerate() {
+                        if let Ok(label) = pdf_doc.page_label(i) {
+                            let trimmed = label.trim();
+                            if !trimmed.is_empty() {
+                                *slot = Some(trimmed.to_owned());
+                            }
                         }
                     }
                 }
@@ -497,9 +530,17 @@ fn flatten_outlines(
                 .map(|s| s.height)
                 .unwrap_or(1.0)
                 .max(1.0);
+            let needs_bounds = matches!(
+                dest.kind,
+                mupdf::DestinationKind::XYZ { top: Some(_), .. }
+                    | mupdf::DestinationKind::FitH { top: Some(_) }
+                    | mupdf::DestinationKind::FitBH { top: Some(_) }
+                    | mupdf::DestinationKind::FitR { .. }
+            );
             // Subtract the target page's bounds origin, like the link code
-            // does; fall back to the recorded size when bounds are unavailable
-            let (origin_y, effective_height) = if skip_page_bounds {
+            // does; skip loading the PDF page altogether when the destination
+            // has no vertical coordinate to normalize.
+            let (origin_y, effective_height) = if skip_page_bounds || !needs_bounds {
                 (0.0, page_h)
             } else {
                 let bounds_cached = bounds_cache.entry(page_idx).or_insert_with(|| {
@@ -596,6 +637,31 @@ pub fn rasterize_mupdf_page(
     list_slot: &mut Option<mupdf::DisplayList>,
     cookie_hook: &dyn Fn(usize),
 ) -> Result<Option<Arc<[u8]>>> {
+    rasterize_mupdf_page_for_format(
+        document,
+        mupdf_page_idx,
+        target_w,
+        target_h,
+        should_abort,
+        list_slot,
+        cookie_hook,
+        DocFormat::Pdf,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rasterize_mupdf_page_for_format(
+    document: &Document,
+    mupdf_page_idx: usize,
+    target_w: u32,
+    target_h: u32,
+    should_abort: &dyn Fn() -> bool,
+    list_slot: &mut Option<mupdf::DisplayList>,
+    cookie_hook: &dyn Fn(usize),
+    format: DocFormat,
+    record_display_list: bool,
+) -> Result<Option<Arc<[u8]>>> {
     if should_abort() {
         return Ok(None);
     }
@@ -628,7 +694,20 @@ pub fn rasterize_mupdf_page(
         }
     }
     let guard = CookieGuard(cookie_hook, std::cell::Cell::new(true));
-    let run_result = rasterize_with_cookie(&cookie, &page, w, h, &bounds, list_slot, should_abort);
+    let _epub_font_scope = (format == DocFormat::Epub).then(EpubFontScope::enter);
+    let run_annotations = format == DocFormat::Pdf;
+    let allow_display_list = format != DocFormat::Cbz && record_display_list;
+    let run_result = rasterize_with_cookie(
+        &cookie,
+        &page,
+        w,
+        h,
+        &bounds,
+        list_slot,
+        should_abort,
+        run_annotations,
+        allow_display_list,
+    );
     // Unregister before the cookie drops: the registry must never hold
     // a dangling pointer.
     guard.1.set(false);
@@ -657,13 +736,18 @@ pub fn rasterize_mupdf_page(
 /// cookie). Returns None on error or abort — a partially recorded
 /// list is never cached. Byte-identical replay vs the direct path is
 /// covered by tests/engine.rs (`via_list == direct_big`).
-fn build_display_list(page: &mupdf::Page, cookie: &Cookie) -> Option<DisplayList> {
+fn build_display_list(
+    page: &mupdf::Page,
+    cookie: &Cookie,
+    run_annotations: bool,
+) -> Option<DisplayList> {
     let bounds = page.bounds().ok()?;
     let mut list = DisplayList::new(bounds).ok()?;
     let device = Device::from_display_list(&mut list).ok()?;
-    let built = page
-        .run_contents_with_cookie(&device, &Matrix::IDENTITY, cookie)
-        .and_then(|()| page.run_annotations_with_cookie(&device, &Matrix::IDENTITY, cookie));
+    let mut built = page.run_contents_with_cookie(&device, &Matrix::IDENTITY, cookie);
+    if built.is_ok() && run_annotations {
+        built = page.run_annotations_with_cookie(&device, &Matrix::IDENTITY, cookie);
+    }
     drop(device);
     if built.is_err() || cookie.incomplete() {
         return None;
@@ -671,6 +755,7 @@ fn build_display_list(page: &mupdf::Page, cookie: &Cookie) -> Option<DisplayList
     Some(list)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rasterize_with_cookie(
     cookie: &Cookie,
     page: &mupdf::Page,
@@ -679,6 +764,8 @@ fn rasterize_with_cookie(
     bounds: &mupdf::Rect,
     list_slot: &mut Option<mupdf::DisplayList>,
     should_abort: &dyn Fn() -> bool,
+    run_annotations: bool,
+    allow_display_list: bool,
 ) -> Result<mupdf::Pixmap> {
     let colorspace = Colorspace::device_rgb();
     let mut pixmap = Pixmap::new_with_w_h(&colorspace, w as i32, h as i32, true)?;
@@ -695,19 +782,26 @@ fn rasterize_with_cookie(
     // partial list that looks successful. Only cache the list when
     // the job was never aborted (should_abort includes the mailbox's
     // aborted-mark); a partial list would replay as a truncated page.
-    if list_slot.is_none()
+    if allow_display_list
+        && list_slot.is_none()
         && !should_abort()
-        && let Some(list) = build_display_list(page, cookie)
+        && let Some(list) = build_display_list(page, cookie, run_annotations)
         && !should_abort()
         && !cookie.incomplete()
     {
         *list_slot = Some(list);
     }
+    if should_abort() || cookie.incomplete() {
+        drop(device);
+        return Ok(pixmap);
+    }
     if let Some(list) = list_slot.as_ref() {
         list.run_with_cookie(&device, &ctm, mupdf::Rect::INF, cookie)?;
     } else {
         page.run_contents_with_cookie(&device, &ctm, cookie)?;
-        page.run_annotations_with_cookie(&device, &ctm, cookie)?;
+        if run_annotations {
+            page.run_annotations_with_cookie(&device, &ctm, cookie)?;
+        }
     }
     drop(device);
     Ok(pixmap)
@@ -754,7 +848,17 @@ pub fn extract_page_links_from_doc(
 
         let target = if let Some(dest) = &link.dest {
             let target_page = (dest.loc.page_number).min(page_count.saturating_sub(1));
-            let (target_x0, target_y0, target_w, target_h) =
+            let needs_target_bounds = matches!(
+                dest.kind,
+                DestinationKind::XYZ { left: Some(_), .. }
+                    | DestinationKind::XYZ { top: Some(_), .. }
+                    | DestinationKind::FitH { top: Some(_) }
+                    | DestinationKind::FitBH { top: Some(_) }
+                    | DestinationKind::FitV { left: Some(_) }
+                    | DestinationKind::FitBV { left: Some(_) }
+                    | DestinationKind::FitR { .. }
+            );
+            let (target_x0, target_y0, target_w, target_h) = if needs_target_bounds {
                 *bounds_cache.entry(target_page).or_insert_with(|| {
                     if let Ok(target_loaded) = document.load_page(target_page as i32)
                         && let Ok(target_bounds) = target_loaded.bounds()
@@ -768,7 +872,10 @@ pub fn extract_page_links_from_doc(
                     } else {
                         (0.0, 0.0, bounds_width, bounds_height)
                     }
-                });
+                })
+            } else {
+                (0.0, 0.0, bounds_width, bounds_height)
+            };
 
             let (nx, ny) = match dest.kind {
                 DestinationKind::XYZ { left, top, .. } => (

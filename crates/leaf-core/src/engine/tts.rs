@@ -72,6 +72,7 @@ impl AppState {
             header_margin: crate::config::constants::TTS_HEADER_MARGIN,
             footer_margin: crate::config::constants::TTS_FOOTER_MARGIN,
             apply_margin_bands: !is_epub,
+            clause_split_chars: self.config.raw.tts.clause_split_chars,
         };
         let Some(text) = self.ensure_page_text(buffer_id, page_idx) else {
             return Vec::new();
@@ -93,6 +94,11 @@ impl AppState {
         let voice = self.config.raw.tts.voice.clone();
         let speed = self.config.raw.tts.speed;
         let model_dir = self.tts_model_dir();
+        if !self.tts.one_shot && self.active_pane().buffer_id == Some(buffer_id) {
+            self.active_pane_mut().overrides.tts_pos =
+                Some((sentence.page_idx, self.tts.sentence_idx as u32));
+            self.persist_pane_doc_state(self.active_slot);
+        }
         if self.config.raw.tts.auto_scroll
             && self.active_pane().buffer_id == Some(buffer_id)
             && self.active_pane().active_page != sentence.page_idx
@@ -100,6 +106,9 @@ impl AppState {
             self.jump_to_page(self.active_slot, sentence.page_idx, 0.0, false);
         }
         self.tts_backend.set_volume(self.config.raw.tts.volume);
+        self.tts_backend.set_pause_ms(self.config.raw.tts.pause_ms);
+        self.tts_backend
+            .set_prefetch_cap(self.config.raw.tts.prefetch_sentences);
         self.tts_backend.start_sentence(
             seq,
             sentence.text,
@@ -107,9 +116,17 @@ impl AppState {
             speed,
             model_dir.clone(),
         );
-        if let Some(next) = self.tts.sentences.get(self.tts.sentence_idx + 1) {
-            self.tts_backend
-                .prefetch_sentence(next.text.clone(), voice, model_dir);
+        // Pre-synthesize lookahead sentences so large sentences are already
+        // decoded before playback reaches them (zero lag between sentences).
+        let prefetch_count = self.config.raw.tts.prefetch_sentences.clamp(1, 5);
+        for lookahead in 1..=prefetch_count {
+            if let Some(next) = self.tts.sentences.get(self.tts.sentence_idx + lookahead) {
+                self.tts_backend.prefetch_sentence(
+                    next.text.clone(),
+                    voice.clone(),
+                    model_dir.clone(),
+                );
+            }
         }
     }
 
@@ -159,8 +176,18 @@ impl AppState {
                     );
                     return;
                 }
+                let saved_idx = if start_char.is_none() {
+                    self.active_pane()
+                        .overrides
+                        .tts_pos
+                        .filter(|&(p, _)| p == page_idx)
+                        .map(|(_, idx)| (idx as usize).min(sentences.len() - 1))
+                } else {
+                    None
+                };
                 let sentence_idx = start_char
                     .and_then(|c| sentences.iter().position(|s| s.char_range.end > c))
+                    .or(saved_idx)
                     .unwrap_or(0);
                 self.tts.buffer_id = Some(buffer_id);
                 self.tts.page_idx = page_idx;
@@ -223,6 +250,96 @@ impl AppState {
         if self.tts.buffer_id == Some(buffer_id) {
             self.tts_stop();
         }
+    }
+
+    /// Jump active TTS playback directly to the sentence containing `(page_idx, char_idx)`
+    /// (used for click-to-jump follow-along while TTS is playing/paused).
+    pub fn tts_jump_to_char(
+        &mut self,
+        buffer_id: BufferId,
+        page_idx: u32,
+        char_idx: usize,
+    ) -> bool {
+        if self.tts.playback == TtsPlaybackState::Stopped || self.tts.buffer_id != Some(buffer_id) {
+            return false;
+        }
+        let sentences = if self.tts.page_idx == page_idx && !self.tts.sentences.is_empty() {
+            self.tts.sentences.clone()
+        } else {
+            self.load_tts_sentences(buffer_id, page_idx)
+        };
+        if sentences.is_empty() {
+            return false;
+        }
+        let target_idx = sentences
+            .iter()
+            .position(|s| char_idx < s.char_range.end)
+            .unwrap_or(sentences.len() - 1);
+        self.tts.page_idx = page_idx;
+        self.tts.sentences = sentences;
+        self.tts.sentence_idx = target_idx;
+        self.tts.one_shot = false;
+        self.tts_start_current();
+        true
+    }
+
+    /// Skip forward or backward to the next/previous paragraph (`block_idx` change).
+    pub fn tts_step_paragraph(&mut self, forward: bool) {
+        if self.tts.playback == TtsPlaybackState::Stopped {
+            return;
+        }
+        let Some(buffer_id) = self.tts.buffer_id else {
+            self.tts_stop();
+            return;
+        };
+        let cur_start = self
+            .tts
+            .sentences
+            .get(self.tts.sentence_idx)
+            .map(|s| s.char_range.start);
+        let text_arc = self.ensure_page_text_arc(buffer_id, self.tts.page_idx);
+        let cur_block = cur_start.and_then(|start| {
+            text_arc
+                .as_ref()
+                .and_then(|t| t.chars.get(start).map(|c| c.block_idx))
+        });
+        if let (Some(cur_block), Some(text)) = (cur_block, text_arc) {
+            if forward {
+                if let Some(next_idx) = ((self.tts.sentence_idx + 1)..self.tts.sentences.len())
+                    .find(|&i| {
+                        text.chars
+                            .get(self.tts.sentences[i].char_range.start)
+                            .is_some_and(|c| c.block_idx != cur_block)
+                    })
+                {
+                    self.tts.sentence_idx = next_idx;
+                    self.tts_start_current();
+                    return;
+                }
+            } else if let Some(prev_idx) = (0..self.tts.sentence_idx).rev().find(|&i| {
+                text.chars
+                    .get(self.tts.sentences[i].char_range.start)
+                    .is_some_and(|c| c.block_idx != cur_block)
+            }) {
+                // Land on the first sentence of that previous paragraph.
+                let target_block =
+                    text.chars[self.tts.sentences[prev_idx].char_range.start].block_idx;
+                let para_start = (0..=prev_idx)
+                    .rev()
+                    .take_while(|&i| {
+                        text.chars
+                            .get(self.tts.sentences[i].char_range.start)
+                            .is_some_and(|c| c.block_idx == target_block)
+                    })
+                    .last()
+                    .unwrap_or(prev_idx);
+                self.tts.sentence_idx = para_start;
+                self.tts_start_current();
+                return;
+            }
+        }
+        // No more paragraphs on this page: advance/retreat to the next/prev page.
+        self.tts_step_sentence(forward);
     }
 
     pub fn tts_step_sentence(&mut self, forward: bool) {

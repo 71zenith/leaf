@@ -1164,3 +1164,302 @@ fn closed_split_discards_late_document_opened() {
         Some(primary_bid)
     );
 }
+
+#[test]
+fn legacy_removed_config_keys_are_ignored_cleanly() {
+    let legacy = r#"
+[floats]
+version_width = 500.0
+pipe_height = 400.0
+
+[keymap.filter]
+"ESC" = "cancel"
+
+[view]
+edge_scroll_px = 40.0
+min_zoom = 0.08
+shader = "sepia"
+preserve_images = true
+
+[theme.font_sizes]
+header_title = 20.0
+chrome = 19.0
+"#;
+    let cfg = Config::from_toml_str(Some(legacy), None).expect("legacy keys ignored cleanly");
+    assert_eq!(cfg.raw.view.shader, leaf_core::pane::ShaderMode::Sepia);
+    assert!(cfg.raw.view.preserve_images);
+    assert_eq!(cfg.raw.theme.font_sizes.chrome, 19.0);
+}
+
+#[test]
+fn chapter_jumps_visual_paragraph_tts_resume_and_unified_pickers() {
+    use leaf_core::buffer::TocEntry;
+    use leaf_core::tts::{RecordedTtsCall, RecordingTtsBackend};
+
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let backend = Arc::new(RecordingTtsBackend::new());
+    app.set_tts_backend(backend.clone());
+
+    let pdf = tmp.path().join("chapters.pdf");
+    write_text_pdf(
+        &pdf,
+        &[
+            "First sentence. Second sentence.",
+            "Chapter two body.",
+            "Chapter three body.",
+        ],
+    );
+    let bid = app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    app.buffers_mut().get_mut(bid).unwrap().toc = vec![
+        TocEntry {
+            title: "Ch 1".to_owned(),
+            page_idx: 0,
+            norm_y: 0.0,
+            depth: 0,
+        },
+        TocEntry {
+            title: "Ch 2".to_owned(),
+            page_idx: 1,
+            norm_y: 0.0,
+            depth: 0,
+        },
+        TocEntry {
+            title: "Ch 3".to_owned(),
+            page_idx: 2,
+            norm_y: 0.0,
+            depth: 0,
+        },
+    ];
+
+    // Chapter jumps (`]]` / `[[`).
+    let _ = cmd(&mut app, "nav.next_chapter");
+    assert_eq!(app.active_pane().active_page, 1);
+    let _ = cmd(&mut app, "nav.next_chapter");
+    assert_eq!(app.active_pane().active_page, 2);
+    let _ = cmd(&mut app, "nav.prev_chapter");
+    assert_eq!(app.active_pane().active_page, 1);
+    let _ = cmd(&mut app, "nav.prev_chapter");
+    assert_eq!(app.active_pane().active_page, 0);
+
+    // Visual paragraph text object (`ip`) selects the full block and highlights/yanks it.
+    let _ = cmd(&mut app, "visual.enter");
+    app.on_visual_key("i");
+    app.on_visual_key("p");
+    app.highlight_add("note".to_owned());
+    assert_eq!(app.highlight_rects_for_page(bid, 0).len(), 1);
+    app.escape();
+
+    // Unified Annotations picker lists both bookmarks and highlights.
+    app.enqueue_command(CommandInvocation::new("mark.set").with_args(vec!["a".to_owned()]));
+    app.process_commands();
+    let _ = app.drain_pending_effects();
+    let _ = cmd(&mut app, "picker.annotations");
+    let picker = app.picker().expect("annotations picker open");
+    assert!(
+        picker
+            .candidates
+            .iter()
+            .any(|c| matches!(c.payload, PickerPayload::Bookmark(_)))
+    );
+    assert!(
+        picker
+            .candidates
+            .iter()
+            .any(|c| matches!(c.payload, PickerPayload::Highlight(_)))
+    );
+    let _ = cmd(&mut app, "picker.cancel");
+
+    // TTS resume: advance to sentence 1, stop, toggle again -> resumes at sentence 1.
+    let _ = cmd(&mut app, "tts.toggle");
+    let _ = backend.take_calls();
+    let _ = cmd(&mut app, "tts.next");
+    let _ = backend.take_calls();
+    let _ = cmd(&mut app, "tts.stop");
+    let _ = backend.take_calls();
+    let _ = cmd(&mut app, "tts.toggle");
+    let calls = backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, RecordedTtsCall::Start { text, .. } if text.contains("Second sentence."))),
+        "expected TTS to resume at Second sentence, got {calls:?}"
+    );
+    let _ = cmd(&mut app, "tts.stop");
+
+    // Shader cycles through Sepia cleanly and preserve_images toggles.
+    app.enqueue_command(
+        CommandInvocation::new("view.set").with_args(vec!["shader".to_owned(), "sepia".to_owned()]),
+    );
+    app.process_commands();
+    let _ = app.drain_pending_effects();
+    assert_eq!(
+        app.active_pane().effective_view().shader,
+        leaf_core::pane::ShaderMode::Sepia
+    );
+    let initial_preserve = app.active_pane().effective_view().preserve_images;
+    let _ = cmd(&mut app, "view.toggle_preserve_images");
+    assert_eq!(
+        app.active_pane().effective_view().preserve_images,
+        !initial_preserve
+    );
+}
+
+#[test]
+fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
+    use leaf_core::highlights::HighlightColor;
+    use leaf_core::tts::{RecordedTtsCall, RecordingTtsBackend};
+
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let backend = Arc::new(RecordingTtsBackend::new());
+    app.set_tts_backend(backend.clone());
+
+    let pdf_a = tmp.path().join("doc_a.pdf");
+    write_text_pdf(
+        &pdf_a,
+        &[
+            "Alpha (quoted text) here. Second sentence.",
+            "Page two alpha unique line.",
+            "Page three content.",
+            "Page four content.",
+        ],
+    );
+    let pdf_b = tmp.path().join("doc_b.pdf");
+    write_text_pdf(
+        &pdf_b,
+        &[
+            "Alpha (quoted text) here. Different ending.",
+            "Page two beta changed line.",
+        ],
+    );
+
+    let bid_a = app.open_path_in_slot(&pdf_a, SplitSlot::Primary).unwrap();
+
+    // 1. Reading sessions: start, record page visit, status label, stop.
+    assert!(app.session_status_label().is_none());
+    app.enqueue_command(CommandInvocation::new("session.start").with_args(vec!["25".to_owned()]));
+    app.process_commands();
+    let _ = app.drain_pending_effects();
+    assert!(
+        app.session_status_label()
+            .is_some_and(|l| l.starts_with("SESS "))
+    );
+    let _ = cmd(&mut app, "session.stats");
+    assert!(app.float().is_some());
+    app.escape();
+    let _ = cmd(&mut app, "session.stop");
+    assert!(app.session_status_label().is_none());
+
+    // 2. Navigation % jump and search toggles (case + whole-word).
+    app.enqueue_command(
+        CommandInvocation::new("nav.goto_percent").with_args(vec!["50".to_owned()]),
+    );
+    app.process_commands();
+    let _ = app.drain_pending_effects();
+    assert!(app.active_pane().active_page >= 1);
+    app.jump_to_page(SplitSlot::Primary, 0, 0.0, false);
+
+    let _ = cmd(&mut app, "search.toggle_whole_word");
+    let _ = cmd(&mut app, "search.toggle_case");
+
+    // 3. Visual text objects (`i(` / `is`) + marks (`m<a-z>` / `'<a-z>`) + multi-color highlights.
+    let _ = cmd(&mut app, "visual.enter");
+    app.on_visual_key("m");
+    app.on_visual_key("a");
+    app.on_visual_key("i");
+    app.on_visual_key("s");
+    app.highlight_add_colored(HighlightColor::Blue, "key sentence".to_owned());
+    let colored = app.colored_highlight_rects_for_page(bid_a, 0);
+    assert_eq!(colored.len(), 1);
+    assert_eq!(colored[0].1, HighlightColor::Blue);
+    app.on_visual_key("'");
+    app.on_visual_key("a");
+    app.escape();
+
+    // 4. Persistent workspaces + Workspaces picker + Smart Document Diff.
+    app.split_active();
+    let _bid_b = app.open_path_in_slot(&pdf_b, SplitSlot::Secondary).unwrap();
+    app.enqueue_command(
+        CommandInvocation::new("workspace.save").with_args(vec!["review".to_owned()]),
+    );
+    app.process_commands();
+    let _ = app.drain_pending_effects();
+    assert!(app.workspaces().contains_key("review"));
+
+    let _ = cmd(&mut app, "picker.workspaces");
+    assert!(app.picker().is_some());
+    let _ = cmd(&mut app, "picker.cancel");
+
+    let _ = cmd(&mut app, "diff.toggle");
+    assert!(app.diff_active());
+    let _ = cmd(&mut app, "diff.toggle");
+    assert!(!app.diff_active());
+
+    // 5. TTS prefetch & paragraph skip.
+    app.focus_pane(app.layout().active_pane(SplitSlot::Primary).id);
+    let _ = cmd(&mut app, "tts.toggle");
+    let calls = backend.take_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, RecordedTtsCall::Start { .. })),
+        "expected TTS start call, got {calls:?}"
+    );
+    let _ = cmd(&mut app, "tts.next_paragraph");
+    let _ = cmd(&mut app, "tts.stop");
+
+    // 6. New UX commands & config tunables: session.toggle, highlight.set_color,
+    // picker.highlights, chrome toggles, file.copy_path, and :set tunables.
+    let _ = cmd(&mut app, "session.toggle");
+    assert!(app.session_status_label().is_some());
+    let _ = cmd(&mut app, "session.toggle");
+    assert!(app.session_status_label().is_none());
+
+    let _ = cmd(&mut app, "highlight.set_color");
+    assert_eq!(
+        app.colored_highlight_rects_for_page(bid_a, 0)[0].1,
+        HighlightColor::Red
+    );
+    let _ = cmd(&mut app, "picker.highlights");
+    assert!(app.picker().is_some());
+    let _ = cmd(&mut app, "picker.cancel");
+
+    let hdr_before = app.config().raw.view.show_header;
+    let _ = cmd(&mut app, "view.toggle_header");
+    assert_eq!(app.config().raw.view.show_header, !hdr_before);
+    let _ = cmd(&mut app, "view.toggle_header");
+
+    let st_before = app.config().raw.view.show_statusline;
+    let _ = cmd(&mut app, "view.toggle_statusline");
+    assert_eq!(app.config().raw.view.show_statusline, !st_before);
+    let _ = cmd(&mut app, "view.toggle_statusline");
+
+    let pb_before = app.config().raw.view.show_progress_bar;
+    let _ = cmd(&mut app, "view.toggle_progress_bar");
+    assert_eq!(app.config().raw.view.show_progress_bar, !pb_before);
+    let _ = cmd(&mut app, "view.toggle_progress_bar");
+
+    let _ = cmd(&mut app, "file.copy_path");
+
+    for (k, v) in [
+        ("tts.pause_ms", "200"),
+        ("tts.clause_split_chars", "120"),
+        ("tts.prefetch_sentences", "4"),
+        ("search.whole_word", "true"),
+        ("highlight_color", "green"),
+        ("dict.ocr_pipe", "ocr_ja"),
+    ] {
+        app.enqueue_command(
+            CommandInvocation::new("view.set").with_args(vec![k.to_owned(), v.to_owned()]),
+        );
+    }
+    app.process_commands();
+    let _ = app.drain_pending_effects();
+    assert_eq!(app.config().raw.tts.pause_ms, 200);
+    assert_eq!(app.config().raw.tts.clause_split_chars, 120);
+    assert_eq!(app.config().raw.tts.prefetch_sentences, 4);
+    assert!(app.config().raw.search.whole_word);
+    assert_eq!(app.config().raw.view.highlight_color, HighlightColor::Green);
+    assert_eq!(app.config().raw.dict.ocr_pipe, "ocr_ja");
+}

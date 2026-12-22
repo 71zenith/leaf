@@ -52,30 +52,37 @@ fn migrate_path_storage(conn: &Connection) {
 /// - document_state gains norm_x (row-relative pair of norm_y) so
 ///   horizontal anchor position persists and restores.
 fn migrate_to_v3(conn: &Connection) {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap_or(0);
+    if version >= 3 {
+        return;
+    }
     let work = || -> rusqlite::Result<()> {
         conn.execute_batch("BEGIN IMMEDIATE")?;
         // Version re-read INSIDE the transaction: two processes racing
         // the migration can't both pass the check (BEGIN IMMEDIATE
-        // serializes writers; the loser re-reads version 3 here).
+        // serializes writers; the loser re-reads version >= 3 here).
         let res = (|| {
             let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             if version >= 3 {
-                return Ok(());
+                return Ok(false);
             }
-            let _ = exec_add_column_if_missing(
+            exec_add_column_if_missing(
                 conn,
                 "ALTER TABLE document_state ADD COLUMN norm_x REAL NOT NULL DEFAULT 0.0",
-            );
+            )?;
             conn.execute_batch("DROP TABLE IF EXISTS reading_sessions;")?;
-            Ok::<(), rusqlite::Error>(())
+            Ok::<bool, rusqlite::Error>(true)
         })();
         match res {
-            Ok(()) => conn
+            Ok(true) => conn
                 .pragma_update(None, "user_version", 3)
                 .and_then(|()| conn.execute_batch("COMMIT"))
                 .inspect_err(|_| {
                     let _ = conn.execute_batch("ROLLBACK");
                 }),
+            Ok(false) => conn.execute_batch("COMMIT"),
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
                 Err(e)
@@ -293,6 +300,27 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
             visits     INTEGER NOT NULL DEFAULT 0,
             last_ts    INTEGER NOT NULL,
             PRIMARY KEY (file_path, page)
+        );
+        CREATE TABLE IF NOT EXISTS epub_layout_cache (
+            canonical_path TEXT PRIMARY KEY,
+            file_len       INTEGER NOT NULL,
+            mtime_nanos    TEXT NOT NULL,
+            config_key     TEXT NOT NULL,
+            title          TEXT NOT NULL,
+            page_count     INTEGER NOT NULL,
+            toc_json       TEXT NOT NULL,
+            updated_at     INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workspaces (
+            name                TEXT PRIMARY KEY,
+            dual                INTEGER NOT NULL,
+            split_ratio         REAL NOT NULL,
+            active_is_secondary INTEGER NOT NULL,
+            primary_path        TEXT,
+            primary_page        INTEGER NOT NULL DEFAULT 0,
+            secondary_path      TEXT,
+            secondary_page      INTEGER NOT NULL DEFAULT 0,
+            updated_at          INTEGER NOT NULL
         );",
     )?;
     ensure_document_state_columns(&conn)?;

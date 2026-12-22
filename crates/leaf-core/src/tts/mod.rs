@@ -56,6 +56,8 @@ pub trait TtsBackend: Send + Sync {
     fn prefetch_sentence(&self, _text: String, _voice: String, _model_dir: PathBuf) {}
     fn set_paused(&self, paused: bool);
     fn set_volume(&self, volume: f32);
+    fn set_pause_ms(&self, _ms: u64) {}
+    fn set_prefetch_cap(&self, _cap: usize) {}
     fn stop(&self);
 }
 
@@ -190,6 +192,7 @@ pub struct TtsFilterOptions {
     pub header_margin: f32,
     pub footer_margin: f32,
     pub apply_margin_bands: bool,
+    pub clause_split_chars: usize,
 }
 
 impl Default for TtsFilterOptions {
@@ -199,6 +202,7 @@ impl Default for TtsFilterOptions {
             header_margin: 0.08,
             footer_margin: 0.08,
             apply_margin_bands: true,
+            clause_split_chars: 160,
         }
     }
 }
@@ -322,7 +326,7 @@ pub fn chunk_page_sentences_filtered(
     let mut sentences = Vec::new();
     let mut start: Option<usize> = None;
     let mut buf = String::new();
-    let mut prev_block: Option<usize> = None;
+    let mut prev_block: Option<u32> = None;
     let mut prev_line_bounds: Option<(f32, f32)> = None;
 
     let flush = |sentences: &mut Vec<TtsSentence>,
@@ -438,6 +442,12 @@ pub fn chunk_page_sentences_filtered(
                 if !next_is_digit {
                     flush(&mut sentences, &mut start, idx + 1, &mut buf);
                 }
+            } else if buf.len() >= filter.clause_split_chars.max(60)
+                && matches!(ch, ',' | ';' | ':' | '—' | '–')
+            {
+                // Split very long sentences at clause boundaries so synthesis
+                // starts quickly instead of stalling 1-2s on a 400-char sentence.
+                flush(&mut sentences, &mut start, idx + 1, &mut buf);
             }
         }
         line_start = line_end;
@@ -458,7 +468,7 @@ mod tests {
                 chars.push(TextCharBox {
                     ch,
                     rect_norm: [0.0, 0.0, 0.1, 0.1],
-                    block_idx,
+                    block_idx: block_idx as u32,
                     line_idx: 0,
                 });
             }
@@ -473,8 +483,8 @@ mod tests {
                 chars.push(TextCharBox {
                     ch,
                     rect_norm: [0.1, y0, 0.9, y1],
-                    block_idx,
-                    line_idx,
+                    block_idx: block_idx as u32,
+                    line_idx: line_idx as u32,
                 });
             }
         }
@@ -487,6 +497,7 @@ mod tests {
             header_margin: 0.08,
             footer_margin: 0.08,
             apply_margin_bands: true,
+            clause_split_chars: 160,
         }
     }
 
@@ -562,6 +573,7 @@ mod tests {
             header_margin: 0.08,
             footer_margin: 0.08,
             apply_margin_bands: false,
+            clause_split_chars: 160,
         };
         let sents = chunk_page_sentences_filtered(0, &page, filter);
         let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();

@@ -170,20 +170,16 @@ impl AppState {
         let vis_bot = layout.scroll_y.max(display_scroll_y) + viewport_h + ROW_GAP_PX;
         let view_center_y = display_scroll_y + viewport_h * 0.5;
 
-        for row in layout.rows.iter() {
-            let is_visible = match view.scroll_mode {
-                ScrollMode::Paged => true,
-                ScrollMode::Continuous => {
-                    row.doc_y + row.height_px >= vis_top && row.doc_y <= vis_bot
-                }
-            };
-            if is_visible {
-                visible_rows.push(row.row_idx);
-                let row_center_y = row.doc_y + row.height_px * 0.5;
-                let dist = (row_center_y - view_center_y).abs();
-                for page in &row.pages {
-                    visible_candidates.push((dist, page.page_idx));
-                }
+        let rows_to_check: &[crate::pane::PositionedRow] = match view.scroll_mode {
+            ScrollMode::Paged => &layout.rows,
+            ScrollMode::Continuous => layout.visible_rows_in_band(vis_top, vis_bot),
+        };
+        for row in rows_to_check {
+            visible_rows.push(row.row_idx);
+            let row_center_y = row.doc_y + row.height_px * 0.5;
+            let dist = (row_center_y - view_center_y).abs();
+            for page in &row.pages {
+                visible_candidates.push((dist, page.page_idx));
             }
         }
 
@@ -222,27 +218,19 @@ impl AppState {
             // not the raw reticle against the settled scroll.
             let [lx, ly, lw, lh] = mag.lens_rect_in_pane(viewport_w, viewport_h);
             let (center_x, center_y) = (lx + lw * 0.5, ly + lh * 0.5);
-            for row in layout.rows.iter() {
-                for p in &row.pages {
-                    let px = p.doc_x - display_scroll_x;
-                    let py = p.doc_y - display_scroll_y;
-                    if center_x >= px
-                        && center_x <= px + p.width_px
-                        && center_y >= py
-                        && center_y <= py + p.height_px
-                    {
-                        let (mag_tid, job) = self.make_tile_job(
-                            pane.id,
-                            buffer,
-                            p.page_idx,
-                            mag_bucket,
-                            layout.scale * mag.zoom_factor,
-                        );
-                        protected_tiles.insert(mag_tid);
-                        if !self.tiles.contains(&mag_tid) && !self.tile_failed_recently(&mag_tid) {
-                            visible_jobs.push(job);
-                        }
-                    }
+            if let Some(p) =
+                layout.page_at_doc_point(display_scroll_x + center_x, display_scroll_y + center_y)
+            {
+                let (mag_tid, job) = self.make_tile_job(
+                    pane.id,
+                    buffer,
+                    p.page_idx,
+                    mag_bucket,
+                    layout.scale * mag.zoom_factor,
+                );
+                protected_tiles.insert(mag_tid);
+                if !self.tiles.contains(&mag_tid) && !self.tile_failed_recently(&mag_tid) {
+                    visible_jobs.push(job);
                 }
             }
         }
@@ -328,15 +316,6 @@ impl AppState {
             .set_pane_requests(pane.id, visible_jobs, prefetch_jobs);
     }
 
-    fn row_is_visible(
-        document_y: f32,
-        height_px: f32,
-        visible_doc_top: f32,
-        visible_doc_bottom: f32,
-    ) -> bool {
-        document_y + height_px >= visible_doc_top && document_y <= visible_doc_bottom
-    }
-
     fn clear_orphaned_gpu_tiles(&mut self) {
         if self.tiles.is_empty() && !self.gpu_resident_tiles.is_empty() {
             self.gpu_resident_tiles.clear();
@@ -398,15 +377,7 @@ impl AppState {
             visible_pages.clear();
             let mut min_visible_page = u32::MAX;
             let mut max_visible_page = 0u32;
-            for row in layout.rows.iter() {
-                if !Self::row_is_visible(
-                    row.doc_y,
-                    row.height_px,
-                    visible_doc_top,
-                    visible_doc_bottom,
-                ) {
-                    continue;
-                }
+            for row in layout.visible_rows_in_band(visible_doc_top, visible_doc_bottom) {
                 for page in &row.pages {
                     min_visible_page = min_visible_page.min(page.page_idx);
                     max_visible_page = max_visible_page.max(page.page_idx);

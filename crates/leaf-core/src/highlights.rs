@@ -2,6 +2,51 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Highlight accent color mapped to the active Base16 theme palette.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HighlightColor {
+    #[default]
+    Yellow,
+    Green,
+    Blue,
+    Red,
+    Purple,
+}
+
+impl HighlightColor {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "yellow" | "1" | "base0a" => Some(Self::Yellow),
+            "green" | "2" | "base0b" => Some(Self::Green),
+            "blue" | "3" | "base0d" => Some(Self::Blue),
+            "red" | "pink" | "4" | "base08" => Some(Self::Red),
+            "purple" | "magenta" | "5" | "base0e" => Some(Self::Purple),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Red => "red",
+            Self::Purple => "purple",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Yellow => Self::Green,
+            Self::Green => Self::Blue,
+            Self::Blue => Self::Red,
+            Self::Red => Self::Purple,
+            Self::Purple => Self::Yellow,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HighlightEntry {
     pub id: u64,
@@ -10,6 +55,8 @@ pub struct HighlightEntry {
     pub rects: Vec<[f32; 4]>,
     pub text: String,
     pub note: String,
+    #[serde(default)]
+    pub color: HighlightColor,
     pub created_at: i64,
 }
 
@@ -69,6 +116,28 @@ impl HighlightStore {
         note: String,
         created_at: i64,
     ) -> HighlightEntry {
+        self.add_with_color(
+            doc_path,
+            page,
+            rects,
+            text,
+            note,
+            HighlightColor::Yellow,
+            created_at,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_with_color(
+        &mut self,
+        doc_path: PathBuf,
+        page: u32,
+        rects: Vec<[f32; 4]>,
+        text: String,
+        note: String,
+        color: HighlightColor,
+        created_at: i64,
+    ) -> HighlightEntry {
         let id = self.next_id;
         self.next_id += 1;
         let entry = HighlightEntry {
@@ -78,6 +147,7 @@ impl HighlightStore {
             rects,
             text,
             note,
+            color,
             created_at,
         };
         self.entries.push(entry.clone());
@@ -105,6 +175,24 @@ impl HighlightStore {
         Some(entry)
     }
 
+    /// Update the color of the last highlight on `page`, returning the new entry.
+    pub fn set_color_last_on_page(
+        &mut self,
+        doc_path: &Path,
+        page: u32,
+        color: Option<HighlightColor>,
+    ) -> Option<HighlightEntry> {
+        let pos = self
+            .entries
+            .iter()
+            .rposition(|e| e.doc_path == doc_path && e.page == page)?;
+        let entry = &mut self.entries[pos];
+        entry.color = color.unwrap_or_else(|| entry.color.next());
+        let updated = entry.clone();
+        self.save();
+        Some(updated)
+    }
+
     pub fn for_doc(&self, doc_path: &Path) -> Vec<HighlightEntry> {
         let mut out: Vec<HighlightEntry> = self
             .entries
@@ -125,6 +213,18 @@ impl HighlightStore {
             .iter()
             .filter(|e| e.doc_path == doc_path && e.page == page)
             .flat_map(|e| e.rects.iter().copied())
+            .collect()
+    }
+
+    pub fn colored_rects_for_page(
+        &self,
+        doc_path: &Path,
+        page: u32,
+    ) -> Vec<([f32; 4], HighlightColor)> {
+        self.entries
+            .iter()
+            .filter(|e| e.doc_path == doc_path && e.page == page)
+            .flat_map(|e| e.rects.iter().map(move |&r| (r, e.color)))
             .collect()
     }
 

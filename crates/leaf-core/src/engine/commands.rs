@@ -101,6 +101,7 @@ impl AppState {
                 }
             }
             "picker.annotations" => self.open_picker(PickerSource::Annotations),
+            "picker.highlights" => self.open_picker(PickerSource::Highlights),
             "picker.search" => {
                 if self.require_open_doc() {
                     self.open_picker(PickerSource::Search { backward: false });
@@ -343,6 +344,8 @@ impl AppState {
                 let dir: isize = if inv.name == "nav.next_page" { 1 } else { -1 };
                 self.turn_row(self.active_slot, dir * repeat as isize);
             }
+            "nav.next_chapter" => self.step_chapter(true),
+            "nav.prev_chapter" => self.step_chapter(false),
             "nav.goto_first" => {
                 let target = count.map(|c| c.saturating_sub(1)).unwrap_or(0);
                 self.jump_to_page(self.active_slot, target, 0.0, true);
@@ -456,12 +459,163 @@ impl AppState {
             "tts.stop" => self.tts_stop(),
             "tts.next" => self.tts_step_sentence(true),
             "tts.prev" => self.tts_step_sentence(false),
+            "tts.next_paragraph" => self.tts_step_paragraph(true),
+            "tts.prev_paragraph" => self.tts_step_paragraph(false),
+            "session.start" => {
+                let mins = inv.args.first().and_then(|s| s.parse::<u64>().ok());
+                self.session_start(mins);
+            }
+            "session.toggle" => {
+                let mins = inv.args.first().and_then(|s| s.parse::<u64>().ok());
+                self.session_toggle(mins);
+            }
+            "session.stop" => self.session_stop(),
+            "session.stats" => self.session_show_stats(),
+            "workspace.save" => self.workspace_save(&inv.args.join(" ")),
+            "workspace.load" => self.workspace_load(&inv.args.join(" ")),
+            "workspace.delete" => self.workspace_delete(&inv.args.join(" ")),
+            "picker.workspaces" => self.open_picker(PickerSource::Workspaces),
+            "diff.toggle" => self.diff_toggle(),
+            "diff.next" => self.diff_step_page(true),
+            "diff.prev" => self.diff_step_page(false),
+            "search.toggle_case" => {
+                use crate::config::SearchCaseMode;
+                let next = match self.config.raw.search.case_mode {
+                    SearchCaseMode::Smart => SearchCaseMode::Sensitive,
+                    SearchCaseMode::Sensitive => SearchCaseMode::Insensitive,
+                    SearchCaseMode::Insensitive => SearchCaseMode::Smart,
+                };
+                self.config.raw.search.case_mode = next;
+                let label = match next {
+                    SearchCaseMode::Smart => "smart",
+                    SearchCaseMode::Sensitive => "sensitive",
+                    SearchCaseMode::Insensitive => "insensitive",
+                };
+                self.push_toast(NotifySeverity::Info, "Search case mode", label);
+                if !self.search.query.is_empty() {
+                    let q = self.search.query.clone();
+                    let back = self.search.backward;
+                    self.start_search_with_options(q, back, false);
+                }
+            }
+            "search.toggle_whole_word" => {
+                self.search_whole_word = !self.search_whole_word;
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "Whole-word search",
+                    if self.search_whole_word { "ON" } else { "OFF" },
+                );
+                if !self.search.query.is_empty() {
+                    let q = self.search.query.clone();
+                    let back = self.search.backward;
+                    self.start_search_with_options(q, back, false);
+                }
+            }
+            "nav.goto_percent" => {
+                let pct_opt = inv
+                    .args
+                    .first()
+                    .and_then(|raw| raw.trim().trim_end_matches('%').parse::<f32>().ok())
+                    .or_else(|| (repeat > 0).then_some(repeat as f32));
+                if let Some(pct) = pct_opt
+                    && let Some(buffer_id) = self.active_pane().buffer_id
+                    && let Some(buf) = self.buffers.get(buffer_id)
+                {
+                    let max_p = buf.page_count().saturating_sub(1);
+                    let target = ((pct.clamp(0.0, 100.0) / 100.0) * max_p as f32).round() as u32;
+                    self.jump_to_page(self.active_slot, target, 0.0, true);
+                }
+            }
+            "dict.ocr" => {
+                if self.require_open_doc() {
+                    self.enter_dict_ocr_region();
+                }
+            }
+            "view.toggle_preserve_images" => {
+                let next = !self.active_pane().effective_view().preserve_images;
+                self.active_pane_mut().overrides.preserve_images = Some(next);
+                self.persist_pane_doc_state(self.active_slot);
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "Preserve images in dark/sepia",
+                    if next { "ON" } else { "OFF" },
+                );
+            }
+            "view.toggle_header" => {
+                self.config.raw.view.show_header = !self.config.raw.view.show_header;
+                let on = self.config.raw.view.show_header;
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "Header bar",
+                    if on { "ON" } else { "OFF" },
+                );
+            }
+            "view.toggle_statusline" => {
+                self.config.raw.view.show_statusline = !self.config.raw.view.show_statusline;
+                let on = self.config.raw.view.show_statusline;
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "Statusline",
+                    if on { "ON" } else { "OFF" },
+                );
+            }
+            "view.toggle_progress_bar" => {
+                self.config.raw.view.show_progress_bar = !self.config.raw.view.show_progress_bar;
+                let on = self.config.raw.view.show_progress_bar;
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "Progress bar",
+                    if on { "ON" } else { "OFF" },
+                );
+            }
+            "file.copy_path" => {
+                if let Some(buffer_id) = self.active_pane().buffer_id
+                    && let Some(path) = self
+                        .buffers
+                        .get(buffer_id)
+                        .map(|b| b.path.to_string_lossy().into_owned())
+                {
+                    effects.push(EngineEffect::CopyToClipboard(path.clone()));
+                    self.push_toast(NotifySeverity::Ok, "Path copied", path);
+                } else {
+                    self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+                }
+            }
+            "file.reveal" => {
+                if let Some(buffer_id) = self.active_pane().buffer_id
+                    && let Some(dir) = self
+                        .buffers
+                        .get(buffer_id)
+                        .and_then(|b| b.path.parent())
+                        .map(|p| p.to_path_buf())
+                {
+                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                    self.push_toast(
+                        NotifySeverity::Info,
+                        "Opening folder",
+                        dir.to_string_lossy().into_owned(),
+                    );
+                } else {
+                    self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+                }
+            }
             "tts.speed_up" => self.tts_adjust_speed(0.1),
             "tts.speed_down" => self.tts_adjust_speed(-0.1),
             "tts.volume_up" => self.tts_adjust_volume(0.1),
             "tts.volume_down" => self.tts_adjust_volume(-0.1),
             "tts.voice" => self.open_picker(PickerSource::TtsVoices),
-            "highlight.add" => self.highlight_add(inv.args.join(" ")),
+            "highlight.add" => {
+                if let Some((first, rest)) = inv.args.split_first()
+                    && let Some(color) = crate::highlights::HighlightColor::parse(first)
+                {
+                    self.highlight_add_colored(color, rest.join(" "));
+                } else {
+                    self.highlight_add(inv.args.join(" "));
+                }
+            }
+            "highlight.set_color" => {
+                self.highlight_set_color(inv.args.first().map(String::as_str));
+            }
             "highlight.remove" => self.highlight_remove(inv.args.first().map(String::as_str)),
             "highlight.export" => self.highlight_export_markdown(),
             "sys.pipe" => {
@@ -562,6 +716,17 @@ impl AppState {
                         NotifySeverity::Warn,
                         "Invalid shader",
                         format!("Expected none|dark|sepia, got '{val}'"),
+                    );
+                }
+            },
+            "preserve_images" => match val {
+                "true" | "on" | "1" => pane.overrides.preserve_images = Some(true),
+                "false" | "off" | "0" => pane.overrides.preserve_images = Some(false),
+                _ => {
+                    self.push_toast(
+                        NotifySeverity::Warn,
+                        "Invalid preserve_images",
+                        format!("Expected true|false, got '{val}'"),
                     );
                 }
             },
@@ -683,6 +848,64 @@ impl AppState {
                     self.config.raw.search.wrap = b;
                 }
             }
+            "search.whole_word" | "whole_word" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    self.config.raw.search.whole_word = b;
+                    self.search_whole_word = b;
+                }
+            }
+            "highlight_color" | "view.highlight_color" => {
+                if let Some(c) = crate::highlights::HighlightColor::parse(val) {
+                    self.config.raw.view.highlight_color = c;
+                } else {
+                    self.push_toast(
+                        NotifySeverity::Warn,
+                        "Invalid highlight_color",
+                        format!("Expected yellow|green|blue|red|purple, got '{val}'"),
+                    );
+                }
+            }
+            "show_header" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    self.config.raw.view.show_header = b;
+                }
+            }
+            "show_statusline" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    self.config.raw.view.show_statusline = b;
+                }
+            }
+            "show_progress_bar" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    self.config.raw.view.show_progress_bar = b;
+                }
+            }
+            "tts.pause_ms" => {
+                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer ms") else {
+                    return;
+                };
+                self.config.raw.tts.pause_ms = v;
+                self.config.raw.sanitize();
+            }
+            "tts.clause_split_chars" => {
+                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer chars")
+                else {
+                    return;
+                };
+                self.config.raw.tts.clause_split_chars = v;
+                self.config.raw.sanitize();
+            }
+            "tts.prefetch_sentences" => {
+                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer 1..5") else {
+                    return;
+                };
+                self.config.raw.tts.prefetch_sentences = v;
+                self.config.raw.sanitize();
+            }
+            "dict.ocr_pipe" => {
+                self.config.raw.dict.ocr_pipe = val.trim().to_owned();
+                self.config.raw.sanitize();
+            }
             _ => {
                 self.push_toast(
                     NotifySeverity::Warn,
@@ -741,9 +964,13 @@ impl AppState {
     }
 
     pub(super) fn launch_pipe(&mut self, name: &str, temp_crop: Option<PathBuf>) {
-        let Some(cfg) = self.resolve_pipe_config(name) else {
+        let output_override = self.region_output_override.take();
+        let Some(mut cfg) = self.resolve_pipe_config(name) else {
             return;
         };
+        if let Some(ov) = output_override {
+            cfg.output = Some(ov);
+        }
         let (source_page, file_str, buffer_id) = {
             let pane = self.active_pane();
             let Some(buffer_id) = pane.buffer_id else {
