@@ -319,6 +319,9 @@ impl Pipeline for ViewportPipeline {
         }
         self.solid_staging.clear();
         self.page_pool_cursor = 0;
+        if self.page_pool.len() > 64 {
+            self.page_pool.truncate(64);
+        }
     }
 }
 
@@ -390,28 +393,32 @@ impl Primitive for ViewportPrimitive {
         // processing simply apply next frame.
         let ops: Vec<GpuSyncOp> = {
             let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-            let drained = std::mem::take(&mut sync.ops);
-            // Dedupe uploads keeping the last per tile (preserving the
-            // position of that last occurrence for correct ordering).
-            let mut last_upload_at: FxHashMap<TileId, usize> = FxHashMap::default();
-            for (i, op) in drained.iter().enumerate() {
-                if let GpuSyncOp::Upload(u) = op {
-                    last_upload_at.insert(u.tile_id, i);
-                }
-            }
-            drained
-                .into_iter()
-                .enumerate()
-                .filter(|(i, op)| match op {
-                    GpuSyncOp::Upload(u) => {
-                        u.width != 0
-                            && u.height != 0
-                            && last_upload_at.get(&u.tile_id).copied() == Some(*i)
+            if sync.ops.is_empty() {
+                Vec::new()
+            } else {
+                let drained = std::mem::take(&mut sync.ops);
+                // Dedupe uploads keeping the last per tile (preserving the
+                // position of that last occurrence for correct ordering).
+                let mut last_upload_at: FxHashMap<TileId, usize> = FxHashMap::default();
+                for (i, op) in drained.iter().enumerate() {
+                    if let GpuSyncOp::Upload(u) = op {
+                        last_upload_at.insert(u.tile_id, i);
                     }
-                    _ => true,
-                })
-                .map(|(_, op)| op)
-                .collect()
+                }
+                drained
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(i, op)| match op {
+                        GpuSyncOp::Upload(u) => {
+                            u.width != 0
+                                && u.height != 0
+                                && last_upload_at.get(&u.tile_id).copied() == Some(*i)
+                        }
+                        _ => true,
+                    })
+                    .map(|(_, op)| op)
+                    .collect()
+            }
         };
         for op in ops {
             let upload = match op {

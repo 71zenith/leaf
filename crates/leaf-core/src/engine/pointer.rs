@@ -22,7 +22,14 @@ impl AppState {
         // matching what is drawn this frame.
         let (display_scroll_x, display_scroll_y) =
             crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
-        for row in &layout.rows {
+        let doc_y = py + display_scroll_y;
+        let start = layout
+            .rows
+            .partition_point(|r| r.doc_y + r.height_px < doc_y);
+        for row in &layout.rows[start..] {
+            if row.doc_y > doc_y {
+                break;
+            }
             for p in &row.pages {
                 let left = p.doc_x - display_scroll_x;
                 let top = p.doc_y - display_scroll_y;

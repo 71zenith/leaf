@@ -161,15 +161,16 @@ impl AppState {
 
         let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
 
-        let mut visible_jobs = Vec::new();
         let mut visible_rows = Vec::new();
+        let mut visible_candidates = Vec::new();
         let mut protected_tiles: HashSet<TileId> = HashSet::new();
         let (display_scroll_x, display_scroll_y) =
             crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
         let vis_top = layout.scroll_y.min(display_scroll_y) - ROW_GAP_PX;
         let vis_bot = layout.scroll_y.max(display_scroll_y) + viewport_h + ROW_GAP_PX;
+        let view_center_y = display_scroll_y + viewport_h * 0.5;
 
-        for row in &layout.rows {
+        for row in layout.rows.iter() {
             let is_visible = match view.scroll_mode {
                 ScrollMode::Paged => true,
                 ScrollMode::Continuous => {
@@ -178,17 +179,34 @@ impl AppState {
             };
             if is_visible {
                 visible_rows.push(row.row_idx);
+                let row_center_y = row.doc_y + row.height_px * 0.5;
+                let dist = (row_center_y - view_center_y).abs();
                 for page in &row.pages {
-                    let (tile_id, job) =
-                        self.make_tile_job(pane.id, buffer, page.page_idx, bucket, layout.scale);
-                    protected_tiles.insert(tile_id);
-                    if !buffer.page_sizes[page.page_idx as usize].measured {
-                        self.enqueue_lazy_measure(buffer, page.page_idx);
-                    }
-                    if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
-                        visible_jobs.push(job);
-                    }
+                    visible_candidates.push((dist, page.page_idx));
                 }
+            }
+        }
+
+        const MAX_VISIBLE_RENDER_JOBS: usize = 32;
+        const MAX_VISIBLE_MEASURE_JOBS: usize = 32;
+        if visible_candidates.len() > MAX_VISIBLE_RENDER_JOBS {
+            visible_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        let mut visible_jobs =
+            Vec::with_capacity(visible_candidates.len().min(MAX_VISIBLE_RENDER_JOBS));
+        let mut measure_count = 0usize;
+        for (_, page_idx) in visible_candidates.into_iter().take(MAX_VISIBLE_RENDER_JOBS) {
+            let (tile_id, job) =
+                self.make_tile_job(pane.id, buffer, page_idx, bucket, layout.scale);
+            protected_tiles.insert(tile_id);
+            if measure_count < MAX_VISIBLE_MEASURE_JOBS
+                && !buffer.page_sizes[page_idx as usize].measured
+            {
+                self.enqueue_lazy_measure(buffer, page_idx);
+                measure_count += 1;
+            }
+            if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
+                visible_jobs.push(job);
             }
         }
 
@@ -204,7 +222,7 @@ impl AppState {
             // not the raw reticle against the settled scroll.
             let [lx, ly, lw, lh] = mag.lens_rect_in_pane(viewport_w, viewport_h);
             let (center_x, center_y) = (lx + lw * 0.5, ly + lh * 0.5);
-            for row in &layout.rows {
+            for row in layout.rows.iter() {
                 for p in &row.pages {
                     let px = p.doc_x - display_scroll_x;
                     let py = p.doc_y - display_scroll_y;
@@ -380,7 +398,7 @@ impl AppState {
             visible_pages.clear();
             let mut min_visible_page = u32::MAX;
             let mut max_visible_page = 0u32;
-            for row in &layout.rows {
+            for row in layout.rows.iter() {
                 if !Self::row_is_visible(
                     row.doc_y,
                     row.height_px,

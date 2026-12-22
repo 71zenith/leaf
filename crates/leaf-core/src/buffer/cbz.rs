@@ -179,10 +179,17 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
     file.seek(SeekFrom::End(-(tail_len as i64)))?;
     file.read_exact(&mut tail)?;
     let sig: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
-    let Some(eocd_rel) = tail.windows(4).rposition(|w| w == sig) else {
+    let tail_base = len - tail_len;
+    let Some(eocd) = (0..=tail.len().saturating_sub(22)).rev().find_map(|rel| {
+        if tail[rel..rel + 4] != sig {
+            return None;
+        }
+        let comment_len = u16::from_le_bytes([tail[rel + 20], tail[rel + 21]]) as u64;
+        let abs = tail_base + rel as u64;
+        (abs + 22 + comment_len == len).then_some(abs)
+    }) else {
         return Err(unsupported(path));
     };
-    let eocd = eocd_rel as u64 + (len - tail_len);
     let u16_at = |file: &mut File, off: u64| -> Result<u16> {
         let mut b = [0u8; 2];
         file.seek(SeekFrom::Start(off))?;
@@ -222,11 +229,13 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
             cd_offset = u64_at(&mut file, zip64_record_offset + 48)?;
         }
     }
-    let mut names = Vec::new();
-    file.seek(SeekFrom::Start(cd_offset))?;
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    let mut names = Vec::with_capacity((count as usize).min(4096));
+    let mut extra = Vec::new();
+    reader.seek(SeekFrom::Start(cd_offset))?;
     for _ in 0..count {
         let mut header = [0u8; 46];
-        if file.read_exact(&mut header).is_err()
+        if reader.read_exact(&mut header).is_err()
             || u32::from_le_bytes(header[0..4].try_into().unwrap()) != 0x0201_4b50
         {
             break;
@@ -236,11 +245,12 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
         let extra_len = u16::from_le_bytes([header[30], header[31]]) as usize;
         let comment_len = u16::from_le_bytes([header[32], header[33]]) as usize;
         let mut name = vec![0u8; name_len];
-        file.read_exact(&mut name)?;
-        let mut extra = vec![0u8; extra_len];
-        file.read_exact(&mut extra)?;
-        let mut sink = vec![0u8; comment_len];
-        file.read_exact(&mut sink)?;
+        reader.read_exact(&mut name)?;
+        extra.resize(extra_len, 0);
+        reader.read_exact(&mut extra)?;
+        if comment_len > 0 {
+            reader.seek_relative(comment_len as i64)?;
+        }
         if flags & (1 << 11) == 0 {
             name = unescape_mupdf_name(&name);
         }

@@ -132,12 +132,16 @@ impl LeafApp {
         let mut frame_rects = Vec::new();
         let mut overlay_rects = Vec::new();
 
-        for row in &layout.rows {
-            let row_screen_y_top = row.doc_y - display_scroll_y;
-            let row_screen_y_bottom = row_screen_y_top + row.height_px;
-            if row_screen_y_bottom < -20.0 || row_screen_y_top > viewport_height + 20.0 {
-                continue;
+        let start_doc_y = display_scroll_y - 20.0;
+        let end_doc_y = display_scroll_y + viewport_height + 20.0;
+        let start = layout
+            .rows
+            .partition_point(|r| r.doc_y + r.height_px < start_doc_y);
+        for row in &layout.rows[start..] {
+            if row.doc_y > end_doc_y {
+                break;
             }
+            let row_screen_y_top = row.doc_y - display_scroll_y;
 
             frame_rects.push(DrawSolidRect {
                 rect: Rectangle {
@@ -525,7 +529,9 @@ impl LeafApp {
                     width: zoomed_width,
                     height: zoomed_height,
                 },
-                uv_rect: [0.0, 0.0, 1.0, 1.0],
+                uv_rect: self
+                    .engine
+                    .page_crop_uv(&buffer.page_key(target_page.page_idx)),
                 shader_mode: view.shader,
             }],
             frame_rects: vec![DrawSolidRect {

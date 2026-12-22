@@ -116,8 +116,38 @@ impl LayoutCacheKey {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ContinuousGeomKey {
+    buffer_id: BufferId,
+    sizes_version: u64,
+    page_count: usize,
+    zoom_tag: u8,
+    zoom_bits: u32,
+    spread: SpreadMode,
+    direction: ReadingDirection,
+    spread_offset: bool,
+    vw_bits: u32,
+    vh_bits: u32,
+    page_gap_bits: u32,
+    pane_pad_bits: u32,
+    overscroll_bits: u32,
+    min_zoom_bits: u32,
+    max_zoom_bits: u32,
+}
+
+#[derive(Debug, Clone)]
+struct ContinuousGeom {
+    scale: f32,
+    rows: Arc<Vec<PositionedRow>>,
+    total_width_px: f32,
+    total_height_px: f32,
+    overscroll_px: f32,
+}
+
 thread_local! {
     static SPREAD_ROWS_CACHE: RefCell<LruCache<SpreadRowsCacheKey, Arc<Vec<SpreadRow>>>> =
+        RefCell::new(LruCache::new(LAYOUT_CACHE_CAP));
+    static CONTINUOUS_GEOM_CACHE: RefCell<LruCache<ContinuousGeomKey, Arc<ContinuousGeom>>> =
         RefCell::new(LruCache::new(LAYOUT_CACHE_CAP));
     static LAYOUT_CACHE: RefCell<LruCache<LayoutCacheKey, Arc<ComputedLayout>>> =
         RefCell::new(LruCache::new(LAYOUT_CACHE_CAP));
@@ -294,7 +324,7 @@ pub struct PositionedRow {
 #[derive(Debug, Clone)]
 pub struct ComputedLayout {
     pub scale: f32,
-    pub rows: Vec<PositionedRow>,
+    pub rows: Arc<Vec<PositionedRow>>,
     pub total_width_px: f32,
     pub total_height_px: f32,
     pub overscroll_px: f32,
@@ -498,7 +528,7 @@ fn compute_layout_uncached(
     if rows.is_empty() {
         return ComputedLayout {
             scale: 1.0,
-            rows: Vec::new(),
+            rows: Arc::new(Vec::new()),
             total_width_px: viewport_w,
             total_height_px: viewport_h,
             overscroll_px: 0.0,
@@ -512,71 +542,128 @@ fn compute_layout_uncached(
     }
 
     let anchor_row_idx = row_index_for_page(&rows, anchor.anchor_page);
-    let scale = resolve_scale_with_metrics(
-        &rows,
-        anchor_row_idx,
-        scroll_mode,
-        zoom_mode,
-        viewport_w,
-        viewport_h,
-        metrics,
-    );
-
-    let mut positioned_rows = Vec::new();
-    let total_width_px;
-    let total_height_px;
-    let mut overscroll_px = 0.0f32;
-
-    match scroll_mode {
+    let (scale, positioned_rows, total_width_px, total_height_px, overscroll_px) = match scroll_mode
+    {
         ScrollMode::Continuous => {
-            let max_row_w_px = rows
-                .iter()
-                .map(|r| r.width_pt * scale)
-                .fold(0.0f32, f32::max);
-            total_width_px = max_row_w_px.max(viewport_w);
-
-            // Single centre basis for every row : when some row is
-            // wider than the viewport all rows centre on the total width,
-            // when none is, total == viewport_w so this is viewport-centring.
-            let basis = total_width_px.max(viewport_w);
-            let mut cursor_y = CONTINUOUS_TOP_PAD_PX;
-            for row in rows.iter() {
-                let row_width = row.width_pt * scale;
-                let row_height = row.height_pt * scale;
-                let row_x = (basis - row_width) * 0.5;
-                let pages = row
-                    .slots
+            // In continuous mode, FitWidth and Manual produce identical geometry
+            // regardless of scroll anchor; reuse cached positioned rows across scroll frames.
+            let anchor_independent = matches!(zoom_mode, ZoomMode::FitWidth | ZoomMode::Manual(_));
+            let geom_key = anchor_independent.then(|| {
+                let (zoom_tag, zoom_bits) = match zoom_mode {
+                    ZoomMode::FitWidth => (0, 0),
+                    ZoomMode::FitPage => (1, 0),
+                    ZoomMode::Manual(s) => (2, s.to_bits()),
+                };
+                ContinuousGeomKey {
+                    buffer_id: buffer.id,
+                    sizes_version: buffer.sizes_version,
+                    page_count: buffer.page_sizes.len(),
+                    zoom_tag,
+                    zoom_bits,
+                    spread,
+                    direction,
+                    spread_offset,
+                    vw_bits: viewport_w.to_bits(),
+                    vh_bits: viewport_h.to_bits(),
+                    page_gap_bits: metrics.page_gap_px.to_bits(),
+                    pane_pad_bits: metrics.pane_padding_px.to_bits(),
+                    overscroll_bits: metrics.overscroll_ratio.to_bits(),
+                    min_zoom_bits: metrics.min_zoom.to_bits(),
+                    max_zoom_bits: metrics.max_zoom.to_bits(),
+                }
+            });
+            let cached_geom = geom_key
+                .and_then(|k| CONTINUOUS_GEOM_CACHE.with(|c| c.borrow_mut().get(&k).cloned()));
+            let geom = if let Some(hit) = cached_geom {
+                hit
+            } else {
+                let scale = resolve_scale_with_metrics(
+                    &rows,
+                    anchor_row_idx,
+                    scroll_mode,
+                    zoom_mode,
+                    viewport_w,
+                    viewport_h,
+                    metrics,
+                );
+                let max_row_w_px = rows
                     .iter()
-                    .map(|slot| PositionedPage {
-                        page_idx: slot.page_idx,
+                    .map(|r| r.width_pt * scale)
+                    .fold(0.0f32, f32::max);
+                let total_width_px = max_row_w_px.max(viewport_w);
+
+                // Single centre basis for every row : when some row is
+                // wider than the viewport all rows centre on the total width,
+                // when none is, total == viewport_w so this is viewport-centring.
+                let basis = total_width_px.max(viewport_w);
+                let mut cursor_y = CONTINUOUS_TOP_PAD_PX;
+                let mut built_rows = Vec::with_capacity(rows.len());
+                for row in rows.iter() {
+                    let row_width = row.width_pt * scale;
+                    let row_height = row.height_pt * scale;
+                    let row_x = (basis - row_width) * 0.5;
+                    let pages = row
+                        .slots
+                        .iter()
+                        .map(|slot| PositionedPage {
+                            page_idx: slot.page_idx,
+                            row_idx: row.row_idx,
+                            doc_x: row_x + slot.x_pt * scale,
+                            doc_y: cursor_y + slot.y_pt * scale,
+                            width_px: slot.size_pt.width * scale,
+                            height_px: slot.size_pt.height * scale,
+                        })
+                        .collect();
+
+                    built_rows.push(PositionedRow {
                         row_idx: row.row_idx,
-                        doc_x: row_x + slot.x_pt * scale,
-                        doc_y: cursor_y + slot.y_pt * scale,
-                        width_px: slot.size_pt.width * scale,
-                        height_px: slot.size_pt.height * scale,
-                    })
-                    .collect();
+                        doc_x: row_x,
+                        doc_y: cursor_y,
+                        width_px: row_width,
+                        height_px: row_height,
+                        pages,
+                    });
 
-                positioned_rows.push(PositionedRow {
-                    row_idx: row.row_idx,
-                    doc_x: row_x,
-                    doc_y: cursor_y,
-                    width_px: row_width,
-                    height_px: row_height,
-                    pages,
+                    cursor_y += row_height + metrics.page_gap_px;
+                }
+                let total_height_px =
+                    (cursor_y - metrics.page_gap_px + CONTINUOUS_TOP_PAD_PX).max(1.0);
+                let overscroll_px = viewport_h * metrics.overscroll_ratio;
+                let arc = Arc::new(ContinuousGeom {
+                    scale,
+                    rows: Arc::new(built_rows),
+                    total_width_px,
+                    total_height_px,
+                    overscroll_px,
                 });
-
-                cursor_y += row_height + metrics.page_gap_px;
-            }
-            total_height_px = (cursor_y - metrics.page_gap_px + CONTINUOUS_TOP_PAD_PX).max(1.0);
-            overscroll_px = viewport_h * metrics.overscroll_ratio;
+                if let Some(k) = geom_key {
+                    CONTINUOUS_GEOM_CACHE.with(|c| c.borrow_mut().insert(k, Arc::clone(&arc)));
+                }
+                arc
+            };
+            (
+                geom.scale,
+                Arc::clone(&geom.rows),
+                geom.total_width_px,
+                geom.total_height_px,
+                geom.overscroll_px,
+            )
         }
         ScrollMode::Paged => {
+            let scale = resolve_scale_with_metrics(
+                &rows,
+                anchor_row_idx,
+                scroll_mode,
+                zoom_mode,
+                viewport_w,
+                viewport_h,
+                metrics,
+            );
             let row = &rows[anchor_row_idx];
             let row_width = row.width_pt * scale;
             let row_height = row.height_pt * scale;
-            total_width_px = row_width.max(viewport_w);
-            total_height_px = row_height.max(viewport_h);
+            let total_width_px = row_width.max(viewport_w);
+            let total_height_px = row_height.max(viewport_h);
 
             let row_x = if row_width < viewport_w {
                 (viewport_w - row_width) * 0.5
@@ -602,16 +689,22 @@ fn compute_layout_uncached(
                 })
                 .collect();
 
-            positioned_rows.push(PositionedRow {
-                row_idx: row.row_idx,
-                doc_x: row_x,
-                doc_y: row_y,
-                width_px: row_width,
-                height_px: row_height,
-                pages,
-            });
+            (
+                scale,
+                Arc::new(vec![PositionedRow {
+                    row_idx: row.row_idx,
+                    doc_x: row_x,
+                    doc_y: row_y,
+                    width_px: row_width,
+                    height_px: row_height,
+                    pages,
+                }]),
+                total_width_px,
+                total_height_px,
+                0.0,
+            )
         }
-    }
+    };
 
     // Reconstruct scroll_x / scroll_y from anchor.
     let anchor_row_pos = match scroll_mode {
@@ -662,9 +755,14 @@ fn compute_layout_uncached(
     } else {
         let mut best_row_idx = anchor_row_idx;
         let mut best_overlap = -1.0f32;
-        for row in &positioned_rows {
+        let view_bottom = scroll_y + viewport_h;
+        let start = positioned_rows.partition_point(|r| r.doc_y + r.height_px < scroll_y);
+        for row in &positioned_rows[start..] {
+            if row.doc_y > view_bottom {
+                break;
+            }
             let top = row.doc_y.max(scroll_y);
-            let bottom = (row.doc_y + row.height_px).min(scroll_y + viewport_h);
+            let bottom = (row.doc_y + row.height_px).min(view_bottom);
             let overlap = (bottom - top).max(0.0);
             let tie_break = just_jumped && row.row_idx == anchor_row_idx;
             if overlap > best_overlap + 0.5
@@ -938,6 +1036,7 @@ mod tests {
             page_labels: Vec::new(),
             toc: Vec::new(),
             cbz_remap: None,
+            chapter_ticks: Vec::new(),
         }
     }
 
@@ -1092,7 +1191,7 @@ mod tests {
     fn scroll_limits_and_visible_pages_come_from_the_layout() {
         let layout = ComputedLayout {
             scale: 1.0,
-            rows: vec![
+            rows: Arc::new(vec![
                 PositionedRow {
                     row_idx: 0,
                     doc_x: 0.0,
@@ -1109,7 +1208,7 @@ mod tests {
                     height_px: 100.0,
                     pages: vec![positioned(1, 1000.0, 100.0)],
                 },
-            ],
+            ]),
             total_width_px: 300.0,
             total_height_px: 1200.0,
             overscroll_px: 40.0,

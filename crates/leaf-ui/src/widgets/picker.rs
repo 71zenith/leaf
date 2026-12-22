@@ -177,23 +177,33 @@ impl<'a, M> InterceptedInput<'a, M> {
                 modified_key: Key::Character(text),
                 modifiers,
                 ..
-            }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => {
+            }) if !self.ime_preedit
+                && !modifiers.control()
+                && !modifiers.alt()
+                && !modifiers.logo() =>
+            {
                 Some(PickerEdit::Insert(text.to_string()))
             }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 modified_key: Key::Named(named),
                 modifiers,
                 ..
-            }) if !modifiers.control() && !modifiers.alt() && !modifiers.logo() => match named {
-                Named::Space => Some(PickerEdit::Insert(" ".to_owned())),
-                Named::Backspace => Some(PickerEdit::Backspace),
-                Named::Delete => Some(PickerEdit::Delete),
-                Named::ArrowLeft => Some(PickerEdit::MoveLeft),
-                Named::ArrowRight => Some(PickerEdit::MoveRight),
-                Named::Home => Some(PickerEdit::Home),
-                Named::End => Some(PickerEdit::End),
-                _ => None,
-            },
+            }) if !self.ime_preedit
+                && !modifiers.control()
+                && !modifiers.alt()
+                && !modifiers.logo() =>
+            {
+                match named {
+                    Named::Space => Some(PickerEdit::Insert(" ".to_owned())),
+                    Named::Backspace => Some(PickerEdit::Backspace),
+                    Named::Delete => Some(PickerEdit::Delete),
+                    Named::ArrowLeft => Some(PickerEdit::MoveLeft),
+                    Named::ArrowRight => Some(PickerEdit::MoveRight),
+                    Named::Home => Some(PickerEdit::Home),
+                    Named::End => Some(PickerEdit::End),
+                    _ => None,
+                }
+            }
             Event::InputMethod(iced::advanced::input_method::Event::Commit(text)) => {
                 state.preedit.clear();
                 Some(PickerEdit::Insert(text.clone()))
@@ -206,7 +216,9 @@ impl<'a, M> InterceptedInput<'a, M> {
                 state.preedit.clear();
                 None
             }
-            Event::Mouse(mouse::Event::ButtonPressed(_)) => {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if cursor.is_over(layout.bounds()) =>
+            {
                 let col = if let Some(point) = cursor.position() {
                     let rel = point.x - (layout.bounds().x + SPACING_XS);
                     (rel / self.char_advance.max(1.0))

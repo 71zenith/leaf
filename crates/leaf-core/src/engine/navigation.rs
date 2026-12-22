@@ -58,6 +58,7 @@ impl AppState {
                 self.layout = SplitLayout::Single(survivor);
                 self.active_slot = SplitSlot::Primary;
                 self.pending_open_by_pane.remove(&active_id);
+                self.pending_page_spec_by_pane.remove(&active_id);
                 self.parked_libraries.remove(&active_id);
                 if self.float.as_ref().is_some_and(|f| f.pane_id == active_id) {
                     self.float = None;
@@ -107,6 +108,36 @@ impl AppState {
             .is_some_and(|s| s.version.buffer_id == closed_buffer_id)
         {
             self.selection = None;
+        }
+        if self
+            .visual
+            .as_ref()
+            .is_some_and(|v| v.buffer_id == closed_buffer_id)
+        {
+            self.visual = None;
+        }
+        if self.link_hints.as_ref().is_some_and(|h| {
+            h.items
+                .first()
+                .is_some_and(|i| i.version.buffer_id == closed_buffer_id)
+        }) {
+            self.link_hints = None;
+        }
+        if self.float.as_ref().is_some_and(|f| {
+            self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(closed_buffer_id)
+                || matches!(
+                    f.payload,
+                    FloatPayload::PdfLinkPeek { buffer_id, .. } if buffer_id == closed_buffer_id
+                )
+        }) {
+            self.float = None;
+        }
+        if self
+            .last_dict_scan
+            .as_ref()
+            .is_some_and(|(entry_buffer_id, _, _)| *entry_buffer_id == closed_buffer_id)
+        {
+            self.last_dict_scan = None;
         }
         if self.active_pane().buffer_id == Some(closed_buffer_id) {
             // search hits belong to the closed buffer.

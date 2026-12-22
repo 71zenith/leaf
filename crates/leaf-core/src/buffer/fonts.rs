@@ -426,7 +426,7 @@ fn cached_font<K: Eq + std::hash::Hash + Clone>(
 /// EPUB reading-font override (`[epub] font_family`), pushed by the
 /// engine on config load/reload. `None` = publisher stacks decide.
 static EPUB_FONT_OVERRIDE: Mutex<Option<String>> = Mutex::new(None);
-type EpubFontOverrideCache = Mutex<Option<HashMap<(bool, bool), Option<FontEntry>>>>;
+type EpubFontOverrideCache = Mutex<Option<HashMap<(String, bool, bool), Option<FontEntry>>>>;
 static EPUB_FONT_OVERRIDE_CACHE: EpubFontOverrideCache = Mutex::new(None);
 
 pub fn set_epub_font_family(family: Option<String>) {
@@ -446,9 +446,14 @@ impl MupdfFontLoader for CachingFontLoader {
     fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
         // Reading-font override wins over the requested family; on
         // miss (family not installed) fall through to normal lookup.
-        let override_family = lock(&EPUB_FONT_OVERRIDE, "epub font override lock poisoned").clone();
+        // Skip when exact metrics are required (e.g. PDF font substitution).
+        let override_family = if hints.needs_exact_metrics {
+            None
+        } else {
+            lock(&EPUB_FONT_OVERRIDE, "epub font override lock poisoned").clone()
+        };
         if let Some(family) = override_family {
-            let override_key = (hints.bold, hints.italic);
+            let override_key = (family.clone(), hints.bold, hints.italic);
             let cached = lock(
                 &EPUB_FONT_OVERRIDE_CACHE,
                 "epub font override cache lock poisoned",

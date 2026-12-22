@@ -199,19 +199,51 @@ fn hit_from_span(
     })
 }
 
-/// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
-pub fn search_page_with_case(
+/// Precomputed normalized haystack and byte-to-char-index mapping for a page.
+pub(crate) struct PageHaystack {
+    hay: String,
+    byte_to_char_idx: Vec<usize>,
+}
+
+impl PageHaystack {
+    pub(crate) fn build(text: &PageTextData, case_sensitive: bool) -> Self {
+        let (hay, byte_to_char_idx) = build_haystack(&text.chars, case_sensitive);
+        Self {
+            hay,
+            byte_to_char_idx,
+        }
+    }
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+pub(crate) fn search_page_with_haystack(
     page_idx: u32,
     text: &PageTextData,
+    haystack: &PageHaystack,
     norm_query: &str,
-    case_sensitive: bool,
 ) -> Vec<SearchHit> {
     if norm_query.is_empty() || text.chars.is_empty() {
         return Vec::new();
     }
 
     let chars = &text.chars;
-    let (hay, byte_to_char_idx) = build_haystack(chars, case_sensitive);
+    let hay = &haystack.hay;
+    let byte_to_char_idx = &haystack.byte_to_char_idx;
     let mut hits = Vec::new();
     let mut last_span: Option<(usize, usize)> = None;
     let mut search_from = 0usize;
@@ -253,27 +285,47 @@ pub fn search_page_with_case(
     hits
 }
 
-/// Cross-page phrase hits: matches that start on `prev` page and end
-/// on `cur` page (fixed-layout EPUBs split sentences across pages).
-/// Tries both boundary joins — with a separator space (word-boundary
-/// split) and concatenated (mid-word split). The hit anchors on the
-/// prev page (jump lands at the phrase start); rects cover only the
-/// prev-page segment since hit rects are single-page coordinates.
-pub fn search_cross_page_hits(
-    prev_page_idx: u32,
-    prev_text: &PageTextData,
-    cur_text: &PageTextData,
+/// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
+pub fn search_page_with_case(
+    page_idx: u32,
+    text: &PageTextData,
     norm_query: &str,
     case_sensitive: bool,
+) -> Vec<SearchHit> {
+    if norm_query.is_empty() || text.chars.is_empty() {
+        return Vec::new();
+    }
+    let haystack = PageHaystack::build(text, case_sensitive);
+    search_page_with_haystack(page_idx, text, &haystack, norm_query)
+}
+
+pub(crate) fn search_cross_page_with_haystack(
+    prev_page_idx: u32,
+    prev_text: &PageTextData,
+    prev_hay: &PageHaystack,
+    cur_text: &PageTextData,
+    cur_hay: &PageHaystack,
+    norm_query: &str,
 ) -> Vec<SearchHit> {
     if norm_query.is_empty() || prev_text.chars.is_empty() || cur_text.chars.is_empty() {
         return Vec::new();
     }
-    let (hay_a, map_a) = build_haystack(&prev_text.chars, case_sensitive);
-    let (hay_b, map_b) = build_haystack(&cur_text.chars, case_sensitive);
+    let hay_a = &prev_hay.hay;
+    let map_a = &prev_hay.byte_to_char_idx;
+    let hay_b = &cur_hay.hay;
+    let map_b = &cur_hay.byte_to_char_idx;
     if hay_a.is_empty() || hay_b.is_empty() {
         return Vec::new();
     }
+
+    let q_len = norm_query.len();
+    let win_len = q_len.saturating_sub(1);
+    let head_end = ceil_char_boundary(hay_b, win_len.min(hay_b.len()));
+    let b_win = &hay_b[..head_end];
+
+    let a_tail_start = floor_char_boundary(hay_a, hay_a.len().saturating_sub(win_len));
+    let a_win = &hay_a[a_tail_start..];
+
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut seen: Vec<(usize, usize)> = Vec::new();
     // Boundary joins: space (word-boundary split), concatenated
@@ -281,20 +333,33 @@ pub fn search_cross_page_hits(
     // page ends `exam-`, cur starts `ple` — the soft hyphen is
     // typesetting, not text). The hyphen variant only prefixes
     // hay_a, so byte->char map offsets stay valid.
-    let dehyphenated = trim_soft_hyphens(&hay_a).to_owned();
-    let mut variants: Vec<(String, usize, usize)> = vec![
-        (format!("{hay_a} {hay_b}"), hay_a.len(), hay_a.len() + 1),
-        (format!("{hay_a}{hay_b}"), hay_a.len(), hay_a.len()),
+    let mut variants: Vec<(String, usize, usize, usize)> = vec![
+        (
+            format!("{a_win} {b_win}"),
+            a_win.len(),
+            a_win.len() + 1,
+            a_tail_start,
+        ),
+        (
+            format!("{a_win}{b_win}"),
+            a_win.len(),
+            a_win.len(),
+            a_tail_start,
+        ),
     ];
+    let dehyphenated = trim_soft_hyphens(hay_a);
     if dehyphenated.len() != hay_a.len() && !dehyphenated.is_empty() {
+        let deh_tail_start =
+            floor_char_boundary(dehyphenated, dehyphenated.len().saturating_sub(win_len));
+        let deh_win = &dehyphenated[deh_tail_start..];
         variants.push((
-            format!("{dehyphenated}{hay_b}"),
-            dehyphenated.len(),
-            dehyphenated.len(),
+            format!("{deh_win}{b_win}"),
+            deh_win.len(),
+            deh_win.len(),
+            deh_tail_start,
         ));
     }
-    for (combined, sep, b_start) in variants {
-        let q_len = norm_query.len();
+    for (combined, sep, b_start, a_offset) in variants {
         let mut from = 0usize;
         while let Some(rel) = combined[from..].find(norm_query) {
             let s_b = from + rel;
@@ -303,7 +368,9 @@ pub fn search_cross_page_hits(
             if !(s_b < sep && e_b > b_start) {
                 continue;
             }
-            let (Some(&c_start), Some(&c_end)) = (map_a.get(s_b), map_a.get(sep - 1)) else {
+            let (Some(&c_start), Some(&c_end)) =
+                (map_a.get(a_offset + s_b), map_a.get(a_offset + sep - 1))
+            else {
                 continue;
             };
             let lo = c_start.min(c_end);
@@ -340,6 +407,34 @@ pub fn search_cross_page_hits(
         }
     }
     hits
+}
+
+/// Cross-page phrase hits: matches that start on `prev` page and end
+/// on `cur` page (fixed-layout EPUBs split sentences across pages).
+/// Tries both boundary joins — with a separator space (word-boundary
+/// split) and concatenated (mid-word split). The hit anchors on the
+/// prev page (jump lands at the phrase start); rects cover only the
+/// prev-page segment since hit rects are single-page coordinates.
+pub fn search_cross_page_hits(
+    prev_page_idx: u32,
+    prev_text: &PageTextData,
+    cur_text: &PageTextData,
+    norm_query: &str,
+    case_sensitive: bool,
+) -> Vec<SearchHit> {
+    if norm_query.is_empty() || prev_text.chars.is_empty() || cur_text.chars.is_empty() {
+        return Vec::new();
+    }
+    let prev_hay = PageHaystack::build(prev_text, case_sensitive);
+    let cur_hay = PageHaystack::build(cur_text, case_sensitive);
+    search_cross_page_with_haystack(
+        prev_page_idx,
+        prev_text,
+        &prev_hay,
+        cur_text,
+        &cur_hay,
+        norm_query,
+    )
 }
 
 #[derive(Debug)]

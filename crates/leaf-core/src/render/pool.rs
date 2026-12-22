@@ -21,7 +21,7 @@ use crate::render::{
     LruCache, OpenDocumentJob, RenderMailbox, RenderPageJob, SearchDocumentJob, TileId,
     VerifyReloadJob, WorkerJob,
 };
-use crate::search::{SearchHit, normalize_search_query_with_case, search_page_with_case};
+use crate::search::{SearchHit, normalize_search_query_with_case};
 use crate::text::{PageTextData, extract_page_text_from_doc};
 
 /// Display-list cache key: one buffer revision + MuPDF page index.
@@ -257,7 +257,7 @@ impl WorkerPool {
                 // MuPDF outline loading recurses in C over hostile
                 // nesting depth; default 2MiB stacks overflow far
                 // earlier than leaf's own depth cap can engage.
-                .stack_size(32 * 1024 * 1024)
+                .stack_size(64 * 1024 * 1024)
                 .spawn(move || worker_loop(idx, mailbox, epub_config, tx, limits))
                 .expect("failed to spawn mupdf worker thread");
             handles.push(handle);
@@ -430,6 +430,7 @@ fn worker_loop(
                         let entry = get_or_open_worker_doc(
                             limits,
                             &mut doc_cache,
+                            &mut display_list_order,
                             &mut preopened_docs,
                             key,
                             &measure_job.path,
@@ -465,6 +466,7 @@ fn worker_loop(
                         limits,
                         &epub_config,
                         &mut doc_cache,
+                        &mut display_list_order,
                         &mut preopened_docs,
                         &mut text_cache,
                         &search_job,
@@ -617,6 +619,7 @@ fn handle_search_job(
     limits: WorkerLimits,
     epub_config: &Arc<RwLock<EpubConfig>>,
     doc_cache: &mut WorkerDocCache,
+    display_list_order: &mut LruCache<DisplayListKey, ()>,
     preopened_docs: &mut PreopenedDocs,
     text_cache: &mut WorkerTextCache,
     job: &SearchDocumentJob,
@@ -649,6 +652,7 @@ fn handle_search_job(
     let Ok(entry) = get_or_open_worker_doc(
         limits,
         doc_cache,
+        display_list_order,
         preopened_docs,
         version,
         &job.path,
@@ -661,7 +665,7 @@ fn handle_search_job(
 
     let mut batch_hits: Vec<SearchHit> = Vec::new();
     let mut total_hits_sent: usize = 0;
-    let mut prev_page_text: Option<(u32, Arc<PageTextData>)> = None;
+    let mut prev_page_text: Option<(u32, Arc<PageTextData>, crate::search::PageHaystack)> = None;
     for page_idx in 0..job.total_pages {
         if job.active_search_gen.load(Ordering::Relaxed) != job.search_gen {
             return;
@@ -690,15 +694,17 @@ fn handle_search_job(
             None
         };
         if let Some(page_text) = page_text_opt {
+            let cur_hay = crate::search::PageHaystack::build(&page_text, job.case_sensitive);
             // Phrases split across the page boundary (fixed-layout
             // EPUBs) anchor on the previous page.
-            if let Some((prev_idx, prev_arc)) = &prev_page_text {
-                let mut cross = crate::search::search_cross_page_hits(
+            if let Some((prev_idx, prev_arc, prev_hay)) = &prev_page_text {
+                let mut cross = crate::search::search_cross_page_with_haystack(
                     *prev_idx,
                     prev_arc,
+                    prev_hay,
                     &page_text,
+                    &cur_hay,
                     &norm_query,
-                    job.case_sensitive,
                 );
                 let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
                 if cross.len() >= remaining {
@@ -707,8 +713,12 @@ fn handle_search_job(
                 }
                 batch_hits.extend(cross);
             }
-            let mut page_hits =
-                search_page_with_case(page_idx as u32, &page_text, &norm_query, job.case_sensitive);
+            let mut page_hits = crate::search::search_page_with_haystack(
+                page_idx as u32,
+                &page_text,
+                &cur_hay,
+                &norm_query,
+            );
             let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
             if page_hits.len() >= remaining {
                 page_hits.truncate(remaining);
@@ -720,7 +730,7 @@ fn handle_search_job(
             // previous text page stays the join partner. Only an
             // extraction error (else branch) breaks it.
             if !page_text.chars.is_empty() {
-                prev_page_text = Some((page_idx as u32, Arc::clone(&page_text)));
+                prev_page_text = Some((page_idx as u32, Arc::clone(&page_text), cur_hay));
             }
         } else {
             prev_page_text = None;
@@ -892,6 +902,7 @@ fn handle_render_job(
     let entry = get_or_open_worker_doc(
         limits,
         doc_cache,
+        display_list_order,
         preopened_docs,
         key,
         &job.path,
@@ -924,7 +935,7 @@ fn handle_render_job(
         slot,
         &cookie_hook,
     ) {
-        Ok(Some(bytes)) => Ok(Some((job.target_w, job.target_h, Arc::from(bytes)))),
+        Ok(Some(bytes)) => Ok(Some((job.target_w, job.target_h, bytes))),
         Ok(None) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
@@ -933,6 +944,7 @@ fn handle_render_job(
 fn get_or_open_worker_doc<'a>(
     limits: WorkerLimits,
     doc_cache: &'a mut WorkerDocCache,
+    display_list_order: &mut LruCache<DisplayListKey, ()>,
     preopened_docs: &mut PreopenedDocs,
     key: BufferVersion,
     path: &Path,
@@ -942,6 +954,9 @@ fn get_or_open_worker_doc<'a>(
     // Drop any older reload_epoch handle for this same buffer so worker RAM stays bounded.
     doc_cache
         .retain(|version, _| !(version.buffer_id == key.buffer_id && version.epoch < key.epoch));
+    display_list_order.retain(|(version, _), _| {
+        !(version.buffer_id == key.buffer_id && version.epoch < key.epoch)
+    });
     // Bound worker handle count (every opened file otherwise keeps a
     // Document alive in every worker for the process lifetime).
     while doc_cache.len() >= limits.doc_cache && !doc_cache.contains_key(&key) {
@@ -949,6 +964,7 @@ fn get_or_open_worker_doc<'a>(
             break;
         };
         doc_cache.remove(&old);
+        display_list_order.retain(|(version, _), _| *version != old);
     }
 
     if let std::collections::hash_map::Entry::Vacant(entry) = doc_cache.entry(key) {

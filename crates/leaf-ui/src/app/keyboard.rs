@@ -16,12 +16,13 @@ impl LeafApp {
     /// Move picker selection to `idx`. The bounds guard matters for
     /// clicks/hovers queued before a refresh shrank the candidate
     /// list: wrapping would land on an arbitrary row.
-    pub(super) fn move_picker_selection_to(&mut self, idx: usize) {
+    pub(super) fn move_picker_selection_to(&mut self, idx: usize, from_hover: bool) {
         // Hover must not fight keyboard navigation: rows scrolling
         // under a resting/jittering mouse re-enter constantly.
-        if self
-            .last_picker_key_nav
-            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(700))
+        if from_hover
+            && self
+                .last_picker_key_nav
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(700))
         {
             return;
         }

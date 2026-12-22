@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mupdf::pdf::PdfDocument;
 use mupdf::{
@@ -55,19 +55,16 @@ impl DocFormat {
                 // anything else zipped is a CBZ. A stray root entry
                 // literally named mimetype in a comic must not flip
                 // it to EPUB, hence the first-entry requirement.
-                let is_epub = std::fs::File::open(path)
+                use std::io::{BufReader, Seek, SeekFrom};
+                let is_epub = f
+                    .seek(SeekFrom::Start(0))
                     .ok()
-                    .and_then(|file| zip::ZipArchive::new(file).ok())
+                    .and_then(|_| zip::ZipArchive::new(BufReader::new(f)).ok())
                     .is_some_and(|mut a| {
                         let first_is_mimetype = a
                             .by_index_raw(0)
                             .is_ok_and(|e| e.name().is_ok_and(|name| name == "mimetype"));
-                        first_is_mimetype
-                            || (0..a.len().min(1024)).any(|i| {
-                                a.by_index_raw(i).is_ok_and(|e| {
-                                    e.name().is_ok_and(|name| name == "META-INF/container.xml")
-                                })
-                            })
+                        first_is_mimetype || a.by_name("META-INF/container.xml").is_ok()
                     });
                 return Ok(if is_epub {
                     DocFormat::Epub
@@ -316,9 +313,13 @@ pub fn open_mupdf_document(
     }
 
     // Outline loading recurses in MuPDF C over nesting depth before
-    // our own caps can engage. For PDFs (cheap to reopen), extract
-    // the TOC on a large-stack scoped thread with its own handle.
-    let toc = if format == DocFormat::Pdf {
+    // our own caps can engage. Worker threads already have a 64 MiB stack;
+    // when opening a PDF on a smaller stack (e.g. the main thread on CLI boot),
+    // reopen it on a 64 MiB scoped thread to avoid overflowing MuPDF C.
+    let on_large_stack = std::thread::current()
+        .name()
+        .is_some_and(|n| n.starts_with("mupdf-worker-"));
+    let toc = if format == DocFormat::Pdf && !on_large_stack {
         let reopened: Option<Vec<TocEntry>> = std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
@@ -594,7 +595,7 @@ pub fn rasterize_mupdf_page(
     should_abort: &dyn Fn() -> bool,
     list_slot: &mut Option<mupdf::DisplayList>,
     cookie_hook: &dyn Fn(usize),
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<Arc<[u8]>>> {
     if should_abort() {
         return Ok(None);
     }
@@ -638,9 +639,15 @@ pub fn rasterize_mupdf_page(
     }
     let stride = pixmap.stride().max(0) as usize;
     let row_bytes = (w as usize) * 4;
+    let total_bytes = row_bytes * (h as usize);
     let samples = pixmap.samples();
-    let mut rgba = vec![255u8; row_bytes * (h as usize)];
-    copy_strided_rows(&mut rgba, row_bytes, samples, stride, row_bytes, h as usize);
+    let rgba: Arc<[u8]> = if stride == row_bytes && samples.len() >= total_bytes {
+        Arc::from(&samples[..total_bytes])
+    } else {
+        let mut buf = vec![255u8; total_bytes];
+        copy_strided_rows(&mut buf, row_bytes, samples, stride, row_bytes, h as usize);
+        Arc::from(buf)
+    };
     Ok(Some(rgba))
 }
 

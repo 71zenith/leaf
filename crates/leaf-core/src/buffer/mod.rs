@@ -109,6 +109,7 @@ pub struct Buffer {
     pub page_labels: Vec<Option<String>>,
     pub toc: Vec<TocEntry>,
     pub cbz_remap: Option<Vec<usize>>,
+    pub(crate) chapter_ticks: Vec<f32>,
 }
 
 impl Buffer {
@@ -131,21 +132,25 @@ impl Buffer {
     }
 
     /// Normalized `(0.0..1.0)` chapter boundary tick positions for progress bar rendering.
-    pub fn chapter_ticks(&self) -> Vec<f32> {
-        let total = self.page_count().max(1) as f32;
-        let mut ticks: Vec<f32> = Vec::new();
-        for entry in &self.toc {
-            let t = (entry.page_idx as f32 / total).clamp(0.0, 1.0);
-            if t <= 0.005 || t >= 0.995 {
-                continue;
-            }
-            if ticks.last().is_some_and(|prev| (t - prev).abs() < 0.004) {
-                continue;
-            }
-            ticks.push(t);
-        }
-        ticks
+    pub fn chapter_ticks(&self) -> &[f32] {
+        &self.chapter_ticks
     }
+}
+
+fn compute_chapter_ticks(toc: &[TocEntry], page_count: usize) -> Vec<f32> {
+    let total = page_count.max(1) as f32;
+    let mut ticks: Vec<f32> = Vec::new();
+    for entry in toc {
+        let t = (entry.page_idx as f32 / total).clamp(0.0, 1.0);
+        if t <= 0.005 || t >= 0.995 {
+            continue;
+        }
+        if ticks.last().is_some_and(|prev| (t - prev).abs() < 0.004) {
+            continue;
+        }
+        ticks.push(t);
+    }
+    ticks
 }
 
 /// Copy the snapshot fields shared by insert-replace and reload-apply,
@@ -165,6 +170,7 @@ fn apply_snapshot_metadata(
     buffer.format = format;
     buffer.title = title;
     buffer.page_labels = page_labels;
+    buffer.chapter_ticks = compute_chapter_ticks(&toc, page_sizes.len());
     buffer.toc = toc;
     buffer.cbz_remap = cbz_remap;
     buffer.sizes_version = next_sizes_version();
@@ -250,6 +256,7 @@ impl BufferManager {
             return existing;
         }
 
+        let chapter_ticks = compute_chapter_ticks(&snapshot.toc, snapshot.page_sizes.len());
         let id = self.buffers.insert_with_key(|id| Buffer {
             id,
             path: canonical_path.clone(),
@@ -261,6 +268,7 @@ impl BufferManager {
             page_labels: snapshot.page_labels,
             toc: snapshot.toc,
             cbz_remap: snapshot.cbz_remap,
+            chapter_ticks,
         });
         self.by_path.insert(canonical_path, id);
         self.touch_mru(id);

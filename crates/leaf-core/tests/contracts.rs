@@ -1102,3 +1102,57 @@ fn highlights_add_persist_and_export_markdown() {
     let _ = cmd(&mut app, "highlight.remove");
     assert!(app.highlight_rects_for_page(bid, 0).is_empty());
 }
+
+#[test]
+fn closed_split_discards_late_document_opened() {
+    use leaf_core::buffer::{DocFormat, DocumentMetadataSnapshot, PageSizePt};
+
+    let tmp = TempDir::new().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf1 = tmp.path().join("primary.pdf");
+    write_text_pdf(&pdf1, &["Primary page."]);
+    let primary_bid = app.open_path_in_slot(&pdf1, SplitSlot::Primary).unwrap();
+
+    // Open a split and start an async open in the secondary pane.
+    app.split_active();
+    let secondary_id = app.layout().active_pane(SplitSlot::Secondary).id;
+    let fake_epub = tmp.path().join("late.epub");
+    std::fs::write(&fake_epub, b"placeholder").unwrap();
+    app.open_path_on_worker_in_slot(&fake_epub, SplitSlot::Secondary)
+        .unwrap();
+
+    // Close the secondary split before the async open completes.
+    app.set_active_slot(SplitSlot::Secondary);
+    let _ = cmd(&mut app, "pane.close");
+    assert!(!app.layout().is_dual());
+    assert_eq!(
+        app.layout().active_pane(SplitSlot::Primary).buffer_id,
+        Some(primary_bid)
+    );
+
+    // Late completion for the closed pane must be discarded, not overwrite primary.
+    let snapshot = DocumentMetadataSnapshot {
+        format: DocFormat::Epub,
+        title: "Late".to_owned(),
+        page_sizes: vec![PageSizePt {
+            width: 480.0,
+            height: 680.0,
+            measured: true,
+        }],
+        page_labels: vec![None],
+        toc: Vec::new(),
+        cbz_remap: None,
+    };
+    app.handle_worker_event(WorkerEvent::DocumentOpened {
+        slot: SplitSlot::Secondary,
+        pane_id: secondary_id,
+        path: fake_epub,
+        request_seq: 1,
+        result: Ok(snapshot),
+    });
+
+    assert_eq!(
+        app.layout().active_pane(SplitSlot::Primary).buffer_id,
+        Some(primary_bid)
+    );
+}

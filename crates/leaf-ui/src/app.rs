@@ -156,14 +156,17 @@ impl LeafApp {
 
         if let Some(first) = cli.files.first() {
             Self::open_initial_path(&mut engine, first, SplitSlot::Primary);
-            if let Some(spec) = &cli.page
-                && !engine.jump_to_page_spec(spec)
-            {
-                engine.push_toast(
-                    NotifySeverity::Warn,
-                    "Page not found",
-                    format!("Could not jump to '{spec}'"),
-                );
+            if let Some(spec) = &cli.page {
+                let primary_id = engine.layout().active_pane(SplitSlot::Primary).id;
+                if engine.pane_has_pending_open(primary_id) {
+                    engine.set_pending_page_spec(SplitSlot::Primary, spec.clone());
+                } else if !engine.jump_to_page_spec(spec) {
+                    engine.push_toast(
+                        NotifySeverity::Warn,
+                        "Page not found",
+                        format!("Could not jump to '{spec}'"),
+                    );
+                }
             }
         }
         if let Some(second) = cli.files.get(1) {
@@ -331,8 +334,29 @@ impl LeafApp {
             futures::StreamExt::map(rx, Message::Worker)
         });
 
-        let events_sub =
-            iced::event::listen_with(|event, status, _id| Some(Message::Event(event, status)));
+        let events_sub = iced::event::listen_with(|event, status, _id| {
+            let handled = matches!(
+                &event,
+                iced::Event::InputMethod(_)
+                    | iced::Event::Keyboard(_)
+                    | iced::Event::Window(
+                        window::Event::Opened { .. }
+                            | window::Event::Resized(_)
+                            | window::Event::Rescaled(_)
+                            | window::Event::CloseRequested
+                            | window::Event::Focused
+                            | window::Event::Unfocused
+                            | window::Event::FileDropped(_),
+                    )
+                    | iced::Event::Mouse(
+                        iced::mouse::Event::CursorMoved { .. }
+                            | iced::mouse::Event::CursorLeft
+                            | iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)
+                            | iced::mouse::Event::WheelScrolled { .. },
+                    )
+            );
+            handled.then_some(Message::Event(event, status))
+        });
 
         if self.engine.any_pane_smooth_animating() {
             let frame_sub = window::frames().map(Message::SmoothScrollFrame);
@@ -496,8 +520,9 @@ impl LeafApp {
             }
             Message::PickerHoverRow(idx) => {
                 // Hover drives the same path as keyboard (live preview).
-                self.move_picker_selection_to(idx);
-                Task::none()
+                self.move_picker_selection_to(idx, true);
+                self.engine.stage_visible_gpu_tiles(false);
+                self.apply_effects()
             }
             Message::OpenTocPicker => self.dispatch_command("picker.toc"),
             Message::StatuslineModeClick => self.dispatch_command("picker.commands"),
@@ -556,7 +581,7 @@ impl LeafApp {
                 self.process_engine_commands()
             }
             Message::PickerSelectRow(idx) => {
-                self.move_picker_selection_to(idx);
+                self.move_picker_selection_to(idx, false);
                 self.dispatch_command("picker.confirm")
             }
             Message::PickerBackdropDismiss => self.dispatch_command("picker.cancel"),
@@ -875,14 +900,14 @@ impl LeafApp {
         let buffer = pane
             .buffer_id
             .and_then(|buffer_id| self.engine.buffers().get(buffer_id));
-        let (progress, chapter_ticks) = if let Some(buffer) = buffer {
+        let (progress, chapter_ticks): (f32, &[f32]) = if let Some(buffer) = buffer {
             let total = buffer.page_count().max(1) as f32;
             (
                 (pane.active_page as f32 + 1.0) / total,
                 buffer.chapter_ticks(),
             )
         } else {
-            (0.0, Vec::new())
+            (0.0, &[])
         };
 
         let mut col = column![].width(Length::Fill).height(Length::Fill);
@@ -892,7 +917,7 @@ impl LeafApp {
                 ui,
                 buffer.is_some(),
                 progress,
-                &chapter_ticks,
+                chapter_ticks,
             ));
         }
 

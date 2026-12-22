@@ -73,6 +73,7 @@ impl AppState {
         let canonical = Self::canonicalize_open_path(raw_path)?;
         let pane_id = self.layout.active_pane(slot).id;
         self.pending_open_by_pane.remove(&pane_id);
+        self.pending_page_spec_by_pane.remove(&pane_id);
 
         if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
             return Ok(self.attach_existing_buffer_in_slot(&canonical, existing_id, slot));
@@ -102,6 +103,7 @@ impl AppState {
         let pane_id = self.layout.active_pane(slot).id;
         if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
             self.pending_open_by_pane.remove(&pane_id);
+            self.pending_page_spec_by_pane.remove(&pane_id);
             let buffer_id = self.attach_existing_buffer_in_slot(&canonical, existing_id, slot);
             if let Some(origin) = jump_origin {
                 self.layout.active_pane_mut(slot).jumplist.push(origin);
@@ -322,6 +324,11 @@ impl AppState {
 
     pub fn pane_has_pending_open(&self, pane_id: PaneId) -> bool {
         self.pending_open_by_pane.contains_key(&pane_id)
+    }
+
+    pub fn set_pending_page_spec(&mut self, slot: SplitSlot, spec: String) {
+        let pane_id = self.layout.active_pane(slot).id;
+        self.pending_page_spec_by_pane.insert(pane_id, spec);
     }
 
     /// Cap attach/reload measurement fan-out: the first

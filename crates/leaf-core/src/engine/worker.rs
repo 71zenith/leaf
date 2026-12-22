@@ -292,7 +292,7 @@ impl AppState {
                 }
             }
             WorkerEvent::DocumentOpened {
-                slot,
+                slot: _,
                 pane_id,
                 path,
                 request_seq,
@@ -309,7 +309,10 @@ impl AppState {
                     .pending_open_by_pane
                     .remove(&pane_id)
                     .expect("checked pending open");
-                let target_slot = self.slot_for_pane_id(pane_id).unwrap_or(slot);
+                let pending_page_spec = self.pending_page_spec_by_pane.remove(&pane_id);
+                let Some(target_slot) = self.slot_for_pane_id(pane_id) else {
+                    return;
+                };
                 match result {
                     Ok(snapshot) => {
                         self.attach_snapshot_in_slot(path, snapshot, None, target_slot);
@@ -318,6 +321,19 @@ impl AppState {
                                 .active_pane_mut(target_slot)
                                 .jumplist
                                 .push(origin);
+                        }
+                        if let Some(spec) = pending_page_spec {
+                            let prev_slot = self.active_slot;
+                            self.active_slot = target_slot;
+                            let jumped = self.jump_to_page_spec(&spec);
+                            self.active_slot = prev_slot;
+                            if !jumped {
+                                self.push_toast(
+                                    NotifySeverity::Warn,
+                                    "Page not found",
+                                    format!("Could not jump to '{spec}'"),
+                                );
+                            }
                         }
                     }
                     Err(err) => {

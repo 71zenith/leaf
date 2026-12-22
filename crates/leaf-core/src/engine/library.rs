@@ -81,6 +81,7 @@ impl AppState {
             pane.id
         };
         self.pending_open_by_pane.remove(&pane_id);
+        self.pending_page_spec_by_pane.remove(&pane_id);
         self.clear_pane_render_state(pane_id);
         if slot == self.active_slot {
             self.after_pane_switch();

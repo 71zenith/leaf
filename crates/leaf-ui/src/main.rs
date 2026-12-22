@@ -30,7 +30,13 @@ fn main() -> iced::Result {
         }
     };
 
-    let xdg = XdgDirs::ensure_created().expect("failed to create XDG directories");
+    let xdg = match XdgDirs::ensure_created() {
+        Ok(xdg) => xdg,
+        Err(err) => {
+            eprintln!("leaf: failed to create XDG directories: {err}");
+            std::process::exit(1);
+        }
+    };
     let _log_guard = init_logging_with_options(&xdg.state_dir, cli.log_level, cli.log_stderr);
     install_panic_hook();
 

@@ -240,7 +240,7 @@ pub fn load_or_generate_cover(
         return Ok(None);
     };
 
-    if let Some(rgba_img) = image::RgbaImage::from_raw(tw, th, rgba.clone()) {
+    if let Some(rgba_img) = image::RgbaImage::from_raw(tw, th, rgba.to_vec()) {
         if let Err(e) = std::fs::create_dir_all(covers_dir) {
             tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
         }
@@ -253,6 +253,6 @@ pub fn load_or_generate_cover(
     Ok(Some(CachedCover {
         width: tw,
         height: th,
-        rgba: Arc::from(rgba),
+        rgba,
     }))
 }

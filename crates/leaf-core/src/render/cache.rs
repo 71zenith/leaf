@@ -137,6 +137,7 @@ pub enum TileAcceptance {
 #[derive(Debug)]
 pub struct TileCache {
     entries: HashMap<TileId, CachedTile>,
+    by_page: HashMap<(BufferId, u32), Vec<TileId>>,
     total_bytes: usize,
     budget_bytes: usize,
     seq: Cell<u64>,
@@ -149,6 +150,7 @@ impl TileCache {
         let effective_mb = vram_budget_mb.min(ram_budget_mb).clamp(32, 8192);
         Self {
             entries: HashMap::new(),
+            by_page: HashMap::new(),
             total_bytes: 0,
             budget_bytes: effective_mb.saturating_mul(1024 * 1024),
             seq: Cell::new(0),
@@ -190,6 +192,13 @@ impl TileCache {
         if let Some(removed) = self.entries.remove(&victim) {
             self.total_bytes = self.total_bytes.saturating_sub(removed.byte_len);
             self.pending_evictions.push(victim);
+            let page_key = (victim.buffer_id, victim.page_idx);
+            if let Some(ids) = self.by_page.get_mut(&page_key) {
+                ids.retain(|id| *id != victim);
+                if ids.is_empty() {
+                    self.by_page.remove(&page_key);
+                }
+            }
         }
     }
 
@@ -215,12 +224,10 @@ impl TileCache {
             self.bump_recency(&exact);
             return Some(exact);
         }
+        let ids = self.by_page.get(&(buffer_id, page_idx))?;
         let mut best: Option<(u16, TileId)> = None;
-        for &id in self.entries.keys() {
-            if id.buffer_id == buffer_id
-                && id.reload_epoch == reload_epoch
-                && id.page_idx == page_idx
-            {
+        for &id in ids {
+            if id.reload_epoch == reload_epoch {
                 let dist = id.zoom_bucket.abs_diff(target_bucket);
                 if best.is_none_or(|(best_dist, _)| dist < best_dist) {
                     best = Some((dist, id));
@@ -247,12 +254,10 @@ impl TileCache {
         {
             return Some(exact_epoch);
         }
+        let ids = self.by_page.get(&(buffer_id, page_idx))?;
         let mut best: Option<(ReloadEpoch, u16, TileId)> = None;
-        for &id in self.entries.keys() {
-            if id.buffer_id == buffer_id
-                && id.reload_epoch < reload_epoch
-                && id.page_idx == page_idx
-            {
+        for &id in ids {
+            if id.reload_epoch < reload_epoch {
                 let dist = id.zoom_bucket.abs_diff(target_bucket);
                 if best.is_none_or(|(be, bd, _)| {
                     id.reload_epoch > be || (id.reload_epoch == be && dist < bd)
@@ -271,6 +276,11 @@ impl TileCache {
         let byte_len = rgba.len();
         if let Some(prev) = self.entries.remove(&tile_id) {
             self.total_bytes = self.total_bytes.saturating_sub(prev.byte_len);
+        } else {
+            self.by_page
+                .entry((tile_id.buffer_id, tile_id.page_idx))
+                .or_default()
+                .push(tile_id);
         }
         let seq = self.next_seq();
         self.total_bytes = self.total_bytes.saturating_add(byte_len);
@@ -311,6 +321,9 @@ impl TileCache {
     }
 
     fn evict_over_budget(&mut self, protect: Option<TileId>) {
+        if self.total_bytes <= self.budget_bytes {
+            return;
+        }
         let protected_tiles: HashSet<TileId> = self
             .protected_by_pane
             .borrow()
@@ -360,7 +373,12 @@ impl TileCache {
     /// when a late measurement changes the page aspect, making the
     /// anisotropically-resampled texture permanently distorted.
     pub fn evict_page(&mut self, buffer_id: BufferId, page_idx: u32) {
-        self.evict_where(|id| id.buffer_id == buffer_id && id.page_idx == page_idx);
+        let Some(victims) = self.by_page.get(&(buffer_id, page_idx)).cloned() else {
+            return;
+        };
+        for victim in victims {
+            self.drop_entry(victim);
+        }
     }
 
     pub fn evict_older_epochs_for_page(
@@ -369,9 +387,17 @@ impl TileCache {
         page_idx: u32,
         keep_epoch: ReloadEpoch,
     ) {
-        self.evict_where(|id| {
-            id.buffer_id == buffer_id && id.page_idx == page_idx && id.reload_epoch < keep_epoch
-        });
+        let Some(victims) = self.by_page.get(&(buffer_id, page_idx)).map(|ids| {
+            ids.iter()
+                .copied()
+                .filter(|id| id.reload_epoch < keep_epoch)
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        for victim in victims {
+            self.drop_entry(victim);
+        }
     }
 
     pub fn evict_all(&mut self) {
