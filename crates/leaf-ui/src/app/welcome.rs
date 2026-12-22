@@ -89,8 +89,8 @@ impl LeafApp {
         let rule_color = to_iced_color(palette.base03);
         let username_color = to_iced_color(self.home_user_color);
 
-        let greeting_size = (ui.sizes.picker_prompt * 1.55).round();
-        let hint_size = ui.sizes.statusline;
+        let greeting_size = (ui.sizes.picker * 1.55).round();
+        let hint_size = ui.sizes.chrome;
 
         let welcome_config = &self.engine.config().raw.welcome;
         let mut greeting = row![].align_y(Vertical::Center);

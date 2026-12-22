@@ -5,9 +5,8 @@ use iced::widget::{column, container, mouse_area, row, shader, space, text};
 use iced::{Element, Length, Padding, Rectangle};
 
 use leaf_core::float::{
-    DictRenderLine, FLOAT_VISIBLE_DICT_LINES, FLOAT_VISIBLE_FOOTNOTE_LINES,
-    FLOAT_VISIBLE_PIPE_LINES, FloatPayload, FloatSurfaceState, SETTINGS_MENU_ACTIONS,
-    build_dict_render_lines,
+    DictRenderLine, FLOAT_VISIBLE_DICT_LINES, FloatPayload, FloatSurfaceState,
+    SETTINGS_MENU_ACTIONS, build_dict_render_lines,
 };
 use leaf_core::pane::ShaderMode;
 use leaf_core::render::TileId;
@@ -54,14 +53,14 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let body_h = (float_h - header_h - hairline * 2.0).max(40.0);
 
     let max_header_chars = ((inner_w - SPACING_MD * 2.0).max(40.0)
-        / ui.char_advance(ui.sizes.which_key))
+        / ui.char_advance(ui.sizes.overlay))
     .floor()
     .max(8.0) as usize;
     let header_title = super::truncate_ellipsis(&float_state.title(), max_header_chars);
     let header = container(
         text(header_title)
             .font(bold_font)
-            .size(ui.sizes.which_key)
+            .size(ui.sizes.overlay)
             .color(title_color)
             .wrapping(text::Wrapping::None),
     )
@@ -132,44 +131,29 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 .height(Length::Fixed(body_h))
                 ._boxed()
         }
-        FloatPayload::EpubFootnote {
-            plain_text,
+        FloatPayload::TextCard {
+            lines,
+            full_text,
             scroll_line,
+            visible_lines,
+            jump_target,
             ..
         } => {
-            let lines: Vec<&str> = plain_text.lines().collect();
             let start = (*scroll_line).min(lines.len());
-            let end = (start + FLOAT_VISIBLE_FOOTNOTE_LINES).min(lines.len());
+            let end = (start + *visible_lines).min(lines.len());
             let visible = if lines.is_empty() {
-                plain_text.clone()
+                if jump_target.is_some() {
+                    full_text.clone()
+                } else {
+                    "(empty output)".to_owned()
+                }
             } else {
                 lines[start..end].join("\n")
             };
             container(
                 text(visible)
                     .font(font)
-                    .size(ui.sizes.which_key)
-                    .color(body_color),
-            )
-            .width(Length::Fill)
-            .height(Length::Shrink)
-            .padding([SPACING_SM, SPACING_MD])
-            ._boxed()
-        }
-        FloatPayload::PipeOutput {
-            lines, scroll_line, ..
-        } => {
-            let start = (*scroll_line).min(lines.len());
-            let end = (start + FLOAT_VISIBLE_PIPE_LINES).min(lines.len());
-            let visible = if lines.is_empty() {
-                "(empty output)".to_owned()
-            } else {
-                lines[start..end].join("\n")
-            };
-            container(
-                text(visible)
-                    .font(font)
-                    .size(ui.sizes.which_key)
+                    .size(ui.sizes.overlay)
                     .color(body_color),
             )
             .width(Length::Fill)
@@ -226,7 +210,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                     container(
                         text(label.to_owned())
                             .font(font)
-                            .size(ui.sizes.which_key)
+                            .size(ui.sizes.overlay)
                             .color(row_label_color)
                             .wrapping(text::Wrapping::None),
                     )
@@ -235,7 +219,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                     ._boxed(),
                     text(value)
                         .font(bold_font)
-                        .size(ui.sizes.which_key)
+                        .size(ui.sizes.overlay)
                         .color(value_color)
                         .wrapping(text::Wrapping::None)
                         ._boxed(),
@@ -276,7 +260,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let body_padding_horizontal = SPACING_LG;
             let body_padding_vertical = SPACING_MD;
             let content_w = (inner_w - body_padding_horizontal * 2.0).max(40.0);
-            let wrap_cols = (content_w / ui.char_advance(ui.sizes.which_key))
+            let wrap_cols = (content_w / ui.char_advance(ui.sizes.overlay))
                 .floor()
                 .max(20.0) as usize;
 
@@ -338,7 +322,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         let mut hrow = row![
                             text(expr_trunc)
                                 .font(bold_font)
-                                .size(ui.sizes.header_title)
+                                .size(ui.sizes.chrome)
                                 .color(expr_color)
                                 .wrapping(text::Wrapping::None)
                                 ._boxed(),
@@ -349,7 +333,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                             hrow = hrow.push(
                                 text(reading_trunc)
                                     .font(font)
-                                    .size(ui.sizes.which_key)
+                                    .size(ui.sizes.overlay)
                                     .color(muted_color)
                                     .wrapping(text::Wrapping::None)
                                     ._boxed(),
@@ -360,7 +344,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                             hrow = hrow.push(
                                 text(freq_str)
                                     .font(font)
-                                    .size(ui.sizes.statusline)
+                                    .size(ui.sizes.chrome)
                                     .color(muted_color)
                                     .wrapping(text::Wrapping::None)
                                     ._boxed(),
@@ -378,7 +362,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                             container(
                                 text(inf)
                                     .font(font)
-                                    .size(ui.sizes.statusline)
+                                    .size(ui.sizes.chrome)
                                     .color(muted_color)
                                     .wrapping(text::Wrapping::None),
                             )
@@ -394,7 +378,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                         let mut drow = row![
                             text(t_trunc)
                                 .font(bold_font)
-                                .size(ui.sizes.float_footer)
+                                .size(ui.sizes.caption)
                                 .color(muted_color)
                                 .wrapping(text::Wrapping::None)
                                 ._boxed(),
@@ -407,7 +391,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                             drow = drow.push(
                                 text(tags_trunc)
                                     .font(font)
-                                    .size(ui.sizes.float_footer)
+                                    .size(ui.sizes.caption)
                                     .color(dim_color)
                                     .wrapping(text::Wrapping::None)
                                     ._boxed(),
@@ -426,7 +410,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                             container(
                                 text(gloss_line.clone())
                                     .font(font)
-                                    .size(ui.sizes.which_key)
+                                    .size(ui.sizes.overlay)
                                     .color(body_color)
                                     .wrapping(text::Wrapping::None),
                             )
@@ -449,8 +433,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
 
     let card_h = match &float_state.payload {
         FloatPayload::PdfLinkPeek { .. } => Length::Fixed(float_h),
-        FloatPayload::EpubFootnote { .. }
-        | FloatPayload::PipeOutput { .. }
+        FloatPayload::TextCard { .. }
         | FloatPayload::Dictionary { .. }
         | FloatPayload::SettingsMenu { .. } => Length::Shrink,
     };

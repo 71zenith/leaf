@@ -54,6 +54,16 @@ impl Hash for WorkerStreamHandle {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerKind {
+    ResizeSettle,
+    WhichKey,
+    WhichKeyHide,
+    HoverGrace,
+    DiscordDebounce,
+    SearchDebounce,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Worker(WorkerEvent),
@@ -61,10 +71,9 @@ pub enum Message {
     WindowOpened(Option<window::Id>),
     Viewport(ViewportInteraction),
     OpenDialogResult(Option<PathBuf>),
-    ResizeSettleTimer(u64),
+    Timer(TimerKind, u64),
     SmoothScrollFrame(Instant),
     FontLoaded(std::result::Result<(), iced::font::Error>),
-    WhichKeyTimer(u64),
     SelectionEdgeTick(leaf_core::pane::PaneId),
     HeaderMenuToggle,
     SettingsAction(&'static str),
@@ -73,10 +82,6 @@ pub enum Message {
     OpenTocPicker,
     StatuslineModeClick,
     StatuslineZoomClick,
-    WhichKeyHideTimer(u64),
-    HoverGraceTimer(u64),
-    DiscordDebounceTimer(u64),
-    SearchDebounceTimer(u64),
     DismissToast(u64),
     FloatMouseEnter,
     FloatMouseExit,
@@ -137,7 +142,7 @@ impl LeafApp {
         config_error: Option<String>,
         cli: leaf_core::cli::CliArgs,
     ) -> (Self, Task<Message>) {
-        let (tx, rx) = channel(config.raw.render.completion_capacity);
+        let (tx, rx) = channel(leaf_core::config::constants::COMPLETION_CAPACITY);
         install_signal_watcher(tx.clone());
         let mut engine = AppState::new(xdg, config, tx);
         let config_source = if cli.no_config {
@@ -479,12 +484,43 @@ impl LeafApp {
                 }
                 Task::none()
             }
-            Message::ResizeSettleTimer(seq) => {
-                if seq == self.resize_seq {
-                    self.engine.schedule_all_pane_renders();
+            Message::Timer(kind, seq) => match kind {
+                TimerKind::ResizeSettle => {
+                    if seq == self.resize_seq {
+                        self.engine.schedule_all_pane_renders();
+                    }
+                    Task::none()
                 }
-                Task::none()
-            }
+                TimerKind::WhichKey => {
+                    if self.engine.on_which_key_timer(seq) {
+                        delayed_task(
+                            Duration::from_millis(
+                                leaf_core::config::constants::WHICH_KEY_HIDE_DELAY_MS,
+                            ),
+                            seq,
+                            |s| Message::Timer(TimerKind::WhichKeyHide, s),
+                        )
+                    } else {
+                        Task::none()
+                    }
+                }
+                TimerKind::WhichKeyHide => {
+                    self.engine.on_which_key_hide_timer(seq);
+                    Task::none()
+                }
+                TimerKind::HoverGrace => {
+                    self.engine.on_hover_grace_timer(seq);
+                    Task::none()
+                }
+                TimerKind::DiscordDebounce => {
+                    self.engine.on_discord_debounce_timer(seq);
+                    Task::none()
+                }
+                TimerKind::SearchDebounce => {
+                    self.engine.on_search_debounce_timer(seq);
+                    Task::none()
+                }
+            },
             Message::SmoothScrollFrame(now) => {
                 let dt = self
                     .last_anim_instant
@@ -496,19 +532,6 @@ impl LeafApp {
                 self.apply_effects()
             }
             Message::FontLoaded(_) => Task::none(),
-            Message::WhichKeyTimer(seq) => {
-                if self.engine.on_which_key_timer(seq) {
-                    delayed_task(
-                        Duration::from_millis(
-                            self.engine.config().raw.general.which_key_hide_delay_ms,
-                        ),
-                        seq,
-                        Message::WhichKeyHideTimer,
-                    )
-                } else {
-                    Task::none()
-                }
-            }
             Message::HeaderMenuToggle => self.dispatch_command("view.settings_menu"),
             Message::SettingsAction(action) => {
                 self.engine.handle_settings_action(action);
@@ -533,22 +556,6 @@ impl LeafApp {
             Message::SelectionEdgeTick(pane_id) => {
                 self.engine.pointer_edge_step(pane_id);
                 self.apply_effects()
-            }
-            Message::WhichKeyHideTimer(seq) => {
-                self.engine.on_which_key_hide_timer(seq);
-                Task::none()
-            }
-            Message::HoverGraceTimer(seq) => {
-                self.engine.on_hover_grace_timer(seq);
-                Task::none()
-            }
-            Message::DiscordDebounceTimer(seq) => {
-                self.engine.on_discord_debounce_timer(seq);
-                Task::none()
-            }
-            Message::SearchDebounceTimer(seq) => {
-                self.engine.on_search_debounce_timer(seq);
-                Task::none()
             }
             Message::DismissToast(id) => {
                 self.engine.toasts_mut().dismiss(id);
@@ -745,18 +752,14 @@ impl LeafApp {
                     tasks.push(self.spawn_hover_grace_timer(seq));
                 }
                 EngineEffect::StartWhichKeyTimer { seq, delay_ms } => {
-                    tasks.push(delayed_task(
-                        Duration::from_millis(delay_ms),
-                        seq,
-                        Message::WhichKeyTimer,
-                    ));
+                    tasks.push(delayed_task(Duration::from_millis(delay_ms), seq, |s| {
+                        Message::Timer(TimerKind::WhichKey, s)
+                    }));
                 }
                 EngineEffect::ScheduleSearchDebounce { seq, delay_ms } => {
-                    tasks.push(delayed_task(
-                        Duration::from_millis(delay_ms),
-                        seq,
-                        Message::SearchDebounceTimer,
-                    ));
+                    tasks.push(delayed_task(Duration::from_millis(delay_ms), seq, |s| {
+                        Message::Timer(TimerKind::SearchDebounce, s)
+                    }));
                 }
                 EngineEffect::ScheduleSelectionEdgeTick { pane_id, delay_ms } => {
                     tasks.push(delayed_task(
@@ -766,11 +769,9 @@ impl LeafApp {
                     ));
                 }
                 EngineEffect::ScheduleDiscordDebounce { seq, delay_secs } => {
-                    tasks.push(delayed_task(
-                        Duration::from_secs(delay_secs),
-                        seq,
-                        Message::DiscordDebounceTimer,
-                    ));
+                    tasks.push(delayed_task(Duration::from_secs(delay_secs), seq, |s| {
+                        Message::Timer(TimerKind::DiscordDebounce, s)
+                    }));
                 }
             }
         }
@@ -836,7 +837,7 @@ impl LeafApp {
                 ui,
                 picker,
                 &self.engine.config().raw.keymap.picker,
-                self.engine.config().raw.picker.max_width,
+                leaf_core::config::constants::PICKER_MAX_WIDTH,
                 self.window_size.width,
                 self.engine.input_router().ime_preedit_active,
                 Message::PickerEdit,

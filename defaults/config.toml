@@ -1,104 +1,27 @@
+# ------------------------------------------------------------------------------
+# Core & window
+# ------------------------------------------------------------------------------
+
 [general]
-which_key_delay_ms = 250           # ms before passive which-key opens
-which_key_hide_delay_ms = 3000     # ms which-key stays visible once shown
-which_key_enabled = true           # passive chord hints popup
-toast_max_items = 5                # notifications kept on screen
-reload_debounce_ms = 200           # file watcher reload debounce (ms)
-hover_grace_ms = 250               # Tier-1 hover card linger grace (ms)
-toast_duration_ms = 3500           # Info/Ok notification lifetime (ms)
-toast_error_duration_ms = 5000     # Warn/Error notification lifetime (ms)
-toast_position = "top-right"       # "top-right" | "top-left" | "bottom-right" | "bottom-left"
-hint_chars = "asdfghjklweruiop"    # on-canvas link hint alphabet
-min_hint_image_pt = 16.0           # minimum image size (pt, both axes) for hint labels
-fallback_viewport_width = 800.0    # viewport assumed when pane size is unknown (px)
-fallback_viewport_height = 600.0   # viewport assumed when pane size is unknown (px)
-visual_walk_cap = 64               # max pages a cross-page visual motion walks
-visual_probe_cap = 128             # max pages a visual goto probes for a text-bearing page
+# Session & navigation
 restore_session = false            # reopen last panes/split on bare `leaf` launch
+hint_chars = "asdfghjklweruiop"    # on-canvas link hint alphabet
+
+# Which-key popup
+which_key_enabled = true           # passive chord hints popup
+which_key_delay_ms = 250           # ms before passive which-key opens
+
+# Notifications
+toast_position = "top-right"       # "top-right" | "top-left" | "bottom-right" | "bottom-left"
+toast_max_items = 5                # notifications kept on screen
 
 [window]
 width = 1280.0                     # initial window width (px)
 height = 820.0                     # initial window height (px)
 
-[view]
-scroll_mode = "continuous"         # "continuous" | "paged"
-zoom_mode = "fit_width"            # "fit_width" | "fit_page"
-spread = "single"                  # "single" | "dual"
-direction = "ltr"                  # "ltr" | "rtl"
-spread_offset = false              # isolate cover page on first row in dual mode
-shader = "none"                    # "none" | "dark" | "sepia"
-zen_mode = false                   # hide header, progress bar, and statusline
-scroll_step_px = 64.0              # h/j/k/l scroll distance (px)
-edge_scroll_px = 28.0              # drag edge auto-scroll zone (px)
-edge_scroll_ms = 50                # drag edge auto-scroll tick (ms)
-smooth_scroll = true               # damped smooth scrolling in continuous mode
-wheel_scroll_px = 48.0             # mouse wheel scroll distance per line (px)
-smooth_scroll_speed = 22.0         # smooth scroll damping coefficient
-half_page_ratio = 0.5              # fraction of viewport height for C-d / C-u
-zoom_step = 1.15                   # keyboard +/- zoom multiplier
-wheel_zoom_step = 1.10             # Ctrl+Wheel zoom multiplier
-min_zoom = 0.10                    # minimum manual zoom scale
-max_zoom = 8.0                     # maximum manual zoom scale
-page_gap_px = 12.0                 # vertical gap between rows in continuous mode (px)
-pane_padding_px = 24.0             # fit-mode pane margin around spread rows (px)
-overscroll_ratio = 0.35            # trailing overscroll fraction of viewport height
-show_header = true                 # render top header bar outside zen_mode
-show_statusline = true             # render bottom statusline outside zen_mode
-show_progress_bar = true           # render local progress strip with chapter ticks
-
-[search]
-case_mode = "smart"                # "smart" | "insensitive" | "sensitive"
-incremental = true                 # live-search as you type (false = Enter only)
-wrap = true                        # wrap n/N search across book boundaries
-debounce_ms = 50                   # incremental search debounce (ms)
-max_hits = 5000                    # safety cap on collected matches per query
-
-[magnify]
-default_zoom = 3.0                 # initial magnifier multiplier (1.5x..6.0x)
-zoom_step = 0.5                    # +/- and Ctrl+Wheel step in magnify mode
-width = 280.0                      # lens width (px)
-height = 180.0                     # lens height (px)
-nudge_px = 24.0                    # keyboard h/j/k/l reticle step (px)
-min_zoom = 1.5                     # magnifier zoom floor
-max_zoom = 6.0                     # magnifier zoom ceiling
-jitter_px = 8.0                    # mouse jitter ignored after keyboard reticle moves (px)
-box_min_width = 140.0              # lens resize floor width (px)
-box_min_height = 90.0              # lens resize floor height (px)
-box_max_width = 720.0              # lens resize ceiling width (px)
-box_max_height = 540.0             # lens resize ceiling height (px)
-
-[picker]
-live_preview = true                # transient viewport jump while browsing TOC/search/bookmarks
-visible_rows = 18                  # visible candidate rows in Unified Picker
-max_width = 680.0                  # maximum picker card width (px)
-
-[epub]
-page_width = 480.0                 # virtual EPUB page width (pt)
-page_height = 680.0                # virtual EPUB page height (pt)
-margin = 36.0                      # virtual EPUB margin (pt)
-font_size = 11.5                   # base font size (pt)
-enabled = true                     # false = publisher CSS wins entirely (no overrides)
-font_family = ""                   # EPUB reading-font override (empty = publisher fonts)
-user_css = ""                      # extra CSS appended after the baseline (when enabled)
-
-[render]
-worker_threads = 2                 # MuPDF worker threads (1..4)
-text_cache_pages = 64              # main-thread page-text cache (pages)
-link_cache_pages = 128             # main-thread page-link cache (pages)
-display_list_cache = 8             # display lists kept per worker
-worker_doc_cache = 24              # open MuPDF handles kept per worker
-preopened_grace_secs = 30          # adopted pre-opened handle freshness window (s)
-worker_text_cache = 512            # worker page-text cache (pages)
-search_throttle_pages = 32         # pages between streaming search progress events
-completion_capacity = 32           # worker->UI event channel capacity
-vram_budget_mb = 384               # texture budget (MB)
-ram_budget_mb = 512                # decoded page cache budget (MB)
-max_texture_edge = 2816            # max raster dimension (2560..3072 px)
-prefetch_pages = 12                # adjacent pages prefetched ahead/behind
-region_copy_dpi = 300              # raster DPI for region/image clipboard copies
-region_copy_max_edge = 1600        # max edge (px) of a region/image copy raster
-measure_max_pages = 128            # max pages in the measure/anchor scan
-measure_anchor_window = 16         # pages around the anchor in the measure scan
+# ------------------------------------------------------------------------------
+# Appearance & theme
+# ------------------------------------------------------------------------------
 
 [theme]
 name = "base16_mono"               # theme name under $XDG_CONFIG_HOME/leaf/themes/
@@ -106,16 +29,99 @@ font_family = ""
 font_path = ""                     # optional custom TTF/OTF file path
 
 [theme.font_sizes]
-header_title = 18.0
-header_chapter = 18.0
-statusline = 18.0
-float_footer = 15.0
-which_key = 16.0
-notify_title = 17.0
-notify_body = 15.0
-picker_prompt = 18.0
-picker_label = 18.0
-picker_marginalia = 16.0
+chrome = 18.0                      # header title, header chapter, and statusline
+picker = 18.0                      # picker prompt and rows (marginalia derived: -2px)
+overlay = 16.0                     # which-key popup and float body (toast titles derived: +1px)
+caption = 15.0                     # float footers and toast bodies
+
+[welcome]
+message = "hello"                  # greeting prefix before the username
+show_username = true               # append $USER to the greeting
+shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome keymap
+
+# ------------------------------------------------------------------------------
+# Reading, layout & rendering
+# ------------------------------------------------------------------------------
+
+[view]
+# Default layout & appearance
+scroll_mode = "continuous"         # "continuous" | "paged"
+zoom_mode = "fit_width"            # "fit_width" | "fit_page"
+spread = "single"                  # "single" | "dual"
+direction = "ltr"                  # "ltr" | "rtl"
+spread_offset = false              # isolate cover page on first row in dual mode
+shader = "none"                    # "none" | "dark" | "sepia"
+
+# UI chrome toggles
+zen_mode = false                   # hide header, progress bar, and statusline
+show_header = true                 # render top header bar outside zen_mode
+show_statusline = true             # render bottom statusline outside zen_mode
+show_progress_bar = true           # render local progress strip with chapter ticks
+
+# Scrolling & zoom
+smooth_scroll = true               # damped smooth scrolling in continuous mode
+scroll_step_px = 64.0              # h/j/k/l scroll distance (px)
+wheel_scroll_px = 48.0             # mouse wheel scroll distance per line (px)
+half_page_ratio = 0.5              # fraction of viewport height for C-d / C-u
+zoom_step = 1.15                   # keyboard +/- zoom multiplier
+wheel_zoom_step = 1.10             # Ctrl+Wheel zoom multiplier
+
+[epub]
+enabled = true                     # false = publisher CSS wins entirely (no overrides)
+page_width = 480.0                 # virtual EPUB page width (pt)
+page_height = 680.0                # virtual EPUB page height (pt)
+margin = 36.0                      # virtual EPUB margin (pt)
+font_size = 11.5                   # base font size (pt)
+font_family = ""                   # EPUB reading-font override (empty = publisher fonts)
+user_css = ""                      # extra CSS appended after the baseline (when enabled)
+
+[render]
+worker_threads = 2                 # MuPDF worker threads (1..4)
+vram_budget_mb = 384               # texture budget (MB)
+ram_budget_mb = 512                # decoded page cache budget (MB)
+prefetch_pages = 12                # adjacent pages prefetched ahead/behind
+
+# ------------------------------------------------------------------------------
+# Interaction (mouse, search, picker, magnifier)
+# ------------------------------------------------------------------------------
+
+[mouse]
+right_click = "follow"             # follow | peek | yank
+middle_click = "peek"              # follow | peek | yank
+magnify_click_exit = true          # plain click exits magnify
+
+[search]
+case_mode = "smart"                # "smart" | "insensitive" | "sensitive"
+incremental = true                 # live-search as you type (false = Enter only)
+wrap = true                        # wrap n/N search across book boundaries
+
+[picker]
+live_preview = true                # transient viewport jump while browsing TOC/search/bookmarks
+
+[magnify]
+default_zoom = 3.0                 # initial magnifier multiplier (1.5x..6.0x)
+zoom_step = 0.5                    # +/- and Ctrl+Wheel step in magnify mode
+width = 280.0                      # lens width (px)
+height = 180.0                     # lens height (px)
+nudge_px = 24.0                    # keyboard h/j/k/l reticle step (px)
+
+# ------------------------------------------------------------------------------
+# Tools & integrations
+# ------------------------------------------------------------------------------
+
+[dict]
+enabled = true
+scan_modifier = "shift"
+max_phrase_words = 4
+
+[tts]
+enabled = true
+model_dir = ""                     # empty = $XDG_DATA_HOME/leaf/tts
+voice = "alba"                     # built-in Pocket TTS preset voice
+speed = 1.0                        # playback speed (0.5..=2.0, pitch-preserving WSOLA)
+volume = 1.0                       # playback volume (0.0..=2.0)
+auto_scroll = true                 # follow spoken sentence across pages
+skip_headers_footers = true        # skip running headers, footers, and page numbers
 
 [calibre]
 library_path = ""
@@ -136,52 +142,16 @@ enabled = true
 statusline_eta = true
 ignore_paths = []
 
-[dict]
-enabled = true
-scan_modifier = "shift"
-max_phrase_words = 4
-scan_context_lines = 1             # context lines around a dictionary hit (each side)
-float_max_width = 560.0
-float_max_height = 360.0
+[pipes.echo]
+program = "echo"
+args = ["{selection}"]
 
-[tts]
-enabled = true
-model_dir = ""                     # empty = $XDG_DATA_HOME/leaf/tts
-voice = "alba"                     # built-in Pocket TTS preset voice
-speed = 1.0                        # playback speed (0.5..=2.0, pitch-preserving WSOLA)
-volume = 1.0                       # playback volume (0.0..=2.0)
-auto_scroll = true                 # follow spoken sentence across pages
-skip_headers_footers = true        # skip running headers, footers, and page numbers
-header_margin = 0.08               # top margin fraction treated as header on fixed-layout pages (0.0..=0.25)
-footer_margin = 0.08               # bottom margin fraction treated as footer on fixed-layout pages (0.0..=0.25)
-
-[floats]
-version_width = 420.0              # app.version float preferred width (px)
-version_height = 140.0             # app.version float preferred height (px)
-pipe_width = 520.0                 # pipe output float preferred width (px)
-pipe_height = 360.0                # pipe output float preferred height (px)
-settings_width = 280.0             # settings menu float preferred width (px)
-settings_height = 420.0            # settings menu float preferred height (px)
-peek_link_width = 420.0            # link peek float preferred width (px)
-peek_link_height = 240.0           # link peek float preferred height (px)
-peek_footnote_width = 440.0        # EPUB footnote peek float preferred width (px)
-peek_footnote_height = 240.0       # EPUB footnote peek float preferred height (px)
-peek_anchor_width = 140.0          # peek fallback anchor width when link rect is unknown (px)
-peek_anchor_height = 18.0          # peek fallback anchor height when link rect is unknown (px)
-hover_anchor_width = 20.0          # hover fallback anchor width when link rect is unknown (px)
-hover_anchor_height = 16.0         # hover fallback anchor height when link rect is unknown (px)
-dict_anchor_width = 48.0           # dict hover fallback anchor width when page rect is unknown (px)
-dict_anchor_height = 16.0          # dict hover fallback anchor height when page rect is unknown (px)
-dict_list_width = 520.0            # installed-dictionaries float preferred width (px)
-dict_list_height = 340.0           # installed-dictionaries float preferred height (px)
+# ------------------------------------------------------------------------------
+# Keymaps
+# ------------------------------------------------------------------------------
 
 # Shared leader bindings, merged under normal/welcome/library
 # (mode-specific bindings win on the same chord). Magnify excluded.
-[welcome]
-message = "hello"                # greeting prefix before the username
-show_username = true             # append $USER to the greeting
-shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome keymap
-
 [keymap.global]
 ":" = "picker.ex"
 "C-o" = "nav.jump_back"
@@ -190,9 +160,9 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "'" = "mark.jump_prompt"
 "SPC SPC" = { cmd = "picker.commands", desc = "command palette" }
 "SPC ," = { cmd = "picker.buffers", desc = "buffers" }
-"SPC b" = { cmd = "picker.bookmarks", desc = "bookmarks" }
+"SPC b" = { cmd = "picker.annotations", desc = "annotations" }
 "SPC f f" = { cmd = "file.open_dialog", desc = "open file" }
-"SPC f r" = { cmd = "picker.recent", desc = "recent files" }
+"SPC f r" = { cmd = "picker.buffers", desc = "recent files" }
 "SPC f l" = { cmd = "library.open", desc = "library" }
 "SPC s y" = { cmd = "picker.yanks", desc = "yank ring" }
 "SPC t z" = { cmd = "view.toggle_zen", desc = "zen mode" }
@@ -245,7 +215,7 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC t r" = "view.toggle_direction"
 "SPC t c" = { cmd = "view.toggle_crop", desc = "crop margins" }
 "SPC t t" = "picker.toc"
-"K" = { cmd = "dict.lookup_selection", desc = "dictionary lookup" }
+"K" = { cmd = "dict.lookup", desc = "dictionary lookup" }
 "SPC m" = "mode.magnify"
 "SPC r" = "mode.region_select"
 "SPC o" = { cmd = "pipe.ocr", desc = "ocr region" }
@@ -261,14 +231,14 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
 "SPC h a" = { cmd = "highlight.add", desc = "highlight selection" }
 "SPC h d" = { cmd = "highlight.remove", desc = "remove highlight" }
-"SPC h l" = { cmd = "picker.highlights", desc = "highlights" }
+"SPC h l" = { cmd = "picker.annotations", desc = "highlights" }
 "SPC h e" = { cmd = "highlight.export", desc = "export highlights" }
 
 [keymap.welcome]
 "o" = { cmd = "file.open_dialog", desc = "open file" }
 "l" = { cmd = "library.open", desc = "library" }
-"r" = { cmd = "picker.recent", desc = "recent files" }
-"b" = { cmd = "picker.bookmarks", desc = "bookmarks" }
+"r" = { cmd = "picker.buffers", desc = "recent files" }
+"b" = { cmd = "picker.annotations", desc = "annotations" }
 
 [keymap.magnify]
 "h" = "magnify.left"
@@ -303,26 +273,6 @@ shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome k
 "R" = "library.reload"
 "d d" = "library.delete_local"
 
-# Visual-mode key remaps: token -> replacement token fed through the
-# built-in visual handler (find-target chars are taken literally).
-# Example: swap j/k motions with "Up"/"Down" by uncommenting:
-# [keymap.visual_remap]
-# "j" = "Down"
-# "k" = "Up"
-
-[pipes.echo]
-program = "echo"
-args = ["{selection}"]
-
-[mouse]
-right_click = "follow"             # follow | peek | yank
-middle_click = "peek"              # follow | peek | yank
-magnify_click_exit = true          # plain click exits magnify
-click_drag_px = 4.0                # pointer travel before a press becomes a drag (px)
-double_click_ms = 380              # double-click acceptance window (ms)
-double_click_px = 6.0              # double-click max pointer travel (px)
-edge_step_ratio = 0.12             # drag edge auto-scroll step (fraction of pane dimension)
-
 [keymap.picker]
 "ESC" = "cancel"
 "RET" = "confirm"
@@ -339,12 +289,16 @@ edge_step_ratio = 0.12             # drag edge auto-scroll step (fraction of pan
 "C-w" = "delete-word"
 "C-BS" = "delete-word"
 
-[keymap.filter]
-"ESC" = "cancel"
-"RET" = "confirm"
-"Backspace" = "backspace"
-"C-w" = "delete-word"
-"C-u" = "clear-line"
+# Visual-mode key remaps: token -> replacement token fed through the
+# built-in visual handler (find-target chars are taken literally).
+# Example: swap j/k motions with "Up"/"Down" by uncommenting:
+# [keymap.visual_remap]
+# "j" = "Down"
+# "k" = "Up"
+
+# ------------------------------------------------------------------------------
+# Per-file rules
+# ------------------------------------------------------------------------------
 
 [[rules]]
 pattern = "*.cbz"

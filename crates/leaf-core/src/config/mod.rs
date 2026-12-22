@@ -82,7 +82,6 @@ fn backfill_section_defaults(base: &mut toml::Value) {
         &["analytics"],
         &["dict"],
         &["tts"],
-        &["floats"],
         &["mouse"],
         &["welcome"],
         &["theme", "font_sizes"],
@@ -90,6 +89,92 @@ fn backfill_section_defaults(base: &mut toml::Value) {
     for path in sections {
         fill(base, embedded, path);
     }
+}
+
+/// Internal tuning constants consolidated out of `defaults/config.toml`.
+/// Values match the historical defaults verbatim.
+pub mod constants {
+    // General timings, fallbacks, and safety caps.
+    pub const WHICH_KEY_HIDE_DELAY_MS: u64 = 3000;
+    pub const RELOAD_DEBOUNCE_MS: u64 = 200;
+    pub const HOVER_GRACE_MS: u64 = 250;
+    pub const TOAST_DURATION_MS: u64 = 3500;
+    pub const TOAST_ERROR_DURATION_MS: u64 = 5000;
+    pub const MIN_HINT_IMAGE_PT: f32 = 16.0;
+    pub const FALLBACK_VIEWPORT_WIDTH: f32 = 800.0;
+    pub const FALLBACK_VIEWPORT_HEIGHT: f32 = 600.0;
+    pub const VISUAL_WALK_CAP: usize = 64;
+    pub const VISUAL_PROBE_CAP: usize = 128;
+
+    // View physics and layout metrics.
+    pub const EDGE_SCROLL_PX: f32 = 28.0;
+    pub const EDGE_SCROLL_MS: u64 = 50;
+    pub const SMOOTH_SCROLL_SPEED: f32 = 22.0;
+
+    // Search engine internals.
+    pub const SEARCH_DEBOUNCE_MS: u64 = 50;
+    pub const SEARCH_MAX_HITS: usize = 5000;
+
+    // Magnifier limits and jitter guard.
+    pub const MAGNIFY_MIN_ZOOM: f32 = 1.5;
+    pub const MAGNIFY_MAX_ZOOM: f32 = 6.0;
+    pub const MAGNIFY_JITTER_PX: f32 = 8.0;
+    pub const MAGNIFY_BOX_MIN_WIDTH: f32 = 140.0;
+    pub const MAGNIFY_BOX_MIN_HEIGHT: f32 = 90.0;
+    pub const MAGNIFY_BOX_MAX_WIDTH: f32 = 720.0;
+    pub const MAGNIFY_BOX_MAX_HEIGHT: f32 = 540.0;
+
+    // Picker layout.
+    pub const PICKER_VISIBLE_ROWS: usize = 18;
+    pub const PICKER_MAX_WIDTH: f32 = 680.0;
+
+    // Render pool and cache sizing.
+    pub const TEXT_CACHE_PAGES: usize = 64;
+    pub const LINK_CACHE_PAGES: usize = 128;
+    pub const DISPLAY_LIST_CACHE: usize = 8;
+    pub const WORKER_DOC_CACHE: usize = 24;
+    pub const PREOPENED_GRACE_SECS: u64 = 30;
+    pub const WORKER_TEXT_CACHE: usize = 512;
+    pub const SEARCH_THROTTLE_PAGES: u32 = 32;
+    pub const COMPLETION_CAPACITY: usize = 32;
+    pub const MAX_TEXTURE_EDGE: u32 = 2816;
+    pub const REGION_COPY_DPI: u32 = 300;
+    pub const REGION_COPY_MAX_EDGE: u32 = 1600;
+    pub const MEASURE_MAX_PAGES: usize = 128;
+    pub const MEASURE_ANCHOR_WINDOW: usize = 16;
+
+    // Mouse gesture thresholds.
+    pub const CLICK_DRAG_PX: f32 = 4.0;
+    pub const DOUBLE_CLICK_MS: u64 = 380;
+    pub const DOUBLE_CLICK_PX: f32 = 6.0;
+    pub const EDGE_STEP_RATIO: f32 = 0.12;
+
+    // Dictionary context and float bounds.
+    pub const DICT_SCAN_CONTEXT_LINES: usize = 1;
+    pub const DICT_FLOAT_MAX_WIDTH: f32 = 560.0;
+    pub const DICT_FLOAT_MAX_HEIGHT: f32 = 360.0;
+
+    // TTS fixed-layout header/footer margin bands.
+    pub const TTS_HEADER_MARGIN: f32 = 0.08;
+    pub const TTS_FOOTER_MARGIN: f32 = 0.08;
+
+    // Float card preferred sizes and fallback anchor rects.
+    pub const FLOAT_VERSION_WIDTH: f32 = 420.0;
+    pub const FLOAT_VERSION_HEIGHT: f32 = 140.0;
+    pub const FLOAT_PIPE_WIDTH: f32 = 520.0;
+    pub const FLOAT_PIPE_HEIGHT: f32 = 360.0;
+    pub const FLOAT_SETTINGS_WIDTH: f32 = 280.0;
+    pub const FLOAT_SETTINGS_HEIGHT: f32 = 420.0;
+    pub const FLOAT_PEEK_LINK_WIDTH: f32 = 420.0;
+    pub const FLOAT_PEEK_LINK_HEIGHT: f32 = 240.0;
+    pub const FLOAT_PEEK_FOOTNOTE_WIDTH: f32 = 440.0;
+    pub const FLOAT_PEEK_FOOTNOTE_HEIGHT: f32 = 240.0;
+    pub const FLOAT_PEEK_ANCHOR_WIDTH: f32 = 140.0;
+    pub const FLOAT_PEEK_ANCHOR_HEIGHT: f32 = 18.0;
+    pub const FLOAT_HOVER_ANCHOR_WIDTH: f32 = 20.0;
+    pub const FLOAT_HOVER_ANCHOR_HEIGHT: f32 = 16.0;
+    pub const FLOAT_DICT_ANCHOR_WIDTH: f32 = 48.0;
+    pub const FLOAT_DICT_ANCHOR_HEIGHT: f32 = 16.0;
 }
 
 fn section_default<T>(path: &[&str]) -> T
@@ -120,22 +205,12 @@ pub enum ToastPosition {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
-    pub which_key_delay_ms: u64,
-    pub which_key_hide_delay_ms: u64,
-    pub which_key_enabled: bool,
-    pub toast_max_items: usize,
-    pub reload_debounce_ms: u64,
-    pub hover_grace_ms: u64,
-    pub toast_duration_ms: u64,
-    pub toast_error_duration_ms: u64,
-    pub toast_position: ToastPosition,
-    pub hint_chars: String,
-    pub min_hint_image_pt: f32,
-    pub fallback_viewport_width: f32,
-    pub fallback_viewport_height: f32,
-    pub visual_walk_cap: usize,
-    pub visual_probe_cap: usize,
     pub restore_session: bool,
+    pub hint_chars: String,
+    pub which_key_enabled: bool,
+    pub which_key_delay_ms: u64,
+    pub toast_max_items: usize,
+    pub toast_position: ToastPosition,
 }
 
 macro_rules! impl_section_defaults {
@@ -156,7 +231,6 @@ impl_section_defaults! {
     SearchConfig => &["search"],
     MagnifyConfig => &["magnify"],
     PickerConfig => &["picker"],
-    FloatsConfig => &["floats"],
     WindowConfig => &["window"],
     EpubConfig => &["epub"],
     RenderConfig => &["render"],
@@ -179,23 +253,15 @@ pub struct ViewConfig {
     pub spread_offset: bool,
     pub shader: ShaderMode,
     pub zen_mode: bool,
-    pub scroll_step_px: f32,
-    pub edge_scroll_px: f32,
-    pub edge_scroll_ms: u64,
-    pub smooth_scroll: bool,
-    pub wheel_scroll_px: f32,
-    pub smooth_scroll_speed: f32,
-    pub half_page_ratio: f32,
-    pub zoom_step: f32,
-    pub wheel_zoom_step: f32,
-    pub min_zoom: f32,
-    pub max_zoom: f32,
-    pub page_gap_px: f32,
-    pub pane_padding_px: f32,
-    pub overscroll_ratio: f32,
     pub show_header: bool,
     pub show_statusline: bool,
     pub show_progress_bar: bool,
+    pub smooth_scroll: bool,
+    pub scroll_step_px: f32,
+    pub wheel_scroll_px: f32,
+    pub half_page_ratio: f32,
+    pub zoom_step: f32,
+    pub wheel_zoom_step: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -212,8 +278,6 @@ pub struct SearchConfig {
     pub case_mode: SearchCaseMode,
     pub incremental: bool,
     pub wrap: bool,
-    pub debounce_ms: u64,
-    pub max_hits: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,42 +287,11 @@ pub struct MagnifyConfig {
     pub width: f32,
     pub height: f32,
     pub nudge_px: f32,
-    pub min_zoom: f32,
-    pub max_zoom: f32,
-    pub jitter_px: f32,
-    pub box_min_width: f32,
-    pub box_min_height: f32,
-    pub box_max_width: f32,
-    pub box_max_height: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PickerConfig {
     pub live_preview: bool,
-    pub visible_rows: usize,
-    pub max_width: f32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FloatsConfig {
-    pub version_width: f32,
-    pub version_height: f32,
-    pub pipe_width: f32,
-    pub pipe_height: f32,
-    pub settings_width: f32,
-    pub settings_height: f32,
-    pub peek_link_width: f32,
-    pub peek_link_height: f32,
-    pub peek_footnote_width: f32,
-    pub peek_footnote_height: f32,
-    pub peek_anchor_width: f32,
-    pub peek_anchor_height: f32,
-    pub hover_anchor_width: f32,
-    pub hover_anchor_height: f32,
-    pub dict_anchor_width: f32,
-    pub dict_anchor_height: f32,
-    pub dict_list_width: f32,
-    pub dict_list_height: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -312,22 +345,9 @@ impl EpubConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RenderConfig {
     pub worker_threads: usize,
-    pub text_cache_pages: usize,
-    pub link_cache_pages: usize,
-    pub display_list_cache: usize,
-    pub worker_doc_cache: usize,
-    pub preopened_grace_secs: u64,
-    pub worker_text_cache: usize,
-    pub search_throttle_pages: u32,
-    pub completion_capacity: usize,
     pub vram_budget_mb: usize,
     pub ram_budget_mb: usize,
-    pub max_texture_edge: u32,
     pub prefetch_pages: usize,
-    pub region_copy_dpi: u32,
-    pub region_copy_max_edge: u32,
-    pub measure_max_pages: usize,
-    pub measure_anchor_window: usize,
 }
 
 /// What a mouse button does on a document pane.
@@ -352,28 +372,30 @@ pub struct MouseConfig {
     pub middle_click: MouseClickAction,
     /// Plain (non-drag) click exits magnify mode.
     pub magnify_click_exit: bool,
-    /// Pointer travel (px) before a press becomes a drag.
-    pub click_drag_px: f32,
-    /// Double-click acceptance window (ms).
-    pub double_click_ms: u64,
-    /// Double-click maximum pointer travel (px).
-    pub double_click_px: f32,
-    /// Drag edge auto-scroll step, as a fraction of the pane dimension.
-    pub edge_step_ratio: f32,
 }
 
+/// Grouped UI font sizes (px). Individual roles derive minor offsets
+/// so scaling any group keeps visual hierarchy consistent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FontSizes {
-    pub header_title: f32,
-    pub header_chapter: f32,
-    pub statusline: f32,
-    pub float_footer: f32,
-    pub which_key: f32,
-    pub notify_title: f32,
-    pub notify_body: f32,
-    pub picker_prompt: f32,
-    pub picker_label: f32,
-    pub picker_marginalia: f32,
+    /// Header title, header chapter, and statusline.
+    pub chrome: f32,
+    /// Picker prompt and row labels (marginalia derived at `-2px`).
+    pub picker: f32,
+    /// Which-key popup and float body text (toast titles derived at `+1px`).
+    pub overlay: f32,
+    /// Float footers and toast bodies.
+    pub caption: f32,
+}
+
+impl FontSizes {
+    pub fn picker_marginalia(&self) -> f32 {
+        (self.picker - 2.0).max(6.0)
+    }
+
+    pub fn notify_title(&self) -> f32 {
+        (self.overlay + 1.0).min(64.0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,13 +472,10 @@ pub struct KeymapConfig {
     /// through the built-in visual key handler (find-target chars are
     /// taken literally, before remapping).
     pub visual_remap: BTreeMap<String, String>,
-    /// Picker control bindings: canonical key token -> action name
-    /// (next/prev/confirm/confirm-split/cancel/tab/clear-line/
+    /// Picker (and library filter) control bindings: canonical key token ->
+    /// action name (next/prev/confirm/confirm-split/cancel/tab/clear-line/
     /// delete-word). Unmapped tokens keep built-in behavior.
     pub picker: BTreeMap<String, BindingValue>,
-    /// Library filter-editing bindings: canonical token -> action
-    /// name (confirm/cancel/backspace/delete-word/clear-line).
-    pub filter: BTreeMap<String, BindingValue>,
     pub normal: BTreeMap<String, BindingValue>,
     pub welcome: BTreeMap<String, BindingValue>,
     pub magnify: BTreeMap<String, BindingValue>,
@@ -515,18 +534,13 @@ pub struct TtsConfig {
     pub volume: f32,
     pub auto_scroll: bool,
     pub skip_headers_footers: bool,
-    pub header_margin: f32,
-    pub footer_margin: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DictConfig {
     pub enabled: bool,
-    pub scan_context_lines: usize,
     pub scan_modifier: DictScanModifier,
     pub max_phrase_words: usize,
-    pub float_max_width: f32,
-    pub float_max_height: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -575,7 +589,6 @@ pub struct ConfigFile {
     pub analytics: AnalyticsConfig,
     pub dict: DictConfig,
     pub tts: TtsConfig,
-    pub floats: FloatsConfig,
     pub welcome: WelcomeConfig,
     pub keymap: KeymapConfig,
     pub chains: BTreeMap<String, Vec<String>>,

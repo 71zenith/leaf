@@ -22,7 +22,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     let plain_label_color = to_iced_color(palette.base04);
     let group_color = to_iced_color(palette.base0d);
     let prefix_color = to_iced_color(palette.base06);
-    let size = theme.sizes.which_key;
+    let size = theme.sizes.overlay;
     let font = theme.font();
     let bold_font = theme.bold_font();
     let char_advance = theme.char_advance(size);

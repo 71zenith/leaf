@@ -59,32 +59,12 @@ impl AppState {
                     "leaf {}\nmupdf 1.27.2 (mupdf crate 0.8.0)\niced 0.15-dev (git 1778a67) · wgpu 30\nlinux · rust reader for PDF / EPUB / CBZ",
                     env!("CARGO_PKG_VERSION")
                 );
-                let pane = self.active_pane();
-                let (viewport_w, viewport_h) = pane.last_viewport;
-                let version_w = self.config.raw.floats.version_width;
-                let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-                self.float = Some(FloatSurfaceState {
-                    pane_id: pane.id,
-                    tier: FloatTier::Focused,
-                    anchor_pane_rect: [
-                        ((viewport_w - version_w).max(16.0)) * 0.5,
-                        (viewport_h * 0.35).max(16.0),
-                        version_w,
-                        0.0,
-                    ],
-                    preferred_w: version_w,
-                    preferred_h: self.config.raw.floats.version_height,
-                    hover_seq: self.hover_grace_seq,
-                    pointer_over_link: false,
-                    pointer_over_card: false,
-                    payload: FloatPayload::PipeOutput {
-                        title: "leaf version".to_owned(),
-                        source_page: pane.active_page,
-                        lines: lines.clone(),
-                        scroll_line: 0,
-                        full_text: text,
-                    },
-                });
+                self.open_centered_text_card(
+                    "leaf version".to_owned(),
+                    text,
+                    crate::config::constants::FLOAT_VERSION_WIDTH,
+                    crate::config::constants::FLOAT_VERSION_HEIGHT,
+                );
             }
             "file.open_dialog" => {
                 effects.push(EngineEffect::OpenFileDialog);
@@ -112,24 +92,23 @@ impl AppState {
                     self.push_toast(NotifySeverity::Error, "Config reload failed", err);
                 }
             },
-            "picker.commands" => self.open_picker(PickerSource::Commands),
-            "picker.ex" => self.open_picker(PickerSource::ExCommand),
+            "picker.commands" => self.open_picker(PickerSource::Commands { ex: false }),
+            "picker.ex" => self.open_picker(PickerSource::Commands { ex: true }),
             "picker.buffers" => self.open_picker(PickerSource::Buffers),
-            "picker.recent" => self.open_picker(PickerSource::RecentFiles),
             "picker.toc" => {
                 if self.require_open_doc() {
                     self.open_picker(PickerSource::Toc);
                 }
             }
-            "picker.bookmarks" => self.open_picker(PickerSource::Bookmarks),
+            "picker.annotations" => self.open_picker(PickerSource::Annotations),
             "picker.search" => {
                 if self.require_open_doc() {
-                    self.open_picker(PickerSource::Search);
+                    self.open_picker(PickerSource::Search { backward: false });
                 }
             }
             "picker.search_backward" => {
                 if self.require_open_doc() {
-                    self.open_picker(PickerSource::SearchBackward);
+                    self.open_picker(PickerSource::Search { backward: true });
                 }
             }
             "picker.yanks" => self.open_picker(PickerSource::Yanks),
@@ -260,15 +239,6 @@ impl AppState {
                 if !next {
                     pane.stop_smooth_scroll();
                 }
-            }
-            "view.toggle_dark" => {
-                let pane = self.active_pane_mut();
-                let current = pane.effective_view().shader;
-                pane.overrides.shader = Some(if current == ShaderMode::Dark {
-                    ShaderMode::None
-                } else {
-                    ShaderMode::Dark
-                });
             }
             "view.toggle_shader" => {
                 let pane = self.active_pane_mut();
@@ -456,19 +426,21 @@ impl AppState {
                     self.enter_region_select(Some("ocr".to_owned()));
                 }
             }
-            "dict.lookup_selection" => {
-                if self.require_open_doc() {
-                    self.lookup_selection_dict();
-                }
-            }
             "dict.lookup" => {
-                self.lookup_manual_dict(&inv.args.join(" "));
+                let term = inv.args.join(" ");
+                if term.trim().is_empty() {
+                    if self.require_open_doc() {
+                        self.lookup_selection_dict();
+                    }
+                } else {
+                    self.lookup_manual_dict(&term);
+                }
             }
             "dict.import" => {
                 self.import_dict_async(&inv.args.join(" "));
             }
             "dict.list" => {
-                self.open_dict_list_float();
+                self.open_picker(PickerSource::Dicts);
             }
             "dict.toggle" => {
                 self.cmd_toggle_dict(&inv.args.join(" "));
@@ -491,7 +463,6 @@ impl AppState {
             "tts.voice" => self.open_picker(PickerSource::TtsVoices),
             "highlight.add" => self.highlight_add(inv.args.join(" ")),
             "highlight.remove" => self.highlight_remove(inv.args.first().map(String::as_str)),
-            "picker.highlights" => self.open_picker(PickerSource::Highlights),
             "highlight.export" => self.highlight_export_markdown(),
             "sys.pipe" => {
                 if self.require_open_doc() {
@@ -502,13 +473,12 @@ impl AppState {
                 self.split_active();
                 self.after_pane_switch();
             }
-            cmd @ ("pane.focus_next" | "pane.focus_left" | "pane.focus_right") => {
+            "pane.focus_next" => {
                 if self.layout.is_dual() {
-                    self.active_slot = match cmd {
-                        "pane.focus_left" => SplitSlot::Primary,
-                        "pane.focus_right" => SplitSlot::Secondary,
-                        _ if self.active_slot == SplitSlot::Primary => SplitSlot::Secondary,
-                        _ => SplitSlot::Primary,
+                    self.active_slot = if self.active_slot == SplitSlot::Primary {
+                        SplitSlot::Secondary
+                    } else {
+                        SplitSlot::Primary
                     };
                     self.after_pane_switch();
                 }
@@ -678,26 +648,18 @@ impl AppState {
                 });
                 self.reflow_open_epubs();
             }
-            "epub.font_size" | "epub.page_width" | "epub.page_height" | "epub.margin" => {
+            "epub.font_size" | "epub.page_width" | "epub.page_height" | "epub.margin"
+            | "scroll_step_px" | "zoom_step" | "wheel_zoom_step" | "half_page_ratio"
+            | "wheel_scroll_px" => {
                 let Some(v) = self.parse_set_arg(val, key, "Invalid number", "float") else {
                     return;
                 };
+                let is_epub = key.starts_with("epub.");
                 match key {
                     "epub.font_size" => self.config.raw.epub.font_size = v,
                     "epub.page_width" => self.config.raw.epub.page_width = v,
                     "epub.page_height" => self.config.raw.epub.page_height = v,
                     "epub.margin" => self.config.raw.epub.margin = v,
-                    _ => {}
-                }
-                self.config.raw.sanitize();
-                self.reflow_open_epubs();
-            }
-            "scroll_step_px" | "zoom_step" | "wheel_zoom_step" | "half_page_ratio"
-            | "wheel_scroll_px" => {
-                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "float") else {
-                    return;
-                };
-                match key {
                     "scroll_step_px" => self.config.raw.view.scroll_step_px = v,
                     "zoom_step" => self.config.raw.view.zoom_step = v,
                     "wheel_zoom_step" => self.config.raw.view.wheel_zoom_step = v,
@@ -705,6 +667,9 @@ impl AppState {
                     _ => self.config.raw.view.wheel_scroll_px = v,
                 }
                 self.config.raw.sanitize();
+                if is_epub {
+                    self.reflow_open_epubs();
+                }
             }
             "prefetch_pages" => {
                 let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer") else {
@@ -796,13 +761,7 @@ impl AppState {
                 .unwrap_or_default();
             (pane.active_page, file_s, buffer_id)
         };
-        let sel_text = if let Some(sel) = self.selection.clone() {
-            self.selection_yank_text(&sel).unwrap_or_default()
-        } else if let Some((first, last)) = self.visual_bounds() {
-            self.visual_range_text(first, last, false)
-        } else {
-            String::new()
-        };
+        let sel_text = self.active_selection().map(|s| s.text).unwrap_or_default();
         let page_text = if let Some(text) = self.ensure_page_text(buffer_id, source_page) {
             crate::text::normalize_selected_text(&text.chars)
         } else {

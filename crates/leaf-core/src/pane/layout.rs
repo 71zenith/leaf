@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::buffer::backend::normalized_clamped;
 use crate::buffer::{Buffer, BufferId, PageSizePt};
-use crate::config::{PaneViewSettings, ViewConfig};
+use crate::config::PaneViewSettings;
 use crate::pane::{Pane, ReadingDirection, ScrollAnchor, ScrollMode, SpreadMode, ZoomMode};
 use crate::render::LruCache;
 
@@ -26,18 +26,6 @@ impl Default for LayoutMetrics {
             overscroll_ratio: OVERSCROLL_RATIO,
             min_zoom: MIN_ZOOM_SCALE,
             max_zoom: MAX_ZOOM_SCALE,
-        }
-    }
-}
-
-impl From<&ViewConfig> for LayoutMetrics {
-    fn from(v: &ViewConfig) -> Self {
-        Self {
-            page_gap_px: v.page_gap_px,
-            pane_padding_px: v.pane_padding_px,
-            overscroll_ratio: v.overscroll_ratio,
-            min_zoom: v.min_zoom,
-            max_zoom: v.max_zoom,
         }
     }
 }

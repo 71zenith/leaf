@@ -54,12 +54,14 @@ pub enum FloatPayload {
         norm_x: f32,
         norm_y: f32,
     },
-    EpubFootnote {
+    TextCard {
         title: String,
-        plain_text: String,
-        target_page: u32,
-        norm_y: f32,
+        lines: Vec<String>,
+        full_text: String,
         scroll_line: usize,
+        visible_lines: usize,
+        jump_target: Option<(u32, f32)>,
+        dismiss_on_unhandled: bool,
     },
     SettingsMenu {
         selected: usize,
@@ -70,13 +72,6 @@ pub enum FloatPayload {
         paged: bool,
         smooth: bool,
         zen: bool,
-    },
-    PipeOutput {
-        title: String,
-        source_page: u32,
-        lines: Vec<String>,
-        scroll_line: usize,
-        full_text: String,
     },
     Dictionary {
         result: LookupResult,
@@ -203,10 +198,14 @@ pub struct FloatSurfaceState {
 
 impl FloatSurfaceState {
     pub fn dismiss_on_unhandled(&self) -> bool {
-        !matches!(
-            self.payload,
-            FloatPayload::PipeOutput { .. } | FloatPayload::Dictionary { .. }
-        )
+        match &self.payload {
+            FloatPayload::TextCard {
+                dismiss_on_unhandled,
+                ..
+            } => *dismiss_on_unhandled,
+            FloatPayload::Dictionary { .. } => false,
+            FloatPayload::PdfLinkPeek { .. } | FloatPayload::SettingsMenu { .. } => true,
+        }
     }
 
     pub fn title(&self) -> String {
@@ -214,8 +213,7 @@ impl FloatSurfaceState {
             FloatPayload::PdfLinkPeek { target_page, .. } => {
                 format!("Link peek · p.{}", target_page + 1)
             }
-            FloatPayload::EpubFootnote { title, .. } => title.clone(),
-            FloatPayload::PipeOutput { title, .. } => title.clone(),
+            FloatPayload::TextCard { title, .. } => title.clone(),
             FloatPayload::SettingsMenu { .. } => "Settings".to_owned(),
             FloatPayload::Dictionary { result, .. } => result
                 .entries
@@ -227,20 +225,13 @@ impl FloatSurfaceState {
 
     pub fn scroll_by(&mut self, delta: isize, wrap_cols: usize) {
         match &mut self.payload {
-            FloatPayload::PipeOutput {
-                lines, scroll_line, ..
-            } => {
-                let max_scroll = lines.len().saturating_sub(FLOAT_VISIBLE_PIPE_LINES);
-                let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
-                *scroll_line = next;
-            }
-            FloatPayload::EpubFootnote {
-                plain_text,
+            FloatPayload::TextCard {
+                lines,
                 scroll_line,
+                visible_lines,
                 ..
             } => {
-                let total = plain_text.lines().count();
-                let max_scroll = total.saturating_sub(FLOAT_VISIBLE_FOOTNOTE_LINES);
+                let max_scroll = lines.len().saturating_sub(*visible_lines);
                 let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
                 *scroll_line = next;
             }
@@ -293,8 +284,7 @@ impl FloatSurfaceState {
 
     pub fn yank_text(&self) -> Option<String> {
         match &self.payload {
-            FloatPayload::EpubFootnote { plain_text, .. } => Some(plain_text.clone()),
-            FloatPayload::PipeOutput { full_text, .. } => Some(full_text.clone()),
+            FloatPayload::TextCard { full_text, .. } => Some(full_text.clone()),
             FloatPayload::Dictionary {
                 result,
                 active_entry,
@@ -330,15 +320,9 @@ impl FloatSurfaceState {
                 target_page,
                 norm_y,
                 ..
-            }
-            | FloatPayload::EpubFootnote {
-                target_page,
-                norm_y,
-                ..
             } => Some((*target_page, *norm_y)),
-            FloatPayload::PipeOutput { .. }
-            | FloatPayload::Dictionary { .. }
-            | FloatPayload::SettingsMenu { .. } => None,
+            FloatPayload::TextCard { jump_target, .. } => *jump_target,
+            FloatPayload::Dictionary { .. } | FloatPayload::SettingsMenu { .. } => None,
         }
     }
 

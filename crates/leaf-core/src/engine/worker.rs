@@ -346,7 +346,7 @@ impl AppState {
                 name,
                 title,
                 output_mode,
-                source_page,
+                source_page: _,
                 stdout_text,
                 error_msg,
                 temp_crop: _,
@@ -392,31 +392,12 @@ impl AppState {
                             );
                         }
                         _ => {
-                            let pane = self.active_pane();
-                            let (viewport_w, viewport_h) = pane.last_viewport;
-                            let lines: Vec<String> = stdout.lines().map(str::to_owned).collect();
-                            self.float = Some(FloatSurfaceState {
-                                pane_id: pane.id,
-                                tier: FloatTier::Focused,
-                                anchor_pane_rect: [
-                                    viewport_w * 0.5 - 240.0,
-                                    viewport_h * 0.2,
-                                    480.0,
-                                    20.0,
-                                ],
-                                preferred_w: self.config.raw.floats.pipe_width,
-                                preferred_h: self.config.raw.floats.pipe_height,
-                                hover_seq: self.hover_grace_seq,
-                                pointer_over_link: false,
-                                pointer_over_card: false,
-                                payload: FloatPayload::PipeOutput {
-                                    title,
-                                    source_page,
-                                    lines,
-                                    scroll_line: 0,
-                                    full_text: stdout,
-                                },
-                            });
+                            self.open_centered_text_card(
+                                title,
+                                stdout,
+                                crate::config::constants::FLOAT_PIPE_WIDTH,
+                                crate::config::constants::FLOAT_PIPE_HEIGHT,
+                            );
                         }
                     }
                 }

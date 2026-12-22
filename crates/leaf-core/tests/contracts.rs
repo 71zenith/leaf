@@ -233,7 +233,7 @@ fn global_keymap_layers_under_modes() {
     let custom = Config::from_toml_str(
         Some(
             "[keymap.global]\n\"SPC x\" = \"view.toggle_zen\"\n\
-             [keymap.normal]\n\"SPC x\" = \"view.toggle_dark\"\n",
+             [keymap.normal]\n\"SPC x\" = \"view.toggle_shader\"\n",
         ),
         None,
     )
@@ -241,7 +241,7 @@ fn global_keymap_layers_under_modes() {
     let trie2 = KeyTrie::from_config(&custom.raw);
     assert_eq!(
         feed_trie(&trie2, InputMode::Normal, "SPC x").as_deref(),
-        Some("view.toggle_dark")
+        Some("view.toggle_shader")
     );
     assert_eq!(
         feed_trie(&trie2, InputMode::Welcome, "SPC x").as_deref(),
@@ -253,24 +253,32 @@ fn global_keymap_layers_under_modes() {
 fn configurable_sections_parse() {
     let cfg = Config::from_toml_str(
         Some(
-            "[mouse]\nclick_drag_px = 9.0\ndouble_click_ms = 250\ndouble_click_px = 3.0\n\
-             [render]\nworker_doc_cache = 12\nsearch_throttle_pages = 8\n\
-             [dict]\nscan_context_lines = 3\n\
+            "[mouse]\nright_click = \"peek\"\nmagnify_click_exit = false\n\
+             [render]\nworker_threads = 3\nprefetch_pages = 6\n\
+             [dict]\nmax_phrase_words = 3\n\
              [general]\nwhich_key_enabled = false\ntoast_max_items = 3\n\
              [picker]\nlive_preview = false\n\
+             [theme.font_sizes]\nchrome = 19.0\npicker = 17.0\noverlay = 15.0\ncaption = 14.0\n\
              [keymap.visual_remap]\n\"j\" = \"k\"\n",
         ),
         None,
     )
     .unwrap();
-    assert_eq!(cfg.raw.mouse.click_drag_px, 9.0);
-    assert_eq!(cfg.raw.mouse.double_click_ms, 250);
-    assert_eq!(cfg.raw.render.worker_doc_cache, 12);
-    assert_eq!(cfg.raw.render.search_throttle_pages, 8);
-    assert_eq!(cfg.raw.dict.scan_context_lines, 3);
+    assert_eq!(
+        cfg.raw.mouse.right_click,
+        leaf_core::config::MouseClickAction::Peek
+    );
+    assert!(!cfg.raw.mouse.magnify_click_exit);
+    assert_eq!(cfg.raw.render.worker_threads, 3);
+    assert_eq!(cfg.raw.render.prefetch_pages, 6);
+    assert_eq!(cfg.raw.dict.max_phrase_words, 3);
     assert!(!cfg.raw.general.which_key_enabled);
     assert_eq!(cfg.raw.general.toast_max_items, 3);
     assert!(!cfg.raw.picker.live_preview);
+    assert_eq!(cfg.raw.theme.font_sizes.chrome, 19.0);
+    assert_eq!(cfg.raw.theme.font_sizes.picker_marginalia(), 15.0);
+    assert_eq!(cfg.raw.theme.font_sizes.notify_title(), 16.0);
+    assert_eq!(cfg.raw.theme.font_sizes.caption, 14.0);
     assert_eq!(
         cfg.raw.keymap.visual_remap.get("j").map(|s| s.as_str()),
         Some("k")
@@ -804,23 +812,23 @@ fn config_source_persists_across_reload_and_cli_page_jump() {
     let alt_cfg_path = tmp.path().join("alt.toml");
     std::fs::write(
         &alt_cfg_path,
-        "[view]\nzen_mode = false\n[picker]\nvisible_rows = 7\n",
+        "[view]\nzen_mode = false\n[render]\nprefetch_pages = 7\n",
     )
     .unwrap();
     let alt_cfg = Config::load_from_path(&alt_cfg_path).unwrap();
     let (mut app, _rx) = make_app_with_config(&tmp, alt_cfg);
     app.set_config_source(leaf_core::ConfigSource::File(alt_cfg_path.clone()));
-    assert_eq!(app.config().raw.picker.visible_rows, 7);
+    assert_eq!(app.config().raw.render.prefetch_pages, 7);
 
-    std::fs::write(&alt_cfg_path, "[picker]\nvisible_rows = 9\n").unwrap();
+    std::fs::write(&alt_cfg_path, "[render]\nprefetch_pages = 9\n").unwrap();
     app.reload_config().unwrap();
-    assert_eq!(app.config().raw.picker.visible_rows, 9);
+    assert_eq!(app.config().raw.render.prefetch_pages, 9);
 
     app.set_config_source(leaf_core::ConfigSource::NoConfig);
     app.reload_config().unwrap();
     assert_eq!(
-        app.config().raw.picker.visible_rows,
-        Config::default().raw.picker.visible_rows
+        app.config().raw.render.prefetch_pages,
+        Config::default().raw.render.prefetch_pages
     );
 
     let pdf = tmp.path().join("pages.pdf");

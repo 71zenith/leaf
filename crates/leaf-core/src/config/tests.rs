@@ -46,7 +46,6 @@ fn section_defaults_match_embedded_toml() {
     assert_matches(&["discord"], &DiscordConfig::default());
     assert_matches(&["analytics"], &AnalyticsConfig::default());
     assert_matches(&["dict"], &DictConfig::default());
-    assert_matches(&["floats"], &FloatsConfig::default());
     assert_matches(&["theme", "font_sizes"], &FontSizes::default());
     assert_matches(&["welcome"], &WelcomeConfig::default());
     assert_matches(&["mouse"], &MouseConfig::default());
@@ -78,27 +77,24 @@ fn unbind_of_mouse_and_welcome_keys_backfills_defaults() {
     // by `{unbind = true}` must refill from defaults, not error.
     let cfg = Config::from_toml_str(
         Some(
-            "[mouse]\nclick_drag_px = { unbind = true }\n\
+            "[mouse]\nright_click = { unbind = true }\n\
               [welcome]\nmessage = { unbind = true }\n",
         ),
         None,
     )
     .expect("unbound delegated keys backfill");
     assert_eq!(
-        cfg.raw.mouse.click_drag_px,
-        MouseConfig::default().click_drag_px
+        cfg.raw.mouse.right_click,
+        MouseConfig::default().right_click
     );
     assert_eq!(cfg.raw.welcome.message, WelcomeConfig::default().message);
 }
 
 #[test]
 fn non_finite_fallback_comes_from_toml_defaults() {
-    let cfg = Config::from_toml_str(Some("[dict]\nfloat_max_width = inf\n"), None)
+    let cfg = Config::from_toml_str(Some("[magnify]\nwidth = inf\n"), None)
         .expect("inf parses, sanitize replaces it");
-    assert_eq!(
-        cfg.raw.dict.float_max_width,
-        DictConfig::default().float_max_width
-    );
+    assert_eq!(cfg.raw.magnify.width, MagnifyConfig::default().width);
 }
 
 #[test]

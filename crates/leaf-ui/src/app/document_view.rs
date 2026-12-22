@@ -29,7 +29,7 @@ impl LeafApp {
         let palette = &ui.palette;
         let font = ui.font();
         let bold_font = ui.bold_font();
-        let size = ui.sizes.statusline;
+        let size = ui.sizes.chrome;
         let hairline = ui.hairline();
         let background = to_iced_color(palette.base01);
         let border_color = to_iced_color(palette.base0a);

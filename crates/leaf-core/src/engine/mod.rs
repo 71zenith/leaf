@@ -41,8 +41,8 @@ use crate::clock::{Clock, SystemClock};
 use crate::command::{CommandInvocation, CommandQueue, CommandRegistry};
 use crate::config::{Config, DictScanModifier, WindowOverrides, XdgDirs};
 use crate::dict::{
-    DictReader, ScanWindow, import_yomitan_path, list_dictionaries, remove_dictionary,
-    set_dictionary_priority, toggle_dictionary, word_span_at_char,
+    DictReader, ScanWindow, import_yomitan_path, remove_dictionary, set_dictionary_priority,
+    toggle_dictionary, word_span_at_char,
 };
 use crate::discord::{DiscordWorker, PresenceSnapshot, format_presence_payload};
 use crate::error::{LeafError, Result};
@@ -320,7 +320,7 @@ impl AppState {
         analytics.hydrate(page_dwell, pace_by_path);
 
         let watcher = DocumentWatcher::spawn(
-            config.raw.general.reload_debounce_ms,
+            crate::config::constants::RELOAD_DEBOUNCE_MS,
             worker_events_tx.clone(),
         );
         let pool = WorkerPool::spawn(
@@ -328,13 +328,13 @@ impl AppState {
             config.raw.epub.clone(),
             worker_events_tx.clone(),
             crate::render::pool::WorkerLimits {
-                doc_cache: config.raw.render.worker_doc_cache,
+                doc_cache: crate::config::constants::WORKER_DOC_CACHE,
                 preopened_grace: std::time::Duration::from_secs(
-                    config.raw.render.preopened_grace_secs,
+                    crate::config::constants::PREOPENED_GRACE_SECS,
                 ),
-                text_cache: config.raw.render.worker_text_cache,
-                search_throttle_pages: config.raw.render.search_throttle_pages,
-                display_list_cache: config.raw.render.display_list_cache,
+                text_cache: crate::config::constants::WORKER_TEXT_CACHE,
+                search_throttle_pages: crate::config::constants::SEARCH_THROTTLE_PAGES,
+                display_list_cache: crate::config::constants::DISPLAY_LIST_CACHE,
             },
         );
         let tile_requests: Arc<dyn TileRequests> =
@@ -402,9 +402,9 @@ impl AppState {
         } else {
             None
         });
-        let text_cache_pages = config.raw.render.text_cache_pages;
+        let text_cache_pages = crate::config::constants::TEXT_CACHE_PAGES;
         let toast_max_items = config.raw.general.toast_max_items;
-        let link_cache_pages = config.raw.render.link_cache_pages;
+        let link_cache_pages = crate::config::constants::LINK_CACHE_PAGES;
 
         let highlights_path = xdg.data_dir.join("highlights.json");
         let tts_backend = crate::tts::default_tts_backend(worker_events_tx.clone());
@@ -500,7 +500,7 @@ impl AppState {
     }
 
     pub fn layout_metrics(&self) -> LayoutMetrics {
-        LayoutMetrics::from(&self.config.raw.view)
+        LayoutMetrics::default()
     }
 
     /// Queue a toast notification. The matching `EngineEffect::Toast`
@@ -513,8 +513,8 @@ impl AppState {
         title: impl Into<String>,
         body: impl Into<String>,
     ) {
-        let info_ms = self.config.raw.general.toast_duration_ms;
-        let err_ms = self.config.raw.general.toast_error_duration_ms;
+        let info_ms = crate::config::constants::TOAST_DURATION_MS;
+        let err_ms = crate::config::constants::TOAST_ERROR_DURATION_MS;
         let item = self
             .toasts
             .push_with_durations(severity, title, body, info_ms, err_ms);

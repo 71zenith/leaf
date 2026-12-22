@@ -190,7 +190,7 @@ impl AppState {
         let page_idx = page_key.page;
 
         // Ensure text layer is cached, then release `&mut self` borrow cleanly.
-        let scan_context = self.config.raw.dict.scan_context_lines;
+        let scan_context = crate::config::constants::DICT_SCAN_CONTEXT_LINES;
         let hit_data = {
             let Some(page_text) = self.ensure_page_text(buffer_id, page_idx) else {
                 dismiss_dict_hover(self, effects);
@@ -262,8 +262,8 @@ impl AppState {
             .unwrap_or([
                 pane_pos.0,
                 pane_pos.1,
-                self.config.raw.floats.dict_anchor_width,
-                self.config.raw.floats.dict_anchor_height,
+                crate::config::constants::FLOAT_DICT_ANCHOR_WIDTH,
+                crate::config::constants::FLOAT_DICT_ANCHOR_HEIGHT,
             ]);
         let page_underline_rects = underline_rects.into_iter().map(|r| (page_idx, r)).collect();
 
@@ -273,8 +273,8 @@ impl AppState {
             pane_id,
             tier: FloatTier::Hover,
             anchor_pane_rect,
-            preferred_w: self.config.raw.dict.float_max_width,
-            preferred_h: self.config.raw.dict.float_max_height,
+            preferred_w: crate::config::constants::DICT_FLOAT_MAX_WIDTH,
+            preferred_h: crate::config::constants::DICT_FLOAT_MAX_HEIGHT,
             hover_seq: seq,
             pointer_over_link: true,
             pointer_over_card: false,
@@ -298,12 +298,12 @@ impl AppState {
             .pane_by_id(f.pane_id)
             .map(|p| p.last_viewport)
             .unwrap_or((
-                self.config.raw.general.fallback_viewport_width,
-                self.config.raw.general.fallback_viewport_height,
+                crate::config::constants::FALLBACK_VIEWPORT_WIDTH,
+                crate::config::constants::FALLBACK_VIEWPORT_HEIGHT,
             ));
         let card_w = f.compute_rect_in_pane(viewport_w, viewport_h)[2];
         let content_w = (card_w - 2.0 - 28.0).max(40.0);
-        let advance = (self.config.raw.theme.font_sizes.which_key * 0.62).max(4.0);
+        let advance = (self.config.raw.theme.font_sizes.overlay * 0.62).max(4.0);
         (content_w / advance).floor().max(20.0) as usize
     }
 
@@ -318,8 +318,8 @@ impl AppState {
             pane_id,
             tier: FloatTier::Focused,
             anchor_pane_rect,
-            preferred_w: self.config.raw.dict.float_max_width,
-            preferred_h: self.config.raw.dict.float_max_height,
+            preferred_w: crate::config::constants::DICT_FLOAT_MAX_WIDTH,
+            preferred_h: crate::config::constants::DICT_FLOAT_MAX_HEIGHT,
             hover_seq: self.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,
@@ -340,6 +340,10 @@ impl AppState {
 
     pub(super) fn lookup_selection_dict(&mut self) {
         let Some(sel) = self.selection.clone() else {
+            if let Some(active) = self.active_selection() {
+                self.lookup_manual_dict(&active.text);
+                return;
+            }
             self.push_toast(
                 NotifySeverity::Warn,
                 "No selection",
@@ -378,7 +382,7 @@ impl AppState {
             let scan_res = Self::build_scan_window_from_page(
                 &page_text,
                 start_idx,
-                self.config.raw.dict.scan_context_lines,
+                crate::config::constants::DICT_SCAN_CONTEXT_LINES,
             )
             .map(|(w, _, _)| w);
             (sel_text, page_underline_rects, scan_res)
@@ -495,7 +499,7 @@ impl AppState {
                 scan_win = Self::build_scan_window_from_page(
                     &text,
                     lo,
-                    self.config.raw.dict.scan_context_lines,
+                    crate::config::constants::DICT_SCAN_CONTEXT_LINES,
                 )
                 .map(|(w, _, _)| w);
             }
@@ -577,8 +581,8 @@ impl AppState {
         let pane = self.active_pane();
         let pane_id = pane.id;
         let (viewport_w, viewport_h) = pane.last_viewport;
-        let float_width = self.config.raw.dict.float_max_width;
-        let float_height = self.config.raw.dict.float_max_height;
+        let float_width = crate::config::constants::DICT_FLOAT_MAX_WIDTH;
+        let float_height = crate::config::constants::DICT_FLOAT_MAX_HEIGHT;
         // A manual lookup is not the hover-scanned span: clear the
         // scan marker or a later hover of the old word would wrongly
         // treat this float as that word's hover card.
@@ -617,60 +621,6 @@ impl AppState {
         std::thread::spawn(move || {
             let results = import_yomitan_path(&db_path, &path);
             crate::render::pool::send_event(&tx, WorkerEvent::DictImportFinished { results });
-        });
-    }
-
-    pub(super) fn open_dict_list_float(&mut self) {
-        let dicts = match list_dictionaries(&self.xdg.dicts_db()) {
-            Ok(d) => d,
-            Err(err) => {
-                self.push_toast(NotifySeverity::Error, "Dict list failed", err);
-                return;
-            }
-        };
-        if dicts.is_empty() {
-            self.push_toast(
-                NotifySeverity::Info,
-                "No dictionaries installed",
-                "Run :dict.import <path_to_yomitan_v3.zip>",
-            );
-            return;
-        }
-        let lines: Vec<String> = dicts
-            .iter()
-            .map(|d| {
-                let state = if d.enabled { "ON " } else { "OFF" };
-                format!(
-                    "[{state}] prio {:<3} · {} ({}) · {} entries",
-                    d.priority, d.title, d.revision, d.entry_count
-                )
-            })
-            .collect();
-        let full_text = lines.join("\n");
-        let pane = self.active_pane();
-        let (viewport_w, viewport_h) = pane.last_viewport;
-        let dict_list_width = self.config.raw.floats.dict_list_width;
-        self.float = Some(FloatSurfaceState {
-            pane_id: pane.id,
-            tier: FloatTier::Focused,
-            anchor_pane_rect: [
-                viewport_w * 0.5 - dict_list_width * 0.5,
-                viewport_h * 0.25,
-                dict_list_width,
-                20.0,
-            ],
-            preferred_w: dict_list_width,
-            preferred_h: self.config.raw.floats.dict_list_height,
-            hover_seq: self.hover_grace_seq,
-            pointer_over_link: false,
-            pointer_over_card: false,
-            payload: FloatPayload::PipeOutput {
-                title: "Installed Dictionaries".to_owned(),
-                source_page: 0,
-                lines,
-                scroll_line: 0,
-                full_text,
-            },
         });
     }
 

@@ -51,8 +51,10 @@ impl LeafApp {
     }
 
     pub(super) fn spawn_hover_grace_timer(&self, seq: u64) -> Task<Message> {
-        let delay = self.engine.config().raw.general.hover_grace_ms;
-        delayed_task(Duration::from_millis(delay), seq, Message::HoverGraceTimer)
+        let delay = leaf_core::config::constants::HOVER_GRACE_MS;
+        delayed_task(Duration::from_millis(delay), seq, |s| {
+            Message::Timer(super::TimerKind::HoverGrace, s)
+        })
     }
 
     /// Pointer left the window (or window lost focus): clear hover state and
@@ -102,11 +104,9 @@ impl LeafApp {
                     if self.sync_pane_viewports_on_resize() {
                         self.resize_seq += 1;
                         let seq = self.resize_seq;
-                        return delayed_task(
-                            Duration::from_millis(90),
-                            seq,
-                            Message::ResizeSettleTimer,
-                        );
+                        return delayed_task(Duration::from_millis(90), seq, |s| {
+                            Message::Timer(super::TimerKind::ResizeSettle, s)
+                        });
                     }
                     Task::none()
                 }

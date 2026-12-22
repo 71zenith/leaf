@@ -70,7 +70,7 @@ impl AppState {
         }
         let pane = self.active_pane().clone();
         let (viewport_w, _viewport_h) = pane.last_viewport;
-        let settings_w = self.config.raw.floats.settings_width;
+        let settings_w = crate::config::constants::FLOAT_SETTINGS_WIDTH;
         self.float = Some(FloatSurfaceState {
             pane_id: pane.id,
             tier: FloatTier::Focused,
@@ -84,7 +84,7 @@ impl AppState {
                 20.0,
             ],
             preferred_w: settings_w,
-            preferred_h: self.config.raw.floats.settings_height,
+            preferred_h: crate::config::constants::FLOAT_SETTINGS_HEIGHT,
             hover_seq: self.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,

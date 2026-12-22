@@ -102,7 +102,7 @@ impl AppState {
         if let Some(hit) = self.image_cache.get(&key) {
             return Some(std::sync::Arc::clone(hit));
         }
-        let min_hint_image_pt = self.config.raw.general.min_hint_image_pt;
+        let min_hint_image_pt = crate::config::constants::MIN_HINT_IMAGE_PT;
         let rects = self.with_main_doc(&path, format, version, |doc| {
             crate::text::extract_page_images_from_doc(doc, mu_idx, min_hint_image_pt).ok()
         })?;

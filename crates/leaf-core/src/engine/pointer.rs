@@ -75,7 +75,7 @@ impl AppState {
         {
             if let Some((ox, oy)) = self.pointer_drag_origin
                 && (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2)
-                    > self.config.raw.mouse.click_drag_px.powi(2)
+                    > crate::config::constants::CLICK_DRAG_PX.powi(2)
             {
                 self.pointer_drag_moved = true;
             }
@@ -103,7 +103,7 @@ impl AppState {
         if self.mode() == InputMode::Visual {
             if let Some((ox, oy)) = self.pointer_drag_origin {
                 let beyond = (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2)
-                    > self.config.raw.mouse.click_drag_px.powi(2);
+                    > crate::config::constants::CLICK_DRAG_PX.powi(2);
                 if beyond {
                     self.pointer_drag_moved = true;
                 }
@@ -170,8 +170,8 @@ impl AppState {
                     let anchor = self.link_rect_in_pane(pane_id, l).unwrap_or([
                         pane_pos.0,
                         pane_pos.1,
-                        self.config.raw.floats.hover_anchor_width,
-                        self.config.raw.floats.hover_anchor_height,
+                        crate::config::constants::FLOAT_HOVER_ANCHOR_WIDTH,
+                        crate::config::constants::FLOAT_HOVER_ANCHOR_HEIGHT,
                     ]);
                     self.open_link_peek_float(pane_id, l, anchor, FloatTier::Hover);
                 }
@@ -200,7 +200,7 @@ impl AppState {
         {
             let dx = pane_pos.0 - ox;
             let dy = pane_pos.1 - oy;
-            if dx * dx + dy * dy >= self.config.raw.mouse.click_drag_px.powi(2) {
+            if dx * dx + dy * dy >= crate::config::constants::CLICK_DRAG_PX.powi(2) {
                 self.pointer_drag_moved = true;
                 // Trigger selection guard if user starts dragging on an image/scanned page!
                 if self.selection.as_ref().is_none_or(|s| !s.is_dragging)
@@ -246,7 +246,7 @@ impl AppState {
             self.move_selection_head_to_point(&page_key, nx, ny);
         }
         if self.selection_edge_dir(pane_id).is_some() || self.visual_edge_dir(pane_id).is_some() {
-            let delay_ms = self.config.raw.view.edge_scroll_ms;
+            let delay_ms = crate::config::constants::EDGE_SCROLL_MS;
             self.pending_effects
                 .push(EngineEffect::ScheduleSelectionEdgeTick { pane_id, delay_ms });
         }
@@ -661,8 +661,8 @@ impl AppState {
                     let anchor = self.link_rect_in_pane(pane_id, &link).unwrap_or([
                         pane_pos.0,
                         pane_pos.1,
-                        self.config.raw.floats.peek_anchor_width,
-                        self.config.raw.floats.peek_anchor_height,
+                        crate::config::constants::FLOAT_PEEK_ANCHOR_WIDTH,
+                        crate::config::constants::FLOAT_PEEK_ANCHOR_HEIGHT,
                     ]);
                     self.peek_link(pane_id, &link, anchor, FloatTier::Focused);
                     if is_internal && let Some(slot) = self.slot_for_pane_id(pane_id) {

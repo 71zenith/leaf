@@ -88,7 +88,7 @@ impl AppState {
             page_size.height,
             scale,
             self.scale_factor,
-            self.config.raw.render.max_texture_edge,
+            crate::config::constants::MAX_TEXTURE_EDGE,
         );
         (
             tile_id,

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use crate::buffer::{
     DocFormat, build_cbz_page_remap, open_doc_with_epub_config, rasterize_mupdf_page,
 };
 use crate::config::EpubConfig;
+use crate::render::LruCache;
 
 const COVER_MAX_W: u32 = 240;
 const COVER_MAX_H: u32 = 360;
@@ -20,29 +21,34 @@ pub struct CachedCover {
     pub rgba: Arc<[u8]>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct CoverCache {
-    entries: HashMap<String, CachedCover>,
-    lru: VecDeque<String>,
+    entries: LruCache<String, CachedCover>,
     in_flight: HashSet<String>,
     failed: HashSet<String>,
 }
 
+impl Default for CoverCache {
+    fn default() -> Self {
+        Self {
+            entries: LruCache::new(COVER_LRU_CAP),
+            in_flight: HashSet::new(),
+            failed: HashSet::new(),
+        }
+    }
+}
+
 impl CoverCache {
     pub fn get(&mut self, key: &str) -> Option<&CachedCover> {
-        self.touch(key);
-        self.entries.get(key)
+        self.entries.get(&key.to_owned())
     }
 
     pub fn touch(&mut self, key: &str) {
-        if self.entries.contains_key(key) {
-            self.lru.retain(|k| k != key);
-            self.lru.push_back(key.to_owned());
-        }
+        self.entries.touch(&key.to_owned());
     }
 
     pub fn contains(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
+        self.entries.contains_key(&key.to_owned())
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&String, &CachedCover)> {
@@ -69,26 +75,11 @@ impl CoverCache {
     pub fn insert(&mut self, key: String, cover: CachedCover) -> Vec<String> {
         self.in_flight.remove(&key);
         self.failed.remove(&key);
-        self.lru.retain(|k| k != &key);
-        self.lru.push_back(key.clone());
-        self.entries.insert(key, cover);
-
-        let mut evicted = Vec::new();
-        while self.entries.len() > COVER_LRU_CAP {
-            if let Some(oldest) = self.lru.pop_front() {
-                if self.entries.remove(&oldest).is_some() {
-                    evicted.push(oldest);
-                }
-            } else {
-                break;
-            }
-        }
-        evicted
+        self.entries.insert_evicting(key, cover)
     }
 
     pub fn remove(&mut self, key: &str) {
-        self.entries.remove(key);
-        self.lru.retain(|k| k != key);
+        self.entries.remove(&key.to_owned());
         self.failed.remove(key);
         self.in_flight.remove(key);
     }
@@ -98,7 +89,6 @@ impl CoverCache {
     /// replaced cover file / transient failure cannot serve forever.
     pub fn clear_all(&mut self) {
         self.entries.clear();
-        self.lru.clear();
         self.failed.clear();
     }
 }

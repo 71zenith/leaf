@@ -451,14 +451,14 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let header_row = row![
         text(picker.source.title())
             .font(bold_font)
-            .size(theme.sizes.picker_marginalia)
+            .size(theme.sizes.picker_marginalia())
             .color(meta_color)
             .wrapping(text::Wrapping::None),
         space::horizontal().width(Length::Fill),
         container(
             text(candidate_count_label)
                 .font(font)
-                .size(theme.sizes.picker_marginalia)
+                .size(theme.sizes.picker_marginalia())
                 .color(marginalia_color)
                 .wrapping(text::Wrapping::None)
         )
@@ -471,7 +471,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         .id(PICKER_INPUT_ID)
         .on_input(on_noop)
         .font(font)
-        .size(theme.sizes.picker_prompt)
+        .size(theme.sizes.picker)
         .padding([SPACING_XS, SPACING_XS])
         .width(Length::Fill)
         .style(move |_, _| text_input::Style {
@@ -494,8 +494,8 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         cursor: picker.query_cursor,
         placeholder: picker.source.query_placeholder().to_owned(),
         font,
-        text_size: theme.sizes.picker_prompt,
-        char_advance: theme.char_advance(theme.sizes.picker_prompt),
+        text_size: theme.sizes.picker,
+        char_advance: theme.char_advance(theme.sizes.picker),
         text_color: prompt_color,
         placeholder_color: marginalia_color,
         cursor_color: prompt_color,
@@ -505,7 +505,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let prompt_row = row![
         text(picker.source.prompt_prefix())
             .font(bold_font)
-            .size(theme.sizes.picker_prompt)
+            .size(theme.sizes.picker)
             .color(prefix_color),
         intercepted_input,
     ]
@@ -523,7 +523,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             container(
                 text(picker.source.empty_text(!picker.query.is_empty()))
                     .font(font)
-                    .size(theme.sizes.picker_label)
+                    .size(theme.sizes.picker)
                     .color(marginalia_color)
                     .wrapping(text::Wrapping::None),
             )
@@ -534,8 +534,8 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             ._boxed(),
         );
     } else {
-        let marginalia_advance = theme.char_advance(theme.sizes.picker_marginalia);
-        let label_advance = theme.char_advance(theme.sizes.picker_label);
+        let marginalia_advance = theme.char_advance(theme.sizes.picker_marginalia());
+        let label_advance = theme.char_advance(theme.sizes.picker);
         let row_inner_w = (card_w - SPACING_MD * 2.0).max(80.0);
 
         // Compute uniform right-aligned marginalia width if numeric page labels exist so column numbers align cleanly.
@@ -598,7 +598,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                     container(
                         text(m_text)
                             .font(font)
-                            .size(theme.sizes.picker_marginalia)
+                            .size(theme.sizes.picker_marginalia())
                             .color(m_color)
                             .wrapping(text::Wrapping::None),
                     )
@@ -660,7 +660,7 @@ fn render_highlighted_label<'a, M: 'a>(
 ) -> Element<'a, M> {
     let font = theme.font();
     let bold_font = theme.bold_font();
-    let font_size = theme.sizes.picker_label;
+    let font_size = theme.sizes.picker;
 
     if candidate.match_indices.is_empty() {
         let s = super::truncate_ellipsis(&candidate.primary, max_chars);

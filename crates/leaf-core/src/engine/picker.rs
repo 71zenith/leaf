@@ -17,6 +17,7 @@ impl AppState {
         &'a self,
         mru_buffers: &'a [&'a Buffer],
         bookmarks: &'a [BookmarkEntry],
+        dicts: &'a [crate::dict::DictMetadata],
     ) -> PickerContext<'a> {
         PickerContext {
             commands: &self.commands,
@@ -29,6 +30,7 @@ impl AppState {
             search_hits: &self.search.hits,
             yank_ring: &self.yank_ring,
             highlights: self.highlights.all(),
+            dicts,
         }
     }
 
@@ -53,12 +55,17 @@ impl AppState {
             self.exit_submode_to_base();
         }
         if source.is_search() {
-            self.search.backward = source == PickerSource::SearchBackward;
+            self.search.backward = source.is_search_backward();
         }
         let pane = self.active_pane();
         let origin = (pane.buffer_id, pane.anchor, pane.active_page);
         let (mru_buffers, bookmarks) = self.build_picker_lists();
-        let ctx = self.picker_context(&mru_buffers, &bookmarks);
+        let dicts = if source == PickerSource::Dicts {
+            crate::dict::list_dictionaries(&self.xdg.dicts_db()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let ctx = self.picker_context(&mru_buffers, &bookmarks, &dicts);
         let mut picker = PickerState::open(source, &ctx, origin);
         if source.is_search() && !self.search.query.is_empty() {
             picker.set_query(self.search.query.clone(), &ctx);
@@ -99,7 +106,12 @@ impl AppState {
         let mut picker = self.picker.take();
         if let Some(picker_ref) = &mut picker {
             let (mru_buffers, bookmarks) = self.build_picker_lists();
-            let ctx = self.picker_context(&mru_buffers, &bookmarks);
+            let dicts = if picker_ref.source == PickerSource::Dicts {
+                crate::dict::list_dictionaries(&self.xdg.dicts_db()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let ctx = self.picker_context(&mru_buffers, &bookmarks, &dicts);
             f(picker_ref, &ctx);
         }
         self.picker = picker;
@@ -111,7 +123,7 @@ impl AppState {
             .picker
             .as_ref()
             .filter(|p| p.source.is_search())
-            .map(|p| p.source == PickerSource::SearchBackward);
+            .map(|p| p.source.is_search_backward());
         if let Some(backward) = search_info {
             if let Some(picker) = &mut self.picker {
                 picker.query = query.clone();
@@ -132,7 +144,7 @@ impl AppState {
                 // supersedes any previously armed timer.
                 self.search_debounce_seq += 1;
                 let seq = self.search_debounce_seq;
-                let delay_ms = self.config.raw.search.debounce_ms;
+                let delay_ms = crate::config::constants::SEARCH_DEBOUNCE_MS;
                 self.pending_effects
                     .push(EngineEffect::ScheduleSearchDebounce { seq, delay_ms });
             }
@@ -286,7 +298,7 @@ impl AppState {
 
         if picker.source.is_search() {
             let trimmed = picker.query.trim().to_string();
-            let backward = picker.source == PickerSource::SearchBackward;
+            let backward = picker.source.is_search_backward();
             let same_query = !trimmed.is_empty() && trimmed == self.search.query;
             if (picker.selected_candidate().is_none() || !same_query) && !trimmed.is_empty() {
                 self.start_search_with_options(trimmed, backward, true);
@@ -402,6 +414,13 @@ impl AppState {
             PickerPayload::Highlight(entry) => {
                 let ny = entry.rects.first().map(|r| r[1]).unwrap_or(0.0);
                 self.jump_to_page(self.active_slot, entry.page, ny, true);
+            }
+            PickerPayload::Dict(title) => {
+                if secondary_action {
+                    self.cmd_remove_dict(&title);
+                } else {
+                    self.cmd_toggle_dict(&title);
+                }
             }
         }
     }

@@ -15,37 +15,37 @@ use crate::search::SearchHit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerSource {
-    Commands,
-    ExCommand,
+    Commands { ex: bool },
     Buffers,
-    RecentFiles,
     Toc,
-    Bookmarks,
-    Search,
-    SearchBackward,
+    Annotations,
+    Search { backward: bool },
     Yanks,
     TtsVoices,
-    Highlights,
+    Dicts,
 }
 
 impl PickerSource {
     pub fn is_search(self) -> bool {
-        matches!(self, PickerSource::Search | PickerSource::SearchBackward)
+        matches!(self, PickerSource::Search { .. })
+    }
+
+    pub fn is_search_backward(self) -> bool {
+        matches!(self, PickerSource::Search { backward: true })
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            PickerSource::Commands => "Commands",
-            PickerSource::ExCommand => "Ex Command",
+            PickerSource::Commands { ex: false } => "Commands",
+            PickerSource::Commands { ex: true } => "Ex Command",
             PickerSource::Buffers => "Buffers",
-            PickerSource::RecentFiles => "Recent Files",
             PickerSource::Toc => "Table of Contents",
-            PickerSource::Bookmarks => "Bookmarks",
-            PickerSource::Search => "Search",
-            PickerSource::SearchBackward => "Search Backward",
+            PickerSource::Annotations => "Annotations",
+            PickerSource::Search { backward: false } => "Search",
+            PickerSource::Search { backward: true } => "Search Backward",
             PickerSource::Yanks => "Yank Ring",
             PickerSource::TtsVoices => "TTS Voices",
-            PickerSource::Highlights => "Highlights",
+            PickerSource::Dicts => "Dictionaries",
         }
     }
 
@@ -53,16 +53,15 @@ impl PickerSource {
     /// picker actually matches (not one generic "type to filter").
     pub fn query_placeholder(self) -> &'static str {
         match self {
-            PickerSource::Commands => "command name",
-            PickerSource::ExCommand => "ex command",
-            PickerSource::Buffers => "buffer name",
-            PickerSource::RecentFiles => "recent file",
+            PickerSource::Commands { ex: false } => "command name",
+            PickerSource::Commands { ex: true } => "ex command",
+            PickerSource::Buffers => "buffer or recent file",
             PickerSource::Toc => "chapter title",
-            PickerSource::Bookmarks => "bookmark label",
-            PickerSource::Search | PickerSource::SearchBackward => "text to find",
+            PickerSource::Annotations => "bookmark or highlight",
+            PickerSource::Search { .. } => "text to find",
             PickerSource::Yanks => "yanked text",
             PickerSource::TtsVoices => "voice preset",
-            PickerSource::Highlights => "filter highlights",
+            PickerSource::Dicts => "dictionary title",
         }
     }
 
@@ -71,7 +70,7 @@ impl PickerSource {
     /// filtered everything out it says so.
     pub fn empty_text(self, has_query: bool) -> &'static str {
         match self {
-            PickerSource::Commands | PickerSource::ExCommand => {
+            PickerSource::Commands { .. } => {
                 if has_query {
                     "No matching commands"
                 } else {
@@ -80,16 +79,9 @@ impl PickerSource {
             }
             PickerSource::Buffers => {
                 if has_query {
-                    "No matching buffers"
+                    "No matching buffers or recent files"
                 } else {
-                    "No buffers"
-                }
-            }
-            PickerSource::RecentFiles => {
-                if has_query {
-                    "No matching recent files"
-                } else {
-                    "No recent files"
+                    "No buffers or recent files"
                 }
             }
             PickerSource::Toc => {
@@ -99,14 +91,14 @@ impl PickerSource {
                     "No chapters in this document"
                 }
             }
-            PickerSource::Bookmarks => {
+            PickerSource::Annotations => {
                 if has_query {
-                    "No matching bookmarks"
+                    "No matching annotations"
                 } else {
-                    "No bookmarks set"
+                    "No bookmarks or highlights yet"
                 }
             }
-            PickerSource::Search | PickerSource::SearchBackward => "No matches",
+            PickerSource::Search { .. } => "No matches",
             PickerSource::Yanks => {
                 if has_query {
                     "No matching yanks"
@@ -121,11 +113,11 @@ impl PickerSource {
                     "No voices available"
                 }
             }
-            PickerSource::Highlights => {
+            PickerSource::Dicts => {
                 if has_query {
-                    "No matching highlights"
+                    "No matching dictionaries"
                 } else {
-                    "No highlights yet"
+                    "No dictionaries installed (:dict.import <zip>)"
                 }
             }
         }
@@ -133,9 +125,9 @@ impl PickerSource {
 
     pub fn prompt_prefix(self) -> &'static str {
         match self {
-            PickerSource::ExCommand => ":",
-            PickerSource::Search => "/",
-            PickerSource::SearchBackward => "?",
+            PickerSource::Commands { ex: true } => ":",
+            PickerSource::Search { backward: false } => "/",
+            PickerSource::Search { backward: true } => "?",
             _ => "> ",
         }
     }
@@ -143,10 +135,7 @@ impl PickerSource {
     pub fn supports_live_preview(self) -> bool {
         matches!(
             self,
-            PickerSource::Toc
-                | PickerSource::Search
-                | PickerSource::SearchBackward
-                | PickerSource::Bookmarks
+            PickerSource::Toc | PickerSource::Search { .. } | PickerSource::Annotations
         )
     }
 }
@@ -181,6 +170,7 @@ pub enum PickerPayload {
     Yank(String),
     TtsVoice(String),
     Highlight(crate::highlights::HighlightEntry),
+    Dict(String),
 }
 
 #[derive(Debug, Clone)]
@@ -284,6 +274,7 @@ pub struct PickerContext<'a> {
     pub search_hits: &'a [SearchHit],
     pub yank_ring: &'a [String],
     pub highlights: &'a [crate::highlights::HighlightEntry],
+    pub dicts: &'a [crate::dict::DictMetadata],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,7 +318,7 @@ impl PickerState {
         ctx: &PickerContext<'_>,
         origin_state: (Option<BufferId>, ScrollAnchor, u32),
     ) -> Self {
-        let visible_rows = ctx.config.raw.picker.visible_rows;
+        let visible_rows = crate::config::constants::PICKER_VISIBLE_ROWS;
         let raw_items = if source.is_search() {
             Vec::new()
         } else {
@@ -509,7 +500,7 @@ impl PickerState {
     }
 
     pub fn refilter(&mut self, ctx: &PickerContext<'_>) {
-        if self.source == PickerSource::ExCommand {
+        if matches!(self.source, PickerSource::Commands { ex: true }) {
             self.filter_ex(ctx);
             return;
         }
@@ -576,7 +567,7 @@ pub fn delete_word_before_cursor(query: &str, cursor_char: usize) -> (String, us
 /// Match PDF logical labels first (`:46`, `:ix`), falling back to 1-based physical page.
 fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
     match source {
-        PickerSource::Commands | PickerSource::ExCommand => {
+        PickerSource::Commands { .. } => {
             // Map command name -> first keybinding chord for Marginalia display.
             let mut key_by_cmd: HashMap<&str, String> = HashMap::new();
             for (seq, binding_value) in &ctx.config.raw.keymap.normal {
@@ -647,6 +638,8 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             {
                 ordered.swap(0, 1);
             }
+            let open_paths: std::collections::HashSet<&std::path::Path> =
+                ordered.iter().map(|b| b.path.as_path()).collect();
             let mut out: Vec<RawCandidate> = ordered
                 .into_iter()
                 .map(|buffer| {
@@ -657,6 +650,23 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     )
                 })
                 .collect();
+            // Non-open recent files follow open buffers so `SPC ,` acts
+            // as a single switcher for both open and recent documents.
+            for recent in ctx.recent_files {
+                if open_paths.contains(recent.path.as_path()) {
+                    continue;
+                }
+                out.push(RawCandidate::new(
+                    recent.title.clone(),
+                    format!(
+                        "recent {} p.{}  {}",
+                        recent.format,
+                        recent.page + 1,
+                        recent.path.display()
+                    ),
+                    PickerPayload::RecentFile(recent.path.clone()),
+                ));
+            }
             // Pseudo-buffers at the tail: switching to them never
             // disturbs MRU document ordering above.
             out.push(RawCandidate::new(
@@ -671,22 +681,6 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             ));
             out
         }
-        PickerSource::RecentFiles => ctx
-            .recent_files
-            .iter()
-            .map(|recent| {
-                RawCandidate::new(
-                    recent.title.clone(),
-                    format!(
-                        "{} p.{}  {}",
-                        recent.format,
-                        recent.page + 1,
-                        recent.path.display()
-                    ),
-                    PickerPayload::RecentFile(recent.path.clone()),
-                )
-            })
-            .collect(),
         PickerSource::Toc => {
             let Some(buffer) = ctx.active_buffer else {
                 return Vec::new();
@@ -707,31 +701,54 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 })
                 .collect()
         }
-        PickerSource::Bookmarks => ctx
-            .bookmarks
-            .iter()
-            .map(|bookmark| {
-                let kind = if bookmark.is_local() {
-                    "local"
-                } else {
-                    "global"
-                };
-                let primary = if bookmark.is_local() {
-                    format!("[{}] {}", bookmark.register, bookmark.label)
+        PickerSource::Annotations => {
+            let mut out: Vec<RawCandidate> = ctx
+                .bookmarks
+                .iter()
+                .map(|bookmark| {
+                    let kind = if bookmark.is_local() {
+                        "local"
+                    } else {
+                        "global"
+                    };
+                    let primary = if bookmark.is_local() {
+                        format!("[{}] {}", bookmark.register, bookmark.label)
+                    } else {
+                        format!(
+                            "[{}] {} — {}",
+                            bookmark.register, bookmark.title, bookmark.label
+                        )
+                    };
+                    RawCandidate::new(
+                        sanitize_single_line(&primary),
+                        format!("mark · {kind} · p.{}", bookmark.page + 1),
+                        PickerPayload::Bookmark(bookmark.clone()),
+                    )
+                })
+                .collect();
+            for h in ctx
+                .highlights
+                .iter()
+                .filter(|h| ctx.active_buffer.is_none_or(|b| b.path == h.doc_path))
+            {
+                let primary = if h.note.trim().is_empty() {
+                    sanitize_single_line(&h.text)
                 } else {
                     format!(
-                        "[{}] {} — {}",
-                        bookmark.register, bookmark.title, bookmark.label
+                        "{} — {}",
+                        sanitize_single_line(&h.note),
+                        sanitize_single_line(&h.text)
                     )
                 };
-                RawCandidate::new(
-                    sanitize_single_line(&primary),
-                    format!("{kind} · p.{}", bookmark.page + 1),
-                    PickerPayload::Bookmark(bookmark.clone()),
-                )
-            })
-            .collect(),
-        PickerSource::Search | PickerSource::SearchBackward => Vec::new(),
+                out.push(RawCandidate::new(
+                    primary,
+                    format!("hl · p.{}", h.page + 1),
+                    PickerPayload::Highlight(h.clone()),
+                ));
+            }
+            out
+        }
+        PickerSource::Search { .. } => Vec::new(),
         PickerSource::Yanks => ctx
             .yank_ring
             .iter()
@@ -758,24 +775,15 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 )
             })
             .collect(),
-        PickerSource::Highlights => ctx
-            .highlights
+        PickerSource::Dicts => ctx
+            .dicts
             .iter()
-            .filter(|h| ctx.active_buffer.is_none_or(|b| b.path == h.doc_path))
-            .map(|h| {
-                let primary = if h.note.trim().is_empty() {
-                    sanitize_single_line(&h.text)
-                } else {
-                    format!(
-                        "{} — {}",
-                        sanitize_single_line(&h.note),
-                        sanitize_single_line(&h.text)
-                    )
-                };
+            .map(|d| {
+                let state = if d.enabled { "ON" } else { "OFF" };
                 RawCandidate::new(
-                    primary,
-                    format!("p.{}", h.page + 1),
-                    PickerPayload::Highlight(h.clone()),
+                    d.title.clone(),
+                    format!("[{state}] prio {} · {} entries", d.priority, d.entry_count),
+                    PickerPayload::Dict(d.title.clone()),
                 )
             })
             .collect(),

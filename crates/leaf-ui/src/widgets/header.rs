@@ -26,7 +26,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
     // Budgets are fractions of the width *inside* the container padding,
     // leaving headroom for the spacer + three-dot button at the right.
     let avail_width = (window_width - 2.0 * SPACING_MD).max(0.0);
-    let max_title_chars = ((avail_width * 0.50) / theme.char_advance(theme.sizes.header_title))
+    let max_title_chars = ((avail_width * 0.50) / theme.char_advance(theme.sizes.chrome))
         .floor()
         .max(12.0) as usize;
     // No title text on welcome/library panes (None): the bar shows
@@ -37,7 +37,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
         bar = bar.push(
             text(title_str)
                 .font(font)
-                .size(theme.sizes.header_title)
+                .size(theme.sizes.chrome)
                 .color(to_iced_color(palette.base05))
                 .wrapping(text::Wrapping::None)
                 ._boxed(),
@@ -72,7 +72,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
     ._boxed();
 
     if show_chapter && let Some(ch) = chapter {
-        let max_ch_chars = ((avail_width * 0.38) / theme.char_advance(theme.sizes.header_chapter))
+        let max_ch_chars = ((avail_width * 0.38) / theme.char_advance(theme.sizes.chrome))
             .floor()
             .max(10.0) as usize;
         let ch_str = super::truncate_ellipsis(ch, max_ch_chars);
@@ -80,7 +80,7 @@ pub fn header_bar<'a, M: Clone + 'a>(
             mouse_area(
                 text(ch_str)
                     .font(font)
-                    .size(theme.sizes.header_chapter)
+                    .size(theme.sizes.chrome)
                     .color(to_iced_color(palette.base04))
                     .wrapping(text::Wrapping::None),
             )

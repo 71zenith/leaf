@@ -36,7 +36,7 @@ impl AppState {
         let mut page = visual_state.cursor.page;
         // Bound the walk: crossing hundreds of blank pages (image-only
         // CBZ spreads) must not freeze the UI extracting every page.
-        for _ in 0..self.config.raw.general.visual_walk_cap {
+        for _ in 0..crate::config::constants::VISUAL_WALK_CAP {
             if forward {
                 page += 1;
                 if page >= total {
@@ -205,7 +205,7 @@ impl AppState {
         // Probe for the nearest text-bearing page, bounded: a
         // textless document (image-only CBZ) must not extract every
         // page just to discover there is nothing to land on.
-        let probe_cap = self.config.raw.general.visual_probe_cap;
+        let probe_cap = crate::config::constants::VISUAL_PROBE_CAP;
         let mut effective_page = target.min(total - 1);
         let mut probe = effective_page;
         let mut scanned = 0usize;

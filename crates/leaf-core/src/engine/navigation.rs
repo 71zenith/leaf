@@ -332,7 +332,7 @@ impl AppState {
     }
 
     pub fn step_smooth_scroll(&mut self, dt_secs: f32) -> bool {
-        let speed = self.config.raw.view.smooth_scroll_speed;
+        let speed = crate::config::constants::SMOOTH_SCROLL_SPEED;
         let mut still = false;
         for pane in self.layout.iter_mut() {
             if pane.is_smooth_animating() {

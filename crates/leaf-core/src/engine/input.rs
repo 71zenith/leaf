@@ -28,13 +28,19 @@ impl AppState {
     /// Returns `Some(suppress_repeat)` when the library filter consumes
     /// the key, or `None` for navigation arrows that fall through.
     fn handle_library_filter_key(&mut self, raw: &RawKeyInput) -> Option<bool> {
-        let filter_action = crate::keymap::canonicalize_key(raw)
-            .and_then(|tok| self.config.raw.keymap.filter.get(&tok))
-            .and_then(|v| match v {
-                crate::config::BindingValue::Command(c) => Some(c.clone()),
-                crate::config::BindingValue::Detailed { cmd, .. } => cmd.clone(),
-                crate::config::BindingValue::Chain(_) => None,
-            });
+        let filter_action = crate::keymap::canonicalize_key(raw).and_then(|tok| {
+            self.config
+                .raw
+                .keymap
+                .picker
+                .get(&tok)
+                .and_then(|v| match v {
+                    crate::config::BindingValue::Command(c) => Some(c.clone()),
+                    crate::config::BindingValue::Detailed { cmd, .. } => cmd.clone(),
+                    crate::config::BindingValue::Chain(_) => None,
+                })
+                .or_else(|| (tok == "Backspace").then(|| "backspace".to_owned()))
+        });
         match filter_action.as_deref() {
             Some("cancel") => {
                 self.handle_library_filter_cancel();
@@ -241,7 +247,7 @@ impl AppState {
             "zen" => "view.toggle_zen",
             "toc" => "picker.toc",
             "commands" => "picker.commands",
-            "recent" => "picker.recent",
+            "recent" => "picker.buffers",
             _ => "",
         };
         if cmd.is_empty() {

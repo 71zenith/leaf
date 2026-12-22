@@ -1,6 +1,42 @@
 use super::super::*;
 
 impl AppState {
+    pub(in crate::engine) fn open_centered_text_card(
+        &mut self,
+        title: String,
+        full_text: String,
+        preferred_w: f32,
+        preferred_h: f32,
+    ) {
+        let pane = self.active_pane();
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let lines: Vec<String> = full_text.lines().map(str::to_owned).collect();
+        self.float = Some(FloatSurfaceState {
+            pane_id: pane.id,
+            tier: FloatTier::Focused,
+            anchor_pane_rect: [
+                ((viewport_w - preferred_w).max(16.0)) * 0.5,
+                (viewport_h * 0.25).max(16.0),
+                preferred_w,
+                20.0,
+            ],
+            preferred_w,
+            preferred_h,
+            hover_seq: self.hover_grace_seq,
+            pointer_over_link: false,
+            pointer_over_card: false,
+            payload: FloatPayload::TextCard {
+                title,
+                lines,
+                full_text,
+                scroll_line: 0,
+                visible_lines: crate::float::FLOAT_VISIBLE_PIPE_LINES,
+                jump_target: None,
+                dismiss_on_unhandled: false,
+            },
+        });
+    }
+
     /// Peek the link/image under the cursor (Tier-1 hover float;
     /// external links toast their URL). Returns true when handled.
     pub(super) fn peek_link_or_image_at(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> bool {
@@ -8,8 +44,8 @@ impl AppState {
             let anchor = self.link_rect_in_pane(pane_id, &link).unwrap_or([
                 pane_pos.0,
                 pane_pos.1,
-                self.config.raw.floats.peek_anchor_width,
-                self.config.raw.floats.peek_anchor_height,
+                crate::config::constants::FLOAT_PEEK_ANCHOR_WIDTH,
+                crate::config::constants::FLOAT_PEEK_ANCHOR_HEIGHT,
             ]);
             self.peek_link(pane_id, &link, anchor, FloatTier::Hover);
             return true;
@@ -36,8 +72,8 @@ impl AppState {
             let anchor = self.link_rect_in_pane(pane_id, &synthetic).unwrap_or([
                 pane_pos.0,
                 pane_pos.1,
-                self.config.raw.floats.peek_anchor_width,
-                self.config.raw.floats.peek_anchor_height,
+                crate::config::constants::FLOAT_PEEK_ANCHOR_WIDTH,
+                crate::config::constants::FLOAT_PEEK_ANCHOR_HEIGHT,
             ]);
             self.open_link_peek_float(pane_id, &synthetic, anchor, FloatTier::Hover);
             return true;
@@ -160,12 +196,15 @@ impl AppState {
             && link.uri.contains('#')
             && let Some(text) = extract_epub_footnote(&buffer.path, &link.uri)
         {
-            FloatPayload::EpubFootnote {
+            let lines = text.lines().map(str::to_owned).collect();
+            FloatPayload::TextCard {
                 title: format!("Footnote · p.{}", target_page + 1),
-                plain_text: text,
-                target_page,
-                norm_y,
+                lines,
+                full_text: text,
                 scroll_line: 0,
+                visible_lines: crate::float::FLOAT_VISIBLE_FOOTNOTE_LINES,
+                jump_target: Some((target_page, norm_y)),
+                dismiss_on_unhandled: true,
             }
         } else {
             let clamped_page = clamp_page(target_page, buffer);
@@ -188,7 +227,7 @@ impl AppState {
                     sz.height,
                     layout.scale,
                     self.scale_factor,
-                    self.config.raw.render.max_texture_edge,
+                    crate::config::constants::MAX_TEXTURE_EDGE,
                 );
                 let job = RenderPageJob {
                     pane_id,
@@ -211,24 +250,27 @@ impl AppState {
 
         let (pw, ph) = match payload {
             FloatPayload::PdfLinkPeek { .. } => (
-                self.config.raw.floats.peek_link_width,
-                self.config.raw.floats.peek_link_height,
+                crate::config::constants::FLOAT_PEEK_LINK_WIDTH,
+                crate::config::constants::FLOAT_PEEK_LINK_HEIGHT,
             ),
-            FloatPayload::EpubFootnote { .. } => (
-                self.config.raw.floats.peek_footnote_width,
-                self.config.raw.floats.peek_footnote_height,
+            FloatPayload::TextCard {
+                jump_target: Some(_),
+                ..
+            } => (
+                crate::config::constants::FLOAT_PEEK_FOOTNOTE_WIDTH,
+                crate::config::constants::FLOAT_PEEK_FOOTNOTE_HEIGHT,
             ),
-            FloatPayload::PipeOutput { .. } => (
-                self.config.raw.floats.pipe_width,
-                self.config.raw.floats.pipe_height,
+            FloatPayload::TextCard { .. } => (
+                crate::config::constants::FLOAT_PIPE_WIDTH,
+                crate::config::constants::FLOAT_PIPE_HEIGHT,
             ),
             FloatPayload::SettingsMenu { .. } => (
-                self.config.raw.floats.settings_width,
-                self.config.raw.floats.settings_height,
+                crate::config::constants::FLOAT_SETTINGS_WIDTH,
+                crate::config::constants::FLOAT_SETTINGS_HEIGHT,
             ),
             FloatPayload::Dictionary { .. } => (
-                self.config.raw.dict.float_max_width,
-                self.config.raw.dict.float_max_height,
+                crate::config::constants::DICT_FLOAT_MAX_WIDTH,
+                crate::config::constants::DICT_FLOAT_MAX_HEIGHT,
             ),
         };
         self.float = Some(FloatSurfaceState {

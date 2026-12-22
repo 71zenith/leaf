@@ -16,16 +16,16 @@ impl AppState {
                     self.config.raw.magnify.height,
                 ),
                 crate::pane::MagnifyLimits {
-                    min_zoom: self.config.raw.magnify.min_zoom,
-                    max_zoom: self.config.raw.magnify.max_zoom,
-                    jitter_px: self.config.raw.magnify.jitter_px,
+                    min_zoom: crate::config::constants::MAGNIFY_MIN_ZOOM,
+                    max_zoom: crate::config::constants::MAGNIFY_MAX_ZOOM,
+                    jitter_px: crate::config::constants::MAGNIFY_JITTER_PX,
                     box_min: (
-                        self.config.raw.magnify.box_min_width,
-                        self.config.raw.magnify.box_min_height,
+                        crate::config::constants::MAGNIFY_BOX_MIN_WIDTH,
+                        crate::config::constants::MAGNIFY_BOX_MIN_HEIGHT,
                     ),
                     box_max: (
-                        self.config.raw.magnify.box_max_width,
-                        self.config.raw.magnify.box_max_height,
+                        crate::config::constants::MAGNIFY_BOX_MAX_WIDTH,
+                        crate::config::constants::MAGNIFY_BOX_MAX_HEIGHT,
                     ),
                 },
             ));
@@ -135,8 +135,8 @@ impl AppState {
             &epub_cfg,
             mu_idx,
             [nx0.min(nx1), ny0.min(ny1), nx0.max(nx1), ny0.max(ny1)],
-            self.config.raw.render.region_copy_dpi,
-            self.config.raw.render.region_copy_max_edge,
+            crate::config::constants::REGION_COPY_DPI,
+            crate::config::constants::REGION_COPY_MAX_EDGE,
         ) {
             Ok(crop_path) => {
                 let target_pipe = reg.pipe_name.or_else(|| {

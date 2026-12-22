@@ -174,8 +174,8 @@ impl AppState {
             let format = buffer.format;
             let epub_cfg = self.config.raw.epub.clone();
             let mu_idx = buffer.mupdf_page_index(page as usize);
-            let region_copy_dpi = self.config.raw.render.region_copy_dpi;
-            let region_copy_max_edge = self.config.raw.render.region_copy_max_edge;
+            let region_copy_dpi = crate::config::constants::REGION_COPY_DPI;
+            let region_copy_max_edge = crate::config::constants::REGION_COPY_MAX_EDGE;
             let tx = self.worker_events_tx.clone();
             let spawn_result = std::thread::Builder::new()
                 .name("leaf-image-copy".to_owned())

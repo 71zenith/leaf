@@ -7,7 +7,7 @@ impl AppState {
     pub fn pointer_edge_step(&mut self, pane_id: PaneId) {
         let stepped = self.selection_edge_step(pane_id) || self.visual_edge_step(pane_id);
         if stepped {
-            let delay_ms = self.config.raw.view.edge_scroll_ms;
+            let delay_ms = crate::config::constants::EDGE_SCROLL_MS;
             self.pending_effects
                 .push(EngineEffect::ScheduleSelectionEdgeTick { pane_id, delay_ms });
         }
@@ -117,9 +117,9 @@ impl AppState {
             Some((prev_t, prev_pane, prev_pos, prev_count))
                 if prev_pane == pane_id
                     && now.duration_since(prev_t)
-                        <= Duration::from_millis(self.config.raw.mouse.double_click_ms)
+                        <= Duration::from_millis(crate::config::constants::DOUBLE_CLICK_MS)
                     && (pane_pos.0 - prev_pos.0).hypot(pane_pos.1 - prev_pos.1)
-                        <= self.config.raw.mouse.double_click_px =>
+                        <= crate::config::constants::DOUBLE_CLICK_PX =>
             {
                 (prev_count % 3) + 1
             }
@@ -137,7 +137,7 @@ impl AppState {
             return None;
         }
         let viewport_h = pane.last_viewport.1;
-        let edge_px = self.config.raw.view.edge_scroll_px;
+        let edge_px = crate::config::constants::EDGE_SCROLL_PX;
         if pos.1 < edge_px {
             Some(-1)
         } else if pos.1 > viewport_h - edge_px {
@@ -157,8 +157,8 @@ impl AppState {
         match view.scroll_mode {
             ScrollMode::Paged => self.turn_row(slot, dir as isize),
             ScrollMode::Continuous => {
-                let step =
-                    (viewport_h * self.config.raw.mouse.edge_step_ratio).max(view.scroll_step_px);
+                let step = (viewport_h * crate::config::constants::EDGE_STEP_RATIO)
+                    .max(view.scroll_step_px);
                 self.scroll_pane_by(slot, 0.0, dir as f32 * step);
             }
         }

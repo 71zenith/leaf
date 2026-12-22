@@ -48,7 +48,7 @@ impl AppState {
 
         let case_sensitive =
             crate::search::is_query_case_sensitive(&trimmed, self.config.raw.search.case_mode);
-        let max_hits = self.config.raw.search.max_hits;
+        let max_hits = crate::config::constants::SEARCH_MAX_HITS;
         let total_pages = buffer.page_count();
         let job = SearchDocumentJob {
             buffer_id,
@@ -114,7 +114,7 @@ impl AppState {
         if !picker.source.is_search() {
             return;
         }
-        let backward = picker.source == PickerSource::SearchBackward;
+        let backward = picker.source.is_search_backward();
         let query = picker.query.clone();
         if query.trim().chars().count() < 2 {
             return;

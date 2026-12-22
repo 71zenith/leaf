@@ -161,12 +161,7 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::with_aliases(
         "view.toggle_shader",
         "Cycle pane shader (none -> dark -> sepia)",
-        &["shader"],
-    ),
-    CommandSpec::with_aliases(
-        "view.toggle_dark",
-        "Toggle Smart Dark Mode shader in active pane",
-        &["dark"],
+        &["shader", "dark"],
     ),
     CommandSpec::with_aliases(
         "view.toggle_spread",
@@ -215,8 +210,6 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         &["vsplit", "vsp", "vs"],
     ),
     CommandSpec::new("pane.focus_next", "Switch focus between split panes"),
-    CommandSpec::new("pane.focus_left", "Focus left split pane"),
-    CommandSpec::new("pane.focus_right", "Focus right split pane"),
     CommandSpec::new("pane.swap", "Swap primary and secondary panes"),
     CommandSpec::new(
         "pane.toggle_sync_scroll",
@@ -266,15 +259,14 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     ),
     CommandSpec::with_aliases(
         "picker.buffers",
-        "Switch open buffer (MRU)",
-        &["b", "buffers"],
+        "Switch open buffer or recent file (MRU)",
+        &["b", "buffers", "recent"],
     ),
-    CommandSpec::with_aliases("picker.recent", "Open recent files", &["recent"]),
     CommandSpec::with_aliases("picker.toc", "Open Table of Contents", &["toc"]),
     CommandSpec::with_aliases(
-        "picker.bookmarks",
-        "Open Bookmarks (local + cross-buffer)",
-        &["marks", "bookmarks"],
+        "picker.annotations",
+        "Browse bookmarks and highlights",
+        &["marks", "bookmarks", "highlights"],
     ),
     CommandSpec::new("link.follow", "Show on-canvas link hints and jump (f)"),
     CommandSpec::new(
@@ -390,13 +382,9 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         "Run system Tesseract OCR on a selected region",
         &["ocr"],
     ),
-    CommandSpec::new(
-        "dict.lookup_selection",
-        "Look up selected word or phrase in English dictionaries",
-    ),
     CommandSpec::with_aliases(
         "dict.lookup",
-        "Look up a word or phrase (:dict <term>)",
+        "Look up a word, phrase, or active selection (:dict [term])",
         &["dict"],
     ),
     CommandSpec::new(
@@ -431,7 +419,6 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         "highlight.remove",
         "Remove a highlight by id or last on current page",
     ),
-    CommandSpec::new("picker.highlights", "Browse document highlights"),
     CommandSpec::new("highlight.export", "Export document highlights as Markdown"),
     CommandSpec::new(
         "visual.enter",

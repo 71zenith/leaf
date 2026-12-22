@@ -1,34 +1,64 @@
 use super::*;
 
+pub(super) struct ActiveSelection {
+    pub(super) buffer_id: BufferId,
+    pub(super) page: u32,
+    pub(super) text: String,
+    pub(super) rects: Vec<[f32; 4]>,
+}
+
 impl AppState {
+    /// Extract non-empty text and page highlight rects from the active visual
+    /// or mouse selection so highlights, TTS, and lookups share one seam.
+    pub(super) fn active_selection(&mut self) -> Option<ActiveSelection> {
+        if let Some((first, last)) = self.visual_bounds()
+            && let Some(v) = &self.visual
+        {
+            let buffer_id = v.buffer_id;
+            let linewise = v.kind == crate::pane::visual::VisualKind::Line;
+            let text = self.visual_range_text(first, last, linewise);
+            if text.trim().is_empty() {
+                return None;
+            }
+            let rects = self.visual_rects_for_page(buffer_id, first.page);
+            Some(ActiveSelection {
+                buffer_id,
+                page: first.page,
+                text,
+                rects,
+            })
+        } else if let Some(sel) = self.selection.clone() {
+            let buffer_id = sel.version.buffer_id;
+            let page = sel.ordered().0.0;
+            let text = self
+                .selection_yank_text(&sel)
+                .filter(|t| !t.trim().is_empty())?;
+            let rects = self
+                .buffers
+                .get(buffer_id)
+                .map(|b| self.selection_line_rects(&b.page_key(page)))
+                .unwrap_or_default();
+            Some(ActiveSelection {
+                buffer_id,
+                page,
+                text,
+                rects,
+            })
+        } else {
+            None
+        }
+    }
+
     /// Save the active visual or mouse selection as a persistent highlight
     /// (with an optional short note).
     pub fn highlight_add(&mut self, note: String) {
-        let extracted: Option<(BufferId, u32, Vec<[f32; 4]>, String)> = if let Some((first, last)) =
-            self.visual_bounds()
-            && let Some(v) = &self.visual
-        {
-            let bid = v.buffer_id;
-            let linewise = v.kind == crate::pane::visual::VisualKind::Line;
-            let txt = self.visual_range_text(first, last, linewise);
-            let rects = self.visual_rects_for_page(bid, first.page);
-            (!txt.trim().is_empty()).then_some((bid, first.page, rects, txt))
-        } else if let Some(sel) = self.selection.clone() {
-            let bid = sel.version.buffer_id;
-            let page = sel.ordered().0.0;
-            let rects = self
-                .buffers
-                .get(bid)
-                .map(|b| self.selection_line_rects(&b.page_key(page)))
-                .unwrap_or_default();
-            self.selection_yank_text(&sel)
-                .filter(|t| !t.trim().is_empty())
-                .map(|txt| (bid, page, rects, txt))
-        } else {
-            None
-        };
-
-        let Some((buffer_id, page, rects, text)) = extracted else {
+        let Some(ActiveSelection {
+            buffer_id,
+            page,
+            text,
+            rects,
+        }) = self.active_selection()
+        else {
             self.push_toast(
                 NotifySeverity::Warn,
                 "No selection",

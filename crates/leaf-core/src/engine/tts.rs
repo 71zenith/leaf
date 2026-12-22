@@ -69,8 +69,8 @@ impl AppState {
             .is_some_and(|b| b.format == crate::buffer::DocFormat::Epub);
         let filter = crate::tts::TtsFilterOptions {
             skip_headers_footers: self.config.raw.tts.skip_headers_footers,
-            header_margin: self.config.raw.tts.header_margin,
-            footer_margin: self.config.raw.tts.footer_margin,
+            header_margin: crate::config::constants::TTS_HEADER_MARGIN,
+            footer_margin: crate::config::constants::TTS_FOOTER_MARGIN,
             apply_margin_bands: !is_epub,
         };
         let Some(text) = self.ensure_page_text(buffer_id, page_idx) else {
@@ -182,24 +182,13 @@ impl AppState {
             );
             return;
         }
-        let extracted: Option<(BufferId, u32, String)> = if let Some((first, last)) =
-            self.visual_bounds()
-            && let Some(v) = &self.visual
-        {
-            let bid = v.buffer_id;
-            let linewise = v.kind == crate::pane::visual::VisualKind::Line;
-            let txt = self.visual_range_text(first, last, linewise);
-            (!txt.trim().is_empty()).then_some((bid, first.page, txt))
-        } else if let Some(sel) = self.selection.clone() {
-            let bid = sel.version.buffer_id;
-            let page = sel.ordered().0.0;
-            self.selection_yank_text(&sel)
-                .filter(|t| !t.trim().is_empty())
-                .map(|txt| (bid, page, txt))
-        } else {
-            None
-        };
-        let Some((buffer_id, page_idx, selected)) = extracted else {
+        let Some(super::highlights::ActiveSelection {
+            buffer_id,
+            page: page_idx,
+            text: selected,
+            ..
+        }) = self.active_selection()
+        else {
             self.push_toast(
                 NotifySeverity::Warn,
                 "No selection",

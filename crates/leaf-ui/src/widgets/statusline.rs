@@ -46,7 +46,7 @@ pub fn statusline<'a, M: Clone + 'a>(
     on_zoom_click: M,
 ) -> Element<'a, M> {
     let palette = &theme.palette;
-    let size = theme.sizes.statusline;
+    let size = theme.sizes.chrome;
     let hairline = theme.hairline();
     let font = theme.font();
     let bold_font = theme.bold_font();

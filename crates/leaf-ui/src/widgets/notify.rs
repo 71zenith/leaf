@@ -56,7 +56,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         let mut text_column = column![
             text(item.title.clone())
                 .font(bold_font)
-                .size(theme.sizes.notify_title)
+                .size(theme.sizes.notify_title())
                 .color(title_color)
                 .wrapping(text::Wrapping::WordOrGlyph)
                 ._boxed()
@@ -67,7 +67,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
             text_column = text_column.push(
                 text(item.body.clone())
                     .font(font)
-                    .size(theme.sizes.notify_body)
+                    .size(theme.sizes.caption)
                     .color(body_color)
                     .wrapping(text::Wrapping::WordOrGlyph)
                     ._boxed(),

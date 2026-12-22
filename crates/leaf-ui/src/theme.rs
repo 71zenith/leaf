@@ -124,13 +124,11 @@ impl UiTheme {
     }
 
     pub fn header_height(&self) -> f32 {
-        (self.sizes.header_title.max(self.sizes.header_chapter) * 1.9)
-            .round()
-            .max(22.0)
+        (self.sizes.chrome * 1.9).round().max(22.0)
     }
 
     pub fn statusline_height(&self) -> f32 {
-        (self.sizes.statusline * 1.95).round().max(20.0)
+        (self.sizes.chrome * 1.95).round().max(20.0)
     }
 
     pub fn progress_bar_height(&self) -> f32 {
@@ -139,12 +137,12 @@ impl UiTheme {
     }
 
     pub fn picker_row_height(&self) -> f32 {
-        (self.sizes.picker_label.max(self.sizes.picker_marginalia) * 1.95)
+        (self.sizes.picker.max(self.sizes.picker_marginalia()) * 1.95)
             .round()
             .max(24.0)
     }
 
     pub fn float_header_height(&self) -> f32 {
-        (self.sizes.which_key * 1.95).round().max(24.0)
+        (self.sizes.overlay * 1.95).round().max(24.0)
     }
 }

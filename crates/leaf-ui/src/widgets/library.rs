@@ -188,7 +188,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         container(
             text("Loading library…")
                 .font(font)
-                .size(ui.sizes.picker_label)
+                .size(ui.sizes.picker)
                 .color(secondary_foreground),
         )
         .width(Length::Fill)
@@ -205,7 +205,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         container(
             text(empty_msg)
                 .font(font)
-                .size(ui.sizes.which_key)
+                .size(ui.sizes.overlay)
                 .color(secondary_foreground),
         )
         .width(Length::Fill)
@@ -220,7 +220,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         let vis_bot = library.scroll_y + body_h;
         let mut first_drawn_y: Option<f32> = None;
 
-        let label_advance = ui.char_advance(ui.sizes.picker_label);
+        let label_advance = ui.char_advance(ui.sizes.picker);
 
         for section in &library.visible_sections {
             if section.items.is_empty() {
@@ -369,9 +369,9 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     if library.filter_editing {
         let match_count = format!("{} matches", library.total_visible_items());
         let match_count_width =
-            match_count.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
+            match_count.chars().count() as f32 * ui.char_advance(ui.sizes.chrome);
         let prompt_avail = (inner_w - match_count_width - SPACING_LG).max(40.0);
-        let max_prompt_chars = (prompt_avail / ui.char_advance(ui.sizes.picker_prompt))
+        let max_prompt_chars = (prompt_avail / ui.char_advance(ui.sizes.picker))
             .floor()
             .max(8.0) as usize;
         let raw_prompt = format!("/ {}_", library.filter_query);
@@ -381,7 +381,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 container(
                     text(prompt_line)
                         .font(font)
-                        .size(ui.sizes.picker_prompt)
+                        .size(ui.sizes.picker)
                         .color(active_foreground)
                         .wrapping(text::Wrapping::None),
                 )
@@ -389,7 +389,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                 .clip(true),
                 text(match_count)
                     .font(font)
-                    .size(ui.sizes.statusline)
+                    .size(ui.sizes.chrome)
                     .color(secondary_foreground)
                     .wrapping(text::Wrapping::None),
             ]
@@ -430,10 +430,9 @@ fn section_header<'a, M: 'a>(
     let bold_font = ui.bold_font();
     let font = ui.font();
     let section_count_label = format!("{}", section.items.len());
-    let count_width =
-        section_count_label.chars().count() as f32 * ui.char_advance(ui.sizes.statusline);
+    let count_width = section_count_label.chars().count() as f32 * ui.char_advance(ui.sizes.chrome);
     let title_budget = (inner_w - count_width - SPACING_LG).max(40.0);
-    let max_section_chars = (title_budget / ui.char_advance(ui.sizes.statusline))
+    let max_section_chars = (title_budget / ui.char_advance(ui.sizes.chrome))
         .floor()
         .max(6.0) as usize;
     let section_title = super::truncate_ellipsis(&section.name.to_uppercase(), max_section_chars);
@@ -442,7 +441,7 @@ fn section_header<'a, M: 'a>(
         container(
             text(section_title)
                 .font(bold_font)
-                .size(ui.sizes.statusline)
+                .size(ui.sizes.chrome)
                 .color(primary_foreground)
                 .wrapping(text::Wrapping::None),
         )
@@ -450,7 +449,7 @@ fn section_header<'a, M: 'a>(
         .clip(true),
         text(section_count_label)
             .font(font)
-            .size(ui.sizes.statusline)
+            .size(ui.sizes.chrome)
             .color(secondary_foreground)
             .wrapping(text::Wrapping::None),
     ]
@@ -531,7 +530,7 @@ fn grid_card<'a, M: Clone + 'a>(
         container(
             text(item.primary_format_str(format_priority))
                 .font(font)
-                .size(ui.sizes.statusline)
+                .size(ui.sizes.chrome)
                 .color(to_iced_color(palette.base0f))
                 .wrapping(text::Wrapping::None),
         )
@@ -566,8 +565,8 @@ fn grid_card<'a, M: Clone + 'a>(
             ._boxed()
     };
 
-    let title_sz = ui.sizes.picker_label;
-    let sub_sz = ui.sizes.picker_marginalia;
+    let title_sz = ui.sizes.picker;
+    let sub_sz = ui.sizes.picker_marginalia();
     let title_adv = ui.char_advance(title_sz);
     let sub_adv = ui.char_advance(sub_sz);
     let chars_per_line = ((card_w - 14.0) / title_adv).floor().max(8.0) as usize;
@@ -700,7 +699,7 @@ fn list_row<'a, M: Clone + 'a>(
         column![
             text(super::truncate_ellipsis(item.title(), title_budget))
                 .font(font)
-                .size(ui.sizes.picker_label)
+                .size(ui.sizes.picker)
                 .color(title_color)
                 .wrapping(text::Wrapping::None),
             text(super::truncate_ellipsis(
@@ -708,7 +707,7 @@ fn list_row<'a, M: Clone + 'a>(
                 title_budget + 4
             ))
             .font(font)
-            .size(ui.sizes.statusline)
+            .size(ui.sizes.chrome)
             .color(auth_color)
             .wrapping(text::Wrapping::None),
         ]
@@ -718,7 +717,7 @@ fn list_row<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .clip(true);
 
-    let sub_adv = ui.char_advance(ui.sizes.statusline).max(1.0);
+    let sub_adv = ui.char_advance(ui.sizes.chrome).max(1.0);
     let vol_chars = (76.0 / sub_adv).floor().max(5.0) as usize;
     let fmt_chars = (86.0 / sub_adv).floor().max(6.0) as usize;
     let volume_text = super::truncate_ellipsis(&item.list_volume_column(section_kind), vol_chars);
@@ -737,7 +736,7 @@ fn list_row<'a, M: Clone + 'a>(
             container(
                 text(volume_text)
                     .font(font)
-                    .size(ui.sizes.statusline)
+                    .size(ui.sizes.chrome)
                     .color(secondary_foreground)
                     .wrapping(text::Wrapping::None),
             )
@@ -752,7 +751,7 @@ fn list_row<'a, M: Clone + 'a>(
             container(
                 text(format_progress)
                     .font(font)
-                    .size(ui.sizes.statusline)
+                    .size(ui.sizes.chrome)
                     .color(if item.is_missing() {
                         muted_foreground
                     } else {

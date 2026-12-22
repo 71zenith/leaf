@@ -350,8 +350,8 @@ impl AppState {
             .filter(|p| p.buffer_id == Some(buffer_id))
             .map(|p| p.anchor.anchor_page)
             .collect();
-        let measure_max_pages = self.config.raw.render.measure_max_pages;
-        let measure_anchor_window = self.config.raw.render.measure_anchor_window as i64;
+        let measure_max_pages = crate::config::constants::MEASURE_MAX_PAGES;
+        let measure_anchor_window = crate::config::constants::MEASURE_ANCHOR_WINDOW as i64;
         pages
             .iter()
             .enumerate()
