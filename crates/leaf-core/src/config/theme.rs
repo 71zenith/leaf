@@ -2,11 +2,14 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_BASE16_MONO_TOML: &str =
     include_str!("../../../../defaults/themes/base16_mono.toml");
-pub const BUILTIN_THEME_NAMES: &[&str] = &["base16_mono", "gruvbox_dark", "nord"];
+pub const BUILTIN_THEME_NAMES: &[&str] = &["base16_mono", "base16_light", "gruvbox_dark", "nord"];
 
 pub fn builtin_theme_toml(name: &str) -> Option<&'static str> {
     match name {
         "base16_mono" => Some(DEFAULT_BASE16_MONO_TOML),
+        "base16_light" => Some(include_str!(
+            "../../../../defaults/themes/base16_light.toml"
+        )),
         "gruvbox_dark" => Some(include_str!(
             "../../../../defaults/themes/gruvbox_dark.toml"
         )),

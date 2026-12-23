@@ -1,6 +1,8 @@
 mod bookmarks;
 mod commands;
 mod dict;
+pub mod diff;
+pub mod downloads;
 mod highlights;
 mod input;
 mod layout;
@@ -21,6 +23,7 @@ mod surface;
 mod tts;
 mod visual;
 mod worker;
+pub mod workspaces;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -427,6 +430,8 @@ impl AppState {
             .enabled
             .then(|| sessions::ReadingSession {
                 started_at: clock.now(),
+                paused_at: None,
+                accumulated_secs: 0,
                 target_secs: None,
                 pages_read: HashSet::new(),
                 completed_notified: false,
@@ -547,8 +552,8 @@ impl AppState {
         title: impl Into<String>,
         body: impl Into<String>,
     ) {
-        let info_ms = crate::config::constants::TOAST_DURATION_MS;
-        let err_ms = crate::config::constants::TOAST_ERROR_DURATION_MS;
+        let info_ms = self.config.raw.general.toast_duration_ms;
+        let err_ms = info_ms.max(crate::config::constants::TOAST_ERROR_DURATION_MS);
         let item = self
             .toasts
             .push_with_durations(severity, title, body, info_ms, err_ms);
@@ -1208,6 +1213,25 @@ impl AppState {
             node = node.children.get(part)?;
         }
         node.label.clone()
+    }
+
+    pub fn welcome_shortcut_action(&self, token: &str) -> Option<CommandInvocation> {
+        let mut node = &self.trie.welcome;
+        for part in token.split_whitespace() {
+            node = node.children.get(part)?;
+        }
+        node.action.as_ref()?.first().cloned()
+    }
+
+    /// Most recently read book `(path, title, progress_pct)` for the welcome screen.
+    pub fn last_read_book(&self) -> Option<(PathBuf, String, Option<u32>)> {
+        let entry = self.recent_files.first()?;
+        let pct = self.saved_docs.get(&entry.path).and_then(|s| {
+            (s.total_pages > 0)
+                .then(|| (((s.page + 1) as f32 / s.total_pages as f32) * 100.0).round() as u32)
+                .map(|p| p.min(100))
+        });
+        Some((entry.path.clone(), entry.title.clone(), pct))
     }
 
     /// Drop input owners that no longer belong to the focused pane.

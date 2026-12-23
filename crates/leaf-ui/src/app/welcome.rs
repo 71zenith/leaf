@@ -126,8 +126,11 @@ impl LeafApp {
         let rule = container(crate::widgets::hairline_h(rule_color, ui.hairline()))
             .width(Length::Fixed(rule_width));
 
-        let hint_row = |key: &str, description: &str| -> Element<'a, Message> {
-            row![
+        let hint_row = |key: &str,
+                        description: &str,
+                        action: Option<leaf_core::command::CommandInvocation>|
+         -> Element<'a, Message> {
+            let r = row![
                 container(
                     text(key.to_owned())
                         .font(bold_font)
@@ -143,8 +146,17 @@ impl LeafApp {
                     .wrapping(text::Wrapping::None),
             ]
             .spacing(SPACING_SM)
-            .align_y(Vertical::Center)
-            ._boxed()
+            .align_y(Vertical::Center);
+            if let Some(cmd) = action {
+                mouse_area(container(r).padding([2.0, crate::theme::SPACING_XS]))
+                    .interaction(iced::mouse::Interaction::Pointer)
+                    .on_press(Message::PickerCommand(cmd))
+                    ._boxed()
+            } else {
+                container(r)
+                    .padding([2.0, crate::theme::SPACING_XS])
+                    ._boxed()
+            }
         };
 
         // Shortcut rows come from the effective welcome keymap: each
@@ -153,13 +165,54 @@ impl LeafApp {
         let mut hints = column![].spacing(SPACING_SM);
         for token in &welcome_config.shortcuts {
             if let Some(label) = self.engine.welcome_shortcut_label(token) {
-                hints = hints.push(hint_row(token, &label));
+                let action = self.engine.welcome_shortcut_action(token);
+                hints = hints.push(hint_row(token, &label, action));
             }
         }
 
-        let body = column![greeting, rule, hints]
+        let mut body = column![greeting, rule, hints]
             .spacing(SPACING_LG)
             .align_x(Horizontal::Center);
+
+        // Single-row "last read" resume link — tasteful, zero bloat.
+        if let Some((path, title, pct)) = self.engine.last_read_book() {
+            let resume_rule = container(crate::widgets::hairline_h(rule_color, ui.hairline()))
+                .width(Length::Fixed(rule_width))
+                ._boxed();
+            let display_title = crate::widgets::truncate_ellipsis(&title, 34);
+            let mut resume_row = row![
+                text("LAST")
+                    .font(bold_font)
+                    .size(ui.sizes.caption)
+                    .color(muted)
+                    .wrapping(text::Wrapping::None)
+                    ._boxed(),
+                text(display_title)
+                    .font(font)
+                    .size(hint_size)
+                    .color(foreground)
+                    .wrapping(text::Wrapping::None)
+                    ._boxed(),
+            ]
+            .spacing(SPACING_SM)
+            .align_y(Vertical::Center);
+            if let Some(p) = pct {
+                resume_row = resume_row.push(
+                    text(format!("{p}%"))
+                        .font(bold_font)
+                        .size(ui.sizes.caption)
+                        .color(key_color)
+                        .wrapping(text::Wrapping::None)
+                        ._boxed(),
+                );
+            }
+            let resume_btn = mouse_area(container(resume_row).padding([4.0, SPACING_SM]))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(Message::OpenPath(path))
+                ._boxed();
+            body = body.push(resume_rule);
+            body = body.push(resume_btn);
+        }
 
         let box_el = container(body)
             .width(Length::Fill)

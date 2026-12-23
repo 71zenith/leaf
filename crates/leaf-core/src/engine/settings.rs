@@ -50,6 +50,12 @@ impl AppState {
             ),
             row(
                 None,
+                "spread_offset",
+                "Cover offset",
+                on_off(view.spread_offset),
+            ),
+            row(
+                None,
                 "direction",
                 "Direction",
                 if view.direction == crate::pane::ReadingDirection::Rtl {
@@ -74,6 +80,35 @@ impl AppState {
             row(None, "crop", "Crop margins", on_off(self.crop_margins)),
             row(None, "zen", "Zen mode", on_off(self.zen_mode)),
             row(
+                None,
+                "header",
+                "Show header",
+                on_off(self.config.raw.view.show_header),
+            ),
+            row(
+                None,
+                "statusline",
+                "Show statusline",
+                on_off(self.config.raw.view.show_statusline),
+            ),
+            row(
+                None,
+                "progress_bar",
+                "Progress bar",
+                on_off(self.config.raw.view.show_progress_bar),
+            ),
+            row(
+                None,
+                "highlight_color",
+                "Highlight color",
+                self.config
+                    .raw
+                    .view
+                    .highlight_color
+                    .label()
+                    .to_ascii_uppercase(),
+            ),
+            row(
                 Some("TOOLS"),
                 "theme",
                 "Theme",
@@ -86,6 +121,19 @@ impl AppState {
                 "Discord presence",
                 on_off(self.config.raw.discord.enabled),
             ),
+            row(
+                None,
+                "session_pause",
+                "Session",
+                self.session_status_label()
+                    .unwrap_or_else(|| "STOPPED".to_owned()),
+            ),
+            row(
+                None,
+                "session_eta",
+                "Statusline ETA",
+                on_off(self.config.raw.session.statusline_eta),
+            ),
             row(None, "session_stats", "Reading stats", String::new()),
             row(Some("NAVIGATE"), "toc", "Table of contents", String::new()),
             row(None, "recent", "Recent files", String::new()),
@@ -97,7 +145,30 @@ impl AppState {
             tts: SettingsTtsControls {
                 state_label: tts_state,
                 speed: self.config.raw.tts.speed,
+                volume: self.config.raw.tts.volume,
+                model_ready: {
+                    let configured = self.config.raw.tts.model_dir.trim();
+                    let dir = if configured.is_empty() {
+                        self.xdg.data_dir.join("tts")
+                    } else {
+                        crate::config::expand_tilde(Path::new(configured))
+                    };
+                    dir.join("model.onnx").is_file() && dir.join("assets.json").is_file()
+                },
             },
+        }
+    }
+
+    pub fn search_status_badge(&self) -> String {
+        let case = match self.config.raw.search.case_mode {
+            crate::config::SearchCaseMode::Smart => "smart",
+            crate::config::SearchCaseMode::Sensitive => "case",
+            crate::config::SearchCaseMode::Insensitive => "nocase",
+        };
+        if self.search_whole_word {
+            format!("[{case}] [word]")
+        } else {
+            format!("[{case}]")
         }
     }
 

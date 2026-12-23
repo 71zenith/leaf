@@ -9,11 +9,12 @@ hint_chars = "asdfghjklweruiop"    # on-canvas link hint alphabet
 
 # Which-key popup
 which_key_enabled = true           # passive chord hints popup
-which_key_delay_ms = 250           # ms before passive which-key opens
+which_key_delay_ms = 300           # ms before passive which-key opens (0 = instant)
 
 # Notifications
 toast_position = "top-right"       # "top-right" | "top-left" | "bottom-right" | "bottom-left"
 toast_max_items = 5                # notifications kept on screen
+toast_duration_ms = 3500           # default info toast dwell time (ms)
 
 [window]
 width = 1280.0                     # initial window width (px)
@@ -151,9 +152,10 @@ enabled = true                     # auto-start/save reading sessions & track lo
 statusline_eta = true              # show remaining-time ETA in statusline
 ignore_paths = []                  # glob patterns excluded from session/ETA tracking
 
-[pipes.echo]
-program = "echo"                   # external argv program (no shell expansion)
-args = ["{selection}"]             # whole-token substitution only
+# Example external pipe (argv array, no shell expansion):
+# [pipes.echo]
+# program = "echo"
+# args = ["{selection}"]
 
 # ------------------------------------------------------------------------------
 # Keymaps
@@ -175,9 +177,10 @@ args = ["{selection}"]             # whole-token substitution only
 "SPC f l" = { cmd = "library.open", desc = "library" }
 "SPC s y" = { cmd = "picker.yanks", desc = "yank ring" }
 "SPC e s" = { cmd = "session.toggle", desc = "toggle session" }
+"SPC e t" = { cmd = "session.start", args = ["25"], desc = "25m focus session" }
+"SPC e p" = { cmd = "session.pause", desc = "pause/resume session" }
 "SPC e x" = { cmd = "session.stop", desc = "stop session" }
 "SPC e i" = { cmd = "session.stats", desc = "session stats" }
-"SPC e h" = { cmd = "session.history", desc = "session history" }
 "SPC t z" = { cmd = "view.toggle_zen", desc = "zen mode" }
 "SPC t q" = { cmd = "view.settings_menu", desc = "quick settings" }
 "SPC w v" = { cmd = "pane.split_vertical", desc = "split" }
@@ -245,8 +248,8 @@ args = ["{selection}"]             # whole-token substitution only
 "SPC t b" = { cmd = "view.toggle_statusline", desc = "toggle statusline" }
 "SPC t g" = { cmd = "view.toggle_progress_bar", desc = "toggle progress bar" }
 "SPC t t" = { cmd = "picker.toc", desc = "table of contents" }
-"SPC t e" = { cmd = "picker.themes", desc = "theme switcher" }
-"SPC t x" = { cmd = "discord.toggle", desc = "discord presence" }
+"SPC u t" = { cmd = "picker.themes", desc = "theme switcher" }
+"SPC u d" = { cmd = "discord.toggle", desc = "discord presence" }
 "K" = { cmd = "dict.lookup", desc = "dictionary lookup" }
 "SPC m" = { cmd = "mode.magnify", desc = "magnify" }
 "SPC r" = { cmd = "mode.region_select", desc = "region select" }
@@ -257,8 +260,8 @@ args = ["{selection}"]             # whole-token substitution only
 "SPC a s" = { cmd = "tts.stop", desc = "stop read aloud" }
 "SPC a n" = { cmd = "tts.next", desc = "next sentence" }
 "SPC a p" = { cmd = "tts.prev", desc = "previous sentence" }
-"SPC a }" = { cmd = "tts.next_paragraph", desc = "next paragraph" }
-"SPC a {" = { cmd = "tts.prev_paragraph", desc = "previous paragraph" }
+"SPC a j" = { cmd = "tts.next_paragraph", desc = "next paragraph" }
+"SPC a k" = { cmd = "tts.prev_paragraph", desc = "previous paragraph" }
 "SPC a =" = { cmd = "tts.speed_up", desc = "faster TTS" }
 "SPC a -" = { cmd = "tts.speed_down", desc = "slower TTS" }
 "SPC a ]" = { cmd = "tts.volume_up", desc = "louder TTS" }
@@ -272,8 +275,7 @@ args = ["{selection}"]             # whole-token substitution only
 "SPC h 5" = { cmd = "highlight.add", args = ["purple"], desc = "highlight purple" }
 "SPC h c" = { cmd = "highlight.set_color", desc = "cycle highlight color" }
 "SPC h d" = { cmd = "highlight.remove", desc = "remove highlight" }
-"SPC h l" = { cmd = "picker.annotations", desc = "annotations" }
-"SPC h h" = { cmd = "picker.highlights", desc = "highlights only" }
+"SPC h l" = { cmd = "picker.highlights", desc = "highlights" }
 "SPC h e" = { cmd = "highlight.export", desc = "export highlights" }
 
 [keymap.welcome]
@@ -307,6 +309,8 @@ args = ["{selection}"]             # whole-token substitution only
 "C-d" = "library.half_page_down"
 "C-u" = "library.half_page_up"
 "v" = "library.toggle_view"
+"+" = "library.zoom_in"
+"-" = "library.zoom_out"
 "/" = "library.filter"
 "n" = "library.filter_next"
 "N" = "library.filter_prev"

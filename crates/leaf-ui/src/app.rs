@@ -76,11 +76,16 @@ pub enum Message {
     SelectionEdgeTick(leaf_core::pane::PaneId),
     HeaderMenuToggle,
     SettingsAction(&'static str),
+    TtsBarClick(bool, f32),
     DictEntryClick(usize),
     PickerHoverRow(usize),
     OpenTocPicker,
+    OpenPath(PathBuf),
+    ProgressScrub(PaneId, f32),
     StatuslineModeClick,
     StatuslineZoomClick,
+    StatuslineTtsClick,
+    StatuslineSessionClick,
     DismissToast(u64),
     FloatMouseEnter,
     FloatMouseExit,
@@ -121,6 +126,7 @@ pub struct LeafApp {
     home_user_color: RgbColor,
     resize_seq: u64,
     last_anim_instant: Option<Instant>,
+    file_hovered: bool,
 }
 
 impl LeafApp {
@@ -227,6 +233,7 @@ impl LeafApp {
             home_user_color,
             resize_seq: 0,
             last_anim_instant: None,
+            file_hovered: false,
         };
         // Flush boot-time queued effects (initial toasts) through the
         // single delivery point.
@@ -350,6 +357,8 @@ impl LeafApp {
                             | window::Event::CloseRequested
                             | window::Event::Focused
                             | window::Event::Unfocused
+                            | window::Event::FileHovered(_)
+                            | window::Event::FilesHoveredLeft
                             | window::Event::FileDropped(_),
                     )
                     | iced::Event::Mouse(
@@ -442,7 +451,12 @@ impl LeafApp {
                         return self.apply_effects();
                     }
                     ViewportInteraction::PointerUp { pane_id, pos } => {
-                        self.engine.on_pane_pointer_up(pane_id, pos);
+                        let mods = (
+                            self.modifiers.shift(),
+                            self.modifiers.alt(),
+                            self.modifiers.control(),
+                        );
+                        self.engine.on_pane_pointer_up_with_mods(pane_id, pos, mods);
                         return self.apply_effects();
                     }
                     ViewportInteraction::WheelScroll { pane_id, dx, dy } => {
@@ -529,6 +543,14 @@ impl LeafApp {
                 self.engine.activate_dict_entry(idx);
                 Task::none()
             }
+            Message::TtsBarClick(is_speed, val) => {
+                if is_speed {
+                    self.engine.tts_set_speed(val);
+                } else {
+                    self.engine.tts_set_volume(val);
+                }
+                self.apply_effects()
+            }
             Message::PickerHoverRow(idx) => {
                 // Hover drives the same path as keyboard (live preview).
                 self.move_picker_selection_to(idx, true);
@@ -536,7 +558,42 @@ impl LeafApp {
                 self.apply_effects()
             }
             Message::OpenTocPicker => self.dispatch_command("picker.toc"),
+            Message::OpenPath(path) => {
+                let slot = self.engine.active_slot();
+                if let Err(err) = self.engine.open_path_in_slot_auto(&path, slot) {
+                    self.engine
+                        .push_toast(NotifySeverity::Error, "Open failed", err.to_string());
+                }
+                self.sync_pane_viewports();
+                self.apply_effects()
+            }
+            Message::ProgressScrub(pane_id, frac) => {
+                let slot = match self.engine.layout() {
+                    SplitLayout::Single(p) if p.id == pane_id => Some(SplitSlot::Primary),
+                    SplitLayout::Dual { primary, .. } if primary.id == pane_id => {
+                        Some(SplitSlot::Primary)
+                    }
+                    SplitLayout::Dual { secondary, .. } if secondary.id == pane_id => {
+                        Some(SplitSlot::Secondary)
+                    }
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    let buf_id = self.engine.layout().active_pane(slot).buffer_id;
+                    if let Some(bid) = buf_id
+                        && let Some(buf) = self.engine.buffers().get(bid)
+                    {
+                        let count = buf.page_count().max(1);
+                        let target = ((count as f32 - 1.0) * frac.clamp(0.0, 1.0)).round() as u32;
+                        self.engine.jump_to_page(slot, target, 0.0, true);
+                        self.engine.stage_visible_gpu_tiles(false);
+                    }
+                }
+                self.apply_effects()
+            }
             Message::StatuslineModeClick => self.dispatch_command("picker.commands"),
+            Message::StatuslineTtsClick => self.dispatch_command("tts.toggle"),
+            Message::StatuslineSessionClick => self.dispatch_command("session.stats"),
             Message::StatuslineZoomClick => {
                 self.engine.handle_settings_action("zoom_cycle");
                 self.finish_engine_step(self.engine.config().raw.theme.font_path.clone())
@@ -810,11 +867,16 @@ impl LeafApp {
             } else {
                 (None, None)
             };
+            let menu_open = matches!(
+                self.engine.float().map(|f| &f.payload),
+                Some(leaf_core::float::FloatPayload::SettingsMenu { .. })
+            );
             base_column = base_column.push(header_bar(
                 ui,
                 title,
                 chapter,
                 self.window_size.width,
+                menu_open,
                 Message::HeaderMenuToggle,
                 Message::OpenTocPicker,
             ));
@@ -844,6 +906,11 @@ impl LeafApp {
 
         // Tier 2: Exclusive Modal Unified Picker.
         if let Some(picker) = &self.engine.picker() {
+            let search_badge = matches!(
+                picker.source,
+                leaf_core::picker::PickerSource::Search { .. }
+            )
+            .then(|| self.engine.search_status_badge());
             layers.push(picker_modal(
                 ui,
                 picker,
@@ -851,6 +918,7 @@ impl LeafApp {
                 leaf_core::config::constants::PICKER_MAX_WIDTH,
                 self.window_size.width,
                 self.engine.input_router().ime_preedit_active,
+                search_badge,
                 Message::PickerEdit,
                 Message::PickerIgnoreInput,
                 Message::PickerCommand,
@@ -869,6 +937,34 @@ impl LeafApp {
                 self.engine.config().raw.general.toast_position,
                 Message::DismissToast,
             ));
+        }
+
+        // Minimal drag-and-drop overlay: flat 1px base0d frame + centered label.
+        if self.file_hovered {
+            let accent = to_iced_color(ui.palette.base0d);
+            let card_bg = to_iced_color(ui.palette.base01);
+            let fg = to_iced_color(ui.palette.base06);
+            let hairline = ui.hairline();
+            let badge = container(
+                iced::widget::text("Drop to open")
+                    .font(ui.bold_font())
+                    .size(ui.sizes.overlay)
+                    .color(fg),
+            )
+            .padding([crate::theme::SPACING_SM, crate::theme::SPACING_LG])
+            .style(move |_| crate::widgets::sharp_card_style(card_bg, accent, hairline));
+            layers.push(
+                container(badge)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(iced::alignment::Horizontal::Center)
+                    .align_y(iced::alignment::Vertical::Center)
+                    .style(move |_| container::Style {
+                        border: crate::theme::sharp_border(accent, (hairline * 2.0).max(2.0)),
+                        ..Default::default()
+                    })
+                    ._boxed(),
+            );
         }
 
         stack(layers)
@@ -924,12 +1020,17 @@ impl LeafApp {
 
         let mut col = column![].width(Length::Fill).height(Length::Fill);
         if self.progress_bar_visible() {
+            let pane_id = pane.id;
+            let total_pages = buffer.map(|b| b.page_count() as u32).unwrap_or(0);
             // Progress bars take dedicated layout height and stay locally active on every buffer pane.
             col = col.push(pane_top_progress_strip(
                 ui,
                 buffer.is_some(),
+                is_active,
                 progress,
+                total_pages,
                 chapter_ticks,
+                move |frac| Message::ProgressScrub(pane_id, frac),
             ));
         }
 
@@ -1018,6 +1119,7 @@ impl LeafApp {
                 Message::FloatPromoteFocus,
                 Message::SettingsAction,
                 Message::DictEntryClick,
+                Message::TtsBarClick,
             ));
         }
 

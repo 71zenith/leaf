@@ -254,16 +254,18 @@ impl<'a, M> InterceptedInput<'a, M> {
         layout: Layout,
         viewport: &Rectangle,
     ) {
+        use iced::advanced::text::Paragraph as _;
+        type Para = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph;
+
         let bounds = layout.bounds();
         let state = tree.state.downcast_ref::<InterceptedState>();
         let text_x = bounds.x + SPACING_XS;
         let text_y = bounds.y + SPACING_XS;
-        let avail_w = (bounds.width - SPACING_XS * 2.0).max(1.0);
         let clip = bounds.intersection(viewport).unwrap_or(bounds);
-        let mk_text = |content: String| iced::advanced::text::Text {
+        let mk_text = |content: String, width: f32| iced::advanced::text::Text {
             content,
             bounds: Size {
-                width: avail_w,
+                width,
                 height: bounds.height,
             },
             size: iced::Pixels(self.text_size),
@@ -276,14 +278,59 @@ impl<'a, M> InterceptedInput<'a, M> {
             ellipsis: iced::advanced::text::Ellipsis::None,
             hint_factor: None,
         };
-        let draw_cursor = |renderer: &mut iced::Renderer, x: f32| {
+        let mk_para = |content: &str| {
+            Para::with_text(iced::advanced::text::Text {
+                content,
+                bounds: Size {
+                    width: f32::INFINITY,
+                    height: bounds.height,
+                },
+                size: iced::Pixels(self.text_size),
+                line_height: iced::advanced::text::LineHeight::default(),
+                font: self.font,
+                align_x: Horizontal::Left.into(),
+                align_y: Vertical::Top,
+                shaping: iced::advanced::text::Shaping::Advanced,
+                wrapping: iced::advanced::text::Wrapping::None,
+                ellipsis: iced::advanced::text::Ellipsis::None,
+                hint_factor: None,
+            })
+        };
+        let measure_width = |s: &str| -> f32 {
+            if s.is_empty() {
+                return 0.0;
+            }
+            // Append a sentinel glyph so trailing spaces are never trimmed
+            // by the text shaper when measuring the exact cursor advance.
+            let sentinel = mk_para("M");
+            let joined = format!("{s}M");
+            let combined = mk_para(&joined);
+            (combined.min_bounds().width - sentinel.min_bounds().width).max(0.0)
+        };
+        let measure_cell = |ch: Option<char>| -> f32 {
+            match ch {
+                Some(c) => {
+                    let s = c.to_string();
+                    let w = measure_width(&s);
+                    if w > 1.0 {
+                        w
+                    } else {
+                        self.char_advance.max(6.0)
+                    }
+                }
+                None => self.char_advance.max(6.0),
+            }
+        };
+        let line_h = mk_para("Mg").min_bounds().height.max(self.text_size);
+        let cursor_h = line_h.min((bounds.height - SPACING_XS * 2.0).max(1.0));
+        let draw_block_cursor = |renderer: &mut iced::Renderer, x: f32, w: f32| {
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
                     bounds: Rectangle {
                         x,
                         y: text_y,
-                        width: 1.0,
-                        height: (bounds.height - SPACING_XS * 2.0).max(1.0),
+                        width: w,
+                        height: cursor_h,
                     },
                     border: iced::Border::default(),
                     shadow: iced::Shadow::default(),
@@ -293,47 +340,51 @@ impl<'a, M> InterceptedInput<'a, M> {
             );
         };
         if self.query.is_empty() && state.preedit.is_empty() {
+            draw_block_cursor(renderer, text_x, measure_cell(None));
             renderer.fill_text(
-                mk_text(self.placeholder.clone()),
+                mk_text(self.placeholder.clone(), f32::INFINITY),
                 iced::Point::new(text_x, text_y),
                 self.placeholder_color,
                 clip,
             );
-            draw_cursor(renderer, text_x);
             return;
         }
         let query_chars = self.query.chars().count();
         let cursor = self.cursor.min(query_chars);
         let before: String = self.query.chars().take(cursor).collect();
-        let after: String = self.query.chars().skip(cursor).collect();
-        let avail_w = (bounds.width - SPACING_XS * 2.0 - 2.0).max(1.0);
-        let cursor_offset_px = cursor as f32 * self.char_advance;
+        let current_ch = self.query.chars().nth(cursor);
+        let cell_w = measure_cell(current_ch);
+        let cursor_offset_px = measure_width(&before);
+        let avail_w = (bounds.width - SPACING_XS * 2.0 - cell_w).max(1.0);
         let scroll_x = (cursor_offset_px - avail_w).max(0.0);
-        let mut x = text_x - scroll_x;
-        if !before.is_empty() {
+        let origin_x = text_x - scroll_x;
+        let cursor_x = (origin_x + cursor_offset_px).clamp(text_x, text_x + avail_w);
+
+        // Draw the block cursor first, then render the full text in one pass so
+        // moving the cursor never shifts or re-spaces characters.
+        draw_block_cursor(renderer, cursor_x, cell_w);
+
+        let full_text = if state.preedit.is_empty() {
+            self.query.clone()
+        } else {
+            let after: String = self.query.chars().skip(cursor).collect();
+            format!("{before}{}{after}", state.preedit)
+        };
+        renderer.fill_text(
+            mk_text(full_text, f32::INFINITY),
+            iced::Point::new(origin_x, text_y),
+            self.text_color,
+            clip,
+        );
+
+        // Invert the single character under the block cursor for crisp readability.
+        if state.preedit.is_empty()
+            && let Some(ch) = current_ch
+        {
             renderer.fill_text(
-                mk_text(before),
-                iced::Point::new(x, text_y),
-                self.text_color,
-                clip,
-            );
-            x += cursor_offset_px;
-        }
-        draw_cursor(renderer, x.clamp(text_x, text_x + avail_w));
-        if !state.preedit.is_empty() {
-            renderer.fill_text(
-                mk_text(state.preedit.clone()),
-                iced::Point::new(x, text_y),
-                self.placeholder_color,
-                clip,
-            );
-            x += state.preedit.chars().count() as f32 * self.char_advance;
-        }
-        if !after.is_empty() {
-            renderer.fill_text(
-                mk_text(after),
-                iced::Point::new(x, text_y),
-                self.text_color,
+                mk_text(ch.to_string(), f32::INFINITY),
+                iced::Point::new(cursor_x, text_y),
+                iced::Color::from_rgb(0.05, 0.05, 0.05),
                 clip,
             );
         }
@@ -434,6 +485,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     max_card_width: f32,
     window_width: f32,
     ime_preedit: bool,
+    search_badge: Option<String>,
     on_edit: fn(PickerEdit, Option<u32>) -> M,
     on_noop: fn(String) -> M,
     on_command: fn(CommandInvocation) -> M,
@@ -519,7 +571,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     }
     ._boxed();
 
-    let prompt_row = row![
+    let mut prompt_row = row![
         text(picker.source.prompt_prefix())
             .font(bold_font)
             .size(theme.sizes.picker)
@@ -529,6 +581,16 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .spacing(SPACING_XS)
     .padding([SPACING_XS, SPACING_MD])
     .align_y(Vertical::Center);
+    if let Some(badge) = search_badge {
+        prompt_row = prompt_row.push(
+            text(badge)
+                .font(font)
+                .size(theme.sizes.caption)
+                .color(marginalia_color)
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
+        );
+    }
 
     let prompt_divider = super::hairline_h(divider_color, hairline);
 

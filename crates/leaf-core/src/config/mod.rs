@@ -95,7 +95,6 @@ fn backfill_section_defaults(base: &mut toml::Value) {
 /// Values match the historical defaults verbatim.
 pub mod constants {
     // General timings, fallbacks, and safety caps.
-    pub const WHICH_KEY_HIDE_DELAY_MS: u64 = 3000;
     pub const RELOAD_DEBOUNCE_MS: u64 = 200;
     pub const HOVER_GRACE_MS: u64 = 250;
     pub const TOAST_DURATION_MS: u64 = 3500;
@@ -164,7 +163,7 @@ pub mod constants {
     pub const FLOAT_PIPE_WIDTH: f32 = 520.0;
     pub const FLOAT_PIPE_HEIGHT: f32 = 360.0;
     pub const FLOAT_SETTINGS_WIDTH: f32 = 340.0;
-    pub const FLOAT_SETTINGS_HEIGHT: f32 = 580.0;
+    pub const FLOAT_SETTINGS_HEIGHT: f32 = 690.0;
     pub const FLOAT_PEEK_LINK_WIDTH: f32 = 420.0;
     pub const FLOAT_PEEK_LINK_HEIGHT: f32 = 240.0;
     pub const FLOAT_PEEK_FOOTNOTE_WIDTH: f32 = 440.0;
@@ -210,6 +209,7 @@ pub struct GeneralConfig {
     pub which_key_enabled: bool,
     pub which_key_delay_ms: u64,
     pub toast_max_items: usize,
+    pub toast_duration_ms: u64,
     pub toast_position: ToastPosition,
 }
 

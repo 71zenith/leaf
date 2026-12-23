@@ -32,14 +32,22 @@ impl LeafApp {
         let size = ui.sizes.chrome;
         let hairline = ui.hairline();
         let background = to_iced_color(palette.base01);
-        let border_color = to_iced_color(palette.base0a);
+        let internal_accent = to_iced_color(palette.base0a);
+        let external_accent = to_iced_color(palette.base0d);
         let typed_color = to_iced_color(palette.base04);
-        let remaining_color = to_iced_color(palette.base0a);
         let badge_height = (size * 1.55).round().max(18.0);
         let char_advance = ui.char_advance(size);
 
         let mut layers = Vec::new();
         for item in hints.matching_items() {
+            let is_external =
+                matches!(item.link.target, leaf_core::buffer::LinkTarget::External(_));
+            let border_color = if is_external {
+                external_accent
+            } else {
+                internal_accent
+            };
+            let remaining_color = border_color;
             // Find page geometry in current layout so hints stay pinned during smooth scroll.
             let Some(page_pos) = layout
                 .rows

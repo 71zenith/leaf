@@ -1,0 +1,128 @@
+use std::path::PathBuf;
+
+use super::*;
+
+impl AppState {
+    pub fn workspaces(&self) -> &std::collections::BTreeMap<String, crate::store::WorkspaceRecord> {
+        &self.workspaces
+    }
+
+    pub fn workspace_save(&mut self, raw_name: &str) {
+        let name = raw_name.trim();
+        if name.is_empty() {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "Workspace name required",
+                "Usage: :workspace.save <name>",
+            );
+            return;
+        }
+        let dual = self.layout.is_dual();
+        let split_ratio = match &self.layout {
+            SplitLayout::Dual { ratio, .. } => *ratio,
+            SplitLayout::Single(_) => 0.5,
+        };
+        let active_is_secondary = self.active_slot == SplitSlot::Secondary;
+        let slot_snapshot = |slot: SplitSlot| -> (Option<PathBuf>, u32) {
+            let pane = self.layout.active_pane(slot);
+            let path = pane
+                .buffer_id
+                .and_then(|bid| self.buffers.get(bid))
+                .map(|b| b.path.clone());
+            (path, pane.active_page)
+        };
+        let (primary_path, primary_page) = slot_snapshot(SplitSlot::Primary);
+        let (secondary_path, secondary_page) = if dual {
+            slot_snapshot(SplitSlot::Secondary)
+        } else {
+            (None, 0)
+        };
+        let record = crate::store::WorkspaceRecord {
+            name: name.to_owned(),
+            dual,
+            split_ratio,
+            active_is_secondary,
+            primary_path,
+            primary_page,
+            secondary_path,
+            secondary_page,
+            updated_at: self.clock.unix_secs(),
+        };
+        self.workspaces.insert(name.to_owned(), record.clone());
+        if let Some(store) = &self.store {
+            store.save_workspace(record);
+        }
+        self.push_toast(NotifySeverity::Ok, "Workspace saved", format!("\"{name}\""));
+    }
+
+    pub fn workspace_load(&mut self, raw_name: &str) {
+        let name = raw_name.trim();
+        let Some(ws) = self.workspaces.get(name).cloned() else {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "Workspace not found",
+                format!("No saved workspace \"{name}\""),
+            );
+            return;
+        };
+        if ws.dual {
+            if !self.layout.is_dual() {
+                self.split_active();
+            }
+            if let SplitLayout::Dual { ratio, .. } = &mut self.layout {
+                *ratio = ws.split_ratio.clamp(0.15, 0.85);
+            }
+        } else if self.layout.is_dual() {
+            self.active_slot = SplitSlot::Secondary;
+            let mut effects = Vec::new();
+            self.close_active_pane(&mut effects);
+            self.pending_effects.extend(effects);
+        }
+        if let Some(path) = &ws.primary_path
+            && self
+                .open_path_in_slot_auto(path, SplitSlot::Primary)
+                .is_ok()
+        {
+            self.jump_to_page(SplitSlot::Primary, ws.primary_page, 0.0, false);
+        }
+        if ws.dual
+            && let Some(path) = &ws.secondary_path
+            && self
+                .open_path_in_slot_auto(path, SplitSlot::Secondary)
+                .is_ok()
+        {
+            self.jump_to_page(SplitSlot::Secondary, ws.secondary_page, 0.0, false);
+        }
+        self.active_slot = if ws.dual && ws.active_is_secondary {
+            SplitSlot::Secondary
+        } else {
+            SplitSlot::Primary
+        };
+        self.after_pane_switch();
+        self.push_toast(
+            NotifySeverity::Ok,
+            "Workspace loaded",
+            format!("\"{name}\""),
+        );
+    }
+
+    pub fn workspace_delete(&mut self, raw_name: &str) {
+        let name = raw_name.trim();
+        if self.workspaces.remove(name).is_some() {
+            if let Some(store) = &self.store {
+                store.delete_workspace(name.to_owned());
+            }
+            self.push_toast(
+                NotifySeverity::Info,
+                "Workspace deleted",
+                format!("\"{name}\""),
+            );
+        } else {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "Workspace not found",
+                format!("No saved workspace \"{name}\""),
+            );
+        }
+    }
+}

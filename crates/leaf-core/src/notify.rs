@@ -14,6 +14,7 @@ pub struct ToastItem {
 pub struct ToastQueue {
     next_id: u64,
     items: Vec<ToastItem>,
+    history: Vec<ToastItem>,
     max_items: usize,
 }
 
@@ -22,6 +23,7 @@ impl Default for ToastQueue {
         Self {
             next_id: 0,
             items: Vec::new(),
+            history: Vec::new(),
             // `[general] toast_max_items` in defaults/config.toml.
             max_items: GeneralConfig::default().toast_max_items,
         }
@@ -60,10 +62,20 @@ impl ToastQueue {
             duration_ms,
         };
         self.items.push(item.clone());
+        self.history.insert(0, item.clone());
+        self.history.truncate(30);
         while self.items.len() > self.max_items.max(1) {
             self.items.remove(0);
         }
         item
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+    }
+
+    pub fn history(&self) -> &[ToastItem] {
+        &self.history
     }
 
     pub fn dismiss(&mut self, id: u64) -> bool {

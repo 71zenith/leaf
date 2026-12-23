@@ -44,6 +44,8 @@ pub fn statusline<'a, M: Clone + 'a>(
     window_width: f32,
     on_mode_click: M,
     on_zoom_click: M,
+    on_tts_click: M,
+    on_session_click: M,
 ) -> Element<'a, M> {
     let palette = &theme.palette;
     let size = theme.sizes.chrome;
@@ -95,21 +97,7 @@ pub fn statusline<'a, M: Clone + 'a>(
     let mut used_px = (mandatory_chars as f32) * char_advance
         + (mandatory_gaps.saturating_sub(1) as f32) * COUNTER_GAP;
 
-    // Search counter lives in the right-hand numeric cluster (with ETA/zoom/
-    // pages), not next to the mode label. Included before ETA when it fits.
-    let mut include_tts = false;
-    if let Some(tts) = &data.tts_label
-        && !tts.is_empty()
-    {
-        let extra = item_width(tts.chars().count(), mandatory_gaps);
-        if used_px + extra <= right_max_px {
-            include_tts = true;
-            used_px += extra;
-            mandatory_chars += tts.chars().count();
-            mandatory_gaps += 1;
-        }
-    }
-
+    // Prioritize search counter (M/N) before TTS, then ETA on narrow panes.
     let mut include_counter = false;
     if let Some(counter) = &data.search_counter
         && !counter.is_empty()
@@ -119,6 +107,19 @@ pub fn statusline<'a, M: Clone + 'a>(
             include_counter = true;
             used_px += extra;
             mandatory_chars += counter.chars().count();
+            mandatory_gaps += 1;
+        }
+    }
+
+    let mut include_tts = false;
+    if let Some(tts) = &data.tts_label
+        && !tts.is_empty()
+    {
+        let extra = item_width(tts.chars().count(), mandatory_gaps);
+        if used_px + extra <= right_max_px {
+            include_tts = true;
+            used_px += extra;
+            mandatory_chars += tts.chars().count();
             mandatory_gaps += 1;
         }
     }
@@ -141,9 +142,20 @@ pub fn statusline<'a, M: Clone + 'a>(
     let right_chars = mandatory_chars;
     let right_gaps = mandatory_gaps;
 
+    let sep_color = to_iced_color(palette.base03);
+    let push_sep = |r: iced::widget::Row<Element<'a, M>>, first: &mut bool| {
+        if *first {
+            *first = false;
+            r
+        } else {
+            r.push(status_text("·".to_owned(), font, size, sep_color))
+        }
+    };
+    let mut is_first_right = true;
     if let Some(pending) = &data.pending_keys
         && !pending.is_empty()
     {
+        right_row = push_sep(right_row, &mut is_first_right);
         right_row = right_row.push(status_text(
             pending.clone(),
             font,
@@ -151,17 +163,8 @@ pub fn statusline<'a, M: Clone + 'a>(
             to_iced_color(palette.base0d),
         ));
     }
-
-    if include_tts && let Some(tts) = &data.tts_label {
-        right_row = right_row.push(status_text(
-            tts.clone(),
-            font,
-            size,
-            to_iced_color(palette.base0d),
-        ));
-    }
-
     if include_counter && let Some(counter) = &data.search_counter {
+        right_row = push_sep(right_row, &mut is_first_right);
         right_row = right_row.push(status_text(
             counter.clone(),
             font,
@@ -169,17 +172,38 @@ pub fn statusline<'a, M: Clone + 'a>(
             to_iced_color(palette.base0a),
         ));
     }
+    if include_tts && let Some(tts) = &data.tts_label {
+        right_row = push_sep(right_row, &mut is_first_right);
+        right_row = right_row.push(
+            mouse_area(status_text(
+                tts.clone(),
+                font,
+                size,
+                to_iced_color(palette.base0d),
+            ))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_press(on_tts_click.clone())
+            ._boxed(),
+        );
+    }
 
     if include_eta && let Some(eta) = &data.eta_label {
-        right_row = right_row.push(status_text(
-            eta.clone(),
-            font,
-            size,
-            to_iced_color(palette.base04),
-        ));
+        right_row = push_sep(right_row, &mut is_first_right);
+        let eta_color = if eta.contains("PAUSED") {
+            to_iced_color(palette.base0a)
+        } else {
+            to_iced_color(palette.base04)
+        };
+        right_row = right_row.push(
+            mouse_area(status_text(eta.clone(), font, size, eta_color))
+                .interaction(iced::mouse::Interaction::Pointer)
+                .on_press(on_session_click.clone())
+                ._boxed(),
+        );
     }
 
     if !data.zoom_label.is_empty() {
+        right_row = push_sep(right_row, &mut is_first_right);
         right_row = right_row.push(
             mouse_area(status_text(
                 data.zoom_label.clone(),
@@ -187,12 +211,14 @@ pub fn statusline<'a, M: Clone + 'a>(
                 size,
                 to_iced_color(palette.base04),
             ))
+            .interaction(iced::mouse::Interaction::Pointer)
             .on_press(on_zoom_click.clone())
             ._boxed(),
         );
     }
 
     if !page_text.is_empty() {
+        right_row = push_sep(right_row, &mut is_first_right);
         right_row = right_row.push(
             container(status_text(
                 page_text,
@@ -223,6 +249,7 @@ pub fn statusline<'a, M: Clone + 'a>(
             size,
             to_iced_color(palette.base06),
         ))
+        .interaction(iced::mouse::Interaction::Pointer)
         .on_press(on_mode_click.clone())
         ._boxed(),
     );

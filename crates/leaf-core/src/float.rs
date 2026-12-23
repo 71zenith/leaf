@@ -48,6 +48,15 @@ pub struct SettingsMenuRow {
 pub struct SettingsTtsControls {
     pub state_label: &'static str,
     pub speed: f32,
+    pub volume: f32,
+    pub model_ready: bool,
+}
+
+/// One titled section inside the structured Reading Stats card.
+#[derive(Debug, Clone)]
+pub struct StatsSection {
+    pub title: &'static str,
+    pub rows: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +66,7 @@ pub enum FloatPayload {
         target_page: u32,
         norm_x: f32,
         norm_y: f32,
+        zoom_h: f32,
     },
     TextCard {
         title: String,
@@ -71,6 +81,13 @@ pub enum FloatPayload {
         selected: usize,
         rows: Vec<SettingsMenuRow>,
         tts: SettingsTtsControls,
+    },
+    StatsCard {
+        title: String,
+        sections: Vec<StatsSection>,
+        scroll_line: usize,
+        session_active: bool,
+        session_paused: bool,
     },
     Dictionary {
         result: LookupResult,
@@ -203,7 +220,9 @@ impl FloatSurfaceState {
                 ..
             } => *dismiss_on_unhandled,
             FloatPayload::Dictionary { .. } => false,
-            FloatPayload::PdfLinkPeek { .. } | FloatPayload::SettingsMenu { .. } => true,
+            FloatPayload::PdfLinkPeek { .. }
+            | FloatPayload::SettingsMenu { .. }
+            | FloatPayload::StatsCard { .. } => true,
         }
     }
 
@@ -214,6 +233,7 @@ impl FloatSurfaceState {
             }
             FloatPayload::TextCard { title, .. } => title.clone(),
             FloatPayload::SettingsMenu { .. } => "Settings".to_owned(),
+            FloatPayload::StatsCard { title, .. } => title.clone(),
             FloatPayload::Dictionary { result, .. } => result
                 .entries
                 .first()
@@ -235,8 +255,19 @@ impl FloatSurfaceState {
                 *scroll_line = next;
             }
             FloatPayload::SettingsMenu { selected, rows, .. } => {
-                let max = rows.len().saturating_sub(1) as isize;
-                *selected = (*selected as isize + delta).clamp(0, max.max(0)) as usize;
+                // Include 3 virtual keyboard rows for TTS transport, speed, and volume.
+                let max = (rows.len() + 2) as isize;
+                *selected = (*selected as isize + delta).clamp(0, max) as usize;
+            }
+            FloatPayload::StatsCard {
+                sections,
+                scroll_line,
+                ..
+            } => {
+                let total_lines: usize = sections.iter().map(|s| 1 + s.rows.len()).sum();
+                let max_scroll = total_lines.saturating_sub(12);
+                *scroll_line =
+                    (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
             }
             FloatPayload::Dictionary {
                 result,
@@ -309,7 +340,9 @@ impl FloatSurfaceState {
                     Some(format!("{} — {}", entry.expression, first_gloss))
                 }
             }
-            FloatPayload::PdfLinkPeek { .. } | FloatPayload::SettingsMenu { .. } => None,
+            FloatPayload::PdfLinkPeek { .. }
+            | FloatPayload::SettingsMenu { .. }
+            | FloatPayload::StatsCard { .. } => None,
         }
     }
 
@@ -321,7 +354,9 @@ impl FloatSurfaceState {
                 ..
             } => Some((*target_page, *norm_y)),
             FloatPayload::TextCard { jump_target, .. } => *jump_target,
-            FloatPayload::Dictionary { .. } | FloatPayload::SettingsMenu { .. } => None,
+            FloatPayload::Dictionary { .. }
+            | FloatPayload::SettingsMenu { .. }
+            | FloatPayload::StatsCard { .. } => None,
         }
     }
 

@@ -91,6 +91,7 @@ fn group_label(key: &str) -> String {
         "w" => "+window".to_owned(),
         "f" => "+file".to_owned(),
         "t" => "+toggle".to_owned(),
+        "u" => "+ui".to_owned(),
         "s" => "+search/yank".to_owned(),
         "q" => "+quit".to_owned(),
         "g" => "+goto".to_owned(),
@@ -321,12 +322,6 @@ impl KeyResolver {
         self.which_key_visible = false;
         self.seq_id += 1;
         had
-    }
-
-    pub fn hide_which_key(&mut self, seq_id: u64) {
-        if seq_id == self.seq_id && self.which_key_visible {
-            self.which_key_visible = false;
-        }
     }
 
     pub fn on_which_key_timer(&mut self, seq_id: u64) -> bool {

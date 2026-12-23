@@ -66,15 +66,19 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         .floor()
         .max(6.0) as usize;
 
+    // Put +groups before leaf bindings so large menus like `SPC` and `SPC t` scan cleanly.
+    let mut sorted_entries: Vec<&WhichKeyEntry> = entries.iter().collect();
+    sorted_entries.sort_by_key(|e| (!e.is_group, e.key.as_str()));
+
     let mut cols_row = row![].spacing(SPACING_MD).align_y(Vertical::Top);
     for col_idx in 0..num_cols {
         let start = col_idx * rows_per_column;
-        if start >= entries.len() {
+        if start >= sorted_entries.len() {
             break;
         }
-        let end = (start + rows_per_column).min(entries.len());
+        let end = (start + rows_per_column).min(sorted_entries.len());
         let mut col_stack = column![].spacing(SPACING_XS).width(Length::Fixed(col_w));
-        for entry in &entries[start..end] {
+        for entry in &sorted_entries[start..end] {
             let label_color = if entry.is_group {
                 group_color
             } else {
@@ -104,7 +108,25 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         cols_row = cols_row.push(col_stack);
     }
 
-    let prefix_header = text(prefix.join(" "))
+    let prefix_str = prefix.join(" ");
+    let group_hint = match prefix_str.as_str() {
+        "SPC" => Some("leader"),
+        "SPC a" => Some("TTS"),
+        "SPC e" => Some("session"),
+        "SPC f" => Some("file"),
+        "SPC h" => Some("highlights"),
+        "SPC o" => Some("OCR"),
+        "SPC s" => Some("search"),
+        "SPC t" => Some("toggles"),
+        "SPC u" => Some("UI"),
+        "SPC w" => Some("windows"),
+        _ => None,
+    };
+    let header_label = match group_hint {
+        Some(hint) => format!("{prefix_str} · {hint}"),
+        None => prefix_str,
+    };
+    let prefix_header = text(header_label)
         .font(bold_font)
         .size(size)
         .color(prefix_color)

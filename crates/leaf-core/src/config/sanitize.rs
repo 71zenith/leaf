@@ -27,6 +27,7 @@ impl ConfigFile {
 
         self.general.which_key_delay_ms = self.general.which_key_delay_ms.min(10_000);
         self.general.toast_max_items = self.general.toast_max_items.clamp(1, 20);
+        self.general.toast_duration_ms = self.general.toast_duration_ms.clamp(500, 30_000);
         if self.general.hint_chars.trim().chars().count() < 4 {
             self.general.hint_chars = defaults.general.hint_chars.clone();
         }

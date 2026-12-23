@@ -159,6 +159,46 @@ impl AppState {
             "library.half_page_up" => self.with_active_library(|lib, viewport_w, viewport_h| {
                 lib.half_page_up(viewport_w, viewport_h)
             }),
+            "library.zoom_in" => {
+                self.config.raw.calibre.card_width =
+                    (self.config.raw.calibre.card_width + 20.0).clamp(110.0, 280.0);
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "Library cover size",
+                    format!("{:.0}px", self.config.raw.calibre.card_width),
+                );
+            }
+            "library.zoom_out" => {
+                self.config.raw.calibre.card_width =
+                    (self.config.raw.calibre.card_width - 20.0).clamp(110.0, 280.0);
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "Library cover size",
+                    format!("{:.0}px", self.config.raw.calibre.card_width),
+                );
+            }
+            "notify.clear" => {
+                self.toasts.clear();
+            }
+            "notify.history" => {
+                let text = if self.toasts.history().is_empty() {
+                    "No notifications yet.".to_owned()
+                } else {
+                    self.toasts
+                        .history()
+                        .iter()
+                        .map(|t| {
+                            if t.body.is_empty() {
+                                t.title.clone()
+                            } else {
+                                format!("{} — {}", t.title, t.body)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                self.open_centered_text_card("Notifications".to_owned(), text, 440.0, 340.0);
+            }
             "library.toggle_view" => self.with_active_library(|lib, viewport_w, viewport_h| {
                 lib.toggle_view_mode(viewport_w, viewport_h)
             }),
@@ -222,6 +262,27 @@ impl AppState {
             }
             "view.toggle_zen" => {
                 self.zen_mode = !self.zen_mode;
+                if self.zen_mode {
+                    self.push_toast(
+                        NotifySeverity::Info,
+                        "Zen mode ON",
+                        "Press SPC t z to restore chrome",
+                    );
+                }
+            }
+            "epub.font_up" => {
+                self.config.raw.epub.font_size += 1.0;
+                self.config.raw.sanitize();
+                self.reflow_open_epubs();
+                let sz = self.config.raw.epub.font_size;
+                self.push_toast(NotifySeverity::Info, "EPUB font size", format!("{sz:.1}pt"));
+            }
+            "epub.font_down" => {
+                self.config.raw.epub.font_size -= 1.0;
+                self.config.raw.sanitize();
+                self.reflow_open_epubs();
+                let sz = self.config.raw.epub.font_size;
+                self.push_toast(NotifySeverity::Info, "EPUB font size", format!("{sz:.1}pt"));
             }
             "view.toggle_crop" => {
                 self.toggle_crop_margins();
@@ -470,9 +531,9 @@ impl AppState {
                 let mins = inv.args.first().and_then(|s| s.parse::<u64>().ok());
                 self.session_toggle(mins);
             }
+            "session.pause" => self.session_pause_toggle(),
             "session.stop" => self.session_stop(),
             "session.stats" => self.session_show_stats(),
-            "session.history" => self.session_show_history(),
             "picker.themes" => self.open_picker(PickerSource::Themes),
             "discord.toggle" => {
                 self.config.raw.discord.enabled = !self.config.raw.discord.enabled;
@@ -620,6 +681,8 @@ impl AppState {
             "tts.volume_up" => self.tts_adjust_volume(0.1),
             "tts.volume_down" => self.tts_adjust_volume(-0.1),
             "tts.voice" => self.open_picker(PickerSource::TtsVoices),
+            "tts.download" => self.download_tts_model(),
+            "dict.download" => self.download_dict(&inv.args.join(" ")),
             "highlight.add" => {
                 if let Some((first, rest)) = inv.args.split_first()
                     && let Some(color) = crate::highlights::HighlightColor::parse(first)

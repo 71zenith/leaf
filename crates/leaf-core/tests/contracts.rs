@@ -1354,11 +1354,50 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
         app.session_status_label()
             .is_some_and(|l| l.starts_with("SESS "))
     );
+    let _ = cmd(&mut app, "session.pause");
+    assert_eq!(app.session_status_label().as_deref(), Some("SESS PAUSED"));
+    let _ = cmd(&mut app, "session.pause");
+    assert!(
+        app.session_status_label()
+            .is_some_and(|l| l.starts_with("SESS ") && l != "SESS PAUSED")
+    );
     let _ = cmd(&mut app, "session.stats");
     assert!(app.float().is_some());
     app.escape();
     let _ = cmd(&mut app, "session.stop");
     assert!(app.session_status_label().is_none());
+
+    // 1b. Quick Settings h/l adjusts TTS speed/volume without closing the menu.
+    use leaf_core::float::FloatPayload;
+    use leaf_core::keymap::{LogicalKey, ModifiersState, RawKeyInput};
+    let _ = cmd(&mut app, "view.settings_menu");
+    assert!(matches!(
+        app.float().map(|f| &f.payload),
+        Some(FloatPayload::SettingsMenu { .. })
+    ));
+    let key = |k: &str| RawKeyInput {
+        physical_code: None,
+        key: LogicalKey::Character(k.to_owned()),
+        modifiers: ModifiersState::default(),
+        is_repeat: false,
+    };
+    let rows_len = match app.float().map(|f| &f.payload) {
+        Some(FloatPayload::SettingsMenu { rows, .. }) => rows.len(),
+        _ => panic!("expected SettingsMenu"),
+    };
+    for _ in 0..(rows_len + 2) {
+        let _ = app.handle_key_press(&key("j"));
+    }
+    let vol_before = app.config().raw.tts.volume;
+    let _ = app.handle_key_press(&key("l"));
+    assert!(matches!(
+        app.float().map(|f| &f.payload),
+        Some(FloatPayload::SettingsMenu { .. })
+    ));
+    assert!(app.config().raw.tts.volume > vol_before);
+    let _ = app.handle_key_press(&key("h"));
+    assert!((app.config().raw.tts.volume - vol_before).abs() < 1e-4);
+    app.escape();
 
     // 2. Navigation % jump and search toggles (case + whole-word).
     app.enqueue_command(
@@ -1486,7 +1525,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
 
     let _ = cmd(&mut app, "session.start");
     let _ = cmd(&mut app, "session.stop");
-    let _ = cmd(&mut app, "session.history");
+    let _ = cmd(&mut app, "session.stats");
     assert!(app.float().is_some());
     app.escape();
 

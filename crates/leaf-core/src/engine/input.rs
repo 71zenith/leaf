@@ -209,7 +209,17 @@ impl AppState {
             RouteOutcome::FloatJump => {
                 let settings_action = match self.float.as_ref().map(|f| &f.payload) {
                     Some(FloatPayload::SettingsMenu { selected, rows, .. }) => {
-                        rows.get(*selected).map(|r| r.action)
+                        if let Some(r) = rows.get(*selected) {
+                            Some(r.action)
+                        } else if *selected == rows.len() {
+                            Some("tts_toggle")
+                        } else if *selected == rows.len() + 1 {
+                            Some("tts_speed_up")
+                        } else if *selected == rows.len() + 2 {
+                            Some("tts_volume_up")
+                        } else {
+                            None
+                        }
                     }
                     _ => None,
                 };
@@ -219,6 +229,40 @@ impl AppState {
                 }
                 self.handle_float_jump();
                 true
+            }
+            RouteOutcome::FloatSideStep { delta } => {
+                let settings_action = match self.float.as_ref().map(|f| &f.payload) {
+                    Some(FloatPayload::SettingsMenu { selected, rows, .. }) => {
+                        if let Some(r) = rows.get(*selected) {
+                            // Never trigger navigation rows on h/l so the menu stays open.
+                            match r.action {
+                                "toc" | "recent" | "commands" | "theme" | "session_stats" => None,
+                                act => Some(act),
+                            }
+                        } else if *selected == rows.len() {
+                            Some(if delta < 0 { "tts_prev" } else { "tts_next" })
+                        } else if *selected == rows.len() + 1 {
+                            Some(if delta < 0 {
+                                "tts_speed_down"
+                            } else {
+                                "tts_speed_up"
+                            })
+                        } else if *selected == rows.len() + 2 {
+                            Some(if delta < 0 {
+                                "tts_volume_down"
+                            } else {
+                                "tts_volume_up"
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(action) = settings_action {
+                    self.handle_settings_action(action);
+                }
+                false
             }
             RouteOutcome::Ignored => {
                 if self.mode() == InputMode::Visual {
@@ -232,7 +276,7 @@ impl AppState {
 
     pub fn handle_settings_action(&mut self, action: &'static str) {
         match action {
-            "toc" | "commands" | "recent" | "theme" | "session_stats" => {
+            "toc" | "commands" | "recent" | "theme" | "session_stats" | "tts_voice" => {
                 self.close_float();
             }
             _ => {}
@@ -242,20 +286,47 @@ impl AppState {
             "shader" => "view.toggle_shader",
             "preserve_images" => "view.toggle_preserve_images",
             "spread" => "view.toggle_spread",
+            "spread_offset" => "view.toggle_spread_offset",
             "direction" => "view.toggle_direction",
             "scroll_mode" => "view.toggle_scroll_mode",
             "smooth" => "view.toggle_smooth_scroll",
             "crop" => "view.toggle_crop",
             "zen" => "view.toggle_zen",
+            "header" => "view.toggle_header",
+            "statusline" => "view.toggle_statusline",
+            "progress_bar" => "view.toggle_progress_bar",
+            "highlight_color" => "highlight.set_color",
             "theme" => "picker.themes",
             "diff" => "diff.toggle",
             "discord" => "discord.toggle",
+            "session_pause" => "session.pause",
+            "session_stop" => "session.stop",
+            "session_eta" => {
+                self.config.raw.session.statusline_eta = !self.config.raw.session.statusline_eta;
+                self.refresh_settings_menu();
+                return;
+            }
+            "session_start_25" => {
+                self.session_start(Some(25));
+                self.session_show_stats();
+                return;
+            }
+            "session_start_50" => {
+                self.session_start(Some(50));
+                self.session_show_stats();
+                return;
+            }
             "session_stats" => "session.stats",
             "tts_toggle" => "tts.toggle",
+            "tts_stop" => "tts.stop",
+            "tts_voice" => "tts.voice",
+            "tts_download" => "tts.download",
             "tts_prev" => "tts.prev",
             "tts_next" => "tts.next",
             "tts_speed_down" => "tts.speed_down",
             "tts_speed_up" | "tts_speed" => "tts.speed_up",
+            "tts_volume_down" => "tts.volume_down",
+            "tts_volume_up" => "tts.volume_up",
             "toc" => "picker.toc",
             "commands" => "picker.commands",
             "recent" => "picker.buffers",
@@ -264,9 +335,16 @@ impl AppState {
         if cmd.is_empty() {
             return;
         }
+        let was_stats_card = matches!(
+            self.float.as_ref().map(|f| &f.payload),
+            Some(FloatPayload::StatsCard { .. })
+        );
         self.enqueue_command(CommandInvocation::new(cmd));
         self.process_commands();
         self.refresh_settings_menu();
+        if was_stats_card && matches!(action, "session_pause" | "session_stop") {
+            self.session_show_stats();
+        }
         self.stage_visible_gpu_tiles(false);
     }
 
@@ -346,6 +424,14 @@ impl AppState {
             self.zoom_magnify(factor > 1.0);
             return;
         }
+        if let Some(FloatPayload::PdfLinkPeek { zoom_h, .. }) =
+            self.float.as_mut().map(|f| &mut f.payload)
+            && factor.is_finite()
+            && factor > 0.0
+        {
+            *zoom_h = (*zoom_h / factor).clamp(0.08, 0.65);
+            return;
+        }
         if let Some(slot) = self.slot_for_pane_id(pane_id) {
             self.step_zoom(slot, factor, Some(cursor_pane_pos));
             self.stage_visible_gpu_tiles(false);
@@ -358,9 +444,5 @@ impl AppState {
 
     pub fn on_which_key_timer(&mut self, seq: u64) -> bool {
         self.input_router.resolver.on_which_key_timer(seq)
-    }
-
-    pub fn on_which_key_hide_timer(&mut self, seq: u64) {
-        self.input_router.resolver.hide_which_key(seq);
     }
 }

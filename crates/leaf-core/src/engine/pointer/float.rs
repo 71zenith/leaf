@@ -239,6 +239,7 @@ impl AppState {
                 target_page: clamped_page,
                 norm_x,
                 norm_y,
+                zoom_h: 0.20,
             }
         };
 
@@ -262,6 +263,7 @@ impl AppState {
                 crate::config::constants::FLOAT_SETTINGS_WIDTH,
                 crate::config::constants::FLOAT_SETTINGS_HEIGHT,
             ),
+            FloatPayload::StatsCard { .. } => (360.0, 360.0),
             FloatPayload::Dictionary { .. } => (
                 crate::config::constants::DICT_FLOAT_MAX_WIDTH,
                 crate::config::constants::DICT_FLOAT_MAX_HEIGHT,

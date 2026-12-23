@@ -22,6 +22,19 @@ impl AppState {
         self.tts.playback
     }
 
+    pub fn tts_set_speed(&mut self, speed: f32) {
+        let clamped = ((speed.clamp(0.5, 2.0) * 10.0).round() / 10.0).clamp(0.5, 2.0);
+        self.config.raw.tts.speed = clamped;
+        self.refresh_settings_menu();
+    }
+
+    pub fn tts_set_volume(&mut self, volume: f32) {
+        let clamped = ((volume.clamp(0.0, 2.0) * 10.0).round() / 10.0).clamp(0.0, 2.0);
+        self.config.raw.tts.volume = clamped;
+        self.tts_backend.set_volume(clamped);
+        self.refresh_settings_menu();
+    }
+
     pub fn tts_status_label(&self) -> Option<String> {
         match self.tts.playback {
             TtsPlaybackState::Stopped => None,

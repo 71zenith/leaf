@@ -64,8 +64,10 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         .spacing(2.0);
 
         if !item.body.is_empty() {
+            // Cap long toast bodies (e.g. verbose curl/MuPDF errors) so they never dominate the canvas.
+            let body = super::truncate_ellipsis(&item.body.replace('\n', " "), 180);
             text_column = text_column.push(
-                text(item.body.clone())
+                text(body)
                     .font(font)
                     .size(theme.sizes.caption)
                     .color(body_color)

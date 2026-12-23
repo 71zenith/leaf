@@ -4,28 +4,32 @@ use std::time::Instant;
 
 use super::*;
 
+pub use super::diff::DiffKind;
+
 /// Active reading/focus session tracked via `Clock` (zero idle polling).
 #[derive(Debug, Clone)]
 pub struct ReadingSession {
     pub started_at: Instant,
+    /// When paused, holds the `Instant` pause began so elapsed time stays frozen.
+    pub paused_at: Option<Instant>,
+    /// Elapsed seconds accumulated prior to the current active segment.
+    pub accumulated_secs: u64,
     /// Optional focus/Pomodoro countdown target in seconds.
     pub target_secs: Option<u64>,
     pub pages_read: HashSet<(PathBuf, u32)>,
     pub completed_notified: bool,
 }
 
-/// Difference category for Smart Document Diff overlays in Dual Split.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiffKind {
-    Changed,
-    OnlyHere,
+fn session_elapsed_secs(sess: &ReadingSession, now: Instant) -> u64 {
+    if sess.paused_at.is_some() {
+        sess.accumulated_secs
+    } else {
+        sess.accumulated_secs
+            .saturating_add(now.saturating_duration_since(sess.started_at).as_secs())
+    }
 }
 
 impl AppState {
-    // -------------------------------------------------------------------------
-    // Reading sessions (focus timer + session stats)
-    // -------------------------------------------------------------------------
-
     pub fn session_toggle(&mut self, target_mins: Option<u64>) {
         if self.reading_session.is_some() {
             self.session_stop();
@@ -45,6 +49,8 @@ impl AppState {
         }
         self.reading_session = Some(ReadingSession {
             started_at: now,
+            paused_at: None,
+            accumulated_secs: 0,
             target_secs,
             pages_read,
             completed_notified: false,
@@ -54,6 +60,28 @@ impl AppState {
             None => "Tracking reading time and pages".to_owned(),
         };
         self.push_toast(NotifySeverity::Ok, "Reading session started", msg);
+    }
+
+    pub fn session_pause_toggle(&mut self) {
+        let now = self.clock.now();
+        let Some(sess) = &mut self.reading_session else {
+            self.push_toast(
+                NotifySeverity::Info,
+                "No active session",
+                "Start one with :session.start [mins]",
+            );
+            return;
+        };
+        if sess.paused_at.take().is_some() {
+            sess.started_at = now;
+            self.push_toast(NotifySeverity::Ok, "Reading session resumed", "");
+        } else {
+            sess.accumulated_secs = sess
+                .accumulated_secs
+                .saturating_add(now.saturating_duration_since(sess.started_at).as_secs());
+            sess.paused_at = Some(now);
+            self.push_toast(NotifySeverity::Info, "Reading session paused", "");
+        }
     }
 
     pub fn session_stop(&mut self) {
@@ -71,11 +99,7 @@ impl AppState {
         let Some(sess) = self.reading_session.take() else {
             return false;
         };
-        let elapsed = self
-            .clock
-            .now()
-            .saturating_duration_since(sess.started_at)
-            .as_secs();
+        let elapsed = session_elapsed_secs(&sess, self.clock.now());
         let mins = elapsed / 60;
         let secs = elapsed % 60;
         let pages = sess.pages_read.len();
@@ -106,36 +130,6 @@ impl AppState {
         true
     }
 
-    pub fn session_show_history(&mut self) {
-        if self.session_history.is_empty() {
-            self.push_toast(
-                NotifySeverity::Info,
-                "No session history",
-                "Completed sessions appear here after :session.stop",
-            );
-            return;
-        }
-        let total_secs: u64 = self.session_history.iter().map(|s| s.duration_sec).sum();
-        let total_pages: u32 = self.session_history.iter().map(|s| s.pages_read).sum();
-        let mut lines = vec![format!(
-            "Total: {}m · {} pages ({} sessions)",
-            total_secs / 60,
-            total_pages,
-            self.session_history.len()
-        )];
-        lines.push("—".to_owned());
-        for (i, rec) in self.session_history.iter().take(12).enumerate() {
-            lines.push(format!(
-                "#{:<2} {:>3}m {:02}s · {:>3} pages",
-                i + 1,
-                rec.duration_sec / 60,
-                rec.duration_sec % 60,
-                rec.pages_read
-            ));
-        }
-        self.open_centered_text_card("Session History".to_owned(), lines.join("\n"), 360.0, 280.0);
-    }
-
     pub fn session_record_current_page(&mut self) {
         let Some(buffer_id) = self.active_pane().buffer_id else {
             return;
@@ -150,7 +144,7 @@ impl AppState {
             sess.pages_read.insert((path, page));
             if let Some(target) = sess.target_secs
                 && !sess.completed_notified
-                && now.saturating_duration_since(sess.started_at).as_secs() >= target
+                && session_elapsed_secs(sess, now) >= target
             {
                 sess.completed_notified = true;
                 just_completed = true;
@@ -167,20 +161,19 @@ impl AppState {
 
     pub fn session_status_label(&self) -> Option<String> {
         let sess = self.reading_session.as_ref()?;
-        let elapsed = self
-            .clock
-            .now()
-            .saturating_duration_since(sess.started_at)
-            .as_secs();
+        if sess.paused_at.is_some() {
+            return Some("SESS PAUSED".to_owned());
+        }
+        let elapsed = session_elapsed_secs(sess, self.clock.now());
         if let Some(target) = sess.target_secs {
             let rem = target.saturating_sub(elapsed);
             if rem == 0 {
                 Some("SESS DONE".to_owned())
             } else {
-                Some(format!("SESS {}m", rem.div_ceil(60)))
+                Some(format!("SESS {}", format_short_elapsed(rem)))
             }
         } else {
-            Some(format!("SESS {}m", elapsed / 60))
+            Some(format!("SESS {}", format_short_elapsed(elapsed)))
         }
     }
 
@@ -202,38 +195,32 @@ impl AppState {
     }
 
     pub fn session_show_stats(&mut self) {
-        let mut lines: Vec<String> = Vec::new();
+        use crate::float::StatsSection;
+        let mut sections: Vec<StatsSection> = Vec::new();
         let mut cur_secs = 0u64;
         let mut cur_pages = 0u32;
 
         if let Some(sess) = &self.reading_session {
-            cur_secs = self
-                .clock
-                .now()
-                .saturating_duration_since(sess.started_at)
-                .as_secs();
+            cur_secs = session_elapsed_secs(sess, self.clock.now());
             cur_pages = sess.pages_read.len() as u32;
             let pace = if cur_secs >= 30 && cur_pages > 0 {
-                format!(
-                    "{:.1} pages/hr",
-                    cur_pages as f64 * 3600.0 / cur_secs as f64
-                )
+                format!("{:.1} p/hr", cur_pages as f64 * 3600.0 / cur_secs as f64)
             } else {
                 "—".to_owned()
             };
-            lines.push("CURRENT SESSION".to_owned());
-            lines.push(format!(
-                "  Elapsed    {}m {:02}s",
-                cur_secs / 60,
-                cur_secs % 60
-            ));
-            lines.push(format!("  Pages      {cur_pages} unique"));
-            lines.push(format!("  Pace       {pace}"));
+            let mut rows = vec![
+                ("Elapsed".to_owned(), format_short_elapsed(cur_secs)),
+                ("Pages".to_owned(), format!("{cur_pages} unique")),
+                ("Pace".to_owned(), pace),
+            ];
             if let Some(target) = sess.target_secs {
                 let rem = target.saturating_sub(cur_secs);
-                lines.push(format!("  Remaining  {}m {:02}s", rem / 60, rem % 60));
+                rows.push(("Remaining".to_owned(), format_short_elapsed(rem)));
             }
-            lines.push(String::new());
+            sections.push(StatsSection {
+                title: "CURRENT SESSION",
+                rows,
+            });
         }
 
         let hist_secs: u64 = self.session_history.iter().map(|s| s.duration_sec).sum();
@@ -242,351 +229,84 @@ impl AppState {
         let total_pages = hist_pages + cur_pages;
         let avg_pace = if total_secs >= 60 && total_pages > 0 {
             format!(
-                "{:.1} pages/hr",
+                "{:.1} p/hr",
                 total_pages as f64 * 3600.0 / total_secs as f64
             )
         } else {
             "—".to_owned()
         };
-        lines.push("ALL-TIME TOTALS".to_owned());
-        lines.push(format!(
-            "  Sessions   {}",
-            self.session_history.len() + usize::from(self.reading_session.is_some())
-        ));
-        lines.push(format!(
-            "  Time       {}h {:02}m",
-            total_secs / 3600,
-            (total_secs % 3600) / 60
-        ));
-        lines.push(format!("  Pages      {total_pages}"));
-        lines.push(format!("  Avg pace   {avg_pace}"));
+        sections.push(StatsSection {
+            title: "ALL-TIME TOTALS",
+            rows: vec![
+                (
+                    "Sessions".to_owned(),
+                    (self.session_history.len() + usize::from(self.reading_session.is_some()))
+                        .to_string(),
+                ),
+                (
+                    "Time".to_owned(),
+                    format!("{}h {:02}m", total_secs / 3600, (total_secs % 3600) / 60),
+                ),
+                ("Pages".to_owned(), total_pages.to_string()),
+                ("Avg pace".to_owned(), avg_pace),
+            ],
+        });
 
         if !self.session_history.is_empty() {
-            lines.push(String::new());
-            lines.push("RECENT".to_owned());
-            for (i, rec) in self.session_history.iter().take(6).enumerate() {
-                lines.push(format!(
-                    "  #{:<2} {:>3}m {:02}s · {:>3} pages",
-                    i + 1,
-                    rec.duration_sec / 60,
-                    rec.duration_sec % 60,
-                    rec.pages_read
-                ));
-            }
+            let rows = self
+                .session_history
+                .iter()
+                .take(6)
+                .enumerate()
+                .map(|(i, rec)| {
+                    (
+                        format!("#{} · {} pages", i + 1, rec.pages_read),
+                        format_short_elapsed(rec.duration_sec),
+                    )
+                })
+                .collect();
+            sections.push(StatsSection {
+                title: "RECENT",
+                rows,
+            });
         }
 
-        self.open_centered_text_card("Reading Stats".to_owned(), lines.join("\n"), 380.0, 340.0);
-    }
-
-    // -------------------------------------------------------------------------
-    // Persistent workspaces / named sessions
-    // -------------------------------------------------------------------------
-
-    pub fn workspaces(&self) -> &std::collections::BTreeMap<String, crate::store::WorkspaceRecord> {
-        &self.workspaces
-    }
-
-    pub fn workspace_save(&mut self, raw_name: &str) {
-        let name = raw_name.trim();
-        if name.is_empty() {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Workspace name required",
-                "Usage: :workspace.save <name>",
-            );
-            return;
-        }
-        let dual = self.layout.is_dual();
-        let split_ratio = match &self.layout {
-            SplitLayout::Dual { ratio, .. } => *ratio,
-            SplitLayout::Single(_) => 0.5,
-        };
-        let active_is_secondary = self.active_slot == SplitSlot::Secondary;
-        let slot_snapshot = |slot: SplitSlot| -> (Option<PathBuf>, u32) {
-            let pane = self.layout.active_pane(slot);
-            let path = pane
-                .buffer_id
-                .and_then(|bid| self.buffers.get(bid))
-                .map(|b| b.path.clone());
-            (path, pane.active_page)
-        };
-        let (primary_path, primary_page) = slot_snapshot(SplitSlot::Primary);
-        let (secondary_path, secondary_page) = if dual {
-            slot_snapshot(SplitSlot::Secondary)
-        } else {
-            (None, 0)
-        };
-        let record = crate::store::WorkspaceRecord {
-            name: name.to_owned(),
-            dual,
-            split_ratio,
-            active_is_secondary,
-            primary_path,
-            primary_page,
-            secondary_path,
-            secondary_page,
-            updated_at: self.clock.unix_secs(),
-        };
-        self.workspaces.insert(name.to_owned(), record.clone());
-        if let Some(store) = &self.store {
-            store.save_workspace(record);
-        }
-        self.push_toast(NotifySeverity::Ok, "Workspace saved", format!("\"{name}\""));
-    }
-
-    pub fn workspace_load(&mut self, raw_name: &str) {
-        let name = raw_name.trim();
-        let Some(ws) = self.workspaces.get(name).cloned() else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Workspace not found",
-                format!("No saved workspace \"{name}\""),
-            );
-            return;
-        };
-        if ws.dual {
-            if !self.layout.is_dual() {
-                self.split_active();
-            }
-            if let SplitLayout::Dual { ratio, .. } = &mut self.layout {
-                *ratio = ws.split_ratio.clamp(0.15, 0.85);
-            }
-        } else if self.layout.is_dual() {
-            self.active_slot = SplitSlot::Secondary;
-            let mut effects = Vec::new();
-            self.close_active_pane(&mut effects);
-            self.pending_effects.extend(effects);
-        }
-        if let Some(path) = &ws.primary_path
-            && self
-                .open_path_in_slot_auto(path, SplitSlot::Primary)
-                .is_ok()
-        {
-            self.jump_to_page(SplitSlot::Primary, ws.primary_page, 0.0, false);
-        }
-        if ws.dual
-            && let Some(path) = &ws.secondary_path
-            && self
-                .open_path_in_slot_auto(path, SplitSlot::Secondary)
-                .is_ok()
-        {
-            self.jump_to_page(SplitSlot::Secondary, ws.secondary_page, 0.0, false);
-        }
-        self.active_slot = if ws.dual && ws.active_is_secondary {
-            SplitSlot::Secondary
-        } else {
-            SplitSlot::Primary
-        };
-        self.after_pane_switch();
-        self.push_toast(
-            NotifySeverity::Ok,
-            "Workspace loaded",
-            format!("\"{name}\""),
-        );
-    }
-
-    pub fn workspace_delete(&mut self, raw_name: &str) {
-        let name = raw_name.trim();
-        if self.workspaces.remove(name).is_some() {
-            if let Some(store) = &self.store {
-                store.delete_workspace(name.to_owned());
-            }
-            self.push_toast(
-                NotifySeverity::Info,
-                "Workspace deleted",
-                format!("\"{name}\""),
-            );
-        } else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Workspace not found",
-                format!("No saved workspace \"{name}\""),
-            );
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Smart Document Diff (side-by-side in Dual Split)
-    // -------------------------------------------------------------------------
-
-    pub fn diff_active(&self) -> bool {
-        self.diff_mode && self.layout.is_dual()
-    }
-
-    pub fn diff_toggle(&mut self) {
-        if !self.layout.is_dual() {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Diff requires Dual Split",
-                "Open two documents side-by-side first (SPC w v)",
-            );
-            return;
-        }
-        self.diff_mode = !self.diff_mode;
-        if self.diff_mode {
-            self.sync_scroll = true;
-            // Warm text for both active pages immediately so diff highlights show up.
-            for slot in [SplitSlot::Primary, SplitSlot::Secondary] {
-                if let Some(bid) = self.layout.active_pane(slot).buffer_id {
-                    let page = self.layout.active_pane(slot).active_page;
-                    let _ = self.ensure_page_text_arc(bid, page);
-                }
-            }
-            self.push_toast(
-                NotifySeverity::Ok,
-                "Document diff ON",
-                "Highlighting line differences across split panes (sync scroll enabled)",
-            );
-        } else {
-            self.push_toast(NotifySeverity::Info, "Document diff OFF", "");
-        }
-    }
-
-    /// Compute diff highlight rectangles for `pane_id` on `page_idx` by comparing
-    /// normalized text lines against the sibling split pane's corresponding page.
-    pub fn diff_rects_for_pane(&self, pane_id: PaneId, page_idx: u32) -> Vec<([f32; 4], DiffKind)> {
-        if !self.diff_active() {
-            return Vec::new();
-        }
-        let Some(slot) = self.slot_for_pane_id(pane_id) else {
-            return Vec::new();
-        };
-        let other_slot = match slot {
-            SplitSlot::Primary => SplitSlot::Secondary,
-            SplitSlot::Secondary => SplitSlot::Primary,
-        };
-        let pane = self.layout.active_pane(slot);
-        let other = self.layout.active_pane(other_slot);
-        let (Some(bid), Some(other_bid)) = (pane.buffer_id, other.buffer_id) else {
-            return Vec::new();
-        };
-        let (Some(buf), Some(other_buf)) = (self.buffers.get(bid), self.buffers.get(other_bid))
-        else {
-            return Vec::new();
-        };
-        let page_key = buf.page_key(page_idx);
-        let other_page = page_idx.min(other_buf.page_count().saturating_sub(1) as u32);
-        let other_key = other_buf.page_key(other_page);
-        let (Some(text_a), Some(text_b)) = (
-            self.text_cache.peek(&page_key),
-            self.text_cache.peek(&other_key),
-        ) else {
-            return Vec::new();
-        };
-
-        let lines_a = extract_diff_lines(text_a);
-        let lines_b = extract_diff_lines(text_b);
-        let set_b: HashSet<&str> = lines_b.iter().map(|(s, _)| s.as_str()).collect();
-
-        let mut out = Vec::new();
-        for (idx, (line_str, rect)) in lines_a.iter().enumerate() {
-            if !set_b.contains(line_str.as_str()) {
-                let kind = if lines_b.get(idx).is_some() {
-                    DiffKind::Changed
-                } else {
-                    DiffKind::OnlyHere
-                };
-                out.push((*rect, kind));
-            }
-        }
-        out
-    }
-
-    /// Jump to the next or previous page whose text differs between Primary and Secondary.
-    pub fn diff_step_page(&mut self, forward: bool) {
-        if !self.diff_active() {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Diff not active",
-                "Enable diff mode first (:diff.toggle)",
-            );
-            return;
-        }
-        let (Some(bid_a), Some(bid_b)) = (
-            self.layout.active_pane(SplitSlot::Primary).buffer_id,
-            self.layout.active_pane(SplitSlot::Secondary).buffer_id,
-        ) else {
-            return;
-        };
-        let max_pages = self
-            .buffers
-            .get(bid_a)
-            .map(|b| b.page_count())
-            .unwrap_or(0)
-            .max(self.buffers.get(bid_b).map(|b| b.page_count()).unwrap_or(0));
-        if max_pages <= 1 {
-            return;
-        }
-        let cur = self.active_pane().active_page as usize;
-        let scan: Vec<usize> = if forward {
-            (cur + 1..max_pages).collect()
-        } else {
-            (0..cur).rev().collect()
-        };
-        for p in scan {
-            let pa = p.min(
-                self.buffers
-                    .get(bid_a)
-                    .map(|b| b.page_count().saturating_sub(1))
-                    .unwrap_or(0),
-            ) as u32;
-            let pb = p.min(
-                self.buffers
-                    .get(bid_b)
-                    .map(|b| b.page_count().saturating_sub(1))
-                    .unwrap_or(0),
-            ) as u32;
-            let la = self
-                .ensure_page_text_arc(bid_a, pa)
-                .map(|t| extract_diff_lines(&t))
-                .unwrap_or_default();
-            let lb = self
-                .ensure_page_text_arc(bid_b, pb)
-                .map(|t| extract_diff_lines(&t))
-                .unwrap_or_default();
-            let differs =
-                la.len() != lb.len() || la.iter().zip(lb.iter()).any(|((a, _), (b, _))| a != b);
-            if differs {
-                self.jump_to_page(SplitSlot::Primary, pa, 0.0, true);
-                self.jump_to_page(SplitSlot::Secondary, pb, 0.0, true);
-                return;
-            }
-        }
-        self.push_toast(
-            NotifySeverity::Info,
-            "No more differences",
-            if forward {
-                "Reached end of document"
-            } else {
-                "Reached start of document"
+        let pane = self.active_pane();
+        let (vw, vh) = pane.last_viewport;
+        let preferred_w = 360.0;
+        let preferred_h = 360.0;
+        self.float = Some(FloatSurfaceState {
+            pane_id: pane.id,
+            tier: FloatTier::Focused,
+            anchor_pane_rect: [
+                ((vw - preferred_w).max(16.0)) * 0.5,
+                (vh * 0.22).max(16.0),
+                preferred_w,
+                20.0,
+            ],
+            preferred_w,
+            preferred_h,
+            hover_seq: self.hover_grace_seq,
+            pointer_over_link: false,
+            pointer_over_card: false,
+            payload: FloatPayload::StatsCard {
+                title: "Reading Stats".to_owned(),
+                sections,
+                scroll_line: 0,
+                session_active: self.reading_session.is_some(),
+                session_paused: self
+                    .reading_session
+                    .as_ref()
+                    .is_some_and(|s| s.paused_at.is_some()),
             },
-        );
+        });
     }
 }
 
-fn extract_diff_lines(text: &crate::text::PageTextData) -> Vec<(String, [f32; 4])> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < text.chars.len() {
-        let key = (text.chars[i].block_idx, text.chars[i].line_idx);
-        let mut j = i + 1;
-        while j < text.chars.len() && (text.chars[j].block_idx, text.chars[j].line_idx) == key {
-            j += 1;
-        }
-        let line: String = text.chars[i..j]
-            .iter()
-            .map(|c| c.ch)
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        if !line.is_empty() {
-            let rects = crate::text::merge_line_union_rects(&text.chars[i..j]);
-            if let Some(&r) = rects.first() {
-                out.push((line, r));
-            }
-        }
-        i = j;
+fn format_short_elapsed(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    } else {
+        format!("{}:{:02}", secs / 60, secs % 60)
     }
-    out
 }

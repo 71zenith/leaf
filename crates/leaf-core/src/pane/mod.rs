@@ -72,12 +72,49 @@ impl ShaderMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ZoomMode {
     FitWidth,
     FitPage,
     Manual(f32),
+}
+
+impl<'de> Deserialize<'de> for ZoomMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum RawZoom {
+            Str(String),
+            Num(f32),
+            Obj { manual: f32 },
+        }
+        match RawZoom::deserialize(deserializer)? {
+            RawZoom::Num(v) => Ok(Self::Manual(v.clamp(0.1, 10.0))),
+            RawZoom::Obj { manual } => Ok(Self::Manual(manual.clamp(0.1, 10.0))),
+            RawZoom::Str(s) => {
+                let t = s.trim().to_ascii_lowercase();
+                match t.as_str() {
+                    "fit_width" | "fit-width" | "width" => Ok(Self::FitWidth),
+                    "fit_page" | "fit-page" | "page" => Ok(Self::FitPage),
+                    _ => {
+                        if let Some(pct) = t.strip_suffix('%')
+                            && let Ok(v) = pct.trim().parse::<f32>()
+                            && v.is_finite()
+                        {
+                            Ok(Self::Manual((v / 100.0).clamp(0.1, 10.0)))
+                        } else if let Ok(v) = t.parse::<f32>()
+                            && v.is_finite()
+                        {
+                            Ok(Self::Manual(v.clamp(0.1, 10.0)))
+                        } else {
+                            Err(serde::de::Error::custom(format!("invalid zoom_mode: {s}")))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl ZoomMode {

@@ -191,6 +191,8 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     ),
     CommandSpec::with_aliases("view.toggle_zen", "Toggle Zen Mode chrome", &["zen"]),
     CommandSpec::new("view.toggle_crop", "Toggle smart page margin crop"),
+    CommandSpec::new("epub.font_up", "Increase EPUB base font size (+1pt)"),
+    CommandSpec::new("epub.font_down", "Decrease EPUB base font size (-1pt)"),
     CommandSpec::with_aliases(
         "view.settings_menu",
         "Toggle the header quick-settings menu",
@@ -328,6 +330,10 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("library.half_page_down", "Half-pane scroll down in Library"),
     CommandSpec::new("library.half_page_up", "Half-pane scroll up in Library"),
     CommandSpec::new("library.toggle_view", "Toggle Library Grid / List view"),
+    CommandSpec::new("library.zoom_in", "Increase Library grid cover width"),
+    CommandSpec::new("library.zoom_out", "Decrease Library grid cover width"),
+    CommandSpec::new("notify.clear", "Dismiss all active toast notifications"),
+    CommandSpec::new("notify.history", "Show recent notification history"),
     CommandSpec::new("library.filter", "Filter Library items"),
     CommandSpec::new("library.filter_next", "Jump to next visible Library item"),
     CommandSpec::new(
@@ -420,11 +426,19 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         &["session", "timer"],
     ),
     CommandSpec::new("session.toggle", "Start or stop active reading session"),
+    CommandSpec::new("session.pause", "Pause or resume active reading session"),
     CommandSpec::new("session.stop", "Stop active reading session"),
-    CommandSpec::new("session.stats", "Show active reading session stats"),
-    CommandSpec::new("session.history", "Show completed reading session history"),
+    CommandSpec::with_aliases(
+        "session.stats",
+        "Show reading session stats, totals, and recent history",
+        &["stats"],
+    ),
     CommandSpec::with_aliases("picker.themes", "Switch Base16 color theme", &["theme"]),
-    CommandSpec::new("discord.toggle", "Toggle Discord Rich Presence"),
+    CommandSpec::with_aliases(
+        "discord.toggle",
+        "Toggle Discord Rich Presence",
+        &["discord"],
+    ),
     CommandSpec::with_aliases(
         "workspace.save",
         "Save named workspace (:workspace.save <name>)",
@@ -480,6 +494,14 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("tts.volume_up", "Increase TTS playback volume"),
     CommandSpec::new("tts.volume_down", "Decrease TTS playback volume"),
     CommandSpec::new("tts.voice", "Choose a built-in TTS voice preset"),
+    CommandSpec::new(
+        "tts.download",
+        "Download Pocket TTS INT8 model files into $XDG_DATA_HOME/leaf/tts",
+    ),
+    CommandSpec::new(
+        "dict.download",
+        "Download and import an EN or JP Yomitan dictionary (:dict.download en|jp)",
+    ),
     CommandSpec::new(
         "highlight.add",
         "Highlight active selection with optional color and note",

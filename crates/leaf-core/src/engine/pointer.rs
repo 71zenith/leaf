@@ -659,6 +659,15 @@ impl AppState {
     }
 
     pub fn on_pane_pointer_up(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
+        self.on_pane_pointer_up_with_mods(pane_id, pane_pos, (false, false, false));
+    }
+
+    pub fn on_pane_pointer_up_with_mods(
+        &mut self,
+        pane_id: PaneId,
+        pane_pos: (f32, f32),
+        mods: (bool, bool, bool),
+    ) {
         if self.picker.is_some() {
             return;
         }
@@ -750,7 +759,8 @@ impl AppState {
                 && let Some(slot) = self.slot_for_pane_id(pane_id)
             {
                 self.follow_link_target(slot, link.target);
-            } else if self.tts_playback_state() != crate::tts::TtsPlaybackState::Stopped
+            } else if mods.1
+                && self.tts_playback_state() != crate::tts::TtsPlaybackState::Stopped
                 && let Some(slot) = self.slot_for_pane_id(pane_id)
                 && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
                 && let Some(text) =

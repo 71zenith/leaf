@@ -234,6 +234,14 @@ impl AppState {
 
         self.last_dict_scan = Some((buffer_id, page_idx, page_span));
         let max_words = self.config.raw.dict.max_phrase_words;
+        if self.dict_reader.is_none() {
+            self.push_toast(
+                NotifySeverity::Info,
+                "No dictionaries installed",
+                "Run :dict.download en or :dict.download jp",
+            );
+            return;
+        }
         let lookup = self
             .dict_reader
             .as_ref()
@@ -752,6 +760,14 @@ impl AppState {
             text: trimmed.to_owned(),
             target_char_idx: 0,
         };
+        if self.dict_reader.is_none() {
+            self.push_toast(
+                NotifySeverity::Info,
+                "No dictionaries installed",
+                "Run :dict.download en or :dict.download jp",
+            );
+            return;
+        }
         let lookup = self
             .dict_reader
             .as_ref()

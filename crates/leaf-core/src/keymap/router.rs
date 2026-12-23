@@ -34,6 +34,9 @@ pub enum RouteOutcome {
     },
     FloatYank,
     FloatJump,
+    FloatSideStep {
+        delta: i32,
+    },
     DismissFloatAndRepass,
     SwallowByFloat,
     LinkHintChar(char),
@@ -114,6 +117,8 @@ impl InputRouter {
             } => match token.as_str() {
                 "j" | "Down" => RouteOutcome::FloatScroll { delta_lines: 1 },
                 "k" | "Up" => RouteOutcome::FloatScroll { delta_lines: -1 },
+                "h" | "Left" => RouteOutcome::FloatSideStep { delta: -1 },
+                "l" | "Right" => RouteOutcome::FloatSideStep { delta: 1 },
                 "C-d" => RouteOutcome::FloatScroll { delta_lines: 9 },
                 "C-u" => RouteOutcome::FloatScroll { delta_lines: -9 },
                 "PageDown" => RouteOutcome::FloatScroll { delta_lines: 20 },

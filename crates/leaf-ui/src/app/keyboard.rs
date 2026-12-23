@@ -129,7 +129,16 @@ impl LeafApp {
                     self.engine.on_window_focus_change(false);
                     self.clear_hover_on_pointer_left()
                 }
+                window::Event::FileHovered(_) => {
+                    self.file_hovered = true;
+                    Task::none()
+                }
+                window::Event::FilesHoveredLeft => {
+                    self.file_hovered = false;
+                    Task::none()
+                }
                 window::Event::FileDropped(path) => {
+                    self.file_hovered = false;
                     let slot = self.slot_at_cursor();
                     self.engine.open_dropped_file(&path, slot);
                     self.sync_pane_viewports();

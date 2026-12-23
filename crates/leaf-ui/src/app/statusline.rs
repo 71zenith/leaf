@@ -143,6 +143,8 @@ impl LeafApp {
             self.window_size.width,
             Message::StatuslineModeClick,
             Message::StatuslineZoomClick,
+            Message::StatuslineTtsClick,
+            Message::StatuslineSessionClick,
         )
     }
 }
