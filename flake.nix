@@ -1,5 +1,5 @@
 {
-  description = "leaf — modal document & comic viewer (dev shell)";
+  description = "leaf — keyboard-first Linux reader for PDF, EPUB, and CBZ";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
