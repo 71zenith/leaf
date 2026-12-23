@@ -18,8 +18,7 @@ use leaf_core::picker::{PickerCandidate, PickerEdit, PickerState};
 use super::{sharp_card_style, solid_fill};
 use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color};
 
-/// Stable TextInput id used solely as the focus and IME shell;
-/// `leaf-core`'s `PickerState` owns the query string and cursor.
+/// Stable TextInput id used only as the focus/IME shell; `PickerState` owns the query and cursor.
 pub const PICKER_INPUT_ID: &str = "leaf-picker-input";
 
 struct InterceptedInput<'a, M> {
@@ -122,9 +121,8 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for InterceptedInput<'a, 
             && let Some(command) =
                 match_picker_command(modified_key, *modifiers, self.picker_bindings)
         {
-            // Held Enter/Esc must not re-commit a freshly opened picker
-            // (or unwind two tiers) on autorepeat. Navigation repeats
-            // (C-n/C-p/arrows) and text typing still flow through.
+            // Held Enter/Esc must not re-commit a freshly opened picker (or unwind two tiers)
+            // on autorepeat; navigation repeats and typing still flow through.
             if *repeat && matches!(command.name.as_str(), "picker.confirm" | "picker.cancel") {
                 shell.capture_event();
                 return;
@@ -300,8 +298,7 @@ impl<'a, M> InterceptedInput<'a, M> {
             if s.is_empty() {
                 return 0.0;
             }
-            // Append a sentinel glyph so trailing spaces are never trimmed
-            // by the text shaper when measuring the exact cursor advance.
+            // Append a sentinel glyph so the shaper never trims trailing spaces when measuring.
             let sentinel = mk_para("M");
             let joined = format!("{s}M");
             let combined = mk_para(&joined);
@@ -360,8 +357,7 @@ impl<'a, M> InterceptedInput<'a, M> {
         let origin_x = text_x - scroll_x;
         let cursor_x = (origin_x + cursor_offset_px).clamp(text_x, text_x + avail_w);
 
-        // Draw the block cursor first, then render the full text in one pass so
-        // moving the cursor never shifts or re-spaces characters.
+        // Draw the cursor first, then all text in one pass so moving it never re-spaces glyphs.
         draw_block_cursor(renderer, cursor_x, cell_w);
 
         let full_text = if state.preedit.is_empty() {
@@ -409,10 +405,8 @@ fn picker_confirm(secondary: bool) -> CommandInvocation {
     }
 }
 
-/// Canonical picker token for a key event. Delegates to the one
-/// token builder (`leaf_core::keymap::canonicalize_key_parts`) via
-/// the shared raw-key conversion, so picker tokens and keymap
-/// tokens can never drift apart again.
+/// Canonical picker token for a key event, built through the shared raw-key conversion
+/// so picker and keymap tokens cannot drift apart.
 fn picker_key_token(key: &Key, modifiers: keyboard::Modifiers) -> Option<String> {
     let raw = crate::input::to_raw_key_input(key, modifiers, None, false);
     leaf_core::keymap::canonicalize_key_parts(&raw.key, &raw.modifiers)
@@ -426,9 +420,8 @@ fn picker_action_name(bindings: &BTreeMap<String, BindingValue>, token: &str) ->
     }
 }
 
-/// The picker action a key press maps to, as a registered command.
-/// Configured bindings ([keymap.picker]) win; unmapped tokens keep
-/// the built-in behavior below.
+/// The picker action a key press maps to, as a registered command. Configured
+/// [keymap.picker] bindings win; unmapped tokens fall back to the built-ins below.
 pub fn match_picker_command(
     key: &Key,
     modifiers: keyboard::Modifiers,
@@ -551,8 +544,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         .style(move |_, _| text_input::Style {
             background: Background::Color(background),
             border: sharp_border(background, 0.0),
-            // Transparent: the wrapper overlay renders the engine
-            // query (see InterceptedInput::draw_overlay).
+            // Transparent: the wrapper overlay draws the query (InterceptedInput::draw_overlay).
             placeholder: iced::Color::TRANSPARENT,
             value: iced::Color::TRANSPARENT,
             selection: active_background,
@@ -622,7 +614,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         let label_advance = theme.char_advance(theme.sizes.picker);
         let row_inner_w = (card_w - SPACING_MD * 2.0).max(80.0);
 
-        // Compute uniform right-aligned marginalia width if numeric page labels exist so column numbers align cleanly.
+        // Uniform right-aligned marginalia width so numeric page labels align in a column.
         let max_marginalia_px = visible
             .iter()
             .map(|c| c.marginalia.chars().count() as f32 * marginalia_advance + 8.0)
@@ -704,9 +696,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 let max_marginalia_chars = ((marginalia_width - 4.0).max(20.0) / marginalia_advance)
                     .floor()
                     .max(4.0) as usize;
-                // Head-truncate (keep the start, ellipsis at the end): showing
-                // only the tail made long descriptions unreadable ("…n in
-                // Library grid or list", or a single trailing char).
+                // Head-truncate: showing only the tail made long descriptions unreadable.
                 let m_text = super::truncate_ellipsis(&candidate.marginalia, max_marginalia_chars);
                 row_items = row_items.push(space::horizontal().width(Length::Fixed(gap))._boxed());
                 row_items = row_items.push(

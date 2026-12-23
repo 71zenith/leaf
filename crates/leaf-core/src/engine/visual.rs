@@ -1,8 +1,7 @@
-//! Keyboard visual mode, ported from zathura dev (`zathura/visual.c`):
-//! caret + charwise/linewise selection over `PageTextData`, vim motions
-//! and yank operators. Deviations: no image selection or `s` label jumps
-//! yet, and the yank flash is a sticky highlight cleared on the next key
-//! instead of a timed fade.
+//! Keyboard visual mode (ported from zathura `visual.c`): caret plus
+//! charwise/linewise selection over `PageTextData`, vim motions, and yank
+//! operators. Deviations: no image selection or `s` label jumps, and the yank
+//! flash is a sticky highlight cleared on the next key instead of a timed fade.
 
 mod find;
 mod motion;
@@ -219,9 +218,8 @@ impl AppState {
         Some(Self::visual_selection_bounds(visual_state))
     }
 
-    /// Drop every pending visual sub-state (operator, find, chord, count)
-    /// without exiting visual mode. Used for keys the router ignores so
-    /// pendings cannot leak across an intervening cancelled chord.
+    /// Drop pending visual sub-state (operator, find, chord, count) without
+    /// leaving visual mode, so pendings cannot leak across an ignored key.
     pub(super) fn clear_visual_pendings(&mut self) {
         if let Some(v) = &mut self.visual {
             v.yank_pending = false;

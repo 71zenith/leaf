@@ -92,7 +92,7 @@ impl AppState {
         }
     }
 
-    /// Persist the active reading session (shared by manual stop and auto-close on exit).
+    /// Persist the active session; shared by manual stop and auto-close on exit.
     pub(super) fn session_finish_and_persist(&mut self, notify: bool) -> bool {
         let Some(sess) = self.reading_session.take() else {
             return false;
@@ -181,8 +181,7 @@ impl AppState {
         }
     }
 
-    /// Unified statusline readout combining the active reading session timer
-    /// and estimated time remaining from local pace tracking.
+    /// Statusline readout combining the session timer and the pace-based ETA.
     pub fn statusline_session_and_eta(&self, buffer: &Buffer, active_page: u32) -> Option<String> {
         let mut parts = Vec::with_capacity(2);
         if let Some(sess) = self.session_status_label() {

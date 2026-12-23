@@ -76,7 +76,7 @@ impl JumpTarget {
     }
 }
 
-/// Per-pane jump list ported from `zathura/jumplist.c` with forward truncation,
+/// Per-pane jump list ported from `zathura/jumplist.c`: forward truncation,
 /// deduplication, max-200 cap, and `C-o` head-push so `C-i` returns cleanly.
 #[derive(Debug, Clone, Default)]
 pub struct JumpList {
@@ -157,7 +157,7 @@ impl JumpList {
         }
 
         if self.cursor == 0 {
-            // Sole-entry same-location case moved cursor to 0 above;
+            // The sole-entry same-location case moved the cursor to 0 above;
             // restore it so a later push does not truncate the entry.
             self.cursor = saved_cursor;
             return None;

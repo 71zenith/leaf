@@ -196,7 +196,7 @@ impl AppState {
         visual_state.anchor = visual_state.cursor;
     }
 
-    /// zathura `visual_word_range`: yw/yw stop conditions at line/page ends.
+    /// zathura `visual_word_range`: yank-word stop conditions at line/page ends.
     fn visual_word_range(&mut self, origin: VisualPos, big: bool) -> OperatorRange {
         let Some(visual_state) = self.visual.as_ref() else {
             return OperatorRange::Exclusive;

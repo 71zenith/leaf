@@ -1,7 +1,5 @@
-//! Fresh contract suite (rewritten from scratch after the audit
-//! refactors): pins *intended* behavior only — config layering,
-//! global keymap, EPUB overrides, navigation/search/visual/picker/
-//! library/store basics. Pure-logic unit tests live in `src/`.
+//! Contract suite pinning intended public behavior: config layering, keymap, EPUB
+//! overrides, navigation/search/visual/picker/library/store. Pure logic is unit-tested in `src/`.
 
 use std::io::Write;
 use std::path::Path;
@@ -164,8 +162,8 @@ fn pump_until(
         match rx.try_recv() {
             Ok(ev) => {
                 app.handle_worker_event(ev);
-                // Events during a pump are not asserted on; discard
-                // them so they do not leak into the next `cmd` drain.
+                // Events during a pump are not asserted on; discard them so they cannot
+                // leak into the next `cmd` drain.
                 let _ = app.drain_pending_effects();
             }
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
@@ -306,8 +304,7 @@ fn open_navigate_and_jumplist() {
     app.turn_row(SplitSlot::Primary, 1);
     assert_eq!(app.active_pane().active_page, 1);
 
-    // A recorded jump (goto last) is reversible with jump_back to
-    // the page the jump originated from (1, after the turn above).
+    // A recorded jump (goto last) is reversible with jump_back to its origin page.
     let _ = cmd(&mut app, "nav.goto_last");
     assert_eq!(app.active_pane().active_page, 3);
     let _ = cmd(&mut app, "nav.jump_back");
@@ -335,8 +332,7 @@ fn search_streaming_and_wrap() {
     assert_eq!(app.search().hits[0].page_idx, 0);
     assert_eq!(app.search().hits[1].page_idx, 2);
 
-    // Step past the last hit: wraps to the first with a toast
-    // (toasts now arrive via the pending queue; drain to observe).
+    // Stepping past the last hit wraps to the first with a toast, drained from the queue.
     app.jump_to_page(SplitSlot::Primary, 2, 0.999, false);
     app.step_search(true);
     let effects = app.drain_pending_effects();
@@ -361,8 +357,7 @@ fn visual_motion_yank_and_remap() {
     let idx_after_l = app.visual().as_ref().unwrap().cursor.idx;
     assert!(idx_after_l > 0, "l should move the caret right");
 
-    // Char-select to the word end, then yank: clipboard effect +
-    // counted toast.
+    // Char-select to the word end, then yank: clipboard effect plus counted toast.
     app.on_visual_key("v");
     app.on_visual_key("e");
     app.on_visual_key("y");
@@ -397,8 +392,7 @@ fn library_pseudo_buffer_parking() {
     let pdf = tmp.path().join("pseudo.pdf");
     write_text_pdf(&pdf, &["pseudo buffer page"]);
     app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
-    // Enough saved docs that scroll 123 is within the fitted range
-    // (restore clamps to fit).
+    // Enough saved docs that scroll 123 fits (restore clamps to fit).
     for i in 0..40 {
         let extra = tmp.path().join(format!("pseudo-extra-{i}.pdf"));
         write_text_pdf(&extra, &["extra"]);
@@ -1301,8 +1295,7 @@ fn chapter_jumps_visual_paragraph_tts_resume_and_unified_pickers() {
         !initial_preserve
     );
     let _ = cmd(&mut app, "view.toggle_preserve_images");
-    // Toggling into Dark/Sepia with preserve_images enabled automatically
-    // populates cached_page_images without needing to press `f` (link hints).
+    // Enabling preserve_images under Dark/Sepia populates cached_page_images without pressing `f`.
     let page_key = app.buffers().get(bid).unwrap().page_key(0);
     assert!(app.cached_page_images(&page_key).is_some());
 }
@@ -1338,7 +1331,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
 
     let bid_a = app.open_path_in_slot(&pdf_a, SplitSlot::Primary).unwrap();
 
-    // 1. Reading sessions: auto-starts by default, toggle/pause/stats.
+    // Reading sessions: auto-start by default, then toggle/pause/stats.
     assert!(app.session_status_label().is_some());
     let _ = cmd(&mut app, "session.toggle");
     assert!(app.session_status_label().is_none());
@@ -1362,7 +1355,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     let _ = cmd(&mut app, "session.toggle");
     assert!(app.session_status_label().is_none());
 
-    // 1b. Quick Settings h/l adjusts TTS speed/volume without closing the menu.
+    // Quick Settings h/l adjusts TTS speed/volume without closing the menu.
     use leaf_core::float::FloatPayload;
     use leaf_core::keymap::{LogicalKey, ModifiersState, RawKeyInput};
     let _ = cmd(&mut app, "view.settings_menu");
@@ -1394,7 +1387,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     assert!((app.config().raw.tts.volume - vol_before).abs() < 1e-4);
     app.escape();
 
-    // 2. Navigation % jump and search toggles (case + whole-word).
+    // Navigation % jump and search toggles (case + whole-word).
     app.enqueue_command(
         CommandInvocation::new("nav.goto_percent").with_args(vec!["50".to_owned()]),
     );
@@ -1406,7 +1399,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     let _ = cmd(&mut app, "search.toggle_whole_word");
     let _ = cmd(&mut app, "search.toggle_case");
 
-    // 3. Visual text objects (`i(` / `is`) + marks (`m<a-z>` / `'<a-z>`) + multi-color highlights.
+    // Visual text objects (`i(` / `is`) + marks (`m<a-z>` / `'<a-z>`) + multi-color highlights.
     let _ = cmd(&mut app, "visual.enter");
     app.on_visual_key("m");
     app.on_visual_key("a");
@@ -1420,7 +1413,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     app.on_visual_key("a");
     app.escape();
 
-    // 4. Persistent workspaces + Workspaces picker + Smart Document Diff.
+    // Persistent workspaces + Workspaces picker + Smart Document Diff.
     app.split_active();
     let _bid_b = app.open_path_in_slot(&pdf_b, SplitSlot::Secondary).unwrap();
     app.enqueue_command(
@@ -1434,7 +1427,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     assert!(app.picker().is_some());
     let _ = cmd(&mut app, "picker.cancel");
 
-    // 5. TTS prefetch & paragraph skip.
+    // TTS prefetch & paragraph skip.
     app.focus_pane(app.layout().active_pane(SplitSlot::Primary).id);
     let _ = cmd(&mut app, "tts.toggle");
     let calls = backend.take_calls();
@@ -1447,8 +1440,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     let _ = cmd(&mut app, "tts.next_paragraph");
     let _ = cmd(&mut app, "tts.stop");
 
-    // 6. New UX commands & config tunables: session.toggle, highlight.set_color,
-    // picker.highlights, chrome toggles, file.copy_path, and :set tunables.
+    // UX commands and config tunables: session, highlight color, pickers, chrome, :set.
     let _ = cmd(&mut app, "session.toggle");
     assert!(app.session_status_label().is_some());
     let _ = cmd(&mut app, "session.toggle");
@@ -1492,8 +1484,8 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     assert_eq!(app.config().raw.view.highlight_color, HighlightColor::Green);
     assert_eq!(app.config().raw.dict.ocr_pipe, "ocr_ja");
 
-    // 7. Distinct base0E purple, filtered export, session history,
-    // theme switcher, rules crop/sync, and --print-default-config.
+    // Distinct base0E purple, filtered export, session history, theme switcher,
+    // rules crop/sync, and --print-default-config.
     let cfg = Config::default();
     assert_ne!(cfg.palette.base0e, cfg.palette.base04);
     assert!(matches!(

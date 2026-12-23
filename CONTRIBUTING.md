@@ -20,6 +20,16 @@ nix develop   # or `direnv allow`
    ```
 4. For UI-visible changes, attach a screenshot captured with the `qa-harness` feature (`LEAF_BOOT_COMMANDS` / `LEAF_SCREENSHOT_AFTER_MS`).
 
+## Comments
+
+Write for the next human. Explain *why*, never *what*, in one to three lines with one idea each.
+
+- `///` states the contract and non-obvious invariants; `//` explains a local decision.
+- Delete comments that restate the code, narrate history ("used to", "now"), or walk through the implementation. Git and [`CHANGELOG.md`](CHANGELOG.md) own history.
+- Keep concrete facts only when they change a decision: units, limits, ordering, external format quirks.
+- No commented-out code. `TODO`/`FIXME` must name the next concrete step.
+- If a comment needs more than a short paragraph, move the detail into a doc, a test, or a better function name.
+
 ## Commits
 
 Use short Conventional Commits (`type(scope): summary`, imperative):

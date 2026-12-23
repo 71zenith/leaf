@@ -1,8 +1,7 @@
 //! Time source seam for the engine.
 //!
-//! Production reads the system clock; tests advance a `TestClock`
-//! so double-click windows, failed-tile backoff and timestamps are
-//! deterministic without sleeping.
+//! Production reads the system clock; tests advance a `TestClock` to make
+//! double-click windows, backoff, and timestamps deterministic without sleeping.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -67,8 +66,7 @@ impl Clock for TestClock {
     }
 }
 
-/// Shared test clock handle: tests keep one clone to advance time and
-/// hand the other to the engine as `Arc<dyn Clock>`.
+/// Test clock pair: keep one handle to advance time, give the other to the engine.
 pub fn test_clock() -> (Arc<TestClock>, Arc<dyn Clock>) {
     let clock = Arc::new(TestClock::new());
     let trait_clock: Arc<dyn Clock> = clock.clone();

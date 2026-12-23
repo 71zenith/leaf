@@ -4,9 +4,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use mupdf::Font;
 
-// Font loading: upstream font-kit matching plus a cache (upstream's own
-// loader rescans fontconfig per call, so the system-fonts feature stays
-// off), and coverage-based fallback/CJK hooks upstream lacks on Linux.
+// Font loading: font-kit matching plus a cache (upstream rescans fontconfig per call,
+// so system-fonts stays off), and coverage-based fallback/CJK hooks upstream lacks on Linux.
 use mupdf::font_loader::{FontHints, FontLoader as MupdfFontLoader};
 
 fn lock<'a, T>(mutex: &'a Mutex<T>, name: &str) -> MutexGuard<'a, T> {
@@ -14,8 +13,8 @@ fn lock<'a, T>(mutex: &'a Mutex<T>, name: &str) -> MutexGuard<'a, T> {
 }
 
 thread_local! {
-    // One fontconfig source per thread: creating one per lookup rescans
-    // every installed font (the EPUB-open stall).
+    // One fontconfig source per thread: creating one per lookup rescans every font
+    // (the EPUB-open stall).
     static FONT_SOURCE: font_kit::source::SystemSource =
         font_kit::source::SystemSource::new();
     // Active only while the current thread is inside an EPUB open/layout/render
@@ -62,8 +61,7 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
     let font_index = match handle {
         Handle::Path { font_index, .. } | Handle::Memory { font_index, .. } => *font_index as i32,
     };
-    // Share one copy of the file bytes per (path, index): CJK collections
-    // are tens of megabytes and fallback may ask for the same face often.
+    // Share file bytes per (path, index): CJK collections are tens of MB and fallback re-asks often.
     if let Handle::Path {
         path,
         font_index: idx,
@@ -158,9 +156,8 @@ fn load_named_entry_with(
 /// only to test glyph coverage when resolving fallback fonts.
 fn script_sample(script: u32) -> Option<char> {
     Some(match script {
-        // COMMON covers digits/punctuation/symbols; a Latin sample
-        // resolves to a broad-coverage face (DejaVu-class) that also
-        // covers most symbols books actually contain.
+        // COMMON covers digits/punctuation/symbols; a Latin sample resolves to a broad
+        // face (DejaVu-class) that covers most symbols books contain.
         0 => 'a',
         1 => 'a',
         2 => '\u{03b1}',
@@ -263,13 +260,11 @@ fn entry_with_glyph_using(
         .weight(if bold { Weight::BOLD } else { Weight::NORMAL })
         .style(if italic { Style::Italic } else { Style::Normal });
     const SMALL: u64 = 16_000_000;
-    // Cap unranked fallback probes so a missing exotic script never opens
-    // and parses hundreds of unrelated .ttf/.otf files from disk.
+    // Cap unranked probes so a missing script never parses hundreds of unrelated fonts.
     const MAX_UNRANKED_PROBES: usize = 12;
 
-    // For non-CJK scripts, try fontconfig generics BEFORE calling
-    // `all_families()`: a single match resolves Latin/Greek/Cyrillic/symbols
-    // without ever scanning the full system family list.
+    // Try fontconfig generics before `all_families()`: one match resolves
+    // Latin/Greek/Cyrillic/symbols without scanning the full family list.
     if !allow_large {
         let generics: &[FamilyName] = if serif {
             &[
@@ -333,9 +328,8 @@ fn entry_with_glyph_using(
             tokens.iter().any(|t| lowercase_family.contains(t))
         })
         .collect();
-    // Token-list order is priority: region-specific tokens come
-    // before the generic "cjk" in script_tokens, so GB1-ranked SC
-    // faces beat TC ones that merely contain "cjk".
+    // Token order is priority: region tokens precede generic "cjk", so GB1-ranked
+    // SC faces beat TC ones that merely contain "cjk".
     ranked.sort_by_key(|f| {
         let lowercase_family = f.to_ascii_lowercase();
         let token_pos = tokens
@@ -352,10 +346,8 @@ fn entry_with_glyph_using(
     });
 
     if allow_large {
-        // CJK scripts: every covering system face is a giant collection
-        // (tens of MB), so size-guarded passes only burn ~1s of
-        // fontconfig matching before being rejected. Go straight to
-        // the ranked collections; coverage still decides.
+        // CJK faces are giant collections, so size guards only burn ~1s of
+        // fontconfig matching: go straight to ranked collections; coverage still decides.
         for family in &ranked {
             if let Some(entry) = covers(family, u64::MAX) {
                 return Some(entry);
@@ -426,11 +418,9 @@ type LoadKey = (String, bool, bool, bool, bool);
 #[derive(Default)]
 struct CachingFontLoader {
     cache: Mutex<HashMap<LoadKey, Option<FontEntry>>>,
-    // Fallback resolution rescans fontconfig families per call when
-    // uncached (seconds on script-heavy EPUBs). Cache the resolved
-    // entry per (script, serif, bold, italic): FontEntry clones share
-    // one Arc of bytes, and MuPDF's own font cache keyed on that same
-    // buffer avoids re-copying collection bytes per call.
+    // Fallback resolution rescans fontconfig families per call when uncached (seconds
+    // on script-heavy EPUBs), so cache per (script, serif, bold, italic); entries share
+    // one Arc of bytes, letting MuPDF's own cache avoid re-copying collections.
     fallback_cache: FallbackCache,
     cjk_cache: CjkCache,
 }
@@ -469,9 +459,8 @@ pub fn set_epub_font_family(family: Option<String>) {
     let family = family.filter(|name| !name.trim().is_empty());
     let has_override = family.is_some();
     {
-        // Write the value BEFORE publishing `HAS_EPUB_FONT_OVERRIDE` with
-        // Release ordering so concurrent workers never observe `true` before
-        // the new family string is stored.
+        // Store the family before publishing `HAS_EPUB_FONT_OVERRIDE` with Release
+        // ordering, so workers never see `true` before the new string.
         let mut guard = lock(&EPUB_FONT_OVERRIDE, "epub font override lock poisoned");
         *guard = family;
         HAS_EPUB_FONT_OVERRIDE.store(has_override, Ordering::Release);
@@ -495,9 +484,8 @@ pub(crate) fn prewarm_font_source() {
 
 impl MupdfFontLoader for CachingFontLoader {
     fn load_font(&self, name: &str, hints: FontHints) -> Option<Font> {
-        // Reading-font override wins over the requested family; on
-        // miss (family not installed) fall through to normal lookup.
-        // Skip when exact metrics are required (e.g. PDF font substitution).
+        // The reading-font override wins over the requested family, falling through
+        // on miss; skip it when exact metrics are required (PDF substitution).
         let in_epub = EPUB_FONT_SCOPE_DEPTH.with(|d| d.get() > 0);
         let override_family = if !in_epub
             || hints.needs_exact_metrics

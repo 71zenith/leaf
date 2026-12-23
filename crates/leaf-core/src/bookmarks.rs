@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BookmarkEntry {
-    /// `Some(canonical_path)` for local per-document marks (`a-z`), `None` for cross-buffer marks (`A-Z`, `0-9`).
+    /// `Some(canonical_path)` for local per-document marks (`a-z`), `None` for
+    /// cross-buffer marks (`A-Z`, `0-9`).
     pub scope_path: Option<PathBuf>,
     pub register: char,
     pub target_path: PathBuf,
@@ -29,8 +30,7 @@ pub fn is_local_register(ch: char) -> bool {
     ch.is_ascii_lowercase()
 }
 
-/// In-memory index of local (`a-z`) and cross-buffer (`A-Z`, `0-9`) bookmarks,
-/// hydrated from SQLite at startup and updated synchronously alongside SQLite writes.
+/// In-memory index of local (`a-z`) and global (`A-Z`, `0-9`) marks, kept in sync with SQLite.
 #[derive(Debug, Default)]
 pub struct BookmarkStore {
     local: BTreeMap<(PathBuf, char), BookmarkEntry>,
@@ -38,8 +38,7 @@ pub struct BookmarkStore {
 }
 
 impl BookmarkStore {
-    /// Drop every mark scoped to or targeting `path` (used when a
-    /// library item is deleted so its marks don't resurrect).
+    /// Drop marks scoped to or targeting `path` so deleted library items don't resurrect them.
     pub fn purge_path(&mut self, path: &Path) {
         self.local.retain(|(scope, _), _| scope != path);
         self.global.retain(|_, entry| entry.target_path != path);
@@ -85,8 +84,7 @@ impl BookmarkStore {
         self.global.remove(&register)
     }
 
-    /// Ordered entries for the Bookmarks picker: active document's local marks first (`a..z`),
-    /// followed by global cross-buffer marks (`0..9`, `A..Z`).
+    /// Picker order: active document's local marks (`a..z`), then global marks (`0..9`, `A..Z`).
     pub fn list_for_picker(&self, active_doc_path: Option<&Path>) -> Vec<BookmarkEntry> {
         let mut out = Vec::new();
         if let Some(path) = active_doc_path {

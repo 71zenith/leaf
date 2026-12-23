@@ -1,11 +1,9 @@
 use super::{ConfigFile, clamp_finite};
 
 impl ConfigFile {
-    /// Clamp / reset non-finite (`NaN`/`inf`) or extreme numeric fields at config load
-    /// so untrusted/typo values cannot poison scroll anchors, MuPDF layout, or sleep timers.
+    /// Clamp non-finite or extreme numeric fields at load so typos cannot poison layout or timers.
     pub fn sanitize(&mut self) {
-        // Non-finite fallbacks come from the embedded defaults (the
-        // single source in defaults/config.toml), never literals here.
+        // Non-finite fallbacks come from the embedded defaults, never literals here.
         let defaults = ConfigFile::default();
         macro_rules! clamp {
             ($sec:ident . $field:ident, $lo:expr, $hi:expr) => {

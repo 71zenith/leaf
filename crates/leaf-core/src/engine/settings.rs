@@ -146,8 +146,7 @@ impl AppState {
         }
     }
 
-    /// Cycle zoom mode (statusline zoom click): fit-width -> fit-page
-    /// -> 100% -> fit-width.
+    /// Cycle zoom mode on statusline click: fit-width -> fit-page -> 100% -> fit-width.
     pub fn cycle_zoom_mode(&mut self) {
         let next = match self.active_pane().effective_view().zoom_mode {
             crate::pane::ZoomMode::FitWidth => crate::pane::ZoomMode::FitPage,
@@ -155,8 +154,8 @@ impl AppState {
             crate::pane::ZoomMode::Manual(_) => crate::pane::ZoomMode::FitWidth,
         };
         self.active_pane_mut().overrides.zoom_mode = Some(next);
-        // Same tail as step_zoom: layout depends on zoom mode, so
-        // re-anchor the page and persist, not just re-render tiles.
+        // Layout depends on zoom mode: re-anchor the page and persist, not just
+        // re-render tiles.
         self.refresh_active_page(self.active_slot);
         self.schedule_renders_for_slot(self.active_slot);
         self.persist_pane_doc_state(self.active_slot);
@@ -171,9 +170,8 @@ impl AppState {
             self.float = None;
             return;
         }
-        // Tier discipline: the menu must not open over the
-        // exclusive picker or from a keyboard submode, and must not
-        // silently destroy a sticky focused float.
+        // Tier discipline: don't open over the exclusive picker or a keyboard
+        // submode, and don't silently destroy a sticky focused float.
         if self.picker.is_some() {
             return;
         }
@@ -201,9 +199,8 @@ impl AppState {
         self.float = Some(FloatSurfaceState {
             pane_id: pane.id,
             tier: FloatTier::Focused,
-            // Card top lands at pane-local y=14 (anchor -12 + height 20
-            // + gap 6): tucked just under the header button, above the
-            // command-palette card line.
+            // Card top lands at pane-local y=14 (anchor -12 + height 20 + gap 6),
+            // tucked under the header button, above the command-palette card.
             anchor_pane_rect: [
                 (viewport_w - settings_w - 16.0).max(8.0),
                 -12.0,

@@ -61,8 +61,8 @@ pub struct VerifyReloadJob {
     pub buffer_id: BufferId,
     pub generation: u32,
     pub expected_epoch: ReloadEpoch,
-    /// Monotonic enqueue sequence assigned by the mailbox: in-flight
-    /// entries are distinguishable even for same buffer+epoch races.
+    /// Monotonic enqueue sequence: distinguishes in-flight verifies even for
+    /// same buffer+epoch races.
     pub seq: u64,
     pub path: PathBuf,
     pub format: DocFormat,
@@ -113,25 +113,23 @@ struct MailboxState {
     background_open: VecDeque<OpenDocumentJob>,
     background_covers: VecDeque<RenderCoverJob>,
     in_flight_tiles: HashSet<TileId>,
-    /// Live MuPDF cookie pointers (as usize) for in-flight renders,
-    /// registered by the owning worker so unwanted renders can be
-    /// aborted mid-run from any thread.
+    /// Live MuPDF cookie pointers (as `usize`) for in-flight renders, registered
+    /// by the owning worker so any thread can abort an unwanted render mid-run.
     cookie_ptrs: HashMap<TileId, usize>,
-    /// Tiles whose cookie was aborted mid-run: MuPDF abort breaks the
-    /// run loop WITHOUT setting `incomplete`, so partial results must
-    /// be detected via this mark (cleared on register/finish).
+    /// Tiles aborted mid-run: MuPDF abort breaks the loop without setting
+    /// `incomplete`, so partial results are detected via this mark.
     cookie_aborted: HashSet<TileId>,
     cancel_requeues: HashMap<TileId, u32>,
-    /// Verify-reload jobs popped by workers but not yet applied by the
-    /// engine, in pop order: (buffer_id, expected_epoch).
+    /// Verify-reload jobs popped by workers but not yet applied by the engine,
+    /// in pop order: `(buffer_id, expected_epoch, seq)`.
     reload_in_flight: Vec<(BufferId, ReloadEpoch, u64)>,
     next_reload_seq: u64,
     removed_seq: u64,
     removed_buffers: VecDeque<(u64, BufferId)>,
 }
 
-/// Non-blocking, latest-state coalescing priority mailbox (`Visible` > `AdjacentPrefetch` > `Background`).
-/// Worker threads park on `Condvar` when idle (0% idle CPU).
+/// Non-blocking, coalescing priority mailbox (`Visible` > `AdjacentPrefetch` >
+/// `Background`); idle workers park on a `Condvar` instead of spinning.
 #[derive(Debug)]
 pub struct RenderMailbox {
     inner: Mutex<MailboxState>,
@@ -163,8 +161,7 @@ impl RenderMailbox {
 
     pub fn remove_buffer(&self, buffer_id: BufferId) {
         let mut state = self.lock_state();
-        // Abort this buffer's in-flight renders, then purge registry
-        // state so closed buffers cannot leak entries.
+        // Abort this buffer's in-flight renders, then purge registry state so nothing leaks.
         let doomed: Vec<TileId> = state
             .cookie_ptrs
             .keys()
@@ -183,8 +180,7 @@ impl RenderMailbox {
         state
             .background_measure
             .retain(|job| job.buffer_id != buffer_id);
-        // closed buffers must not leave search/reload work queued
-        // (workers would scan/verify a document that no longer exists).
+        // Drop queued search/reload work too: workers would scan a document that no longer exists.
         state
             .background_search
             .retain(|job| job.buffer_id != buffer_id);
@@ -225,9 +221,8 @@ impl RenderMailbox {
         ids
     }
 
-    /// Atomically replace all queued-but-unstarted `Visible` and `AdjacentPrefetch`
-    /// jobs for `pane_id` with the latest viewport slice, recording `wanted_by_pane`
-    /// so shared/in-flight tiles still needed by this or any sibling pane are never aborted.
+    /// Replace this pane's queued `Visible`/`AdjacentPrefetch` jobs with the latest
+    /// viewport slice, recording `wanted_by_pane` so still-needed tiles are never aborted.
     pub fn set_pane_requests(
         &self,
         pane_id: PaneId,
@@ -325,9 +320,8 @@ impl RenderMailbox {
         if state.shutdown {
             return;
         }
-        // P-L4: build the queued-key set once (O(N)) instead of scanning the
-        // whole queue per job (O(N^2) under the mailbox lock). Accepted jobs
-        // are inserted into the set too, deduping within the batch itself.
+        // Build the queued-key set once (O(N)) instead of scanning the queue per job
+        // (O(N^2) under the lock); inserting accepted keys also dedupes within the batch.
         let mut queued: HashSet<(BufferId, u32, ReloadEpoch, usize)> = state
             .background_measure
             .iter()
@@ -394,8 +388,8 @@ impl RenderMailbox {
         self.condvar.notify_all();
     }
 
-    /// Prune queued cover jobs whose keys are not in `keep_keys`, returning the dropped keys so
-    /// the caller can unmark them in `CoverCache`, then enqueue `new_jobs` (deduplicated).
+    /// Prune queued cover jobs not in `keep_keys` (returning dropped keys so the caller
+    /// can unmark them in `CoverCache`), then enqueue `new_jobs` deduplicated.
     pub fn replace_cover_jobs(
         &self,
         keep_keys: &HashSet<String>,
@@ -430,16 +424,13 @@ impl RenderMailbox {
         dropped
     }
 
-    /// Pop the highest-priority pending job eligible for `worker_idx`
-    /// (`worker_count` total workers), parking on `Condvar` when none is
-    /// eligible.
+    /// Pop the highest-priority job eligible for `worker_idx`, parking on the
+    /// `Condvar` when none is eligible.
     ///
-    /// When `worker_count > 1`, Worker 0 owns interactive EPUB work
-    /// (`OpenDocument`, `RenderPage`, `VerifyReload`) so a preopened,
-    /// laid-out EPUB handle is always reused without a second layout on
-    /// another worker, while Workers 1..N absorb long background work
-    /// (`SearchDocument`, `RenderCover`) so searches never starve visible
-    /// EPUB renders.
+    /// With >1 workers, Worker 0 owns interactive EPUB work so a preopened
+    /// handle is reused without a second layout, and Workers 1.. absorb
+    /// background-heavy `SearchDocument`/`RenderCover` so searches never
+    /// starve visible renders.
     pub fn pop_blocking_for(&self, worker_idx: usize, worker_count: usize) -> Option<WorkerJob> {
         let epub_owner = worker_idx == 0;
         let allow_background_heavy = worker_count <= 1 || worker_idx != 0;
@@ -549,8 +540,7 @@ impl RenderMailbox {
         let mut state = self.lock_state();
         state.in_flight_tiles.remove(tile_id);
         state.cancel_requeues.remove(tile_id);
-        // Belt-and-braces registry cleanup (panic path never reaches
-        // the worker's unregister hook).
+        // Belt-and-braces cleanup: the panic path never reaches the worker's unregister hook.
         state.cookie_ptrs.remove(tile_id);
         state.cookie_aborted.remove(tile_id);
     }
@@ -567,8 +557,7 @@ impl RenderMailbox {
             state.cookie_aborted.remove(&job.tile_id);
             return;
         }
-        // Count only aborts that actually requeue — scroll-away
-        // cancellations nobody wants must not burn the budget.
+        // Only aborts that requeue count: scroll-away cancellations must not burn the budget.
         if state.shutdown
             || !state
                 .wanted_by_pane
@@ -585,9 +574,8 @@ impl RenderMailbox {
             .get(&job.pane_id)
             .is_some_and(|queue| queue.iter().any(|existing| existing.tile_id == job.tile_id));
         if already_queued {
-            // The queued run must not inherit this run's abort mark:
-            // the worker pre-checks should_abort (incl. the mark)
-            // before registering a fresh cookie.
+            // The queued run must not inherit this abort mark: the worker checks
+            // should_abort (including the mark) before registering a fresh cookie.
             state.cookie_aborted.remove(&job.tile_id);
             return;
         }
@@ -600,8 +588,7 @@ impl RenderMailbox {
         *attempts += 1;
         // Fresh run, fresh mark (see already_queued above).
         state.cookie_aborted.remove(&job.tile_id);
-        // Back of the visible queue: a cancelled job must not be
-        // promoted ahead of never-started visible work.
+        // Back of the queue: a cancelled job must not jump ahead of never-started work.
         state
             .visible_by_pane
             .entry(job.pane_id)
@@ -620,19 +607,16 @@ impl RenderMailbox {
         {
             return true;
         }
-        // Only abort an in-flight TileId when NO active pane wants it anymore.
-        // This prevents rapid open/viewport-sync updates or scrolling in a sibling
-        // split pane from cancelling shared visible tiles.
+        // Abort only when no active pane wants the tile: sibling-pane scrolling or
+        // rapid viewport sync must not cancel shared visible renders.
         !state
             .wanted_by_pane
             .values()
             .any(|wanted| wanted.contains(&job.tile_id))
     }
 
-    /// True when a *newer* verify for this buffer is queued or in
-    /// flight behind the one being applied: the older snapshot must be
-    /// dropped or the newer one (same expected epoch) is then rejected
-    /// as stale and the buffer sticks on the older content forever.
+    /// True when a newer verify for this buffer is queued or in flight: the older
+    /// snapshot must be dropped or the buffer sticks on older content forever.
     pub fn has_newer_reload(&self, buffer_id: BufferId, my_seq: u64) -> bool {
         let state = self.lock_state();
         let queued_newer = state
@@ -748,21 +732,17 @@ fn pop_from_pane_queues(
     None
 }
 
-/// Abort a MuPDF cookie owned by a worker thread and mark the tile
-/// aborted. `fz_cookie.abort` is the first field (offset 0, verified
-/// against mupdf-sys device.h), so a volatile write through the raw
-/// pointer avoids materializing `&mut Cookie` across threads; the
-/// owning worker unregisters the pointer (under this same lock)
-/// before the cookie is dropped, so the pointer stays valid.
+/// Abort a worker-owned MuPDF cookie and mark the tile aborted. `fz_cookie.abort`
+/// is field 0, written volatile through the raw pointer to avoid `&mut Cookie`
+/// across threads; the owner unregisters it under this lock before dropping it.
 #[allow(unsafe_code)] // SAFETY argument on the block below
 fn abort_cookie_ptr(state: &mut MailboxState, tile_id: TileId) {
     if let Some(&ptr) = state.cookie_ptrs.get(&tile_id)
         && ptr != 0
     {
         state.cookie_aborted.insert(tile_id);
-        // SAFETY: `ptr` is `&mupdf::Cookie` (single-field wrapper:
-        // offset 0 holds the `*mut fz_cookie`); dereference once to
-        // the C struct, whose offset 0 is `int abort`.
+        // SAFETY: `ptr` is `&mupdf::Cookie` (one field at offset 0: `*mut fz_cookie`);
+        // the C struct's offset 0 is `int abort`.
         unsafe {
             let inner = *(ptr as *const *mut i32);
             if !inner.is_null() {

@@ -351,9 +351,8 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         }
         ._boxed();
 
-        // Hardware-clip the scrolling body to the pane area (in addition to
-        // VerticalOffset's own layer clip) so partial rows/cards at the
-        // scroll edges can never bleed into the header or statusline.
+        // Hardware-clip the scrolling body to the pane area (on top of VerticalOffset's
+        // layer clip) so edge rows cannot bleed into the header or statusline.
         super::clip_layer(
             container(shifted)
                 .width(Length::Fill)

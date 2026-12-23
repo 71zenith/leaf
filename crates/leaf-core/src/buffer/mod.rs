@@ -51,10 +51,8 @@ impl ReloadEpoch {
     }
 }
 
-/// Identity of one buffer revision: the slotmap id (which already
-/// encodes the slot generation) plus the reload epoch. Every cache
-/// keyed by "this buffer at this epoch" uses this — never a bare
-/// `(BufferId, u64)` tuple whose component order is convention.
+/// Identity of one buffer revision: slotmap id (already carrying the slot generation)
+/// plus reload epoch. Cache keys use this, never a bare `(BufferId, u64)` tuple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BufferVersion {
     pub buffer_id: BufferId,
@@ -202,19 +200,11 @@ impl BufferManager {
     ) -> BufferId {
         if let Some(&existing) = self.by_path.get(&canonical_path) {
             if let Some(buffer) = self.buffers.get_mut(existing) {
-                // Bump the epoch only when content actually changed:
-                // a racing duplicate async open re-inserting an
-                // identical snapshot must not invalidate the sibling
-                // pane's caches. Changed content under the same epoch
-                // would leave epoch-keyed caches serving stale data.
-                // measured-blind size compare: a racing duplicate
-                // async open carries seed sizes where the resident
-                // buffer has lazy-measured ones — that alone is not
-                // a change (else epoch bumps spuriously and lazy
-                // measurements are lost).
-                // Seed sizes (unmeasured snapshot pages, e.g. past
-                // the eager window) are guesses, not evidence of
-                // change: only pages measured on BOTH sides count.
+                // Bump the epoch only when content actually changed: a racing duplicate
+                // open re-inserting an identical snapshot must not invalidate sibling
+                // caches, while stale content under the same epoch would. Only pages
+                // measured on both sides count: seed sizes are guesses, so treating them
+                // as change would bump spuriously and lose lazy measurements.
                 let measured_changed =
                     buffer
                         .page_sizes
@@ -237,11 +227,9 @@ impl BufferManager {
                 }
                 buffer.reload_epoch.bump();
                 let snapshot_sizes = apply_snapshot_metadata(buffer, snapshot);
-                // Keep lazy-measured sizes where the snapshot only
-                // has seeds for the same page — but only when the
-                // measured pages agree (same file). If they differ,
-                // the file really changed: take the snapshot sizes
-                // wholesale so stale measurements can't pin layouts.
+                // Merge seed sizes with resident measurements only when the measured
+                // pages agree (same file); otherwise the file changed, so take the
+                // snapshot sizes wholesale and let stale measurements go.
                 if buffer.page_sizes.len() == snapshot_sizes.len() && !measured_changed {
                     let mut merged = snapshot_sizes;
                     for (seed, measured) in merged.iter_mut().zip(buffer.page_sizes.iter()) {

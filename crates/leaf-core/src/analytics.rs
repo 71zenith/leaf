@@ -162,8 +162,7 @@ impl AnalyticsEngine {
         if dt <= policy.idle_cap {
             active.accumulated_secs += dt;
         } else {
-            // Idle gap exceeded: credit only tail_grace, commit the
-            // pre-idle dwell, and start a fresh segment.
+            // Idle gap exceeded: credit only tail_grace and start a fresh segment.
             active.accumulated_secs += policy.tail_grace;
             self.commit_active_page_dwell(now_unix, store, false);
             if let Some(a) = &mut self.active {
@@ -194,9 +193,8 @@ impl AnalyticsEngine {
                 active.accumulated_secs += dt;
                 active.focused = false;
                 active.last_input_at = now;
-                // No pace sample on focus loss: the segment is cut by
-                // window switching, not by a page turn, and sampling
-                // it fragments one page's dwell into many short ones.
+                // No pace sample on focus loss: window switching cuts the segment,
+                // fragmenting one page's dwell into many short ones.
                 self.commit_active_page_dwell(now_unix, store, false);
             }
         } else {
@@ -232,7 +230,7 @@ impl AnalyticsEngine {
             return;
         }
 
-        // First, finalize accrued time on the outgoing ActiveDwell (keeping open session if same book).
+        // Finalize the outgoing dwell first, keeping the session open for the same book.
         let same_book = self
             .active
             .as_ref()
@@ -255,14 +253,12 @@ impl AnalyticsEngine {
             prev.last_input_at = now;
         }
 
-        // Preserve the seen-pages set when continuing inside the same
-        // book (visit counting), unless the gap exceeded idle_cap.
+        // Carry seen pages within the same book, unless the gap exceeded idle_cap.
         let mut carried_seen: Option<HashSet<u32>> = None;
         if let Some(prev) = &self.active {
             let policy = FormatDwellPolicy::for_format(prev.format);
-            // No pace sample when the gap exceeded idle_cap: accumulated
-            // time then includes tail_grace instead of the real gap, which
-            // would inflate the sample with idle time.
+            // Skip the pace sample past idle_cap: tail_grace replaces the real gap
+            // and would inflate the sample with idle time.
             let record_pace = prev.is_sequential && same_book && prev_gap <= policy.idle_cap;
             self.commit_active_page_dwell(now_unix, store, record_pace);
             if same_book
@@ -332,8 +328,7 @@ impl AnalyticsEngine {
             return;
         }
 
-        // Record partial shares even below min_dwell : coverage is
-        // gated downstream on cumulative total_secs >= min_dwell, so skim
+        // Record partial shares even below min_dwell: coverage gates on cumulative total_secs.
         let total_dwell = active.accumulated_secs;
         let share = total_dwell / (active.pages.len() as f32);
         let path = active.file_path.clone();

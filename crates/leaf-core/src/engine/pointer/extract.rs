@@ -1,10 +1,9 @@
 use super::super::*;
 
 impl AppState {
-    /// Run `extract` against the cached main-thread document for
-    /// `version`, opening and caching one on a miss. A freshly
-    /// opened doc is cached even when `extract` fails, matching
-    /// the previous inline branches shared by text/link lookup.
+    /// Run `extract` against the cached main-thread document for `version`,
+    /// opening and caching one on a miss. A freshly opened doc is cached even
+    /// when `extract` fails.
     fn with_main_doc<T>(
         &mut self,
         path: &std::path::Path,
@@ -57,9 +56,8 @@ impl AppState {
         let (path, format, version, mu_idx) = self.page_extract_meta(buffer_id, page_idx)?;
         let key = crate::buffer::PageKey::new(version, page_idx);
         if !self.text_cache.contains_key(&key) {
-            // Only Ok results are cached: an extraction failure must
-            // not poison the page until reload (empty-but-Ok pages
-            // are cached as before).
+            // Cache only successful extractions so a failure cannot poison
+            // the page until reload; empty-but-Ok pages are cached.
             let extracted = self.with_main_doc(&path, format, version, |doc| {
                 extract_page_text_from_doc(doc, mu_idx).ok()
             });
@@ -135,9 +133,9 @@ impl AppState {
         Some(arc)
     }
 
-    /// Ensure image bounding boxes are cached for the visible pages in `slot`
-    /// when Dark/Sepia `preserve_images` is active, so images never render
-    /// inverted while waiting for a user action like link hints (`f`).
+    /// Pre-cache image rects for visible pages when Dark/Sepia `preserve_images`
+    /// is active, so images never render inverted while waiting for a user
+    /// action like link hints (`f`).
     pub(in crate::engine) fn ensure_visible_page_images(&mut self, slot: SplitSlot) {
         let pane = self.layout.active_pane(slot);
         let view = pane.effective_view();

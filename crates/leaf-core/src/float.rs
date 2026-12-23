@@ -14,12 +14,11 @@ pub const FLOAT_VISIBLE_DICT_LINES: usize = 18;
 pub const FLOAT_VISIBLE_FOOTNOTE_LINES: usize = 14;
 const EPUB_FOOTNOTE_MAX_CHARS: usize = 1500;
 
-/// Cap for the per-thread EPUB footnote memo (Q16).
+/// Cap for the per-thread EPUB footnote memo.
 const EPUB_FOOTNOTE_CACHE_MAX: usize = 64;
 
 thread_local! {
-    // `(epub path, raw uri incl. file + fragment, mtime_nanos, len)` ->
-    // extracted plain text. The metadata in the key invalidates entries
+    // Keyed by (path, uri, mtime, len) so a changed EPUB file invalidates entries.
     static EPUB_FOOTNOTE_CACHE: RefCell<HashMap<(PathBuf, String, u128, u64), String>> =
         RefCell::new(HashMap::new());
 }
@@ -32,8 +31,7 @@ pub enum FloatTier {
     Focused,
 }
 
-/// Single row descriptor for the quick-settings float so core owns order,
-/// labels, values, and action dispatch without drifting from the UI widget.
+/// Quick-settings row so core owns order, labels, values, and dispatch.
 #[derive(Debug, Clone)]
 pub struct SettingsMenuRow {
     pub action: &'static str,
@@ -360,8 +358,7 @@ impl FloatSurfaceState {
         }
     }
 
-    /// Auto-flip floating card cleanly inside `[8..pane_w-8, 8..pane_h-8]` so it
-    /// never crosses pane edges or overlaps header/statusline chrome.
+    /// Auto-flip inside the 8px pane margins so the card never crosses edges or chrome.
     pub fn compute_rect_in_pane(&self, pane_w: f32, pane_h: f32) -> [f32; 4] {
         let margin = 8.0_f32;
         let max_w = (pane_w - margin * 2.0).max(120.0);
@@ -372,14 +369,14 @@ impl FloatSurfaceState {
         let [ax, ay, aw, ah] = self.anchor_pane_rect;
         let gap = 6.0_f32;
 
-        // Horizontal: align with anchor left edge, clamped/flipped inside pane.
+        // Horizontal: align with the anchor, flipping inside the pane.
         let mut x = ax;
         if x + w > pane_w - margin {
             x = (ax + aw - w).max(margin);
         }
         x = x.clamp(margin, (pane_w - margin - w).max(margin));
 
-        // Vertical: prefer below anchor; auto-flip above anchor if bottom overflows.
+        // Vertical: prefer below the anchor, flip above when it overflows.
         let below_y = ay + ah + gap;
         let above_y = ay - gap - h;
         let y = if below_y + h <= pane_h - margin {
@@ -394,8 +391,7 @@ impl FloatSurfaceState {
     }
 }
 
-/// Extract clean plain text from an EPUB XHTML `#fragment_id` container (`aside`,
-/// `li`, `dd`, `p`, `div`) using `roxmltree`, capped cleanly at `1500` chars.
+/// Extract plain text from an EPUB XHTML `#fragment_id` container, capped at `1500` chars.
 pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> {
     let (file_part, frag_raw) = raw_uri.split_once('#')?;
     let frag_id = percent_decode_simple(frag_raw.trim());
@@ -477,9 +473,7 @@ fn resolve_epub_entry_name<R: std::io::Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     target: &str,
 ) -> Option<String> {
-    // Fast path: exact zip entry lookup by name (Q16), avoiding collecting
-    // every entry name in the archive on each hover. Fall back to the scan
-    // below when the target needs suffix/empty-target resolution.
+    // Exact lookup avoids collecting all entry names per hover; scan only for suffix/empty targets.
     if !target.is_empty() && archive.by_name(target).is_ok() {
         return Some(target.to_owned());
     }

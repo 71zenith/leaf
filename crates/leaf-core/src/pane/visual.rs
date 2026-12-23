@@ -1,9 +1,7 @@
-//! Keyboard text selection (visual mode), ported from zathura dev
-//! (`zathura/visual.c`, zlib): caret motions over page text, charwise and
-//! linewise selections, vim-style yank operators. Zathura's text model
-//! includes explicit `'\n'` characters; leaf's `PageTextData` instead
-//! groups chars by `(block_idx, line_idx)`, so "newline" checks become
-//! line-key boundary checks.
+//! Keyboard text selection (visual mode), ported from zathura's `visual.c`:
+//! caret motions, charwise/linewise selections, vim-style yank operators.
+//! Zathura models newlines as `'\n'` chars; leaf groups chars by
+//! `(block_idx, line_idx)`, so newline checks become line-key boundary checks.
 
 use crate::text::PageTextData;
 

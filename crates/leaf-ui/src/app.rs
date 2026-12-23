@@ -109,9 +109,8 @@ pub struct LeafApp {
     engine: AppState,
     gpu_sync: SharedGpuSync,
     cover_handles: HashMap<String, iced_image::Handle>,
-    /// Last keyboard-driven picker navigation; hover rows arriving
-    /// shortly after are ignored so resting-mouse jitter cannot
-    /// snap the selection back during C-n/C-p/arrow navigation.
+    /// Suppresses hover rows briefly after keyboard navigation so mouse jitter
+    /// cannot steal the picker selection.
     last_picker_key_nav: Option<Instant>,
     worker_rx_handle: WorkerStreamHandle,
     modifiers: Modifiers,
@@ -234,15 +233,13 @@ impl LeafApp {
             last_anim_instant: None,
             file_hovered: false,
         };
-        // Flush boot-time queued effects (initial toasts) through the
-        // single delivery point.
+        // Flush boot-time queued effects (initial toasts) through the single delivery point.
         let boot_flush = app.apply_effects();
         (app, Task::batch([Task::batch(boot_tasks), boot_flush]))
     }
 
-    /// QA harness (feature `qa-harness`): LEAF_BOOT_COMMANDS /
-    /// LEAF_SCREENSHOT_AFTER_MS env backdoors for screenshot-driven
-    /// visual QA. Not compiled into normal builds.
+    /// QA-only env backdoors (`LEAF_BOOT_COMMANDS`, `LEAF_SCREENSHOT_AFTER_MS`) for
+    /// screenshot-driven visual QA; never compiled into normal builds.
     #[cfg(feature = "qa-harness")]
     fn apply_qa_segment(engine: &mut leaf_core::AppState, raw_cmd: &str) {
         if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
@@ -274,10 +271,8 @@ impl LeafApp {
     #[cfg(feature = "qa-harness")]
     fn run_qa_boot_harness(engine: &mut leaf_core::AppState, boot_tasks: &mut Vec<Task<Message>>) {
         if let Ok(cmds_str) = std::env::var("LEAF_BOOT_COMMANDS") {
-            // Segments are spaced 1.5s apart: file.open is async (EPUB
-            // snapshot/layout runs on the worker pool), so commands
-            // issued in the same instant would run against the welcome
-            // pane and silently no-op.
+            // Space segments 1.5s apart: file.open is async (EPUB layout runs on the
+            // worker pool), so same-instant commands would hit the welcome pane and no-op.
             for (idx, raw_cmd) in cmds_str
                 .split(';')
                 .map(str::trim)
@@ -382,9 +377,8 @@ impl LeafApp {
         match message {
             Message::Worker(ev) => {
                 if matches!(ev, WorkerEvent::SignalQuit) {
-                    // SIGINT/SIGTERM: run the same flush-and-exit path
-                    // as an in-app quit (debounced positions would
-                    // otherwise be lost with the process).
+                    // SIGINT/SIGTERM share the in-app quit path so debounced positions are
+                    // flushed before the process dies.
                     self.engine.shutdown_flush();
                     return iced::exit();
                 }
@@ -604,14 +598,12 @@ impl LeafApp {
                     return Task::none();
                 }
                 self.engine.edit_picker_query(edit);
-                // Drain a possible ScheduleSearchDebounce effect so the
-                // timer task actually spawns.
+                // Drain a possible ScheduleSearchDebounce effect so the timer task spawns.
                 self.apply_effects()
             }
             Message::PickerIgnoreInput(pasted) => {
-                // Regular typing and IME commits are intercepted before the
-                // inner TextInput; non-empty input arriving here comes from
-                // clipboard paste (Ctrl+V / Cmd+V).
+                // Typing and IME commits are intercepted before the inner TextInput, so
+                // non-empty input here is clipboard paste (Ctrl+V / Cmd+V).
                 let cleaned: String = pasted
                     .chars()
                     .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
@@ -712,9 +704,8 @@ impl LeafApp {
         self.focus_picker_if_open(task)
     }
 
-    /// An open picker owns input focus: every command that ran while it
-    /// is open (or opened it) ends by re-focusing the current input,
-    /// which also picks up a generation swap after a query rewrite.
+    /// An open picker owns input focus, so every command re-focuses its input;
+    /// this also picks up a generation swap after a query rewrite.
     fn focus_picker_if_open(&self, task: Task<Message>) -> Task<Message> {
         if self.engine.picker().is_some() {
             Task::batch([task, operation::focus(PICKER_INPUT_ID)])
@@ -961,8 +952,7 @@ impl LeafApp {
 
                 let p_el = self.view_single_pane(ui, primary, p_active);
                 let s_el = self.view_single_pane(ui, secondary, s_active);
-                // Pane widths come from core so the rendered boundary is
-                // the same one pointer mapping and viewport sync use.
+                // Pane widths come from core so rendering, pointer mapping and viewport sync agree.
                 let rects = self.split_pane_rects();
 
                 // Padding around pages separates vertical splits cleanly with zero divider line.
@@ -1054,8 +1044,7 @@ impl LeafApp {
                     Message::LibraryClickItem,
                     Message::LibraryFocusPane(pane.id),
                 )],
-                // While an async open is in flight for this pane,
-                // show void instead of flashing the welcome screen.
+                // While an async open is in flight, show void instead of the welcome screen.
                 _ if self.engine.pane_has_pending_open(pane.id) => {
                     let void_color = to_iced_color(ui.palette.base00);
                     vec![

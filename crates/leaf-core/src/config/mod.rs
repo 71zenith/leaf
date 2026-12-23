@@ -22,11 +22,8 @@ pub use xdg::{
 
 pub(crate) const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.toml");
 
-/// The embedded defaults/config.toml parsed once as a TOML value.
-/// Every config section's `Default` deserializes its subsection
-/// from here, so the TOML file is the single place defaults are
-/// written down (they used to be hand-copied into ~13 Default impls
-/// and had already drifted from the file).
+/// `defaults/config.toml` parsed once; section defaults read from here so the
+/// TOML file stays the single source of defaults.
 fn embedded_defaults_value() -> &'static toml::Value {
     static VALUE: std::sync::OnceLock<toml::Value> = std::sync::OnceLock::new();
     VALUE.get_or_init(|| {
@@ -34,8 +31,7 @@ fn embedded_defaults_value() -> &'static toml::Value {
     })
 }
 
-/// File name + full-path string a glob is tested against (rules and
-/// ignore sets alike — the one place this matching glue lives).
+/// File name + full path a glob is tested against; the one place this glue lives.
 fn path_match_targets(path: &Path) -> (&str, String) {
     (
         path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
@@ -49,10 +45,8 @@ fn glob_matches(set: &GlobSet, path: &Path) -> bool {
     set.is_match(file_name) || set.is_match(&full_path)
 }
 
-/// Refill any delegated-section keys deleted by a field-level
-/// `{unbind = true}` merge (or otherwise missing) from the embedded
-/// defaults, so deserialization stays total. Sections are exactly
-/// the ones whose `Default` delegates to `section_default`.
+/// Refill delegated-section keys deleted by `{unbind = true}` (or otherwise
+/// missing) from embedded defaults so deserialization stays total.
 fn backfill_section_defaults(base: &mut toml::Value) {
     fn fill(dst: &mut toml::Value, src: &toml::Value, path: &[&str]) {
         if path.is_empty() {
@@ -91,8 +85,7 @@ fn backfill_section_defaults(base: &mut toml::Value) {
     }
 }
 
-/// Internal tuning constants consolidated out of `defaults/config.toml`.
-/// Values match the historical defaults verbatim.
+/// Internal tuning constants kept out of `defaults/config.toml`.
 pub mod constants {
     // General timings, fallbacks, and safety caps.
     pub const RELOAD_DEBOUNCE_MS: u64 = 200;
@@ -308,15 +301,12 @@ pub struct WindowConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EpubConfig {
-    /// Master gate for leaf's EPUB overrides: when false, publisher
-    /// CSS wins entirely (no font override, no injected user CSS).
+    /// Master gate for EPUB overrides: when false, publisher CSS wins (no font or CSS injection).
     pub enabled: bool,
-    /// Extra user CSS appended after the baseline (margin + paper)
-    /// when enabled. Empty = baseline only.
+    /// Extra user CSS appended after the baseline (margin + paper); empty = baseline only.
     pub user_css: String,
-    /// Reading-font override for EPUB layout: when non-empty, named
-    /// font requests resolve to this family first (publisher stacks
-    /// are still tried when it fails to load). Empty = publisher CSS.
+    /// Reading-font override: named requests try this family first, then the
+    /// publisher stack if it fails to load. Empty = publisher CSS.
     pub font_family: String,
     pub page_width: f32,
     pub page_height: f32,
@@ -325,9 +315,8 @@ pub struct EpubConfig {
 }
 
 impl EpubConfig {
-    // Minimal user CSS (as in Zathura: publisher CSS otherwise wins).
-    // Only the fixed-page margin and the white-paper baseline the dark
-    // shader inverts from.
+    // Minimal user CSS (as in Zathura): publisher CSS otherwise wins. Only the
+    // fixed-page margin and the white-paper baseline the dark shader inverts.
     pub fn build_user_css(&self) -> String {
         if !self.enabled {
             return String::new();
@@ -380,8 +369,7 @@ pub struct MouseConfig {
     pub magnify_click_exit: bool,
 }
 
-/// Grouped UI font sizes (px). Individual roles derive minor offsets
-/// so scaling any group keeps visual hierarchy consistent.
+/// Grouped UI font sizes (px); roles derive minor offsets so hierarchy survives scaling.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FontSizes {
     /// Header title, header chapter, and statusline.
@@ -414,10 +402,8 @@ pub struct ThemeConfig {
     pub palette: Base16ThemeRaw,
 }
 
-/// TOML-owned `[theme]` scalars. Separate from `ThemeConfig` because
-/// that struct's `#[serde(default)]` fills missing fields from its
-/// own `Default` — delegating `Default` straight to `section_default`
-/// would recurse forever on the palette/font_sizes fill.
+/// TOML-owned `[theme]` scalars. `ThemeConfig` cannot delegate `Default` to
+/// `section_default`: its `#[serde(default)]` fill would recurse forever.
 #[derive(Debug, Deserialize)]
 struct ThemeScalars {
     name: String,
@@ -460,27 +446,22 @@ pub struct WelcomeConfig {
     /// Greeting prefix shown before the username (empty = username only).
     pub message: String,
     pub show_username: bool,
-    /// Keymap tokens displayed as shortcut hints on the welcome
-    /// screen; labels resolve from the effective welcome keymap
-    /// (global + welcome bindings), unbound tokens are skipped.
+    /// Keymap tokens shown as welcome-screen hints; labels resolve from the
+    /// effective welcome keymap (global + welcome), unbound tokens are skipped.
     pub shortcuts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct KeymapConfig {
-    /// Bindings merged under every mode trie (normal/welcome/library;
-    /// not magnify). Mode-specific bindings with the same sequence
-    /// override these. This is where the shared `SPC` leader block
-    /// lives, defined once instead of per mode.
+    /// Bindings merged under every mode trie except magnify; same-sequence mode
+    /// bindings override these. The shared `SPC` leader block lives here.
     pub global: BTreeMap<String, BindingValue>,
-    /// Visual-mode token remaps: key token -> replacement token fed
-    /// through the built-in visual key handler (find-target chars are
-    /// taken literally, before remapping).
+    /// Visual-mode token remaps fed through the built-in visual key handler;
+    /// find-target chars are taken literally, before remapping.
     pub visual_remap: BTreeMap<String, String>,
-    /// Picker (and library filter) control bindings: canonical key token ->
-    /// action name (next/prev/confirm/confirm-split/cancel/tab/clear-line/
-    /// delete-word). Unmapped tokens keep built-in behavior.
+    /// Picker/library-filter controls: canonical key token -> action name
+    /// (next/prev/confirm/...); unmapped tokens keep built-in behavior.
     pub picker: BTreeMap<String, BindingValue>,
     pub normal: BTreeMap<String, BindingValue>,
     pub welcome: BTreeMap<String, BindingValue>,
@@ -521,7 +502,7 @@ pub struct SessionConfig {
     pub ignore_paths: Vec<String>,
 }
 
-/// Kept as a type alias for callers referring to the former `[analytics]` name.
+/// Alias for callers still using the `[analytics]` config name.
 pub type AnalyticsConfig = SessionConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -710,8 +691,7 @@ impl Config {
                 .and_then(|t| t.get_mut("theme"))
                 .and_then(|v| v.as_table_mut())
             {
-                // Strip partial `[theme.palette]` before `base_val.try_into()`
-                // so partial overrides merge cleanly over the base theme below.
+                // Strip partial `[theme.palette]` before `try_into()` so it merges over the base theme.
                 raw_user_palette = theme_tbl
                     .remove("palette")
                     .and_then(|p| p.as_table().cloned());
@@ -735,8 +715,7 @@ impl Config {
                 deep_merge_toml(&mut palette_val, theme_toml);
             }
         }
-        // Apply explicit `[theme.palette]` entries from user's config.toml verbatim,
-        // even if a color matches `base16_mono` defaults (overriding custom theme files cleanly).
+        // Explicit `[theme.palette]` entries apply verbatim over built-in and custom theme files.
         if let (Some(user_pal), toml::Value::Table(mut merged)) =
             (raw_user_palette, palette_val.clone())
         {
@@ -774,10 +753,8 @@ impl Config {
         })
     }
 
-    /// First rule (in order) whose pattern matches `path` and whose
-    /// `pick` yields a value — per-field rule resolution used by every
-    /// rule consumer below. Patterns match the file name or the full
-    /// path string; the match glue lives only here.
+    /// First rule matching `path` whose `pick` yields a value: per-field rule
+    /// resolution for every consumer below. Match glue lives only here.
     fn first_rule_field<T>(
         &self,
         path: &Path,
@@ -794,9 +771,8 @@ impl Config {
     }
 
     pub fn is_discord_private(&self, path: &Path) -> bool {
-        // First matching rule that specifies the field wins (explicit
-        // false whitelists against later rules AND the glob set); the
-        // glob ignore set applies only when no rule specifies.
+        // First matching rule that specifies the field wins (explicit false
+        // whitelists against later rules and the glob set); globs apply only otherwise.
         if let Some(v) = self.first_rule_field(path, |r| r.discord_private) {
             return v;
         }
@@ -829,8 +805,7 @@ impl Config {
         let Some(path) = path else {
             return settings;
         };
-        // First matching rule wins *per field*: a partial [[rules]]
-        // entry must not shadow the remaining fields of later rules.
+        // First matching rule wins per field: a partial [[rules]] entry must not shadow later rules.
         if let Some(v) = self.first_rule_field(path, |r| r.scroll_mode) {
             settings.scroll_mode = v;
         }
@@ -871,9 +846,8 @@ impl Config {
     }
 }
 
-/// Deep-merge `overlay` into `base`:
-/// - Tables merge recursively (removing keys mapped to `{ unbind = true }`).
-/// - Arrays named `rules` prepend user rules ahead of built-in rules (`AGENTS.md` §2.6).
+/// Deep-merge `overlay` into `base`: tables merge recursively (dropping keys
+/// mapped to `{ unbind = true }`), and `rules` arrays prepend user rules.
 fn deep_merge_toml(base: &mut toml::Value, overlay: toml::Value) {
     deep_merge_toml_at(base, overlay, false, false);
 }
@@ -939,8 +913,7 @@ fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
     Ok(builder.build()?)
 }
 
-/// Expand a leading `~` or `~/` against `$HOME` (the one tilde rule
-/// used by paths, globs, and font paths alike).
+/// Expand a leading `~` or `~/` against `$HOME`; the one tilde rule for all paths.
 pub fn expand_tilde(path: &Path) -> std::path::PathBuf {
     let s = path.to_string_lossy();
     if let Some(rest) = s.strip_prefix("~/") {

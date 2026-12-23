@@ -35,11 +35,9 @@ pub struct SearchHit {
     pub snippet: String,
 }
 
-/// Push one source char into a search string in NFD form: canonical
-/// decomposition is per-char context-free, so composed query text
-/// (caf\u{e9}) matches decomposed PDF text (e + U+0301) and vice
-/// versa. Ligature expansion (compatibility) stays in
-/// `push_expanded_char`, applied per decomposed char.
+/// Push one source char into the search string in NFD form: per-char canonical
+/// decomposition lets composed query text match decomposed PDF text. Ligature
+/// expansion stays in `push_expanded_char`, applied per decomposed char.
 fn push_search_char(out: &mut String, ch: char, lowercase: bool) {
     // Fast path for ASCII: no NFD decomposition, no ligatures, no ß folding.
     if ch.is_ascii() {
@@ -81,11 +79,8 @@ pub fn normalize_search_query_with_case(raw: &str, case_sensitive: bool) -> Stri
     out
 }
 
-/// Search `PageTextData` for normalized `norm_query` (case-insensitive), handling
-/// case folding, ligature expansion, whitespace collapsing, and soft line-break de-hyphenation.
-/// Build the normalized search haystack for one page plus its
-/// byte->source-char index map (shared by per-page and cross-page
-/// search). Caller guarantees `chars` is non-empty.
+/// Build one page's normalized search haystack plus its byte->source-char index
+/// map; shared by per-page and cross-page search.
 fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<usize>) {
     if chars.is_empty() {
         return (String::new(), Vec::new());
@@ -109,9 +104,8 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
                 .iter()
                 .find(|c| c.block_idx == box_ch.block_idx && !c.ch.is_whitespace())
                 .map(|c| c.ch);
-            // No same-block requirement: text.rs joins across blocks,
-            // so search must too or hyphenated words at block
-            // boundaries (one block per line) are unfindable.
+            // No same-block requirement: text.rs joins across blocks, so search must
+            // too, or hyphenated words at block boundaries are unfindable.
             let _ = same_block;
             // Computed before any pops below borrow `hay` mutably.
             let is_soft_hyphen = is_soft_hyphen_join(trimmed, next_non_ws);
@@ -123,8 +117,7 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
                     byte_to_char_idx.pop();
                 }
                 if !keep_hyphen && ends_with_soft_hyphen(&hay) {
-                    // `String::pop` removes the whole char (2 bytes for
-                    // U+00AD) but the map is per-byte: pop per byte .
+                    // `String::pop` removes the whole char but the map is per byte, so pop per byte.
                     if let Some(removed) = hay.pop() {
                         for _ in 0..removed.len_utf8() {
                             byte_to_char_idx.pop();
@@ -287,8 +280,7 @@ pub(crate) fn search_page_with_haystack_opts(
         ) {
             let lo = c_start.min(c_end);
             let hi = c_end.max(c_start).min(chars.len() - 1);
-            // Snippet from the *source* chars (original case and
-            // ligatures), not the case-folded haystack.
+            // Snippet from source chars (original case/ligatures), not the case-folded haystack.
             let snippet_lo = lo.saturating_sub(24);
             let snippet_hi = (hi + 36).min(chars.len().saturating_sub(1));
             let snippet = format_snippet(
@@ -296,9 +288,8 @@ pub(crate) fn search_page_with_haystack_opts(
                 snippet_lo > 0,
                 snippet_hi + 1 < chars.len(),
             );
-            // Ligature expansion maps several hay bytes onto the same
-            // source char; a later match starting at that same source
-            // char is the same hit.
+            // Ligature expansion maps several hay bytes to one source char, so a
+            // later match starting at that char is the same hit.
             if last_span.is_none_or(|(last_lo, _)| lo != last_lo)
                 && let Some(hit) = hit_from_span(page_idx, chars, lo, hi, snippet)
             {
@@ -366,11 +357,9 @@ pub(crate) fn search_cross_page_with_haystack(
 
     let mut hits: Vec<SearchHit> = Vec::new();
     let mut seen: Vec<(usize, usize)> = Vec::new();
-    // Boundary joins: space (word-boundary split), concatenated
-    // (mid-word split), and hyphen-dropped concatenated (the prev
-    // page ends `exam-`, cur starts `ple` — the soft hyphen is
-    // typesetting, not text). The hyphen variant only prefixes
-    // hay_a, so byte->char map offsets stay valid.
+    // Boundary joins: space (word split), concatenated (mid-word), and hyphen-dropped
+    // concatenated (`exam-` + `ple`: the soft hyphen is typesetting, not text). The
+    // hyphen variant only prefixes hay_a, so byte->char map offsets stay valid.
     let mut variants: Vec<(String, usize, usize, usize)> = vec![
         (
             format!("{a_win} {b_win}"),
@@ -449,12 +438,9 @@ pub(crate) fn search_cross_page_with_haystack(
     hits
 }
 
-/// Cross-page phrase hits: matches that start on `prev` page and end
-/// on `cur` page (fixed-layout EPUBs split sentences across pages).
-/// Tries both boundary joins — with a separator space (word-boundary
-/// split) and concatenated (mid-word split). The hit anchors on the
-/// prev page (jump lands at the phrase start); rects cover only the
-/// prev-page segment since hit rects are single-page coordinates.
+/// Cross-page phrase hits: matches starting on `prev` and ending on `cur`
+/// (fixed-layout EPUBs split sentences across pages), trying both space and
+/// concatenated joins. The hit anchors on `prev`, whose rects cover only its segment.
 pub fn search_cross_page_hits(
     prev_page_idx: u32,
     prev_text: &PageTextData,
@@ -512,21 +498,16 @@ impl Default for SearchState {
     }
 }
 
-/// Hits arrive in scan (reading) order within each page; the only
-/// ordering invariant the stream needs is ascending page. A stable
-/// sort by page therefore preserves reading order (columns stay
-/// together), unlike a geometric (y, x) sort which interleaves them.
+/// Hits arrive in reading order within each page, so a stable sort by page
+/// preserves reading order (columns stay together), unlike a geometric (y, x) sort.
 fn hit_order(a: &SearchHit, b: &SearchHit) -> Ordering {
     a.page_idx.cmp(&b.page_idx)
 }
 
 impl SearchState {
-    /// Viewport-relative stepping: finds the next/previous hit in
-    /// reading order relative to the anchor `(cur_page, cur_norm_y,
-    /// cur_norm_x)` (page-space fractions). Same-line hits compare on
-    /// x with a small tolerance (anchor equality is never bit-exact
-    /// after zoom/resize recompute), so stepping from a hit does not
-    /// skip the rest of its line.
+    /// Viewport-relative stepping: find the next/previous hit in reading order
+    /// relative to the anchor `(cur_page, cur_norm_y, cur_norm_x)`. Same-line hits
+    /// compare on x with a small tolerance, since anchors are never bit-exact after zoom.
     pub fn step_relative_with_wrap(
         &mut self,
         cur_page: u32,
@@ -540,9 +521,8 @@ impl SearchState {
             return None;
         }
         const EPS: f32 = 2e-3;
-        // "At the active hit" also requires the viewport not to have
-        // scrolled horizontally past it — y alone would mis-step
-        // same-line hits after a manual horizontal scroll.
+        // "At the active hit" also requires the viewport not to have scrolled past
+        // it horizontally: y alone mis-steps same-line hits after a horizontal scroll.
         let at_anchor = |idx: usize, hits: &[SearchHit]| {
             hits.get(idx).is_some_and(|h| {
                 h.page_idx == cur_page
@@ -558,9 +538,8 @@ impl SearchState {
                             || ((h.norm_y - cur_norm_y).abs() <= EPS
                                 && h.norm_x > cur_norm_x + EPS)))
             });
-            // When the active hit is the current position, step
-            // purely by list index (reading order is monotonic even
-            // though the geometric predicate is not, multi-column).
+            // When the active hit is the current position, step by list index:
+            // reading order is monotonic even when the geometric predicate is not (multi-column).
             let after_active = self.active_hit.and_then(|idx| {
                 (at_anchor(idx, &self.hits) && idx + 1 < self.hits.len()).then_some(idx + 1)
             });
@@ -642,8 +621,8 @@ impl SearchState {
         });
     }
 
-    /// Append a streamed batch (Q15): workers scan in page order, so the
-    /// combined list stays sorted by appending — only re-sort when the
+    /// Append a streamed batch: workers scan in page order, so appending keeps the list
+    /// sorted; re-sort only when a batch arrives out of order or on `done`.
     pub fn append_streamed_hits(&mut self, mut new_hits: Vec<SearchHit>, done: bool) {
         if self.hits.len() >= MAX_SEARCH_HITS {
             if done {

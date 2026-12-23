@@ -117,9 +117,8 @@ enum RpcEvent {
 pub struct DiscordWorker {
     tx: Sender<RpcEvent>,
     handle: Option<JoinHandle<()>>,
-    /// Cleared on shutdown: a detached (timed-out) old worker checks
-    /// this before applying any queued event, so it can never clear
-    /// a replacement worker's presence after the fact.
+    /// Cleared on shutdown so a detached (timed-out) worker stops before applying
+    /// queued events over its replacement's presence.
     alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -182,9 +181,8 @@ fn run_worker(
     use std::sync::atomic::Ordering;
     let mut client: Option<DiscordIpcClient> = None;
     let mut last_connect_fail: Option<Instant> = None;
-    // Latest presence seen while disconnected/cooldown: retained and
-    // applied on reconnect instead of dropped (the engine's debounce
-    // fires once, so a dropped update was lost permanently).
+    // Retain the latest presence across disconnects and apply it on reconnect:
+    // the engine debounces, so a dropped update would be lost permanently.
     let mut pending: Option<PresencePayload> = None;
 
     fn apply(client: &mut DiscordIpcClient, payload: &PresencePayload) -> bool {
@@ -209,8 +207,7 @@ fn run_worker(
         if !alive.load(Ordering::SeqCst) {
             break;
         }
-        // When a presence is pending reconnect, poll with a timeout so
-        // the retry happens after cooldown even without new events.
+        // Poll with a timeout while a reconnect is pending so cooldown retries need no new events.
         let ev = if pending.is_some() && client.is_none() {
             match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(ev) => Some(ev),

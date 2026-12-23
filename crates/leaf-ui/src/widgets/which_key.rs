@@ -53,8 +53,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     let max_fit_cols = ((inner_avail + SPACING_MD) / (col_w + SPACING_MD))
         .floor()
         .max(1.0) as usize;
-    // Balance entries into up to 3 columns so larger leader menus stay compact
-    // and readable without spilling vertically.
+    // Balance entries into up to 3 columns so large leader menus stay compact vertically.
     const MAX_ROWS_PER_COL: usize = 4;
     let num_cols = entries
         .len()

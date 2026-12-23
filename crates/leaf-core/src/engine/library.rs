@@ -1,9 +1,8 @@
 use super::*;
 
 impl AppState {
-    /// Run `f` against the active pane's library (if any), then
-    /// refresh visible covers — the shared tail of every `library.*`
-    /// movement command arm.
+    /// Run `f` against the active pane's library, then refresh visible covers:
+    /// the shared tail of every `library.*` movement arm.
     pub(super) fn with_active_library(&mut self, f: impl FnOnce(&mut LibraryState, f32, f32)) {
         let _ = self.with_active_library_bool(|lib, w, h| {
             f(lib, w, h);
@@ -11,8 +10,8 @@ impl AppState {
         });
     }
 
-    /// Bool variant for `library.right`: `true` means "open the
-    /// selected item" (covers refresh skipped, caller opens).
+    /// Bool variant for `library.right`: `true` means open the selected item,
+    /// so covers refresh is skipped.
     pub(super) fn with_active_library_bool(
         &mut self,
         f: impl FnOnce(&mut LibraryState, f32, f32) -> bool,
@@ -37,8 +36,8 @@ impl AppState {
 
     pub fn open_library_in_slot(&mut self, slot: SplitSlot) {
         let pane_id = self.layout.active_pane(slot).id;
-        // Already in the library: keep the live state (scroll/filter/
-        // cursor) and just refresh it below.
+        // Already in the library: keep live state (scroll/filter/cursor) and just
+        // refresh below.
         if matches!(
             self.layout.active_pane(slot).content,
             PaneContent::Library(_)
@@ -49,9 +48,8 @@ impl AppState {
             self.reload_library_in_pane(pane_id);
             return;
         }
-        // Restore the parked state when this pane had a library before
-        // (scroll/filter/cursor preserved; the reload below refreshes
-        // the data asynchronously). Fresh panes build from scratch.
+        // Restore parked state when this pane had a library before (scroll/filter/
+        // cursor preserved; the reload below refreshes data). Fresh panes build fresh.
         let mut state = if let Some(mut parked) = self.parked_libraries.remove(&pane_id) {
             parked.card_width = self.config.raw.calibre.card_width;
             parked
@@ -93,9 +91,8 @@ impl AppState {
     pub fn reload_library_in_pane(&mut self, pane_id: PaneId) {
         let lib_path = PathBuf::from(self.config.raw.calibre.library_path.trim());
         if lib_path.as_os_str().is_empty() {
-            // Invalidate any in-flight Calibre query (sequence bump +
-            // applied mark) so its completion cannot resurrect books
-            // after the path was cleared.
+            // Invalidate in-flight Calibre queries (sequence bump + applied mark)
+            // so a late completion can't resurrect books after the path was cleared.
             self.library_reload_seq += 1;
             self.library_applied_seq = self.library_reload_seq;
             self.last_calibre_books = Vec::new();
@@ -193,10 +190,8 @@ impl AppState {
             .is_some_and(|l| l.filter_editing)
     }
 
-    /// Run `edit` against the active library's filter query while
-    /// filter editing is active. `edit` returns whether the query
-    /// changed; only then is the filter re-applied and the cursor
-    /// kept visible. Covers refresh either way.
+    /// Run `edit` on the active library's filter query while editing; a changed
+    /// query re-applies the filter and keeps the cursor visible. Covers refresh either way.
     fn edit_active_library_filter(&mut self, edit: impl FnOnce(&mut LibraryState) -> bool) {
         let (pane_id, viewport_w, viewport_h) = {
             let pane = self.active_pane();
@@ -263,8 +258,8 @@ impl AppState {
     pub(super) fn handle_library_filter_cancel(&mut self) {
         let pid = self.active_pane().id;
         if let Some(lib) = self.active_pane_mut().library_mut() {
-            // Esc reverts to the locked filter from before editing
-            // started; only an unedited empty state clears outright.
+            // Esc reverts to the pre-edit locked filter; only an unedited empty
+            // state clears outright.
             match lib.filter_saved.take() {
                 Some((query, locked)) if locked || !query.is_empty() => {
                     lib.filter_query = query;
@@ -399,8 +394,8 @@ impl AppState {
         self.push_toast(NotifySeverity::Ok, "Removed from Leaf Library", title);
     }
 
-    /// Select a library item by key, opening it on a double-click within 380ms
-    /// measured via the injected `Clock`.
+    /// Select a library item by key; a second click within 380ms opens it (timed
+    /// via the injected `Clock`).
     pub fn on_library_item_click(&mut self, pane_id: PaneId, key: &str) {
         let now = self.clock.now();
         let is_double = self.last_library_click.as_ref().is_some_and(|(t, p, k)| {

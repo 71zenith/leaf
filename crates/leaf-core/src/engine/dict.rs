@@ -170,8 +170,7 @@ impl AppState {
             dismiss_dict_hover(self, effects);
             return;
         }
-        // A focused float — dictionary or otherwise — is never
-        // demoted/replaced by a hover scan.
+        // A focused float is never demoted or replaced by a hover scan.
         if self
             .float
             .as_ref()
@@ -189,7 +188,7 @@ impl AppState {
         let buffer_id = page_key.version.buffer_id;
         let page_idx = page_key.page;
 
-        // Ensure text layer is cached, then release `&mut self` borrow cleanly.
+        // Cache the text layer first so the `&mut self` borrow is released before lookup.
         let scan_context = crate::config::constants::DICT_SCAN_CONTEXT_LINES;
         let hit_data = {
             let Some(page_text) = self.ensure_page_text(buffer_id, page_idx) else {
@@ -295,11 +294,8 @@ impl AppState {
         });
     }
 
-    /// Wrap columns for dictionary float lines, replicating the
-    /// renderer's geometry (card width clamped into the pane, minus
-    /// hairlines/padding, over the monospace char advance). Scroll
-    /// limits and entry starts must use the same wrap as rendering or
-    /// the bottom of the card becomes unreachable at narrow widths.
+    /// Wrap columns for dictionary float lines, matching the renderer's geometry so
+    /// scroll limits and entry starts agree; a mismatch makes the card bottom unreachable.
     pub(super) fn dict_wrap_cols_for_float(&self, f: &FloatSurfaceState) -> usize {
         let (viewport_w, viewport_h) = self
             .layout
@@ -340,8 +336,7 @@ impl AppState {
         });
     }
 
-    /// Fallback anchor for a dict float with no page rect to attach
-    /// to: 240-wide, centred horizontally, at 35% of pane height.
+    /// Fallback anchor when there is no page rect: 240 wide, centred, at 35% of pane height.
     fn dict_float_anchor(viewport_w: f32, viewport_h: f32) -> [f32; 4] {
         [viewport_w * 0.5 - 120.0, viewport_h * 0.35, 240.0, 20.0]
     }
@@ -362,9 +357,8 @@ impl AppState {
         let pane_id = self.active_pane().id;
         let extracted = {
             let sel_text = self.selection_yank_text(&sel).unwrap_or_default();
-            // Selection start is the lexicographically smaller
-            // (page, idx) endpoint — anchor/head may be reversed,
-            // and each page has its own char indices.
+            // Selection start is the smaller (page, idx) endpoint: anchor/head may be
+            // reversed, and char indices are per page.
             let (start_page, start_idx) =
                 if (sel.anchor_page, sel.anchor_idx) <= (sel.head_page, sel.head_idx) {
                     (sel.anchor_page, sel.anchor_idx)
@@ -450,8 +444,8 @@ impl AppState {
         self.install_dict_float(pane_id, anchor_pane_rect, result, rects);
     }
 
-    /// `K` in visual mode: dictionary lookup for the visual
-    /// selection (or the word under the caret in Caret kind).
+    /// `K` in visual mode: look up the selection (or the word under the caret
+    /// in Caret kind).
     pub(super) fn lookup_visual_dict(&mut self) {
         self.clear_visual_pendings();
         let Some(vis) = self.visual.clone() else {
@@ -539,8 +533,8 @@ impl AppState {
         self.dict_lookup_and_install(text, scan_win, rects, anchor_pane_rect, pane_id);
     }
 
-    /// Click/keyboard activation of a dictionary entry: set the
-    /// active entry, scroll it into view, and promote to focused.
+    /// Activate a dictionary entry: set it active, scroll it into view, and promote
+    /// to focused.
     pub fn activate_dict_entry(&mut self, idx: usize) {
         let wrap_cols = match &self.float {
             Some(f) => self.dict_wrap_cols_for_float(f),
@@ -601,9 +595,8 @@ impl AppState {
         let (viewport_w, viewport_h) = pane.last_viewport;
         let float_width = crate::config::constants::DICT_FLOAT_MAX_WIDTH;
         let float_height = crate::config::constants::DICT_FLOAT_MAX_HEIGHT;
-        // A manual lookup is not the hover-scanned span: clear the
-        // scan marker or a later hover of the old word would wrongly
-        // treat this float as that word's hover card.
+        // A manual lookup is not the hover-scanned span: clear the scan marker or a
+        // later hover of the old word would treat this float as that word's card.
         self.last_dict_scan = None;
         self.install_dict_float(
             pane_id,
@@ -642,8 +635,7 @@ impl AppState {
         });
     }
 
-    /// Reopen the dictionary reader after the DB changed (import,
-    /// toggle, remove, priority).
+    /// Reopen the dictionary reader after a DB change (import, toggle, remove, priority).
     pub(super) fn reopen_dict_reader(&mut self) {
         self.dict_reader = DictReader::open_readonly(&self.xdg.dicts_db());
     }
@@ -722,8 +714,8 @@ impl AppState {
         }
     }
 
-    /// Enter region-select mode to OCR a cropped area and feed the recognized
-    /// text directly into the Yomitan dictionary lookup card.
+    /// Enter region-select to OCR a cropped area and feed the text into the
+    /// dictionary lookup card.
     pub fn enter_dict_ocr_region(&mut self) {
         let pipe_name = self.config.raw.dict.ocr_pipe.trim().to_owned();
         if !self.config.raw.pipes.contains_key(&pipe_name) && pipe_name != "ocr" {
@@ -743,8 +735,8 @@ impl AppState {
         );
     }
 
-    /// Look up arbitrary recognized text (e.g. from OCR) in imported Yomitan
-    /// dictionaries and present the result as a focused Dictionary float.
+    /// Look up recognized text (e.g. from OCR) in imported dictionaries and show
+    /// the result as a focused Dictionary float.
     pub fn lookup_text_in_dict(&mut self, raw: &str) {
         let trimmed = raw.trim();
         if trimmed.is_empty() {

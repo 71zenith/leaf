@@ -43,9 +43,9 @@ pub struct CachedTile {
     last_used_seq: Cell<u64>,
 }
 
-/// Bounded LRU map shared by engine page-text/link caches, layout caches,
-/// and cover cache. Uses a monotonic sequence index in a `BTreeMap` so
-/// promote, remove, and LRU eviction run in O(log N) instead of linear scans.
+/// Bounded LRU map shared by engine page-text/link, layout, and cover caches.
+/// A monotonic sequence index in a `BTreeMap` keeps promote, remove, and
+/// eviction O(log N) instead of linear scans.
 #[derive(Debug)]
 pub struct LruCache<K, V>
 where
@@ -159,23 +159,22 @@ where
     }
 }
 
-/// Outcome of `TileCache::accept`: only an accepted raster should be
-/// uploaded to the GPU.
+/// Outcome of `TileCache::accept`: only `Accepted` rasters may be uploaded to the GPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TileAcceptance {
     Accepted,
     Rejected,
 }
 
-/// CPU-side LRU tile cache whose evictions emit `TileId`s so the GPU `wgpu`
-/// texture/bind-group cache drops VRAM in strict lockstep (`TileEvicted`).
+/// CPU tile LRU whose evictions emit `TileId`s so the GPU cache frees VRAM in
+/// strict lockstep.
 #[derive(Debug)]
 pub struct TileCache {
     entries: HashMap<TileId, CachedTile>,
     by_page: HashMap<(BufferId, u32), Vec<TileId>>,
     /// Recency index (`last_used_seq -> TileId`) kept in lockstep with
     /// `CachedTile::last_used_seq` so `evict_over_budget` finds the oldest
-    /// unprotected victim without scanning every cached tile.
+    /// unprotected victim without scanning every tile.
     by_seq: RefCell<BTreeMap<u64, TileId>>,
     total_bytes: usize,
     budget_bytes: usize,
@@ -346,13 +345,9 @@ impl TileCache {
         self.evict_over_budget(Some(tile_id));
     }
 
-    /// Decide residency for a raster delivered by a worker.
-    ///
-    /// `current_epoch` is the buffer's live reload epoch (`None` when
-    /// the buffer no longer exists). A raster from any other epoch is
-    /// rejected without touching the cache, and the caller must not
-    /// upload it: the cache is the one place that decides which tiles
-    /// may become GPU residents.
+    /// Decide residency for a worker raster: `current_epoch` is the buffer's live
+    /// reload epoch (`None` when gone), and any other epoch is rejected untouched.
+    /// The cache is the sole decider of what may become a GPU resident.
     pub fn accept(
         &mut self,
         tile_id: TileId,
@@ -381,9 +376,8 @@ impl TileCache {
             .collect();
         let is_protected = |id: &TileId| protected_tiles.contains(id);
         while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
-            // Walk `by_seq` in oldest-first order: prefer evicting tiles not
-            // visible in any active pane before falling back to visible tiles
-            // so memory budgets remain hard limits.
+            // Oldest-first: prefer tiles no active pane shows, but fall back to
+            // visible ones so the byte budget stays a hard limit.
             let oldest_unprotected = self
                 .by_seq
                 .get_mut()
@@ -404,9 +398,8 @@ impl TileCache {
         }
     }
 
-    /// Remove every entry matching `keep`'s negation and queue each
-    /// as a pending GPU eviction. All bulk-eviction entry points
-    /// funnel through here so byte accounting can't drift.
+    /// Remove every entry failing `keep` and queue each as a pending GPU
+    /// eviction; all bulk evictions funnel here so byte accounting can't drift.
     fn evict_where(&mut self, mut drop: impl FnMut(&TileId) -> bool) {
         let victims: Vec<TileId> = self.entries.keys().copied().filter(|id| drop(id)).collect();
         for victim in victims {
@@ -418,9 +411,8 @@ impl TileCache {
         self.evict_where(|id| id.buffer_id == buffer_id);
     }
 
-    /// Drop every cached raster of one page (any bucket/epoch): used
-    /// when a late measurement changes the page aspect, making the
-    /// anisotropically-resampled texture permanently distorted.
+    /// Drop every cached raster of one page (any bucket/epoch): a late measurement
+    /// can change the page aspect, permanently distorting the resampled texture.
     pub fn evict_page(&mut self, buffer_id: BufferId, page_idx: u32) {
         let Some(victims) = self.by_page.get(&(buffer_id, page_idx)).cloned() else {
             return;
@@ -491,7 +483,7 @@ mod tests {
         cache.insert(t1, 10, 10, Arc::clone(&chunk));
         cache.insert(t2, 10, 10, Arc::clone(&chunk));
 
-        // Display read of t1 must make t2 the LRU victim, not t1 (FIFO bug).
+        // A display read of t1 must make t2 the LRU victim, not t1.
         assert!(cache.get_cached(&t1).is_some());
 
         cache.insert(t3, 10, 10, Arc::clone(&chunk));

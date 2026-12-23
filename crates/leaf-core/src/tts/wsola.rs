@@ -1,10 +1,7 @@
 use std::f32::consts::PI;
 
-/// Pure-Rust pitch-preserving WSOLA (Waveform Similarity Overlap-Add)
-/// time-stretcher for mono PCM audio.
-///
-/// `speed` is clamped to `0.5..=2.0`. When `speed` is within `1%` of `1.0`,
-/// the input samples are returned unchanged.
+/// Pitch-preserving WSOLA time-stretcher for mono PCM. `speed` is clamped to
+/// `0.5..=2.0`; within 1% of `1.0` the input samples are returned unchanged.
 pub fn time_stretch_mono(samples: &[f32], sample_rate: u32, speed: f32) -> Vec<f32> {
     if samples.is_empty() {
         return Vec::new();

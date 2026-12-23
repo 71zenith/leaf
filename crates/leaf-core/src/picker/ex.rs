@@ -8,7 +8,7 @@ impl PickerState {
         let query_raw = self.query.trim();
         let mut results: Vec<PickerCandidate> = Vec::new();
 
-        // Check for implicit `:46` or logical label jump at the top.
+        // Implicit page jump (`:46` or logical label) sorts first.
         if !query_raw.is_empty()
             && !query_raw.chars().any(char::is_whitespace)
             && let Some(goto_cand) = resolve_ex_page_jump(query_raw, ctx.active_buffer)
@@ -17,9 +17,8 @@ impl PickerState {
         }
 
         if query_raw.is_empty() {
-            // Empty `:` sorts MRU Ex commands to the top. Synthesize entries
-            // for recorded MRU strings carrying args/goto tokens ,
-            // which plain spec candidates cannot represent.
+            // MRU first on empty `:`; synthesize entries for recorded strings
+            // with args or goto tokens that plain spec candidates cannot represent.
             let mut synthesized: Vec<PickerCandidate> = Vec::new();
             let mut synthesized_cmds: Vec<String> = Vec::new();
             for recorded in ctx.mru_ex_commands {
@@ -66,7 +65,6 @@ impl PickerState {
                 ));
             }
 
-            // Empty `:` sorts MRU Ex commands to the top.
             let mut ordered = self.raw_items.clone();
             ordered.sort_by_key(|item| item.mru_rank.unwrap_or(usize::MAX));
             results.extend(synthesized);
@@ -114,9 +112,8 @@ impl PickerState {
                 score += (500i64 - mru as i64).max(0);
             }
 
-            // Only the exact command receives the args tail; fuzzy
-            // matches keep their own args/labels so Enter on a non-exact row
-            // cannot execute it with another command's args.
+            // Only exact matches get the args tail; fuzzy rows keep their own
+            // args so Enter cannot run them with another command's arguments.
             let is_exact = item.primary == cmd_token || alias_exact;
             let mut payload = item.payload.clone();
             let mut primary = item.primary.clone();
@@ -159,7 +156,7 @@ fn resolve_ex_page_jump(token: &str, buffer: Option<&Buffer>) -> Option<PickerCa
         return None;
     }
 
-    // 1. Check logical page labels first (case-insensitive exact match).
+    // Logical labels take precedence over bare page numbers.
     for (idx, label_opt) in buffer.page_labels.iter().enumerate() {
         if let Some(label) = label_opt
             && label.eq_ignore_ascii_case(token)
@@ -177,7 +174,7 @@ fn resolve_ex_page_jump(token: &str, buffer: Option<&Buffer>) -> Option<PickerCa
         }
     }
 
-    // 2. Fallback to bare 1-based physical page integer.
+    // Fall back to a 1-based physical page number.
     if let Ok(page) = token.parse::<usize>()
         && page >= 1
         && page <= total

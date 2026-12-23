@@ -95,8 +95,8 @@ impl AppState {
         };
         let buffer_id = page_key.version.buffer_id;
         let page_idx = page_key.page;
-        // The far corner may land in the page margin (or on the next page)
-        // when the drag overshoots the page edge by a few px. Shrink the
+        // The far corner can land in the margin or on the next page when the
+        // drag overshoots; shrink it back until it resolves on the start page.
         let mut end = (x0 + w, y0 + h);
         let mut resolved: Option<(f32, f32)> = None;
         for _ in 0..64 {

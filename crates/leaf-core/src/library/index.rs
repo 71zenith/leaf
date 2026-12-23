@@ -91,8 +91,7 @@ pub fn build_library_items_and_sections(
         ));
 
         if let Some(sname) = series_name_opt {
-            // Key by lowercase only: "Saga"/"saga" are one series
-            // (display name = first-seen spelling).
+            // Key by lowercase only ("Saga"/"saga" are one series); display keeps first spelling.
             series_groups
                 .entry(sname.to_lowercase())
                 .or_insert_with(|| (sname.clone(), Vec::new()))
@@ -105,7 +104,7 @@ pub fn build_library_items_and_sections(
 
     let mut sections = Vec::new();
 
-    // 1. Named Calibre Series (alphabetical case-insensitive; (series_index ASC, title ASC))
+    // Named series: alphabetical, then (series_index ASC, title ASC).
     for (_, (series_display, mut idxs)) in series_groups {
         idxs.sort_by_cached_key(|&i| {
             let item = &items[i];
@@ -121,7 +120,7 @@ pub fn build_library_items_and_sections(
         });
     }
 
-    // 2. Standalone (Calibre books with no series, title ASC)
+    // Standalone Calibre books (no series), title ASC.
     if !standalone_indices.is_empty() {
         standalone_indices.sort_by_cached_key(|&i| items[i].title().to_ascii_lowercase());
         sections.push(LibrarySection {
@@ -131,7 +130,7 @@ pub fn build_library_items_and_sections(
         });
     }
 
-    // 3. Leaf Library (Always Last: non-Calibre rows sorted by last_opened DESC)
+    // Leaf Library last: non-Calibre rows sorted by last_opened DESC.
     let mut local_docs: Vec<&SavedDocState> = saved_docs
         .values()
         .filter(|doc| !calibre_paths.contains(&doc.canonical_path))

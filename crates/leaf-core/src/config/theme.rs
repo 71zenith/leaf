@@ -36,8 +36,7 @@ impl RgbColor {
 
     pub fn from_hex(hex: &str) -> Option<Self> {
         let hex = hex.strip_prefix('#').unwrap_or(hex).trim();
-        // Validate by chars, never byte-slice: a 6-byte string such as
-        // "€abc" (2-byte '€' + 3 ASCII) must fall back, not panic.
+        // Validate by chars, never byte-slice: "€abc" is 6 bytes but 4 chars and must fall back.
         let mut chars = ['\0'; 6];
         let mut count = 0usize;
         for ch in hex.chars() {
@@ -99,9 +98,8 @@ pub struct Base16ThemeRaw {
 
 impl Default for Base16ThemeRaw {
     fn default() -> Self {
-        // The embedded theme file is the single source of palette
-        // defaults (same pattern as config sections); a parse failure
-        // here is a broken shipped file, not a runtime condition.
+        // Embedded theme file is the single source of palette defaults; a parse
+        // failure means a broken shipped file, not a runtime condition.
         toml::from_str(DEFAULT_BASE16_MONO_TOML)
             .expect("embedded base16_mono.toml must deserialize into Base16ThemeRaw")
     }
@@ -188,7 +186,7 @@ mod tests {
 
     #[test]
     fn hex_multibyte_does_not_panic() {
-        // 6 bytes but only 4 chars; byte-slicing [0..2] used to panic.
+        // 6 bytes but 4 chars: byte-slicing would panic, so validation is char-based.
         assert_eq!(RgbColor::from_hex("€abc"), None);
         assert_eq!(RgbColor::from_hex("#€abc"), None);
     }

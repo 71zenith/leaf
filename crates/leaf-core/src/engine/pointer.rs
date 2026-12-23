@@ -126,9 +126,8 @@ impl AppState {
             return;
         }
 
-        // Visual mode: dragging from a mouse press extends the head
-        // (4px threshold for Char/Line so pointer tremor doesn't
-        // extend; Caret follows freely). Edge auto-scroll applies.
+        // Drag extends the visual head: 4px threshold for Char/Line (tremor
+        // guard), Caret follows freely; edge auto-scroll applies.
         if self.mode() == InputMode::Visual {
             if let Some((ox, oy)) = self.pointer_drag_origin {
                 let beyond = (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2)
@@ -156,10 +155,8 @@ impl AppState {
             }
             return;
         }
-        // Other keyboard submodes own the pointer too: no hover
-        // peeks/dict scans/drag extensions underneath hint labels. A
-        // leftover dragging selection from a pre-submode press also
-        // stops extending here.
+        // Keyboard submodes own the pointer: no hover peeks, dict scans, or
+        // drag extension under hint labels; a leftover drag selection stops.
         if matches!(
             self.mode(),
             InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
@@ -179,8 +176,8 @@ impl AppState {
             let is_peekable =
                 matches!(l.target, LinkTarget::Internal { .. }) || l.uri.contains('#');
             if is_peekable {
-                // Q14: identity is uri + source page + target + rect, not
-                // uri alone (internal links commonly share `uri == ""`).
+                // Identity is uri + source page + target + rect, not uri
+                // alone: internal links commonly share `uri == ""`.
                 let same_link = prev_link.as_ref().is_some_and(|p| {
                     p.uri == l.uri
                         && p.source_page == l.source_page
@@ -236,7 +233,8 @@ impl AppState {
             let dy = pane_pos.1 - oy;
             if dx * dx + dy * dy >= crate::config::constants::CLICK_DRAG_PX.powi(2) {
                 self.pointer_drag_moved = true;
-                // Trigger selection guard if user starts dragging on an image/scanned page!
+                // Dragging on an image/scanned page (no text layer) toasts
+                // instead of starting a selection.
                 if self.selection.as_ref().is_none_or(|s| !s.is_dragging)
                     && let Some(slot) = self.slot_for_pane_id(pane_id)
                     && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
@@ -312,12 +310,9 @@ impl AppState {
             return;
         }
         if self.mode() == InputMode::Visual {
-            // Mouse is first-class in Visual too: click places the
-            // caret (restarting the anchor there), double-click
-            // selects the word, dragging extends the selection head.
-            // A mouse reposition cancels keyboard pendings (yank
-            // operator, find, count) so they cannot fire from the
-            // clicked origin, and drops any stale mouse selection.
+            // Mouse is first-class in Visual: click sets caret, double-click
+            // selects word, drag extends. Reposition cancels pendings so they
+            // cannot fire from the click.
             self.clear_visual_pendings();
             self.selection = None;
             self.refresh_selection_or_search_flag();
@@ -504,7 +499,8 @@ impl AppState {
         true
     }
 
-    /// Right-click: dismiss this pane's float, then the configured
+    /// Run the configured click action; callers dismiss floats and guard
+    /// submodes first.
     fn dispatch_mouse_click_action(
         &mut self,
         action: crate::config::MouseClickAction,
@@ -591,10 +587,8 @@ impl AppState {
         self.pointer_drag_origin.is_some()
     }
 
-    /// Visual-drag edge state: Some(dir) while a mouse press started
-    /// in Visual mode is held near the pane's top/bottom edge.
-    /// the left mouse button is released outside any viewport widget.
-    /// Finish an active drag (region select, visual, or selection) when
+    /// Finish an active drag (region select, visual, or selection) when the
+    /// left mouse button is released outside any viewport widget.
     pub fn on_global_pointer_release(
         &mut self,
         cursor_pos: (f32, f32),
@@ -690,10 +684,9 @@ impl AppState {
             return;
         }
         if self.mode() == InputMode::LinkHints {
-            // Clicking a link while hinting follows it directly
-            // (exits the submode, then falls through to the normal
-            // release/follow path below); with `F` (peek_only) it
-            // peeks instead, like the keyboard path.
+            // Clicking a link while hinting follows it (after exiting the
+            // submode); with `F` (peek_only) it peeks instead, like the
+            // keyboard path.
             if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos) {
                 let peek_only = self.link_hints.as_ref().is_some_and(|h| h.peek_only);
                 self.exit_submode_to_base();

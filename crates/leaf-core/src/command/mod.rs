@@ -77,8 +77,7 @@ impl CommandRegistry {
         registry
     }
 
-    /// Canonical spec for a name or alias (linear scan over the static
-    /// builtin table; used at keymap-build time, not per keypress).
+    /// Canonical name for a name or alias; the linear scan only runs at keymap-build time.
     pub fn canonical_name(name: &str) -> Option<&'static str> {
         BUILTIN_COMMANDS
             .iter()

@@ -9,9 +9,8 @@ impl AppState {
         std::mem::take(&mut self.pending_effects)
     }
 
-    /// Run the queued commands; their effects join the pending queue.
-    /// Nothing on this boundary returns an effect list — the UI drains
-    /// `drain_pending_effects` once, at its apply point.
+    /// Run the queued commands, appending their effects to the pending queue.
+    /// No boundary function returns an effect list; the UI drains `drain_pending_effects`.
     pub fn process_commands(&mut self) {
         let mut effects = std::mem::take(&mut self.pending_effects);
         let mut processed = 0usize;
@@ -62,10 +61,9 @@ impl AppState {
                 effects.push(EngineEffect::Quit);
             }
             "app.version" => {
-                // Leaf's version derives from Cargo.toml so it cannot
-                // drift; component versions stay literal — leaf-core
-                // must not depend on iced/wgpu, and the mupdf safe
-                // crate exposes no version const.
+                // Leaf's version derives from Cargo.toml so it cannot drift;
+                // component versions stay literal (leaf-core must not depend on
+                // iced/wgpu, and the safe mupdf crate exposes no version const).
                 let text = format!(
                     "leaf {}\nmupdf 1.27.2 (mupdf crate 0.8.0)\niced 0.15-dev (git 1778a67) · wgpu 30\nlinux · rust reader for PDF / EPUB / CBZ",
                     env!("CARGO_PKG_VERSION")
@@ -732,8 +730,7 @@ impl AppState {
         }
     }
 
-    /// Parse a `:set` value, toasting the standard invalid-value
-    /// message and returning `None` on failure (callers return).
+    /// Parse a `:set` value, toasting on failure and returning `None` (callers return).
     fn parse_set_arg<T: std::str::FromStr>(
         &mut self,
         val: &str,
@@ -973,7 +970,7 @@ impl AppState {
                 );
             }
         }
-        // view changes can move the largest visible page.
+        // View changes can move the largest visible page.
         self.refresh_active_page(self.active_slot);
     }
 

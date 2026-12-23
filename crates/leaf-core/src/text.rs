@@ -16,10 +16,8 @@ pub struct PageTextData {
     pub chars: Vec<TextCharBox>,
 }
 
-/// Extract normalized image rects from a page via a native-device
-/// probe: every painted image contributes its page-space rect,
-/// deduped and normalized to 0..=1. Images under `min_size_pt` on
-/// both axes are skipped (the hint-label threshold).
+/// Extract normalized page-space image rects via a native-device probe, deduped.
+/// Images under `min_size_pt` on both axes are skipped (the hint-label threshold).
 pub fn extract_page_images_from_doc(
     document: &Document,
     mupdf_page_idx: usize,
@@ -181,9 +179,8 @@ pub fn merge_line_union_rects<'a>(
     rects
 }
 
-/// True when `s` ends with a soft line-break hyphen (`-`, U+00AD,
-/// U+2010) — the join point for de-hyphenation in selection text and
-/// search haystacks alike.
+/// True when `s` ends with a soft line-break hyphen (`-`, U+00AD, U+2010), the
+/// join point for de-hyphenation in selection text and search haystacks.
 pub(crate) fn ends_with_soft_hyphen(s: &str) -> bool {
     s.chars()
         .last()
@@ -196,9 +193,8 @@ pub(crate) fn is_soft_hyphen_join(trimmed_end: &str, next_non_ws: Option<char>) 
     ends_with_soft_hyphen(trimmed_end) && next_non_ws.is_some()
 }
 
-/// Keep the hyphen on an uppercase continuation (`New-\nYork` stays
-/// hyphenated); drop it before lowercase (`hy-\nphen` joins) and
-/// always for U+00AD.
+/// Keep the hyphen before an uppercase continuation (`New-York`) but drop it
+/// before lowercase (`hyphen`) and always for U+00AD.
 pub(crate) fn keep_soft_hyphen(trimmed_end: &str, next_non_ws: Option<char>) -> bool {
     next_non_ws.is_some_and(|c| !c.is_lowercase()) && !trimmed_end.ends_with('\u{00AD}')
 }
@@ -236,8 +232,7 @@ pub fn push_expanded_char(out: &mut String, ch: char, lowercase: bool) {
     }
 }
 
-/// Normalize selected `TextCharBox` slice:
-/// - expands typographic ligatures (`ﬁ` -> `fi`, etc.),
+/// Normalize a selected `TextCharBox` slice, expanding typographic ligatures (`ﬁ` -> `fi`).
 pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
     if chars.is_empty() {
         return String::new();
@@ -247,13 +242,11 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
     let mut prev_block = chars[0].block_idx;
     let mut prev_line = chars[0].line_idx;
     let mut prev_line_start_x0 = chars[0].rect_norm[0];
-    // Line-geometry tracking (whole-line stats, not just the last glyph):
-    // block margin = minimum x0 seen in the current block.
+    // Track whole-line geometry, not just the last glyph: block margin = min x0 in the block.
     let mut block_min_x0 = chars[0].rect_norm[0];
     let mut cur_line_max_h = chars[0].rect_norm[3] - chars[0].rect_norm[1];
     let mut cur_line_bottom = chars[0].rect_norm[3];
-    // Set after de-hyphenating: swallow leading whitespace of the joined
-    // line so the fragments join directly (/).
+    // Set after de-hyphenating: swallow the joined line's leading whitespace so fragments join directly.
     let mut joining_hyphen = false;
 
     for (idx, box_ch) in chars.iter().enumerate() {
@@ -273,16 +266,14 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
             let para_break = if degenerate {
                 block_changed
             } else if block_changed {
-                // Flush paragraphs/headings: a new block with even a modest
-                // gap is a break; a flush mid-sentence continuation (gap
-                // ≈ wrapped-line leading) is not.
+                // Flush block: a modest gap breaks, but a flush mid-sentence
+                // continuation (gap ≈ line leading) does not.
                 gap > 0.75 * prev_h || indented
             } else {
                 // Same block: only a blank-line-sized gap (or indent) breaks.
                 gap > 1.4 * prev_h || indented
             };
-            // Reset per-line stats for the new line (current char included
-            // via the max-updates at the bottom of the loop).
+            // Reset per-line stats; the current char is folded in by the max-updates below.
             cur_line_max_h = curr_h;
             cur_line_bottom = box_ch.rect_norm[3];
             if block_changed {
@@ -320,9 +311,8 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
                     while out.ends_with(' ') {
                         out.pop();
                     }
-                    // Skip the separator when the new line starts with
-                    // whitespace: that char's own space below is the single
-                    // separator, not a second one .
+                    // Skip the separator when the new line starts with whitespace:
+                    // that char's own space is the separator, not a second one.
                     if !ch.is_whitespace() && !out.is_empty() && !out.ends_with('\n') {
                         out.push(' ');
                     }
@@ -333,9 +323,8 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
             prev_line_start_x0 = box_ch.rect_norm[0];
         }
 
-        // Swallow leading whitespace after a de-hyphenated join or a
-        // paragraph break: no space inside the joined word, and no
-        // leading space after `\n\n` .
+        // Swallow leading whitespace after a de-hyphenated join or paragraph break:
+        // no space inside the joined word, and none after `\n\n`.
         if !(ch.is_whitespace() && (joining_hyphen || out.ends_with('\n'))) {
             if !ch.is_whitespace() {
                 joining_hyphen = false;

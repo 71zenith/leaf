@@ -4,10 +4,9 @@ use crate::pane::visual::{VisualMotion, VisualPos, visual_motion, visual_page_en
 
 impl AppState {
     fn visual_cross_page(&mut self, motion: VisualMotion) -> bool {
-        // Only motions with a page-entry position may walk pages.
-        // Others (Left/Right/Home/$ at a boundary) have no entry on
-        // ANY page — walking would extract the whole document on
-        // the main thread and still fail.
+        // Only motions with a page-entry position may walk pages: others
+        // (Left/Right/Home/$ at a boundary) would extract the whole document
+        // and still fail.
         if !matches!(
             motion,
             VisualMotion::Down
@@ -181,11 +180,9 @@ impl AppState {
         self.finish_visual_move();
     }
 
-    /// `Ngg` / `NG` in visual mode: move the cursor to the top of
-    /// 1-based page N (mirrors normal-mode count semantics; with a
-    /// yank operator pending, yanks origin..target linewise).
-    /// Positions the cursor directly instead of via `visual_move`
-    /// (whose Top/Bottom special-case means *document* edges).
+    /// `Ngg`/`NG`: move to the top of 1-based page N, yanking origin..target
+    /// linewise when an operator is pending. Positions directly because
+    /// `visual_move`'s Top/Bottom mean *document* edges.
     pub(super) fn visual_goto_page(&mut self, target: u32, effects: &mut Vec<EngineEffect>) {
         let Some(visual_state) = self.visual.clone() else {
             return;
@@ -202,9 +199,8 @@ impl AppState {
         // Resolve to the nearest text-bearing page at/after the
         // target (blank pages have no entry position to land on).
         let buffer_id = visual_state.buffer_id;
-        // Probe for the nearest text-bearing page, bounded: a
-        // textless document (image-only CBZ) must not extract every
-        // page just to discover there is nothing to land on.
+        // Probe for the nearest text-bearing page, bounded so an image-only
+        // CBZ cannot extract every page just to find nothing.
         let probe_cap = crate::config::constants::VISUAL_PROBE_CAP;
         let mut effective_page = target.min(total - 1);
         let mut probe = effective_page;
@@ -267,10 +263,8 @@ impl AppState {
         self.finish_visual_move();
     }
 
-    /// Lines for a visual PageUp/PageDown (full) or C-d/C-u (half):
-    /// the portion of the cursor page's line count that fits the
-    /// viewport (via the layout row height), instead of the whole
-    /// page. Line counting is a single run-length pass.
+    /// Lines for PageUp/PageDown (full) or C-d/C-u (half): the part of the
+    /// page's line count that fits the viewport, via the layout row height.
     pub(super) fn visual_page_step_lines(&mut self, full: bool) -> usize {
         let Some(visual_state) = self.visual.clone() else {
             return 1;

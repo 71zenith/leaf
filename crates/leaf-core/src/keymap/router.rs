@@ -61,9 +61,8 @@ impl InputRouter {
         self.resolver.clear();
     }
 
-    /// Everything `Esc` can unwind lives in `engine::surface`; the
-    /// router only reports that the key was `Esc`, so the ladder has
-    /// one owner and one order.
+    /// `Esc` unwinding lives in `engine::surface`; the router only reports the key,
+    /// so the ladder has one owner and one order.
     pub fn route_key_press(
         &mut self,
         input: &RawKeyInput,
@@ -76,18 +75,15 @@ impl InputRouter {
         }
 
         let Some(token) = canonicalize_key(input) else {
-            // Unbindable keys (F-keys now canonicalize; Super chords and
-            // empty chars land here) must not leak pending chord state.
+            // Unbindable keys (Super chords, empty chars) must not leak pending chord state.
             self.resolver.clear();
             return RouteOutcome::Ignored;
         };
-        // Held ESC must unwind exactly one tier, not autorepeat through
-        // picker -> chord -> submode -> selection in one physical hold.
+        // Held ESC unwinds exactly one tier, not every tier in one physical hold.
         if input.is_repeat && token == "ESC" {
             return RouteOutcome::Ignored;
         }
-        // Single-char entry submodes consume exactly one press: OS
-        // autorepeat must not append hint chars or re-fire registers.
+        // Single-char submodes consume one press: autorepeat must not append hints or re-fire marks.
         if input.is_repeat
             && matches!(
                 mode,
@@ -96,9 +92,8 @@ impl InputRouter {
         {
             return RouteOutcome::Ignored;
         }
-        // Holding the current chord key (e.g. SPC waiting for which-key)
-        // must not re-feed it into the trie (which would cancel the
-        // chord as unbound or fire a deeper binding).
+        // Holding the current chord key must not re-feed the trie, which would
+        // cancel the chord as unbound or fire a deeper binding.
         if input.is_repeat && self.resolver.last_pending_token() == Some(token.as_str()) {
             return RouteOutcome::Ignored;
         }
@@ -108,8 +103,7 @@ impl InputRouter {
         }
 
         match tier {
-            // Picker text keys are captured by the input widget before
-            // routing; anything reaching here is not ours to handle.
+            // Picker text keys are captured before routing; anything here is not ours.
             OverlayTier::ModalPicker => RouteOutcome::Ignored,
             OverlayTier::ModalRegionSelect => RouteOutcome::Ignored,
             OverlayTier::FocusedFloat {
@@ -167,8 +161,7 @@ impl InputRouter {
                     if token == "BS" {
                         RouteOutcome::LinkHintBackspace
                     } else if token.chars().count() == 1 {
-                        // Any single char the hint alphabet may contain
-                        // (uppercase/digits are legal hint_chars values).
+                        // Any single char: uppercase/digits are legal hint_chars values.
                         RouteOutcome::LinkHintChar(token.chars().next().unwrap())
                     } else {
                         RouteOutcome::Ignored

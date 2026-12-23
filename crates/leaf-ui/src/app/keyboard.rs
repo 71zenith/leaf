@@ -13,12 +13,10 @@ use super::timers::delayed_task;
 use super::{LeafApp, Message};
 
 impl LeafApp {
-    /// Move picker selection to `idx`. The bounds guard matters for
-    /// clicks/hovers queued before a refresh shrank the candidate
-    /// list: wrapping would land on an arbitrary row.
+    /// Move picker selection to `idx` without wrapping: a click or hover can outlive a
+    /// refresh that shrank the candidate list.
     pub(super) fn move_picker_selection_to(&mut self, idx: usize, from_hover: bool) {
-        // Hover must not fight keyboard navigation: rows scrolling
-        // under a resting/jittering mouse re-enter constantly.
+        // Hover must not fight keyboard navigation: jittering rows re-enter constantly.
         if from_hover
             && self
                 .last_picker_key_nav
@@ -39,8 +37,7 @@ impl LeafApp {
         self.engine.overlay_tier()
     }
 
-    /// Arm autorepeat suppression for a press that changed modal
-    /// state, so its held-key repeats cannot re-fire the transition.
+    /// Arm autorepeat suppression after a modal transition so held-key repeats cannot re-fire it.
     fn suppress_repeat(&mut self, physical_code: Option<u32>) {
         if let Some(code) = physical_code {
             self.engine
@@ -57,9 +54,8 @@ impl LeafApp {
         })
     }
 
-    /// Pointer left the window (or window lost focus): clear hover state and
-    /// start the Tier-1 hover grace timer, mirroring the engine's
-    /// move-off-link path (`on_pane_pointer_moved` with no link).
+    /// Pointer left the window or focus: clear hover and start the hover grace timer,
+    /// mirroring the engine's move-off-link path.
     pub(super) fn clear_hover_on_pointer_left(&mut self) -> Task<Message> {
         self.engine.on_pointer_left();
         self.apply_effects()
@@ -168,12 +164,8 @@ impl LeafApp {
                     ..
                 } => {
                     self.modifiers = modifiers;
-                    // Autorepeat of a key that just opened/closed a modal
-                    // must not re-fire — checked BEFORE the Captured
-                    // early-return, or the freshly focused picker input
-                    // would capture the opening key's repeats as text.
-                    // (Only modal-transition codes are ever armed, so
-                    // ordinary typing/hold repeats are unaffected.)
+                    // Checked before the Captured early-return: a repeat of the key that just
+                    // opened a modal would otherwise land as text in the freshly focused input.
                     if repeat
                         && self
                             .engine
@@ -205,8 +197,7 @@ impl LeafApp {
             }
             iced::Event::Mouse(mouse::Event::CursorLeft) => self.clear_hover_on_pointer_left(),
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                // Global release path: the viewport widget only sees in-bounds
-                // releases (and captures them), so an Ignored release here means
+                // The viewport captures in-bounds releases, so an Ignored release here means
                 // the drag ended outside any viewport widget.
                 if status != iced::event::Status::Ignored {
                     return Task::none();

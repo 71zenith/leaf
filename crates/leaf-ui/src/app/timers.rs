@@ -11,17 +11,14 @@ use leaf_core::render::WorkerEvent;
 
 use super::Message;
 
-/// SIGINT/SIGTERM watcher: a tiny libc signal(2) handler flips an
-/// atomic flag; a poll thread forwards it as a WorkerEvent so the
-/// app flushes positions/analytics and exits through the normal
-/// quit path instead of dying with debounced state unflushed.
+/// SIGINT/SIGTERM watcher: a signal(2) handler flips an atomic flag and a poll thread
+/// forwards it as a WorkerEvent so the app flushes state and exits via the normal quit path.
 static SIGNAL_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[allow(unsafe_code)] // _exit is async-signal-safe; see below
 extern "C" fn leaf_signal_handler(_sig: i32) {
-    // Second signal while a (possibly hung) flush is running: exit
-    // immediately instead of requiring SIGKILL. _exit is
-    // async-signal-safe.
+    // Second signal while a (possibly hung) flush runs: exit immediately via the
+    // async-signal-safe _exit instead of requiring SIGKILL.
     if SIGNAL_QUIT.swap(true, std::sync::atomic::Ordering::SeqCst) {
         unsafe extern "C" {
             fn _exit(status: i32) -> !;
@@ -34,8 +31,7 @@ extern "C" fn leaf_signal_handler(_sig: i32) {
 pub(super) fn install_signal_watcher(tx: futures::channel::mpsc::Sender<WorkerEvent>) {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
-        // SAFETY: signal(2) with a plain fn pointer handler that only
-        // touches an atomic flag is async-signal-safe.
+        // SAFETY: signal(2) with a handler that only touches an atomic flag is async-signal-safe.
         unsafe {
             unsafe extern "C" {
                 fn signal(signum: i32, handler: usize) -> usize;
@@ -157,9 +153,8 @@ pub(super) async fn async_sleep(duration: Duration) {
     let _ = rx.await;
 }
 
-/// One-shot delayed message: sleep `delay`, then deliver `value`
-/// through `to_message`. Every seq/timer task in the app goes
-/// through here so the sleep-and-deliver shape exists once.
+/// One-shot delayed message: sleep `delay`, then deliver `value` through `to_message`.
+/// Every seq/timer task goes through here so the sleep-and-deliver shape exists once.
 pub(super) fn delayed_task<T, M>(delay: Duration, value: T, to_message: fn(T) -> M) -> Task<M>
 where
     T: Send + 'static,

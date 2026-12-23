@@ -82,9 +82,8 @@ impl CoverCache {
         self.in_flight.remove(key);
     }
 
-    /// Drop cached covers + failure marks (in-flight jobs keep their
-    /// slots and reinsert fresh results). Used on library reload so a
-    /// replaced cover file / transient failure cannot serve forever.
+    /// Drop cached covers and failure marks on library reload so a replaced cover
+    /// or transient failure cannot serve forever; in-flight jobs reinsert fresh results.
     pub fn clear_all(&mut self) {
         self.entries.clear();
         self.failed.clear();
@@ -92,9 +91,8 @@ impl CoverCache {
 }
 
 fn leaf_cover_cache_path(covers_dir: &Path, doc_path: &Path) -> PathBuf {
-    // Raw path bytes so distinct non-UTF8 paths cannot collide via lossy
-    // conversion; nanosecond mtime so same-second replacements differ.
-    // (Linux-only project: OsStrExt is always available.)
+    // Hash raw path bytes (non-UTF-8 paths cannot collide via lossy conversion)
+    // plus nanosecond mtime and length so same-second replacements differ.
     let path_bytes = std::os::unix::ffi::OsStrExt::as_bytes(doc_path.as_os_str());
     let mut hash_input = path_bytes.to_vec();
     if let Ok(metadata) = std::fs::metadata(doc_path) {
@@ -132,8 +130,7 @@ pub fn load_or_generate_cover(
     epub_cfg: &EpubConfig,
 ) -> Result<Option<CachedCover>, String> {
     let _ = item_key;
-    // Disk thumbnail first, keyed by the actual cover source so a replaced
-    // `cover.jpg` changes the key instead of serving the stale thumbnail.
+    // Disk thumbnail first, keyed by the cover source so a replaced `cover.jpg` misses.
     let cache_key_path = calibre_cover
         .filter(|p| p.exists())
         .or_else(|| doc_fallback.map(|(_, p)| p).filter(|p| p.exists()));
@@ -148,7 +145,6 @@ pub fn load_or_generate_cover(
         }));
     }
 
-    // 1. Direct Calibre `cover.jpg` path
     if let Some(cpath) = calibre_cover
         && cpath.exists()
         && let Ok(img) = image::open(cpath)
@@ -191,7 +187,7 @@ pub fn load_or_generate_cover(
         }));
     }
 
-    // Cache miss: MuPDF render page 0 (respecting `.cbz` natural-sort `page_remap`)
+    // Cache miss: render page 0, honoring `.cbz` natural-sort `page_remap`.
     let mupdf_page_idx = if format == DocFormat::Cbz {
         build_cbz_page_remap(doc_path)
             .ok()

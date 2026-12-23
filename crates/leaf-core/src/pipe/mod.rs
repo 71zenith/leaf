@@ -53,10 +53,8 @@ pub fn default_tesseract_ocr_pipe() -> PipeConfig {
     }
 }
 
-/// Strictly substitute complete `argv` tokens (never shell-string interpolation).
-/// Substitute one whole pipe template token (`{selection}` etc.);
-/// non-token strings pass through unchanged. Whole-token only —
-/// never inside a larger string (AGENTS.md: sys.pipe rule).
+/// Substitutes one whole pipe template token (`{selection}` etc.), passing
+/// non-tokens through unchanged; never interpolates inside a larger string.
 fn substitute_token(token: &str, tokens: &PipeTokens) -> String {
     match token {
         "{selection}" => tokens.selection.clone(),
@@ -95,8 +93,8 @@ fn ensure_private_temp_dir(dir: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         match std::fs::symlink_metadata(dir) {
             Ok(meta) => {
-                // A pre-existing symlink (or non-dir) at the predicted
-                // PID path must never be followed for crop writes.
+                // Never follow a pre-existing symlink at the predictable PID
+                // path when writing crops.
                 if meta.file_type().is_symlink() || !meta.is_dir() {
                     return Err(std::io::Error::other(format!(
                         "refusing non-private temp path {}",
@@ -131,12 +129,8 @@ pub fn sweep_pid_temp_dir() {
     }
 }
 
-/// Rasterize normalized page region `[nx0, ny0, nx1, ny1]` at `dpi`
-/// to `<temp>/leaf-<pid>/crop-<seq>.png`.
-/// Rasterize one normalized page region to packed RGBA bytes
-/// (at `dpi`, clamped to 4096px per axis) for clipboard image copy.
-/// `max_edge` caps the cropped region's longest edge (px) by
-/// shrinking the render dimensions before rasterization.
+/// Rasterizes one normalized page region to packed RGBA at `dpi`, each axis
+/// clamped to 4096px; `max_edge` caps the crop's longest edge by pre-shrinking.
 pub fn rasterize_page_region_rgba(
     path: &Path,
     format: DocFormat,
@@ -152,9 +146,8 @@ pub fn rasterize_page_region_rgba(
     let bounds = page.bounds()?;
     let pw = ((bounds.width() * dpi_scale).round() as u32).clamp(1, 4096);
     let ph = ((bounds.height() * dpi_scale).round() as u32).clamp(1, 4096);
-    // Work cap: shrink the render so the cropped region lands near
-    // `max_edge`px max edge instead of rasterizing a full-DPI page
-    // just to crop a stamp-sized image out of it.
+    // Shrink the render so the crop lands near `max_edge` instead of
+    // rasterizing a full-DPI page just to cut a stamp-sized region out of it.
     let region_w = (norm_rect[2] - norm_rect[0]).clamp(0.0, 1.0) * pw as f32;
     let region_h = (norm_rect[3] - norm_rect[1]).clamp(0.0, 1.0) * ph as f32;
     let longest = region_w.max(region_h);
@@ -241,16 +234,14 @@ fn save_crop_png(rgba: &[u8], width: u32, height: u32) -> Result<PathBuf> {
     Ok(out_path)
 }
 
-/// Hard caps for pipe children: output bytes kept in memory, and
-/// wall-clock before the child is killed.
+/// Caps for pipe children: in-memory output bytes and wall-clock before kill.
 const PIPE_MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 const PIPE_TIMEOUT_SECS: u64 = 120;
 
 fn read_capped(r: impl std::io::Read) -> (Vec<u8>, bool) {
     use std::io::Read as _;
     let mut bytes = Vec::new();
-    // A read error mid-stream means the buffer is incomplete: report
-    // it as truncated rather than presenting partial output as whole.
+    // A mid-stream read error leaves the buffer incomplete, so report it as truncated.
     let read_failed = r
         .take(PIPE_MAX_OUTPUT_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -262,10 +253,8 @@ fn read_capped(r: impl std::io::Read) -> (Vec<u8>, bool) {
     (bytes, read_failed || over)
 }
 
-/// Join a capped-reader thread with a bounded grace period. A
-/// grandchild inheriting the pipe can block EOF forever after the
-/// direct child exits; the reader then detaches (its eventual send
-/// lands on a dropped receiver) instead of wedging the pipe thread.
+/// Joins a capped reader with a bounded grace period: a grandchild holding the
+/// pipe can block EOF forever, so the reader detaches instead of wedging us.
 fn join_reader_bounded(rx: std::sync::mpsc::Receiver<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {
         Ok(v) => v,
@@ -299,8 +288,7 @@ pub fn spawn_pipe_command(
     events_tx: Sender<WorkerEvent>,
 ) {
     let title = cfg.title.clone().unwrap_or_else(|| format!("pipe:{name}"));
-    // Empty `{selection}`: toast via the existing PipeFinished error path
-    // (engine clears `active_pipe` and shows an Error toast) instead of
+    // Empty `{selection}`: report via PipeFinished so the engine clears `active_pipe`.
     let uses_selection = cfg.args.iter().any(|a| a == "{selection}")
         || cfg
             .stdin
@@ -331,8 +319,7 @@ pub fn spawn_pipe_command(
     let output_mode = cfg.output.clone().unwrap_or_else(|| "float".to_owned());
     let program = cfg.program;
 
-    // Clones let the spawn-failure fallback below still report through
-    // PipeFinished (the closure owns the originals and is dropped on Err).
+    // Clones survive the closure (dropped on Err) so spawn failure can still report.
     let err_tx = events_tx.clone();
     let err_name = name.clone();
     let err_title = title.clone();
@@ -358,8 +345,8 @@ pub fn spawn_pipe_command(
                     if let Some(input) = stdin_payload
                         && let Some(mut child_in) = child.stdin.take()
                     {
-                        // Write stdin on a helper thread while this thread
-                        // collects stdout/stderr: writing inline deadlocks
+                        // Write stdin on a helper thread: writing inline
+                        // deadlocks while we drain stdout/stderr.
                         if std::thread::Builder::new()
                             .name(format!("leaf-pipe-{name}-stdin"))
                             .spawn(move || {
@@ -377,9 +364,8 @@ pub fn spawn_pipe_command(
                         let _ = child.wait();
                         (None, Some("failed to start stdin writer thread".to_owned()))
                     } else {
-                        // Capped reader threads + deadline poll: a runaway
-                        // pipe (`yes`, a huge dump) can neither OOM us
-                        // nor wedge `active_pipe` forever.
+                        // Capped readers plus a deadline: a runaway pipe can
+                        // neither OOM us nor wedge `active_pipe`.
                         let out_thread =
                             spawn_capped_reader(child.stdout.take(), "leaf-pipe-stdout");
                         let err_thread =
@@ -425,9 +411,8 @@ pub fn spawn_pipe_command(
                                             )),
                                         )
                                     } else if stdout.trim().is_empty() {
-                                        // Empty/whitespace-only stdout must surface
-                                        // as a toast (PipeFinished error path in the
-                                        // engine), not a blank float/clipboard yank.
+                                        // Empty stdout becomes a toast, not a
+                                        // blank float or clipboard yank.
                                         (None, Some(format!("Pipe '{name}' produced no output")))
                                     } else {
                                         (Some(stdout), None)
@@ -478,8 +463,7 @@ pub fn spawn_pipe_command(
             });
         });
 
-    // Previously `let _ =` discarded this Err and `active_pipe` hung
-    // forever in the engine. Send the same PipeFinished error event.
+    // Dropping this Err would leave `active_pipe` stuck, so report it as PipeFinished.
     if let Err(e) = spawn_result {
         let error_msg = format!("Failed to start pipe '{err_name}': {e}");
         if let Some(crop) = &err_crop {

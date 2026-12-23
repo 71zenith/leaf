@@ -6,8 +6,7 @@ use iced::{Color, Element, Font, Length};
 use super::solid_fill;
 use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, to_iced_color};
 
-/// Gap between right-cluster counters; the width math below must
-/// use the same value as the row spacing or the budget drifts.
+/// Gap between right-cluster counters; width math must match row spacing or the budget drifts.
 const COUNTER_GAP: f32 = SPACING_MD;
 
 fn status_text<'a, M: 'a>(content: String, font: Font, size: f32, color: Color) -> Element<'a, M> {
@@ -56,9 +55,8 @@ pub fn statusline<'a, M: Clone + 'a>(
     let background = to_iced_color(palette.base01);
     let border_color = to_iced_color(palette.base03);
 
-    // 1. Build and measure non-truncatable right-aligned numeric section first.
-    // Enforce a narrow-window budget so lower-priority right tokens (search_counter,
-    // eta_label) drop cleanly before zoom / page_text ever get clipped on tiny panes.
+    // Build and measure the non-truncatable right numeric section first, under a
+    // narrow-window budget so search_counter/eta drop before zoom or page text clips.
     let mode_reserve_px = (data.mode_label.chars().count() as f32) * char_advance + 24.0;
     let right_max_px = (window_width - SPACING_MD * 2.0 - mode_reserve_px - 16.0).max(0.0);
 
@@ -236,8 +234,8 @@ pub fn statusline<'a, M: Clone + 'a>(
     let left_budget_px = (window_width - SPACING_MD * 2.0 - right_px - 20.0).max(0.0);
     let mut rem_chars = (left_budget_px / char_advance).floor() as usize;
 
-    // 2. Pack left section strictly inside remaining width budget, truncating/dropping
-    // secondary flags and hovered links so right-side numeric metrics NEVER overflow.
+    // Pack the left section inside the remaining budget, dropping secondary flags and
+    // hovered links so right-side numeric metrics never overflow.
     let mut left_row = row![].spacing(SPACING_MD).align_y(Vertical::Center);
 
     let mode_chars = data.mode_label.chars().count();

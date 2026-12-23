@@ -52,8 +52,7 @@ pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<S
             }
         }
         if seen.len() < 2 {
-            // Degenerate alphabet: fall back to `[general] hint_chars`
-            // from defaults/config.toml, deduped like the input alphabet.
+            // Degenerate alphabet: fall back to deduped `[general] hint_chars`.
             let mut fallback = Vec::new();
             for ch in GeneralConfig::default().hint_chars.chars() {
                 if !ch.is_whitespace() && !fallback.contains(&ch) {

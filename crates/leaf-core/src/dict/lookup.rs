@@ -69,8 +69,7 @@ fn in_placeholders(count: usize) -> String {
         .join(", ")
 }
 
-/// Deinflected variants of a 1-word (`tail = None`) or 2-word query
-/// (head deinflected, tail verbatim), as non-exact candidates.
+/// Deinflected one/two-word variants as non-exact candidates (head only).
 fn push_deinflected_candidates(
     candidates: &mut Vec<CandidateQuery>,
     head_norm: &str,
@@ -141,8 +140,7 @@ fn prev_linebreak_skip_spaces(chars: &[char], mut idx: usize) -> Option<usize> {
     Some(idx)
 }
 
-/// One scan token from already-joined raw text + source ranges;
-/// `None` when nothing alphanumeric remains after stripping.
+/// One scan token from joined text plus source ranges; `None` if nothing alphanumeric remains.
 fn make_scan_token(
     joined: &str,
     ranges: impl IntoIterator<Item = Range<usize>>,
@@ -166,7 +164,7 @@ fn build_scan_tokens(
     let (raw_s, raw_e) = extract_raw_word_span(&chars, window.target_char_idx)?;
     let hovered_span = raw_s..raw_e;
 
-    // Check if the hovered token continues from a hyphenated previous line ("impos-\nsible").
+    // Rejoin a word hyphenated across the previous line break ("impos-\nsible").
     let first_token = if let Some(line_break_pos) = prev_linebreak_skip_spaces(&chars, raw_s)
         && line_break_pos > 0
         && chars[line_break_pos - 1] == '-'
@@ -343,7 +341,7 @@ impl DictReader {
             return None;
         }
 
-        // Best candidate metadata per normalized expression.
+        // Keep the strongest candidate per normalized expression.
         let mut best_cand: HashMap<String, &CandidateQuery> = HashMap::new();
         for c in candidates {
             best_cand
@@ -472,7 +470,7 @@ impl DictReader {
             }
         }
 
-        // Rank: matched_word_count DESC, is_exact_match DESC, priority ASC, score DESC.
+        // Longer and exact matches first, then dictionary priority, then score.
         matched_rows.sort_by(|a, b| {
             b.word_count
                 .cmp(&a.word_count)
@@ -481,7 +479,7 @@ impl DictReader {
                 .then_with(|| b.score.cmp(&a.score))
         });
 
-        // Group rows by `expression_norm`, preserving rank order.
+        // Group by headword in rank order, capping the number of groups.
         let mut order: Vec<String> = Vec::new();
         let mut by_norm: HashMap<String, Vec<RawRow>> = HashMap::new();
         for r in matched_rows {
@@ -511,7 +509,7 @@ impl DictReader {
                 .get(&norm_key)
                 .map(|(_, display_value)| display_value.clone());
 
-            // Group dictionary blocks by priority + title cleanly.
+            // Merge each dictionary's blocks, keyed by priority then title.
             let mut defs_by_dict: BTreeMap<(i64, String), DictDefinitionBlock> = BTreeMap::new();
             for r in rows {
                 let dkey = (r.priority, r.dict_title.clone());

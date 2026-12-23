@@ -108,11 +108,8 @@ impl AppState {
         let Some(layout) = self.try_layout_for(slot) else {
             return pages;
         };
-        // The active row is what the renderer treats as current, so
-        // analytics reads it from the layout rather than re-deriving
-        // it from `pane.active_page`.
-        // In Paged mode `layout.rows` holds only the single visible row at
-        // index 0 while `active_row` is its global row index; match by `row_idx`.
+        // The renderer treats `active_row` as current, so match by `row_idx`: in
+        // Paged mode `rows` holds only the visible row at index 0, not its global index.
         let row = layout
             .rows
             .iter()

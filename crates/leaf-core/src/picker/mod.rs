@@ -55,8 +55,7 @@ impl PickerSource {
         }
     }
 
-    /// Placeholder hint for the query input, named for what this
-    /// picker actually matches (not one generic "type to filter").
+    /// Query input placeholder naming what this picker actually matches.
     pub fn query_placeholder(self) -> &'static str {
         match self {
             PickerSource::Commands { ex: false } => "command name",
@@ -74,9 +73,7 @@ impl PickerSource {
         }
     }
 
-    /// Empty-list message for this picker: when nothing was filtered
-    /// (empty query) it names the missing thing; when a query
-    /// filtered everything out it says so.
+    /// Empty-list message: names the missing thing on an empty query, else no matches.
     pub fn empty_text(self, has_query: bool) -> &'static str {
         match self {
             PickerSource::Commands { .. } => {
@@ -297,9 +294,8 @@ pub fn command_frecency_score(count: u32, last_used_at: i64, now_unix: i64) -> f
     count as f64 * weight
 }
 
-/// Fuzzy-score one raw candidate against `pattern`: primary-label
-/// hits weigh far above marginalia hits. Returns the score plus the
-/// sorted/deduped primary match indices for highlighting.
+/// Scores one raw candidate: primary-label hits far outweigh marginalia hits.
+/// Returns the score and sorted, deduped primary match indices for highlighting.
 fn score_raw_candidate(
     item: &RawCandidate,
     pattern: &Pattern,
@@ -373,8 +369,7 @@ fn char_to_byte(s: &str, char_idx: usize) -> usize {
 pub struct PickerState {
     pub source: PickerSource,
     pub query: String,
-    /// Char index of the insertion cursor inside `query` (always
-    /// `<= query.chars().count()`).
+    /// Char index of the insertion cursor in `query`; always `<= query.chars().count()`.
     pub query_cursor: usize,
     pub header_note: Option<String>,
     pub selected: usize,
@@ -425,8 +420,7 @@ impl PickerState {
         self.refilter(ctx);
     }
 
-    /// Apply a cursor-aware edit to `query` without losing cursor
-    /// position. Returns `true` when `query` changed.
+    /// Cursor-aware edit of `query` that keeps the cursor placed; returns whether it changed.
     pub fn apply_edit(
         &mut self,
         edit: PickerEdit,
@@ -561,8 +555,7 @@ impl PickerState {
             return (0, &[]);
         }
         let visible = self.visible_rows.max(1);
-        // Backfill the window after shrink: clamp to `len - ROWS`, not
-        // `len - 1`, so the tail does not render as a single row .
+        // Clamp to `len - ROWS`, not `len - 1`, so a shrunk list has no one-row tail.
         let start = self
             .scroll_offset
             .min(self.candidates.len().saturating_sub(visible));
@@ -628,8 +621,7 @@ pub fn delete_last_word(query: &str) -> String {
     }
 }
 
-/// Drop the word immediately before `cursor_char` (`C-w`), returning the
-/// updated query and new char cursor index.
+/// Drops the word before `cursor_char` (`C-w`), returning the new query and cursor.
 pub fn delete_word_before_cursor(query: &str, cursor_char: usize) -> (String, usize) {
     let len = query.chars().count();
     let byte = char_to_byte(query, cursor_char.min(len));
@@ -639,12 +631,11 @@ pub fn delete_word_before_cursor(query: &str, cursor_char: usize) -> (String, us
     (format!("{new_before}{after}"), new_cursor)
 }
 
-/// Match PDF logical labels first (`:46`, `:ix`), falling back to 1-based physical page.
+/// Builds the unfiltered candidates a picker source offers before query scoring.
 fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
     match source {
         PickerSource::Commands { .. } => {
-            // Map command name -> first keybinding chord for Marginalia display
-            // (`normal` bindings take precedence over `global`).
+            // First keybinding chord per command for marginalia; `normal` wins over `global`.
             let mut key_by_cmd: HashMap<&str, String> = HashMap::new();
             for (seq, binding_value) in ctx
                 .config
@@ -668,9 +659,8 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 }
             }
 
-            // Recorded MRU entries may carry args (`set spread dual`) or be a
-            // bare goto token (`46`); rank by first token so they resurface
-            // on empty `:` . Keep the earliest rank per token.
+            // MRU entries may carry args or be bare goto tokens; rank by first
+            // token so they resurface on empty `:`, keeping the earliest rank.
             let mut mru_map: HashMap<&str, usize> = HashMap::new();
             for (i, s) in ctx.mru_ex_commands.iter().enumerate() {
                 if let Some(token) = s.split_whitespace().next() {
@@ -719,7 +709,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     .with_frecency_boost(frecency_boost)
                 })
                 .collect();
-            // Sort commands by frecency descending, then MRU recency, then name.
+            // Most useful first: frecency, then MRU recency, then name.
             items.sort_by(|a, b| {
                 b.frecency_boost
                     .cmp(&a.frecency_boost)
@@ -734,8 +724,8 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             items
         }
         PickerSource::Buffers => {
-            // MRU-sorted with the alternate buffer pre-selected at index 0.
-            // Index 0 must never be the active pane's current buffer (Enter
+            // MRU order with the alternate buffer first: index 0 must never be
+            // the active pane's current buffer.
             let mut ordered: Vec<&Buffer> = ctx.mru_buffers.to_vec();
             if let Some(active) = ctx.active_buffer
                 && ordered.len() >= 2
@@ -755,8 +745,8 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     )
                 })
                 .collect();
-            // Non-open recent files follow open buffers so `SPC ,` acts
-            // as a single switcher for both open and recent documents.
+            // Recent files not already open follow the buffers so `SPC ,`
+            // switches across both.
             for recent in ctx.recent_files {
                 if open_paths.contains(recent.path.as_path()) {
                     continue;
@@ -772,8 +762,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     PickerPayload::RecentFile(recent.path.clone()),
                 ));
             }
-            // Pseudo-buffers at the tail: switching to them never
-            // disturbs MRU document ordering above.
+            // Pseudo-buffers at the tail so switching to them never disturbs MRU ordering.
             out.push(RawCandidate::new(
                 "Library".to_owned(),
                 "leaf  library".to_owned(),
@@ -971,7 +960,7 @@ mod tests {
         assert_eq!(delete_last_word("foobar"), "");
         assert_eq!(delete_last_word(""), "");
         assert_eq!(delete_last_word("   "), "");
-        // Multibyte whitespace: `..=idx` panicked here (Q1/).
+        // Multibyte whitespace must slice on char boundaries.
         assert_eq!(delete_last_word("foo\u{00A0}bar"), "foo\u{00A0}");
         assert_eq!(delete_last_word("foo\u{2003}bar"), "foo\u{2003}");
         assert_eq!(delete_last_word("foo\u{2003}bar\u{00A0}"), "foo\u{2003}");

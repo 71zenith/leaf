@@ -138,9 +138,8 @@ pub enum EngineEffect {
     /// The CPU tile cache emptied while the GPU still held residents;
     /// drop all GPU textures in lockstep.
     ClearAllTiles,
-    /// A worker raster was accepted into the cache and should be
-    /// uploaded to the GPU. The engine owns the accept/reject
-    /// decision; the UI only performs the upload.
+    /// A worker raster accepted into the cache; upload it to the GPU.
+    /// The engine owns accept/reject, the UI only performs the upload.
     UploadTile {
         tile_id: TileId,
         width: u32,
@@ -149,8 +148,7 @@ pub enum EngineEffect {
     },
     Toast(ToastItem),
     CopyToClipboard(String),
-    /// Copy raw RGBA pixels to the clipboard as an image (image
-    /// hints in follow mode).
+    /// Copy raw RGBA pixels to the clipboard as an image (follow-mode image hints).
     CopyImageToClipboard {
         rgba: std::sync::Arc<[u8]>,
         width: u32,
@@ -254,9 +252,8 @@ pub struct AppState {
     search_whole_word: bool,
     region_output_override: Option<String>,
     cover_cache: CoverCache,
-    /// Library states parked when a pane switches to a document, so
-    /// reopening the library restores scroll/filter/cursor instead
-    /// of rebuilding from scratch.
+    /// Library states parked when a pane switches to a document, so reopening
+    /// restores scroll/filter/cursor instead of rebuilding.
     parked_libraries: HashMap<PaneId, LibraryState>,
     /// Set when a mark-prompt cancel click must swallow its release.
     swallow_next_pointer_up: bool,
@@ -285,9 +282,8 @@ pub struct AppState {
     last_library_click: Option<(Instant, PaneId, String)>,
     crop_margins: bool,
     sync_scroll: bool,
-    /// Char hit at press time when the press landed on a link (no
-    /// selection is created then); a subsequent drag anchors there,
-    /// not at the threshold-crossing point.
+    /// Char hit at press time when the press landed on a link, so a later drag
+    /// anchors there instead of at the threshold crossing.
     selection_press_anchor: Option<(crate::buffer::PageKey, usize)>,
     pending_open_seq: u64,
     pending_open_by_pane: HashMap<PaneId, (u64, PathBuf, Option<JumpTarget>)>,
@@ -379,10 +375,8 @@ impl AppState {
         state
     }
 
-    /// Build a state from its three external collaborators — clock,
-    /// tile requests and store — without spawning a worker pool, a
-    /// file watcher or background threads. Production `new` delegates
-    /// here after creating the real ones.
+    /// Build state from the three test seams (clock, tile requests, store)
+    /// without spawning workers, a watcher or background threads; `new` delegates here.
     pub fn with_parts(
         xdg: XdgDirs,
         config: Config,
@@ -543,10 +537,8 @@ impl AppState {
         LayoutMetrics::default()
     }
 
-    /// Queue a toast notification. The matching `EngineEffect::Toast`
-    /// is queued internally — callers never wrap the return value
-    /// (there is none); effects are delivered when the pending queue
-    /// drains (command processing, worker events, UI apply point).
+    /// Queue a toast and its `EngineEffect::Toast`; effects reach the UI when
+    /// the pending queue drains (command processing, worker events, apply point).
     pub fn push_toast(
         &mut self,
         severity: NotifySeverity,
@@ -579,10 +571,8 @@ impl AppState {
         }
     }
 
-    /// Updates `pane.last_viewport`. When `defer_if_cached` is true
-    /// (interactive resize) and a tile at the current zoom bucket is
-    /// already cached, returns true without scheduling re-rasters for
-    /// intermediate sizes.
+    /// Update `pane.last_viewport`; with `defer_if_cached` (interactive resize),
+    /// returns true without re-rastering when the zoom bucket is already cached.
     pub fn set_pane_viewport_deferring_rerender(
         &mut self,
         pane_id: PaneId,
@@ -603,8 +593,7 @@ impl AppState {
         if !changed {
             return false;
         }
-        // `active_page` is derived from layout; refresh it after
-        // the viewport change instead of leaving the pre-resize value.
+        // `active_page` derives from layout; refresh it after the viewport change.
         if let Some(slot) = self.slot_for_pane_id(pane_id) {
             self.refresh_active_page(slot);
         }
@@ -696,7 +685,7 @@ impl AppState {
             None
         });
 
-        // Re-evaluate `base_view` from [[rules]] for each pane while preserving live `WindowOverrides`!
+        // Re-evaluate [[rules]] base_view per pane, preserving live WindowOverrides.
         let mut pane_paths: Vec<(PaneId, Option<PathBuf>)> = Vec::new();
         for pane in self.layout.iter() {
             let path = pane
@@ -709,8 +698,7 @@ impl AppState {
             let base_view = self.config.view_settings_for_path(path.as_deref());
             if let Some(pane) = self.layout.pane_by_id_mut(pid) {
                 pane.base_view = base_view;
-                // Library card width is captured at state creation;
-                // refresh it so :config.reload takes effect live.
+                // Card width is captured at state creation; refresh it so reload applies.
                 if let Some(lib) = pane.library_mut() {
                     lib.card_width = self.config.raw.calibre.card_width;
                 }
@@ -748,8 +736,7 @@ impl AppState {
         self.reload_discord_worker();
         self.schedule_all_pane_renders();
 
-        // A changed Calibre path invalidates the cached book list;
-        // reload every live (and parked) library from the new path.
+        // A changed Calibre path invalidates the book list; reload live and parked libraries.
         if self.config.raw.calibre.library_path != old_library_path {
             self.last_calibre_books = Vec::new();
             self.invalidate_covers();
@@ -761,8 +748,7 @@ impl AppState {
                 .map(|p| p.id)
                 .collect();
             if pane_ids.is_empty() {
-                // Invalidate any in-flight query so its completion
-                // cannot resurrect books from the old path.
+                // Invalidate in-flight queries so they cannot resurrect books from the old path.
                 self.library_reload_seq += 1;
                 self.library_applied_seq = self.library_reload_seq;
             }
@@ -776,9 +762,8 @@ impl AppState {
         Ok(())
     }
 
-    /// Invalidate cached covers/failures and bump the cover
-    /// generation so in-flight pre-reload cover jobs cannot insert
-    /// stale rasters or re-mark failures after a reload.
+    /// Invalidate cached covers/failures and bump the cover generation so
+    /// in-flight cover jobs cannot insert stale rasters or re-mark failures.
     pub fn invalidate_covers(&mut self) {
         self.cover_gen += 1;
         self.cover_cache.clear_all();
@@ -813,14 +798,12 @@ impl AppState {
     }
 
     pub fn shutdown_flush(&mut self) {
-        // Q8/persist every pane's position (paged turns in a
-        // non-active pane included) before flushing the store.
+        // Persist every pane's position (paged turns included) before flushing the store.
         let slots: Vec<SplitSlot> = match &self.layout {
             SplitLayout::Single(_) => vec![SplitSlot::Primary],
             SplitLayout::Dual { .. } => vec![SplitSlot::Primary, SplitSlot::Secondary],
         };
-        // Same-buffer dual: both panes persist to the same store key, so
-        // persist only the active slot to preserve whichever pane was last read.
+        // Same-buffer dual: both panes share a store key, so persist only the active slot.
         let (primary_buffer_id, secondary_buffer_id) = match &self.layout {
             SplitLayout::Single(p) => (p.buffer_id, None),
             SplitLayout::Dual {
@@ -965,9 +948,8 @@ impl AppState {
         self.float = None;
     }
 
-    /// Switch the active pane slot without other focus side-effects
-    /// (callers that need mode/analytics/Discord sync use
-    /// `after_pane_switch`).
+    /// Switch the active pane slot without focus side-effects; callers needing
+    /// mode/analytics/Discord sync use `after_pane_switch`.
     pub fn set_active_slot(&mut self, slot: SplitSlot) {
         self.active_slot = slot;
     }
@@ -985,16 +967,14 @@ impl AppState {
         self.sync_discord_immediate();
     }
 
-    /// Read access to the FIFO command queue (length/emptiness for
-    /// UI diagnostics and tests).
+    /// FIFO command queue access (length/emptiness for UI diagnostics and tests).
     pub fn command_queue(&self) -> &CommandQueue {
         &self.command_queue
     }
 
     // ---- Field accessors -------------------------------------------------
-    // AppState fields are private: the UI and integration tests go
-    // through these intent-revealing accessors instead of reaching
-    // into the struct. (Engine internals use the fields directly.)
+    // AppState fields are private: UI and integration tests use these accessors
+    // instead of reaching into the struct (engine internals use the fields).
 
     pub fn config(&self) -> &Config {
         &self.config
@@ -1024,9 +1004,7 @@ impl AppState {
         self.surfaces().mode()
     }
 
-    /// Which tier consumes the next key press. The UI used to
-    /// re-derive this from the same fields; the ladder lives in
-    /// `engine::surface` now.
+    /// Which tier consumes the next key press; the ladder lives in `engine::surface`.
     pub fn overlay_tier(&self) -> crate::keymap::OverlayTier {
         self.surfaces().tier()
     }
@@ -1072,8 +1050,8 @@ impl AppState {
     pub fn analytics(&self) -> &AnalyticsEngine {
         &self.analytics
     }
-    /// Record user input activity for pace sampling (engine-internal
-    /// use of the store handle; keeps the disjoint-field borrow local).
+    /// Record input for pace sampling; uses the store handle locally to keep the
+    /// disjoint-field borrow split.
     pub fn analytics_on_input(&mut self) {
         let now = self.clock.now();
         let now_unix = self.clock.unix_secs();
@@ -1108,9 +1086,8 @@ impl AppState {
         self.search_debounce_seq
     }
 
-    /// Route one raw key through the input router. The overlay tier
-    /// is computed by the UI (it mirrors what is on screen); mode and
-    /// the key trie are engine-owned, so this is the single seam.
+    /// Route one raw key through the input router: the UI supplies the overlay tier
+    /// (what is on screen), while mode and the key trie stay engine-owned.
     pub(super) fn route_key_press(
         &mut self,
         input: &crate::keymap::RawKeyInput,
@@ -1119,8 +1096,7 @@ impl AppState {
         let outcome = self
             .input_router
             .route_key_press(input, tier, self.mode(), &self.trie);
-        // [general] which_key_enabled = false strips the popup timer
-        // arming; chords themselves are unaffected.
+        // which_key_enabled = false strips the popup timer; chords are unaffected.
         if self.config.raw.general.which_key_enabled {
             outcome
         } else {
@@ -1135,9 +1111,8 @@ impl AppState {
         }
     }
 
-    /// Display label for a welcome-mode keymap token (used by the
-    /// configurable welcome-screen shortcut rows). Walks the welcome
-    /// trie (global layer already merged in); `None` when unbound.
+    /// Display label for a welcome-mode keymap token, walking the welcome trie
+    /// (global layer merged in); `None` when unbound.
     pub fn welcome_shortcut_label(&self, token: &str) -> Option<String> {
         let mut node = &self.trie.welcome;
         for part in token.split_whitespace() {
@@ -1165,9 +1140,8 @@ impl AppState {
         Some((entry.path.clone(), entry.title.clone(), pct))
     }
 
-    /// Drop input owners that no longer belong to the focused pane.
-    /// The mode itself is derived from what remains, so nothing here
-    /// assigns it — there is no second copy to fall out of step.
+    /// Drop input owners that no longer belong to the focused pane. Mode derives
+    /// from what remains, so nothing here assigns it.
     pub fn sync_mode_for_active_pane(&mut self) {
         let pane_kind = match &self.active_pane().content {
             PaneContent::Empty => surface::PaneKind::Empty,
@@ -1189,8 +1163,7 @@ impl AppState {
             self.link_hints = None;
             self.visual = None;
         }
-        // Pane-bound submodes anchored to another pane are invisible
-        // here but still swallow keys: drop them on focus switch.
+        // Submodes anchored to another pane are invisible but still swallow keys: drop them.
         let active_id = self.active_pane().id;
         if self
             .link_hints

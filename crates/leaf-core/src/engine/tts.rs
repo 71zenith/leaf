@@ -43,8 +43,7 @@ impl AppState {
         }
     }
 
-    /// Normalized `[x0, y0, x1, y1]` line-union highlight rects for the
-    /// currently spoken sentence on `page_key`.
+    /// Normalized line-union highlight rects for the spoken sentence on `page_key`.
     pub fn tts_highlight_rects(&self, page_key: &crate::buffer::PageKey) -> Vec<[f32; 4]> {
         if self.tts.playback == TtsPlaybackState::Stopped
             || self.tts.buffer_id != Some(page_key.version.buffer_id)
@@ -130,8 +129,7 @@ impl AppState {
             speed,
             model_dir.clone(),
         );
-        // Pre-synthesize lookahead sentences so large sentences are already
-        // decoded before playback reaches them (zero lag between sentences).
+        // Pre-synthesize lookahead sentences so playback doesn't stall on large ones.
         let prefetch_count = crate::config::constants::TTS_PREFETCH_SENTENCES;
         for lookahead in 1..=prefetch_count {
             if let Some(next) = self.tts.sentences.get(self.tts.sentence_idx + lookahead) {
@@ -144,8 +142,8 @@ impl AppState {
         }
     }
 
-    /// Start reading from the active visual cursor/selection (or active
-    /// page top), or toggle pause/resume when already active.
+    /// Start reading from the visual cursor/selection (or page top), or toggle
+    /// pause/resume when already active.
     pub fn tts_toggle(&mut self) {
         if !self.config.raw.tts.enabled {
             self.push_toast(
@@ -213,7 +211,7 @@ impl AppState {
         }
     }
 
-    /// Read only the active visual or mouse selection aloud, stopping when done.
+    /// Read only the active selection aloud, stopping when done.
     pub fn tts_read_selection(&mut self) {
         if !self.config.raw.tts.enabled {
             self.push_toast(
@@ -269,8 +267,8 @@ impl AppState {
         }
     }
 
-    /// Jump active TTS playback directly to the sentence containing `(page_idx, char_idx)`
-    /// (used for click-to-jump follow-along while TTS is playing/paused).
+    /// Jump playback to the sentence containing `(page_idx, char_idx)` (click-to-jump
+    /// follow-along while playing or paused).
     pub fn tts_jump_to_char(
         &mut self,
         buffer_id: BufferId,

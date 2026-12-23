@@ -306,15 +306,13 @@ pub fn chunk_plain_text(page_idx: u32, raw: &str) -> Vec<TtsSentence> {
     sentences
 }
 
-/// Split a page's extracted character boxes into speakable sentences,
-/// preserving exact `Range<usize>` indices into `text.chars` for live
-/// sentence highlighting via `merge_line_union_rects`.
+/// Splits a page's character boxes into speakable sentences, keeping exact
+/// `Range<usize>` indices into `text.chars` for live highlighting.
 pub fn chunk_page_sentences(page_idx: u32, text: &PageTextData) -> Vec<TtsSentence> {
     chunk_page_sentences_filtered(page_idx, text, TtsFilterOptions::default())
 }
 
-/// Split a page's extracted character boxes into speakable sentences while
-/// optionally skipping running headers, footers, and standalone page numbers.
+/// Same as [`chunk_page_sentences`], optionally skipping running headers, footers, and page numbers.
 pub fn chunk_page_sentences_filtered(
     page_idx: u32,
     text: &PageTextData,
@@ -445,8 +443,7 @@ pub fn chunk_page_sentences_filtered(
             } else if buf.len() >= filter.clause_split_chars.max(60)
                 && matches!(ch, ',' | ';' | ':' | '—' | '–')
             {
-                // Split very long sentences at clause boundaries so synthesis
-                // starts quickly instead of stalling 1-2s on a 400-char sentence.
+                // Split long sentences at clauses so synthesis starts instead of stalling.
                 flush(&mut sentences, &mut start, idx + 1, &mut buf);
             }
         }

@@ -135,8 +135,7 @@ impl KeyTrie {
         let trie = Self {
             normal: build(g, &cfg.keymap.normal, &cfg.chains),
             welcome: build(g, &cfg.keymap.welcome, &cfg.chains),
-            // Magnify is a lens tool with its own minimal map; the
-            // global leader layer deliberately does not leak into it.
+            // Magnify has its own minimal map; the global leader deliberately does not leak in.
             magnify: build(&BTreeMap::new(), &cfg.keymap.magnify, &cfg.chains),
             library: build(g, &cfg.keymap.library, &cfg.chains),
         };
@@ -144,10 +143,8 @@ impl KeyTrie {
         trie
     }
 
-    /// Config sanity warnings (startup only): bindings that can never
-    /// fire because trie semantics shadow them — a node that is both a
-    /// bound action and a chord prefix (the action wins immediately),
-    /// and root digit bindings 1-9 (parsed as counts first).
+    /// Startup warnings for bindings that can never fire: an action that is also
+    /// a chord prefix (action wins), and root digit bindings 1-9 (parsed as counts).
     fn warn_shadowed_bindings(&self) {
         fn walk(node: &TrieNode, path: &mut Vec<String>, mode: &str) {
             if node.action.is_some() && !node.children.is_empty() {
@@ -246,8 +243,7 @@ fn parse_chain(cmds: &[String]) -> Vec<CommandInvocation> {
 fn parse_cmd_string(raw: &str) -> Option<CommandInvocation> {
     let mut parts = raw.split_whitespace();
     let name = parts.next()?;
-    // Aliases resolve to canonical names so keymap/chain bindings using
-    // an alias actually execute (picker-only translation is not enough).
+    // Resolve aliases to canonical names: picker-only translation would not execute bindings.
     let canonical = crate::command::CommandRegistry::canonical_name(name);
     if canonical.is_none() {
         tracing::warn!(cmd = name, "keymap binding names unknown command");
@@ -387,9 +383,8 @@ impl KeyResolver {
             self.pending_entries = target.which_key_entries();
             self.seq_id += 1;
             let seq = self.seq_id;
-            // Always return the new seq: when already visible the app
-            // re-arms the hide timer for the deepened chord (a stale-seq
-            // hide would be ignored and the popup would never hide).
+            // Always return the new seq: the app re-arms the hide timer for the deepened
+            // chord, and a stale-seq hide would be ignored so the popup never hides.
             return KeyResolution::Pending {
                 start_which_key_seq: Some(seq),
             };
@@ -418,10 +413,8 @@ mod tests {
         }
     }
 
-    // Intentional, documented semantics (warned at config load): root
-    // digit bindings 1-9 are unreachable because digits accumulate a
-    // count first; a binding that is also a chord prefix fires
-    // immediately, shadowing the longer chord.
+    // Documented semantics (warned at load): root digits 1-9 are unreachable
+    // (counts win) and a prefix binding fires immediately, shadowing the chord.
     #[test]
     fn digit_bindings_are_shadowed_by_counts() {
         let trie = trie_with(&[(&["1"], "view.zoom_in")]);

@@ -23,12 +23,9 @@ pub(crate) fn remap_page_index(remap: Option<&[usize]>, logical_page: usize) -> 
         .unwrap_or(logical_page)
 }
 
-/// Read only the ZIP central directory of a `.cbz` archive (zero image decoding),
-/// mirror MuPDF's internal `mucbz.c` index order, filter `__MACOSX` / `._*` junk
-/// and non-image entries, and sort logical pages using `natord`.
+/// Build the logical-page remap from the ZIP central directory alone (no image
+/// decoding), mirroring MuPDF's `mucbz.c` order while filtering junk and sorting with `natord`.
 pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
-    // Entry names decoded directly from the ZIP central directory in a single
-    // pass (validating EOCD/ZIP64/CD headers and mirroring MuPDF's unzip.c).
     let mupdf_names = read_mupdf_entry_names(path)?;
     let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(mupdf_names.len());
     for raw in mupdf_names {
@@ -38,8 +35,7 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
         }
     }
 
-    // Mirror MuPDF's `cbz_create_page_list` qsort order so each entry's
-    // internal MuPDF page index is exact.
+    // Mirror MuPDF's `cbz_create_page_list` order so each entry's internal page index is exact.
     mupdf_entries.sort_by(|a, b| mupdf_cbz_strnatcmp_bytes(&a.0, &b.0));
 
     let mut clean: Vec<(usize, Vec<u8>, String)> = mupdf_entries
@@ -67,12 +63,8 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
     Ok(CbzIndex { page_remap })
 }
 
-/// Decode one raw CD entry name the way MuPDF's `unzip.c` does:
-/// without the UTF-8 general-purpose flag, Info-ZIP `#Uxxxx` / `#Lxxxxxx` escapes are
-/// unescaped to UTF-8 and stray high bytes are re-encoded as
-/// U+0080..U+00FF; with the flag the name is taken as-is.
-/// Encode a codepoint as UTF-8 the way MuPDF's unescape does
-/// (CESU-8 for surrogates D800-DFFF: their raw 3-byte form).
+/// Encode a codepoint as UTF-8 the way MuPDF's unescape does (surrogates
+/// D800-DFFF stay CESU-8: their raw 3-byte form).
 fn encode_cesu8(out: &mut Vec<u8>, uni: u32) {
     if uni < 0x80 {
         out.push(uni as u8);
@@ -91,6 +83,9 @@ fn encode_cesu8(out: &mut Vec<u8>, uni: u32) {
     }
 }
 
+/// Decode a raw CD entry name like MuPDF's `unzip.c`: without the UTF-8 flag,
+/// unescape `#Uxxxx`/`#Lxxxxxx` and re-encode high bytes as U+0080..U+00FF;
+/// with the flag, take the name as-is.
 fn unescape_mupdf_name(raw: &[u8]) -> Vec<u8> {
     fn unhex(c: u8) -> Option<u32> {
         match c {
@@ -154,9 +149,9 @@ fn unescape_mupdf_name(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Read central-directory entry names decoded exactly as MuPDF does:
-/// general-purpose-flag `#U` unescape, then an unconditional 0x7075 (Unicode Path)
-/// extra field override when its version byte is 1.
+/// Read central-directory entry names decoded as MuPDF does: `#U` unescape under
+/// the general-purpose flag, then an unconditional 0x7075 (Unicode Path) override
+/// when its version byte is 1.
 fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
     use std::io::{Read, Seek, SeekFrom};
     pub(crate) fn unsupported(path: &Path) -> crate::error::LeafError {
@@ -167,7 +162,6 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
     if len < 22 {
         return Err(unsupported(path));
     }
-    // Locate EOCD by scanning the tail for its signature.
     let tail_len = len.min(22 + 65_536);
     let mut tail = vec![0u8; tail_len as usize];
     file.seek(SeekFrom::End(-(tail_len as i64)))?;
@@ -316,8 +310,7 @@ fn mupdf_cbz_strnatcmp_bytes(first: &[u8], second: &[u8]) -> Ordering {
         let cb = second.get(j).copied().unwrap_or(0);
 
         let (x, y): (i32, i32) = if ca.is_ascii_digit() && cb.is_ascii_digit() {
-            // MuPDF accumulates digit runs in C `int`; wrapping mirrors the
-            // compiled overflow semantics .
+            // MuPDF accumulates digit runs in C `int`, so mirror its wrapping overflow.
             let mut vx: i32 = (ca - b'0') as i32;
             i += 1;
             while i < first.len() && first[i].is_ascii_digit() {
@@ -334,8 +327,8 @@ fn mupdf_cbz_strnatcmp_bytes(first: &[u8], second: &[u8]) -> Ordering {
         } else {
             i += usize::from(i < first.len());
             j += usize::from(j < second.len());
-            // MuPDF compares `toupper` of signed `char`: bytes >= 0x80 are
-            // negative, so e.g. "é.png" (0xC3...) sorts before "z.png" .
+            // MuPDF compares `toupper` of signed `char`, so bytes >= 0x80 sort
+            // before ASCII (e.g. "é.png" before "z.png").
             (
                 ca.to_ascii_uppercase() as i8 as i32,
                 cb.to_ascii_uppercase() as i8 as i32,

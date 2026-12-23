@@ -30,9 +30,8 @@ type DisplayListKey = (BufferVersion, usize);
 
 type WorkerDocCache = HashMap<BufferVersion, WorkerDoc>;
 
-/// `(len, mtime_nanos)` identity stamp for pre-opened document adoption: a
-/// close + external edit + reopen of the same path must never adopt
-/// the previous handle within the freshness window.
+/// `(len, mtime_nanos)` identity stamp for pre-opened adoption: a close +
+/// external edit + reopen must never adopt the old handle.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
     len: u64,
@@ -48,18 +47,14 @@ struct PreopenedDoc {
 
 type PreopenedDocs = HashMap<PathBuf, PreopenedDoc>;
 
-/// One worker-owned document plus the display lists built from it.
-/// Lists nest inside the document entry so evicting the document (handle cap,
-/// buffer removal) atomically drops its lists — a list can never
-/// outlive the document it was recorded against.
+/// One worker-owned document plus its display lists. Lists nest inside the
+/// entry so evicting the document atomically drops them.
 struct WorkerDoc {
     document: Document,
-    /// Display lists by MuPDF page index (`None` = build failed or
-    /// aborted; the slot is retried on the next render).
+    /// Display lists by MuPDF page index; `None` (failed/aborted) is retried next render.
     lists: HashMap<usize, Option<DisplayList>>,
-    /// Pages rendered at least once: DisplayList recording is deferred until
-    /// a page's 2nd render (e.g. zoom) so single-pass scrolling avoids 2x
-    /// tree traversal on first paint.
+    /// Pages rendered at least once: recording is deferred to a page's 2nd render
+    /// (e.g. zoom) so single-pass scrolling avoids 2x tree traversal on first paint.
     seen_pages: std::collections::HashSet<usize>,
 }
 
@@ -182,12 +177,11 @@ pub enum WorkerEvent {
         done: bool,
     },
     FileChangedOnDisk(PathBuf),
-    /// SIGINT/SIGTERM observed by the UI's signal watcher thread:
-    /// flush state and exit through the normal path.
+    /// SIGINT/SIGTERM seen by the signal watcher: flush state and exit through
+    /// the normal path.
     SignalQuit,
-    /// Off-thread region rasterization for clipboard image copy
-    /// finished (hint activation spawns the work; the engine
-    /// re-validates `version` against the pane's current buffer).
+    /// Off-thread region rasterization for image copy finished; the engine
+    /// re-validates `version` against the pane's current buffer.
     ImageCopied {
         pane_id: PaneId,
         version: BufferVersion,
@@ -243,9 +237,8 @@ pub enum WorkerEvent {
     DictImportFinished {
         results: Vec<std::result::Result<ImportedDictSummary, String>>,
     },
-    /// Off-thread page text + links extracted from Worker 0's already-open
-    /// EPUB handle right after a visible tile renders, so hover/visual/TTS
-    /// never trigger a synchronous main-thread EPUB layout.
+    /// Off-thread text + links from Worker 0's open EPUB handle, sent right after a
+    /// visible tile renders so hover/visual/TTS never lay out the EPUB on the main thread.
     PageMetadataReady {
         version: BufferVersion,
         page_idx: u32,
@@ -255,14 +248,11 @@ pub enum WorkerEvent {
     },
 }
 
-// The bounded worker→UI completion channel's capacity comes from
-// `[render] completion_capacity` at boot (see `send_event`).
+// Worker→UI channel capacity comes from `[render] completion_capacity` (see `send_event`).
 
-/// Send one worker event, waiting briefly for capacity (~5s of
-/// retries) but never parking forever: shutdown joins depend on
-/// workers making progress, and a disconnected receiver fails fast.
-/// A dropped event self-heals (tiles re-request on the next schedule
-/// pass, searches restart) — a hung quit does not.
+/// Send one worker event, retrying for capacity (~5s) but never parking forever:
+/// shutdown joins depend on workers progressing, and a disconnected receiver
+/// fails fast. A dropped event self-heals; a hung quit does not.
 pub fn send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) {
     let mut tx = tx.clone();
     let mut event = event;
@@ -329,9 +319,8 @@ impl WorkerPool {
             let tx = events_tx.clone();
             let handle = thread::Builder::new()
                 .name(format!("mupdf-worker-{idx}"))
-                // MuPDF outline loading recurses in C over hostile
-                // nesting depth; default 2MiB stacks overflow far
-                // earlier than leaf's own depth cap can engage.
+                // MuPDF outline loading recurses in C over hostile nesting depth; a
+                // 2MiB default stack overflows before leaf's own depth cap can engage.
                 .stack_size(64 * 1024 * 1024)
                 .spawn(move || worker_loop(idx, count, mailbox, epub_config, tx, limits))
                 .expect("failed to spawn mupdf worker thread");
@@ -379,8 +368,7 @@ fn worker_loop(
     tx: Sender<WorkerEvent>,
     limits: WorkerLimits,
 ) {
-    // Pre-warm Worker 0's fontconfig SystemSource so the first EPUB open
-    // doesn't pay cold-start fontconfig initialization on the critical path.
+    // Pre-warm Worker 0's fontconfig source so the first EPUB open skips cold-start init.
     if worker_idx == 0 {
         prewarm_font_source();
     }
@@ -455,9 +443,8 @@ fn worker_loop(
                 page_idx: job.logical_page,
             },
         };
-        // A panic inside MuPDF glue must not kill the thread: a dead
-        // worker wedges its in-flight tile forever (and, with EPUB
-        // affinity gone, would still silently shrink the pool).
+        // A panic in MuPDF glue must not kill the thread: a dead worker wedges its
+        // in-flight tile forever and silently shrinks the pool.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match job {
                 WorkerJob::RenderPage { priority, job } => {
@@ -490,11 +477,10 @@ fn worker_loop(
                                     rgba,
                                 },
                             );
-                            // Pixels are already on their way to the UI; warm
-                            // text + links for visible EPUB pages and image
-                            // rects for both visible and prefetched PDF/EPUB
-                            // pages so Dark/Sepia `preserve_images` works
-                            // automatically on first display without pressing `f`.
+                            // Pixels are already on the way to the UI; warm text + links for
+                            // visible EPUB pages and image rects for visible/prefetched PDF/EPUB
+                            // pages so Dark/Sepia `preserve_images` works on first display
+                            // without pressing `f`.
                             if matches!(job.format, DocFormat::Epub | DocFormat::Pdf) {
                                 let version =
                                     BufferVersion::new(tile_id.buffer_id, tile_id.reload_epoch);
@@ -584,9 +570,8 @@ fn worker_loop(
                         )
                         .ok()
                     })();
-                    // Always report back: on failure the unmeasured
-                    // default clears the engine's requested key so
-                    // the page can be measured again on a later pass.
+                    // Always report back: on failure the unmeasured default clears the engine's
+                    // requested key so the page can be measured again later.
                     send_event(
                         &tx,
                         WorkerEvent::PageMeasured {
@@ -663,9 +648,8 @@ fn worker_loop(
         }));
         if outcome.is_err() {
             tracing::error!(worker = worker_idx, "worker panicked; dropping job");
-            // Every job kind gets its completion cleanup/event so no
-            // subsystem wedges (stale cookie registry, ghost reload,
-            // stuck search/open/cover) on a MuPDF panic.
+            // Every job kind gets its cleanup/event so a MuPDF panic cannot wedge a
+            // subsystem (cookie registry, reload, search, open, cover).
             match panic_ctx {
                 PanicCtx::Render(tile_id, pane_id) => {
                     mailbox.unregister_cookie(tile_id);
@@ -733,8 +717,7 @@ fn worker_loop(
                     reload_epoch,
                     page_idx,
                 } => {
-                    // Unmeasured default: engine clears the requested
-                    // key so a later render pass can retry.
+                    // Unmeasured default: the engine clears the requested key so a later pass retries.
                     send_event(
                         &tx,
                         WorkerEvent::PageMeasured {
@@ -806,9 +789,9 @@ fn handle_search_job(
     let start_page = job.start_page.min(job.total_pages.saturating_sub(1));
     let mut prev_page_text: Option<(u32, Arc<PageTextData>, Arc<crate::search::PageHaystack>)> =
         None;
-    // Save the first non-empty page at/after `start_page` so when the wrapped
-    // pass reaches `start_page - 1` we still catch cross-page matches straddling
-    // the `(start_page - 1, start_page)` boundary (even across empty/image pages).
+    // Save the first non-empty page at/after `start_page` so the wrapped pass at
+    // `start_page - 1` still catches matches straddling the wrap seam, even
+    // across empty/image pages.
     let mut start_boundary_page: Option<(Arc<PageTextData>, Arc<crate::search::PageHaystack>)> =
         None;
     let mut start_boundary_open = start_page > 0;
@@ -829,8 +812,7 @@ fn handle_search_job(
             prev_page_text = None;
             start_boundary_open = false;
         }
-        // Cap reached on textless/failed pages too: stop scanning
-        // instead of walking to the last page doing no useful work.
+        // Cap checked on textless/failed pages too, so a capped search stops early.
         if total_hits_sent + batch_hits.len() >= max_hits {
             send_progress(step_idx as u32, batch_hits, true);
             return;
@@ -856,8 +838,7 @@ fn handle_search_job(
                 start_boundary_page = Some((Arc::clone(&page_text), Arc::clone(&cur_hay)));
                 start_boundary_open = false;
             }
-            // Phrases split across the page boundary (fixed-layout
-            // EPUBs) anchor on the previous page.
+            // Phrases split across a page boundary (fixed-layout EPUBs) anchor on the previous page.
             if let Some((prev_idx, prev_arc, prev_hay)) = &prev_page_text {
                 let mut cross = crate::search::search_cross_page_with_haystack(
                     *prev_idx,
@@ -887,10 +868,8 @@ fn handle_search_job(
                 capped = true;
             }
             batch_hits.extend(page_hits);
-            // Known-empty pages (image plates) don't break the
-            // cross-page chain: they contribute no text, so the
-            // previous text page stays the join partner. Only an
-            // extraction error (else branch) breaks it.
+            // Empty pages (image plates) keep the chain: they add no text, so the
+            // previous text page stays the join partner; only an extraction error breaks it.
             if !page_text.chars.is_empty() {
                 prev_page_text = Some((page_idx as u32, Arc::clone(&page_text), cur_hay));
             }
@@ -899,8 +878,7 @@ fn handle_search_job(
             start_boundary_open = false;
         }
 
-        // At the end of the wrapped half (`start_page - 1`), check cross-page
-        // matches against `start_page` so the wrap seam never misses a phrase.
+        // At `start_page - 1`, join with `start_page` so the wrap seam never misses a phrase.
         if start_page > 0
             && page_idx + 1 == start_page
             && !capped
@@ -1046,11 +1024,9 @@ fn handle_verify_reload(
             },
         );
     } else {
-        // No event will ever arrive for this job: unregister it from
-        // the mailbox's in-flight reload list so later verifies are
-        // not mistaken for "newer" than a ghost entry. Logged: a
-        // transient partial write would otherwise leave the buffer
-        // silently stale until the next filesystem event.
+        // No event will ever arrive for this job, so unregister it or later verifies
+        // look "newer" than a ghost entry. The warn matters: a transient partial write
+        // otherwise leaves the buffer silently stale until the next filesystem event.
         tracing::warn!(
             buffer_id = ?job.buffer_id,
             path = %job.path.display(),
@@ -1082,8 +1058,7 @@ fn handle_render_job(
     display_list_order.retain(|(version, _), _| {
         !(version.buffer_id == key.buffer_id && version.epoch < key.epoch)
     });
-    // LRU touch/evict runs before borrowing the document entry below.
-    // CBZ pages are single raster images and never record DisplayLists.
+    // LRU touch/evict before borrowing the document entry; CBZ pages never record DisplayLists.
     if job.format != DocFormat::Cbz {
         let display_list_key = (key, job.mupdf_page_idx);
         if !display_list_order.touch(&display_list_key) {
@@ -1104,8 +1079,7 @@ fn handle_render_job(
         job.format,
         epub_config,
     )?;
-    // Disjoint field borrows: replay/record against the document
-    // while its lists slot is mutated for this page.
+    // Disjoint field borrows: replay against the document while mutating its lists slot.
     let WorkerDoc {
         document,
         lists,
@@ -1160,8 +1134,8 @@ fn get_or_open_worker_doc<'a>(
     display_list_order.retain(|(version, _), _| {
         !(version.buffer_id == key.buffer_id && version.epoch < key.epoch)
     });
-    // Bound worker handle count (every opened file otherwise keeps a
-    // Document alive in every worker for the process lifetime).
+    // Bound handles: every opened file otherwise keeps a `Document` alive for the
+    // process lifetime.
     while doc_cache.len() >= limits.doc_cache && !doc_cache.contains_key(&key) {
         let Some(old) = doc_cache.keys().copied().find(|k| *k != key) else {
             break;
@@ -1172,9 +1146,8 @@ fn get_or_open_worker_doc<'a>(
 
     if let std::collections::hash_map::Entry::Vacant(entry) = doc_cache.entry(key) {
         let epub_config = epub_config_snapshot(epub_config);
-        // Freshness bound: a pre-opened handle is only adopted for the
-        // work it was opened for (first render / post-reload render),
-        // never resurrected after a close + external edit + reopen.
+        // Freshness bound: adopt a pre-opened handle only for the work it was
+        // opened for, never after a close + external edit + reopen.
         if let Some(preopened) = preopened_docs.remove(path)
             && preopened.opened_at.elapsed() <= limits.preopened_grace
             && file_stamp(path) == preopened.stamp

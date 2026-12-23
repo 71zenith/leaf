@@ -53,8 +53,8 @@ pub fn to_iced_color(rgb: RgbColor) -> Color {
     Color::from_rgb(rgb.r, rgb.g, rgb.b)
 }
 
-/// Read a user-configured `theme.font_path`; empty/unreadable paths
-/// log a warning and fall back to the bundled font.
+/// Read a user-configured `theme.font_path`; empty or unreadable paths fall back
+/// to the default font (unreadable ones also log a warning).
 pub fn load_custom_font_bytes(font_path: &str) -> Option<Vec<u8>> {
     let trimmed = font_path.trim();
     if trimmed.is_empty() {

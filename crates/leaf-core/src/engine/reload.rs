@@ -28,9 +28,7 @@ impl AppState {
         }
         self.prune_versions(buffer_id, new_epoch);
         self.tts_stop_if_buffer(buffer_id);
-        // NOTE: stale-epoch tiles are deliberately NOT bulk-evicted here —
-        // they are the zero-flicker fallback until their new-epoch
-        // replacements land.
+        // Stale-epoch tiles are not bulk-evicted: they are the zero-flicker fallback until replaced.
         self.prune_inactive_main_docs();
         if self
             .selection
@@ -39,8 +37,7 @@ impl AppState {
         {
             self.selection = None;
         }
-        // Visual/hints carry no epoch of their own: drop them on
-        // reload so stale indices/rects can't act on new content.
+        // Visual/hints carry no epoch: drop them so stale indices/rects cannot act on new content.
         if self
             .visual
             .as_ref()
@@ -72,15 +69,13 @@ impl AppState {
         if self.active_pane().buffer_id == Some(buffer_id)
             || self.search.buffer_id == Some(buffer_id)
         {
-            // Hits/rects are epoch-specific: clear when the reloaded
-            // buffer is the one being searched, whichever pane is
-            // active (in-flight batches also die on the epoch check).
+            // Hits/rects are epoch-specific: clear when the reloaded buffer is searched,
+            // whichever pane is active (in-flight batches also die on the epoch check).
             self.clear_search();
         }
 
-        // Per-pane proportional reflow targets, computed in PAGE
-        // space (anchor fractions are row-relative; dual-spread
-        // anchors would otherwise double-apply slot offsets).
+        // Per-pane proportional reflow targets in PAGE space: anchor fractions are
+        // row-relative, so dual-spread anchors would otherwise double-apply slot offsets.
         let mut reflow_targets: std::collections::HashMap<PaneId, (u32, f32, f32)> =
             std::collections::HashMap::new();
         if old_page_count > 0 {
@@ -181,10 +176,8 @@ impl AppState {
         }
     }
 
-    /// Drop cached work for `buffer_id` that belongs to an older
-    /// `new_epoch`. Every version-keyed cache is listed here, so a new
-    /// cache cannot be forgotten on reload. Tiles are excluded on
-    /// purpose (see `finish_buffer_reload`).
+    /// Drop cached work for `buffer_id` from an older epoch. Every version-keyed
+    /// cache is listed here so a new one cannot be forgotten; tiles are excluded.
     fn prune_versions(&mut self, buffer_id: BufferId, new_epoch: crate::buffer::ReloadEpoch) {
         self.render_tracker.prune_reload(buffer_id, new_epoch);
         self.text_cache

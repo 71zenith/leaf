@@ -248,7 +248,6 @@ pub fn deinflect_word(word_norm: &str) -> Vec<(String, &'static str)> {
         return out;
     }
 
-    // 1. Possessives / contractions.
     let base = if let Some(s) = word_norm.strip_suffix("'s") {
         push_unique(&mut out, s.to_owned(), "possessive");
         s
@@ -256,12 +255,10 @@ pub fn deinflect_word(word_norm: &str) -> Vec<(String, &'static str)> {
         word_norm
     };
 
-    // 2. Irregular forms lookup (fast binary search).
     for (lemma, reason) in lookup_irregular(base) {
         push_unique(&mut out, lemma.to_owned(), reason);
     }
 
-    // 3. Regular plural / 3rd-person singular rules.
     if let Some(stem) = base.strip_suffix("ies")
         && !stem.is_empty()
     {
@@ -285,7 +282,6 @@ pub fn deinflect_word(word_norm: &str) -> Vec<(String, &'static str)> {
         push_unique(&mut out, stem.to_owned(), "plural/-s");
     }
 
-    // 4. Past / participle rules (-ied, -ed, -d, doubled consonant, silent-e).
     if let Some(stem) = base.strip_suffix("ied")
         && !stem.is_empty()
     {
@@ -305,7 +301,6 @@ pub fn deinflect_word(word_norm: &str) -> Vec<(String, &'static str)> {
         push_unique(&mut out, stem.to_owned(), "past/-d");
     }
 
-    // 5. Gerund / present participle (-ying, -ing, doubled consonant, silent-e).
     if let Some(stem) = base.strip_suffix("ying")
         && !stem.is_empty()
     {
@@ -321,7 +316,6 @@ pub fn deinflect_word(word_norm: &str) -> Vec<(String, &'static str)> {
         push_unique(&mut out, format!("{stem}e"), "gerund/-ing");
     }
 
-    // 6. Comparatives & superlatives (-ier, -iest, -er, -est).
     if let Some(stem) = base.strip_suffix("ier")
         && !stem.is_empty()
     {
@@ -351,7 +345,6 @@ pub fn deinflect_word(word_norm: &str) -> Vec<(String, &'static str)> {
         push_unique(&mut out, format!("{stem}e"), "superlative/-est");
     }
 
-    // 7. Adverbs (-ily, -ly).
     if let Some(stem) = base.strip_suffix("ily")
         && !stem.is_empty()
     {

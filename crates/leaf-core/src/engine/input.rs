@@ -2,10 +2,8 @@ use super::*;
 use crate::keymap::{LogicalKey, NamedKey, OverlayTier, RawKeyInput, RouteOutcome};
 
 impl AppState {
-    /// Route and execute one key press across all surfaces (library
-    /// filter editing, active float, picker, submodes, and key trie).
-    /// Returns whether the frontend should suppress autorepeat for this
-    /// physical key.
+    /// Route and execute one key press across all surfaces; returns whether the
+    /// frontend should suppress autorepeat for this physical key.
     pub fn handle_key_press(&mut self, raw: &RawKeyInput) -> bool {
         self.analytics_on_input();
         let tier = self.overlay_tier();
@@ -128,10 +126,8 @@ impl AppState {
                 }
                 self.process_commands();
                 self.stage_visible_gpu_tiles(false);
-                // Arm autorepeat suppression ONLY when the dispatch
-                // changed modal state (picker opened, submode entered,
-                // float appeared). Arming every dispatch would kill
-                // hold-to-scroll/zoom/step for ordinary motions.
+                // Arm autorepeat suppression only when dispatch changed modal state
+                // (picker, submode, float): arming always would kill hold-to-scroll.
                 let modal_after = (self.picker().is_some(), self.mode(), self.float().is_some());
                 modal_before != modal_after
             }
@@ -163,9 +159,8 @@ impl AppState {
                 true
             }
             RouteOutcome::FloatScroll { delta_lines } => {
-                // A focused link-peek float has no scroll state: j/k
-                // scrolls the document (and drops the peek) instead of
-                // being swallowed for nothing.
+                // A focused link-peek float has no scroll state: j/k scrolls the
+                // document (and drops the peek) instead of being swallowed.
                 if delta_lines.abs() <= 9
                     && matches!(
                         self.float.as_ref().map(|f| &f.payload),
@@ -176,8 +171,7 @@ impl AppState {
                     let step =
                         self.active_pane().effective_view().scroll_step_px * delta_lines as f32;
                     self.scroll_pane_by(self.active_slot, 0.0, step);
-                    // Skip redundant GPU staging when micro-scrolling within the same
-                    // visible page range (avoids per-pixel-event staging churn).
+                    // Skip GPU staging while micro-scrolling within the same visible page range.
                     self.stage_visible_gpu_tiles(true);
                     return false;
                 }
@@ -356,9 +350,8 @@ impl AppState {
         }
     }
 
-    /// Dispatch a wheel scroll event over the viewport: picker selection
-    /// (accumulated across trackpad micro-events), scrollable float, or
-    /// pane scroll / paged row turn.
+    /// Dispatch a wheel scroll over the viewport: picker selection (accumulated
+    /// across trackpad micro-events), scrollable float, or pane scroll/turn.
     pub fn handle_wheel_scroll(&mut self, pane_id: PaneId, dx: f32, dy: f32) {
         if self.picker().is_some() {
             self.handle_picker_wheel(dy);
@@ -388,14 +381,13 @@ impl AppState {
             } else {
                 self.scroll_pane_by(slot, dx, dy);
             }
-            // Skip redundant GPU staging when micro-scrolling within the same
-            // visible page range (avoids per-pixel-event staging churn).
+            // Skip GPU staging while micro-scrolling within the same visible page range.
             self.stage_visible_gpu_tiles(true);
         }
     }
 
-    /// Dispatch a global wheel scroll event (used by the library pane
-    /// when the pointer is outside document viewport widgets).
+    /// Dispatch a global wheel scroll (library pane, pointer outside document
+    /// viewport widgets).
     pub fn handle_global_wheel_scroll(&mut self, slot: SplitSlot, dy_px: f32) {
         if self.picker().is_some() || self.float.is_some() {
             return;

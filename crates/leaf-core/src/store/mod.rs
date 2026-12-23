@@ -14,9 +14,8 @@ use crate::config::WindowOverrides;
 use crate::pane::ZoomMode;
 use crate::picker::RecentFileEntry;
 
-/// Cached EPUB pagination metadata keyed by `(file_len, mtime_nanos, config_key)`
-/// so reopening an unchanged EPUB displays chrome/progress/TOC immediately and
-/// skips the `OpenDocument -> DocumentOpened -> RenderPage` round-trip.
+/// Cached EPUB pagination keyed by `(file_len, mtime_nanos, config_key)` so an
+/// unchanged EPUB shows chrome/progress/TOC without the open/render round-trip.
 #[derive(Debug, Clone)]
 pub struct CachedEpubLayout {
     pub canonical_path: PathBuf,
@@ -221,9 +220,8 @@ impl StoreHandle {
                             if let Err(e) = write_pace_samples(&conn, &file_path, &pace_samples_json) {
                                 tracing::error!(%e, "sqlite pace samples write failed");
                             }
-                            // A debounced SaveDoc flushed later would
-                            // overwrite this newer pace with its older
-                            // snapshot; patch the pending doc in place.
+                            // A later debounced SaveDoc flush would overwrite this newer pace with its
+                            // older snapshot, so patch the pending doc in place.
                             if let Some((_, doc)) = pending_docs.get_mut(&file_path)
                                 && let Ok(samples) =
                                     serde_json::from_str::<Vec<f32>>(&pace_samples_json)
@@ -401,9 +399,8 @@ impl StoreHandle {
             tracing::error!("sqlite flush: writer channel closed");
             return;
         }
-        // The writer's busy_timeout (5s) can legitimately exceed a
-        // single 2s wait: keep waiting bounded retries and surface a
-        // real failure instead of silently returning unflushed.
+        // busy_timeout (5s) can exceed one 2s wait: retry bounded and surface a real
+        // failure instead of silently returning unflushed.
         for _ in 0..3 {
             match ack_rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(()) => return,
@@ -439,16 +436,14 @@ impl Drop for StoreHandle {
     }
 }
 
-/// Path <-> storage bytes. SQLite TEXT columns accept BLOB values, so
-/// we bind raw OsStr bytes: non-UTF-8 filenames round-trip exactly
-/// instead of being mangled by to_string_lossy into U+FFFD.
+/// Path <-> storage bytes: bind raw OsStr bytes so non-UTF-8 names round-trip
+/// exactly instead of becoming U+FFFD through `to_string_lossy`.
 fn path_bytes(p: &Path) -> Vec<u8> {
     std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).to_vec()
 }
 
-/// Canonical storage value for a path: TEXT when the bytes are valid
-/// UTF-8 (matches all legacy rows, so PK equality/upserts unify),
-/// BLOB only for genuinely non-UTF-8 names.
+/// Canonical storage value: TEXT for valid UTF-8 (matches legacy rows so
+/// PK equality/upserts unify), BLOB only for genuinely non-UTF-8 names.
 fn path_param(p: &Path) -> rusqlite::types::Value {
     desired_path_value(&path_bytes(p))
 }
@@ -468,9 +463,8 @@ pub(super) fn storage_is_desired(v: &rusqlite::types::Value, bytes: &[u8]) -> bo
     }
 }
 
-/// Read a path cell stored either as BLOB (new writes) or TEXT
-/// (legacy rows): rusqlite's Vec<u8> conversion rejects TEXT, which
-/// would silently truncate query iterators at the first legacy row.
+/// Read a path cell stored as BLOB or legacy TEXT: rusqlite's Vec<u8>
+/// conversion rejects TEXT and would truncate iterators at the first legacy row.
 pub(super) fn cell_bytes(v: &rusqlite::types::Value) -> Vec<u8> {
     match v {
         rusqlite::types::Value::Blob(b) => b.clone(),
@@ -516,9 +510,8 @@ fn row_unit(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<f32> {
     Ok((row.get::<_, f64>(index)? as f32).clamp(0.0, 1.0))
 }
 
-/// Collect every row of a query, propagating the first mapping error
-/// (the migration path fails loud; the initial load below instead
-/// skips corrupt rows with `flatten`).
+/// Collect every row, propagating the first mapping error: migrations fail
+/// loud, while the initial load skips corrupt rows with `flatten`.
 pub(super) fn collect_query<T, F>(
     conn: &Connection,
     sql: &str,
@@ -966,8 +959,7 @@ fn write_page_dwell(
     Ok(())
 }
 
-// UPDATE-only by design: an INSERT fallback for a missing doc row would
-// need dummy values for the NOT NULL title/format/page/norm_y/zoom_json/
+// UPDATE-only: an INSERT fallback would need dummy values for the NOT NULL columns.
 fn write_pace_samples(
     conn: &Connection,
     file_path: &Path,
@@ -1003,8 +995,7 @@ fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result
         Ok(())
     })();
     if res.is_ok() {
-        // A failed COMMIT must not leave the writer connection in an
-        // open transaction (it is reused for every later flush).
+        // A failed COMMIT must not leave the reused writer connection in an open transaction.
         if let Err(e) = conn.execute_batch("COMMIT;") {
             let _ = conn.execute_batch("ROLLBACK;");
             return Err(e);

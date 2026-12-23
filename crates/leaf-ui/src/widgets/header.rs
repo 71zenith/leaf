@@ -24,14 +24,13 @@ pub fn header_bar<'a, M: Clone + 'a>(
     let font = theme.font();
     let header_h = theme.header_height();
 
-    // Budgets are fractions of the width *inside* the container padding,
-    // leaving headroom for the spacer + three-dot button at the right.
+    // Budgets are fractions of the width inside container padding, leaving headroom
+    // for the spacer and menu button.
     let avail_width = (window_width - 2.0 * SPACING_MD).max(0.0);
     let max_title_chars = ((avail_width * 0.50) / theme.char_advance(theme.sizes.chrome))
         .floor()
         .max(12.0) as usize;
-    // No title text on welcome/library panes (None): the bar shows
-    // only the (optional) chapter/filter slot and the menu button.
+    // Welcome/library panes pass no title, leaving only the chapter/filter slot and menu button.
     let mut bar = row![].align_y(Vertical::Center);
     if let Some(title) = title {
         let title_str = super::truncate_ellipsis(title, max_title_chars);
@@ -46,9 +45,8 @@ pub fn header_bar<'a, M: Clone + 'a>(
     }
     bar = bar.push(space::horizontal().width(Length::Fill)._boxed());
 
-    // Small vertical three-dot quick-settings button (top-right).
-    // Squared 3px dots: guaranteed to render in any font and to fit
-    // the header height (text glyphs clip at the container edge).
+    // Squared 3px dots render in any font and fit the header height, where text
+    // glyphs would clip at the container edge.
     let dot_color = if menu_open {
         to_iced_color(palette.base0d)
     } else {
@@ -216,8 +214,7 @@ impl<'a, M: 'a> From<ProgressBarWidget> for Element<'a, M> {
     }
 }
 
-/// Dedicated-height per-pane local progress bar (always active on every open buffer
-/// pane) with crisp TOC chapter boundary ticks.
+/// Dedicated-height per-pane progress bar (active on every buffer pane) with TOC chapter ticks.
 pub fn pane_top_progress_strip<'a, M: 'a>(
     theme: &UiTheme,
     has_buffer: bool,

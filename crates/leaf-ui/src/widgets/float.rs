@@ -162,8 +162,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             zoom_h,
             ..
         } => {
-            // Crop window must match the card rect's aspect in page space,
-            // otherwise the texture is stretched.
+            // Crop window must match the card rect's aspect in page space or the texture stretches.
             let rect_aspect = (inner_w / body_h.max(1.0)).max(0.01);
             let page_aspect = peek_page_aspect.unwrap_or(1.0).max(0.01);
             let mut uv_h = (*zoom_h).clamp(0.08, 0.65);
@@ -260,8 +259,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let value_color = to_iced_color(palette.base0d);
             let divider_color = to_iced_color(palette.base03);
             let button_bg = to_iced_color(palette.base02);
-            // Selected row = active emphasis (base06), not the blue
-            // reserved for values/links (AGENTS.md palette rule).
+            // Selected row uses emphasis (base06), not the blue reserved for values/links.
             let selected_color = to_iced_color(palette.base06);
             let hairline = ui.hairline();
             let mut col = column![].spacing(1.0).width(Length::Fill);

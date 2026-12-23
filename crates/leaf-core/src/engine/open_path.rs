@@ -5,8 +5,8 @@ impl AppState {
         self.open_path_in_slot(raw_path, self.active_slot)
     }
 
-    /// Open `raw_path` in `slot`, routing EPUBs through the worker pool and
-    /// fixed-layout formats synchronously.
+    /// Open `raw_path` in `slot`: EPUBs go through the worker pool, fixed-layout
+    /// formats open synchronously.
     pub fn open_path_in_slot_auto(&mut self, raw_path: &Path, slot: SplitSlot) -> Result<()> {
         if DocFormat::detect(raw_path).ok() == Some(DocFormat::Epub) {
             self.open_path_on_worker_in_slot(raw_path, slot).map(|_| ())
@@ -165,9 +165,9 @@ impl AppState {
         }
     }
 
-    /// Open a document asynchronously on the worker pool (returns `Ok(Some(id))`
-    /// immediately if already loaded, or `Ok(None)` when queued). EPUBs run on
-    /// Worker 0 and reuse the pre-laid-out handle so only a single layout pass runs.
+    /// Open a document asynchronously on the worker pool: `Ok(Some(id))` if already
+    /// loaded, `Ok(None)` when queued. EPUBs run on Worker 0 and reuse the pre-laid-out
+    /// handle, so layout runs once.
     pub fn open_path_on_worker_in_slot(
         &mut self,
         raw_path: &Path,
@@ -271,20 +271,20 @@ impl AppState {
                 .into_iter()
                 .map(|logical_page| Self::make_measure_job(buffer, epoch, logical_page))
                 .collect();
-            // enqueue_measure_jobs marks the requested set, so the
-            // immediately following render scheduling doesn't duplicate jobs.
+            // enqueue_measure_jobs marks the requested set so the following
+            // render scheduling won't duplicate jobs.
             self.enqueue_measure_jobs(measure_jobs);
         }
         self.finish_attach_buffer_in_slot(&canonical, id, None, slot)
     }
 
-    /// Switch the slot pane to the welcome screen (empty content):
-    /// parks any library state and drops document transient state.
+    /// Switch the slot pane to the welcome screen, parking library state and
+    /// dropping document transient state.
     pub fn show_welcome_in_slot(&mut self, slot: SplitSlot) {
         self.persist_pane_doc_state(slot);
         self.park_pane_library(slot);
-        // Cancel any in-flight async open for this pane so a late
-        // completion can't overwrite the welcome screen.
+        // Cancel in-flight async opens so a late completion can't overwrite the
+        // welcome screen.
         let pid = self.layout.active_pane(slot).id;
         self.pending_open_by_pane.remove(&pid);
         self.clear_pointer_drag_state();
@@ -308,8 +308,7 @@ impl AppState {
         self.schedule_renders_for_slot(slot);
     }
 
-    /// Park the slot pane's library state (if any) before its
-    /// content is replaced by a document.
+    /// Park the slot pane's library state before its content is replaced by a document.
     pub(in crate::engine) fn park_pane_library(&mut self, slot: SplitSlot) {
         let pane_id = self.layout.active_pane(slot).id;
         if let Some(state) = self.layout.active_pane_mut(slot).take_library() {
@@ -361,10 +360,8 @@ impl AppState {
         } else {
             pane.anchor = ScrollAnchor::default();
             pane.active_page = 0;
-            // Fresh attach from Welcome/Library: keep the pane's
-            // existing overrides (toggles made on the pseudo-buffer
-            // apply to the document about to open). A doc->doc
-            // switch still resets.
+            // Fresh attach from Welcome/Library keeps overrides: pseudo-buffer toggles
+            // apply to the document about to open. A doc->doc switch resets them.
             if previous_buffer_id.is_some() {
                 pane.overrides = Default::default();
             }
@@ -373,9 +370,8 @@ impl AppState {
         pane.stop_smooth_scroll();
         let recorded_page = pane.active_page;
         if slot == self.active_slot && previous_buffer_id != Some(buffer_id) {
-            // hits belong to the previous buffer; invalidate the
-            // search (generation bump drops in-flight batches). The
-            // mouse selection does too (it would yank invisible text).
+            // Hits belong to the previous buffer: clearing bumps the search generation
+            // to drop in-flight batches. Selection goes too (it would yank invisible text).
             self.clear_search();
             self.selection = None;
             self.hovered_link = None;
@@ -431,13 +427,9 @@ impl AppState {
         self.pending_page_spec_by_pane.insert(pane_id, spec);
     }
 
-    /// Cap attach/reload measurement fan-out: the first
-    /// `measure_max_pages` unmeasured pages plus a
-    /// `measure_anchor_window` window around every pane anchor showing
-    /// the buffer.
-    /// (Enqueueing a job per page for a 100k-page PDF at open is pure
-    /// waste; remaining pages measure when approached... they are
-    /// covered by the anchor window as the reader moves.)
+    /// Cap attach/reload measurement fan-out: the first `measure_max_pages` unmeasured
+    /// pages plus a `measure_anchor_window` around each pane anchor showing the buffer.
+    /// The rest measure when approached, so a 100k-page PDF doesn't enqueue a job per page.
     pub(in crate::engine) fn capped_measure_pages(
         &self,
         buffer_id: BufferId,

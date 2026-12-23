@@ -5,11 +5,8 @@ use rusqlite::{Connection, params};
 
 use super::{cell_bytes, collect_query, desired_path_value, storage_is_desired};
 
-/// One-time migration (user_version 1 -> 2): unify path storage to
-/// the canonical conditional format (TEXT if valid UTF-8, else BLOB)
-/// and merge duplicate rows a TEXT row and its BLOB twin may have
-/// created while both storage classes were written. Best-effort:
-/// failures log and leave mixed storage (readers handle both).
+/// One-time migration (user_version 1 -> 2): unify path storage to canonical
+/// TEXT/BLOB and merge duplicate rows; failures log and leave mixed storage.
 fn migrate_path_storage(conn: &Connection) {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -39,18 +36,10 @@ fn migrate_path_storage(conn: &Connection) {
     }
 }
 
-/// One-time migration to user_version 3 (breaking, by design):
-/// - bookmarks: intentionally NOT converted. v2 rows span two
-///   storage eras with no version marker (row-relative before the
-///   page-norm fix, page-relative after), and no formula inverts
-///   row-relative correctly across single/spread-offset/RTL modes —
-///   converting would corrupt the page-relative majority to maybe
-///   fix a shrinking minority of dual-spread marks. Rows keep their
-///   stored values; new marks are page-relative.
-/// - reading_sessions dropped (session recording was removed; the
-///   table was created-but-unused legacy).
-/// - document_state gains norm_x (row-relative pair of norm_y) so
-///   horizontal anchor position persists and restores.
+/// One-time migration to user_version 3 (breaking): bookmarks are intentionally
+/// NOT converted (v2 rows span two storage eras with no marker, and no formula
+/// inverts row-relative across single/spread-offset/RTL; new marks are
+/// page-relative), `reading_sessions` is dropped, and `document_state` gains `norm_x`.
 fn migrate_to_v3(conn: &Connection) {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -60,9 +49,8 @@ fn migrate_to_v3(conn: &Connection) {
     }
     let work = || -> rusqlite::Result<()> {
         conn.execute_batch("BEGIN IMMEDIATE")?;
-        // Version re-read INSIDE the transaction: two processes racing
-        // the migration can't both pass the check (BEGIN IMMEDIATE
-        // serializes writers; the loser re-reads version >= 3 here).
+        // Version is re-read INSIDE the transaction: BEGIN IMMEDIATE serializes
+        // writers, so a racing loser sees version >= 3 here and skips.
         let res = (|| {
             let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             if version >= 3 {
@@ -134,8 +122,7 @@ fn migrate_path_storage_inner(conn: &Connection) -> rusqlite::Result<()> {
             }
         }
     }
-    // bookmarks: keep newest (updated_at) per (scope bytes, register);
-    // empty-text scope is the global marker and stays TEXT.
+    // bookmarks: keep newest per (scope bytes, register); empty scope is global TEXT.
     {
         let rows: Vec<(i64, Value, String, Value, i64)> = collect_query(
             conn,

@@ -74,9 +74,8 @@ impl DocumentWatcher {
                 let mut watched_files: HashSet<PathBuf> = HashSet::new();
                 let mut dir_counts: HashMap<PathBuf, usize> = HashMap::new();
                 let mut pending_deadlines: HashMap<PathBuf, Instant> = HashMap::new();
-                // Dirs whose rewatch failed because the directory was
-                // not yet recreated when FsRemove was processed.
-                // dir -> (next retry instant, failed attempts)
+                // Dirs whose rewatch failed because the dir was not yet recreated
+                // after FsRemove: dir -> (next retry instant, failed attempts).
                 let mut pending_rewatch: PendingRewatch = HashMap::new();
 
                 loop {
@@ -108,9 +107,7 @@ impl DocumentWatcher {
                                 if *count == 0
                                     && watcher.watch(parent, RecursiveMode::NonRecursive).is_err()
                                 {
-                                    // Parent momentarily missing: retry
-                                    // via the pending path instead of
-                                    // silently never watching.
+                                    // Parent missing: retry rather than never watching.
                                     schedule_rewatch(&mut pending_rewatch, parent);
                                 }
                                 *count += 1;
@@ -131,11 +128,8 @@ impl DocumentWatcher {
                         }
                         Ok(WatcherMsg::FsRemove(paths)) => {
                             for path in paths {
-                                // The inotify watch died with the old
-                                // directory inode. Re-watch: if the dir
-                                // was recreated this installs a fresh
-                                // watch; refcount recomputed from the
-                                // surviving watched files.
+                                // The inotify watch died with the old inode: re-watch (a recreated
+                                // dir gets a fresh watch) and recompute the refcount from survivors.
                                 let n = watched_file_count(&watched_files, &path);
                                 use std::collections::hash_map::Entry;
                                 let mut rewatch_failed = false;
@@ -172,11 +166,8 @@ impl DocumentWatcher {
                         Err(RecvTimeoutError::Timeout) => {}
                     }
 
-                    // Retry pending rewatches (dir may have been recreated
-                    // since FsRemove was processed), with exponential
-                    // backoff capped at 30s and a hard attempt cap so a
-                    // permanently deleted directory can't spin this
-                    // thread forever.
+                    // Retry pending rewatches with exponential backoff capped at 30s and a
+                    // hard attempt cap, so a permanently deleted dir cannot spin this thread.
                     {
                         let now = Instant::now();
                         let due: Vec<PathBuf> = pending_rewatch
@@ -212,8 +203,7 @@ impl DocumentWatcher {
                             }
                             if exhausted {
                                 pending_rewatch.remove(&dir);
-                                // Let a future Watch re-attempt the watch
-                                // instead of counting a phantom watch.
+                                // Let a future Watch re-attempt instead of counting a phantom watch.
                                 dir_counts.remove(&dir);
                             }
                         }

@@ -106,8 +106,8 @@ impl AppState {
         self.refresh_selection_or_search_flag();
     }
 
-    /// Debounce expiry for search typing: start the scan only for the
-    /// latest seq, only while the Search picker is still open.
+    /// Debounce expiry: start the scan only for the latest seq and while the
+    /// Search picker is open.
     pub fn on_search_debounce_timer(&mut self, seq: u64) {
         if seq != self.search_debounce_seq {
             return;
@@ -153,9 +153,9 @@ impl AppState {
     }
 
     pub fn step_search(&mut self, forward: bool) {
-        // Ownership guard: hits belong to the buffer the search started in.
-        // Focus/swap/jumplist switches can change the active buffer without
-        // clearing search — never jump on another buffer's hits.
+        // Hits belong to the buffer the search started in; focus/swap/jumplist
+        // switches can change the active buffer without clearing search, so never
+        // jump on another buffer's hits.
         if self.search.buffer_id.is_some() && self.search.buffer_id != self.active_pane().buffer_id
         {
             self.clear_search();

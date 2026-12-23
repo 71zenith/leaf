@@ -1,8 +1,7 @@
 use super::*;
 
-/// Every delegated section Default must serialize back to exactly
-/// the embedded TOML subsection — this is the drift guard that
-/// keeps defaults/config.toml the single source of truth.
+/// Every delegated section `Default` must serialize back to its embedded TOML
+/// subsection; this guards against drift from the single source of defaults.
 fn assert_matches<T>(path: &[&str], value: &T)
 where
     T: Serialize,
@@ -12,9 +11,7 @@ where
         want = want.get(*key).expect("section present").clone();
     }
     let got = toml::Value::try_from(value).expect("section serializes");
-    // TOML floats are f64; struct fields are f32 — compare after
-    // f32-normalizing both sides so representation noise (0.1 vs
-    // 0.10000000149011612) doesn't read as drift.
+    // TOML floats are f64, fields f32: normalize both so representation noise is not drift.
     fn normalize(v: &toml::Value) -> toml::Value {
         match v {
             toml::Value::Float(f) => toml::Value::Float((*f as f32) as f64),
@@ -49,8 +46,7 @@ fn section_defaults_match_embedded_toml() {
     assert_matches(&["theme", "font_sizes"], &FontSizes::default());
     assert_matches(&["welcome"], &WelcomeConfig::default());
     assert_matches(&["mouse"], &MouseConfig::default());
-    // ThemeConfig delegates to [theme]; palette/font_sizes fill
-    // from their own defaults, so check the TOML-owned scalars.
+    // ThemeConfig delegates [theme] scalars; palette/font_sizes have their own defaults.
     let theme = ThemeConfig::default();
     let embedded_theme = embedded_defaults_value()
         .get("theme")
@@ -73,8 +69,7 @@ fn section_defaults_match_embedded_toml() {
 
 #[test]
 fn unbind_of_mouse_and_welcome_keys_backfills_defaults() {
-    // mouse/welcome delegate to section_default, so a key deleted
-    // by `{unbind = true}` must refill from defaults, not error.
+    // Delegated sections must refill keys removed by `{unbind = true}` from defaults.
     let cfg = Config::from_toml_str(
         Some(
             "[mouse]\nright_click = { unbind = true }\n\

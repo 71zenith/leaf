@@ -467,7 +467,6 @@ impl LibraryState {
         self.layout_rev = self.layout_rev.wrapping_add(1);
         *self.flat_rows_cache.borrow_mut() = None;
 
-        // Preserve selected item if still visible; otherwise select first visible item.
         if self.visible_sections.is_empty() {
             self.scroll_y = 0.0;
         }
@@ -597,8 +596,7 @@ impl LibraryState {
         false
     }
 
-    /// Clamp scroll into range without moving it toward the cursor
-    /// (used when restoring parked state at a possibly-new pane size).
+    /// Clamp scroll into range without moving toward cursor (restore at new pane size).
     pub fn clamp_scroll(&mut self, pane_w: f32, pane_h: f32) {
         let filter_bar_h = if self.filter_editing { 28.0 } else { 0.0 };
         let eff_h = (pane_h - filter_bar_h).max(40.0);
@@ -679,7 +677,7 @@ impl LibraryState {
         false
     }
 
-    /// `j`: 2D ragged grid down preserving `preferred_column` across series boundaries; row down in List.
+    /// `j`: down one row, preserving `preferred_column` across ragged series boundaries.
     pub fn move_down(&mut self, count: usize, pane_w: f32, pane_h: f32) {
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
@@ -706,7 +704,7 @@ impl LibraryState {
         self.ensure_cursor_visible(pane_w, pane_h);
     }
 
-    /// `k`: 2D ragged grid up preserving `preferred_column` across series boundaries; row up in List.
+    /// `k`: up one row, preserving `preferred_column` across ragged series boundaries.
     pub fn move_up(&mut self, count: usize, pane_w: f32, pane_h: f32) {
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
@@ -934,8 +932,7 @@ impl LibraryState {
         let Some(pos) = self.all_items.iter().position(|i| i.key == target_key) else {
             return;
         };
-        // Neighbor in visible order: the following item, else the
-        // preceding one (never a jump to the first visible item).
+        // Neighbor in visible order: next item, else previous (never jump to first).
         let visible: Vec<usize> = self
             .visible_sections
             .iter()
@@ -948,8 +945,7 @@ impl LibraryState {
             .flat_map(|s| s.items.iter().copied())
             .position(|i| i == pos)
             .and_then(|vpos| {
-                // `visible` excludes pos, so visible[vpos] is the item
-                // after it and visible[vpos-1] the one before.
+                // `visible` excludes pos: visible[vpos] is next, visible[vpos-1] previous.
                 visible
                     .get(vpos)
                     .or_else(|| vpos.checked_sub(1).and_then(|p| visible.get(p)))
@@ -973,12 +969,10 @@ impl LibraryState {
     }
 }
 
-/// Library key for a local document. Valid-UTF-8 paths keep the legacy
-/// `local:<path>` key; invalid-byte paths hex-encode their raw bytes so
-/// distinct files can never collide through lossy conversion.
+/// Library key for a local document: valid UTF-8 keeps `local:<path>`, while
+/// invalid bytes are hex-encoded so distinct files cannot collide lossily.
 pub fn local_book_key(path: &Path) -> String {
-    // Paths starting with U+0001 also take the hex form (reserved
-    // marker), so hex keys can never collide with a literal valid key.
+    // U+0001-prefixed paths also take hex form (reserved marker), so keys never collide.
     match path.to_str().filter(|s| !s.starts_with('\u{1}')) {
         Some(s) => format!("local:{s}"),
         None => {

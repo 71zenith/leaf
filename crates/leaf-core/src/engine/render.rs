@@ -46,13 +46,11 @@ impl AppState {
         self.tile_requests.clear_pane(pane_id);
     }
 
-    /// Enqueue a measure job for a visible page whose size is still
-    /// the unmeasured seed (lazy measurement on approach; the
-    /// attach-time cap only covers the first pages + anchor window).
+    /// Enqueue a measure job for a visible page still at the unmeasured seed;
+    /// the attach-time cap only covers the first pages + anchor window.
     fn enqueue_lazy_measure(&self, buffer: &Buffer, page_idx: u32) {
         let key = buffer.page_key(page_idx);
-        // Backoff after a failed probe (mirrors the failed-tile
-        // negative cache): a corrupt page must not churn workers.
+        // Back off after a failed probe so a corrupt page cannot churn workers.
         if !self
             .render_tracker
             .try_request_measure(key, self.clock.now())
@@ -152,9 +150,8 @@ impl AppState {
             self.layout_metrics(),
         );
         if layout.rows.is_empty() {
-            // No visible rows: drop stale wanted/protected state so
-            // workers don't keep rendering for a layout that no
-            // longer exists.
+            // No visible rows: drop stale wanted/protected state so workers stop
+            // rendering for a layout that no longer exists.
             self.clear_pane_render_state(pane.id);
             return;
         }
@@ -213,9 +210,8 @@ impl AppState {
         {
             let mag_bucket =
                 quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.scale_factor);
-            // Mirror the view (app.rs view_magnify_lens): clamped lens
-            // centre against effective (smooth-scroll) display scroll,
-            // not the raw reticle against the settled scroll.
+            // Mirror the view: clamped lens centre against effective (smooth-scroll)
+            // display scroll, not the raw reticle against settled scroll.
             let [lx, ly, lw, lh] = mag.lens_rect_in_pane(viewport_w, viewport_h);
             let (center_x, center_y) = (lx + lw * 0.5, ly + lh * 0.5);
             if let Some(p) =
@@ -235,8 +231,8 @@ impl AppState {
             }
         }
 
-        // Also include an open PdfLinkPeek float's target page so `set_pane_requests`
-        // does not accidentally drop or cancel the peek preview render.
+        // Include an open PdfLinkPeek target page so `set_pane_requests` does not
+        // drop or cancel the peek preview render.
         if let Some(f) = &self.float
             && f.pane_id == pane.id
             && let FloatPayload::PdfLinkPeek {
@@ -339,9 +335,8 @@ impl AppState {
         }
     }
 
-    /// Stage any CPU-cached tiles visible in active panes that are not
-    /// yet marked GPU-resident, emitting `UploadTile` / `ClearAllTiles`
-    /// through `pending_effects`.
+    /// Stage CPU-cached tiles visible in active panes that are not yet GPU-resident,
+    /// emitting `UploadTile` / `ClearAllTiles` through `pending_effects`.
     pub fn stage_visible_gpu_tiles(&mut self, skip_if_unchanged: bool) {
         self.clear_orphaned_gpu_tiles();
         let mut uploads = Vec::new();

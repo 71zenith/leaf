@@ -5,11 +5,8 @@ use leaf_core::pane::{PaneId, SplitMetrics, SplitSlot};
 use super::LeafApp;
 
 impl LeafApp {
-    /// The two pane rectangles for the current split, in logical
-    /// window coordinates.
-    ///
-    /// The view, pointer mapping and viewport sync all read these, so
-    /// they cannot disagree about where the split boundary is.
+    /// The two pane rectangles for the current split in logical window coordinates.
+    /// View, pointer mapping and viewport sync share them so they cannot disagree on the boundary.
     pub(super) fn split_pane_rects(&self) -> [[f32; 4]; 2] {
         let content = self.content_bounds();
         self.engine.layout().pane_rects(

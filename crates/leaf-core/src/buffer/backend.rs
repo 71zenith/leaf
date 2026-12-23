@@ -36,8 +36,7 @@ impl DocFormat {
     }
 
     pub fn detect(path: &Path) -> Result<Self> {
-        // Content wins over extension (a reload-overwritten file keeps
-        // its old name): sniff magic bytes first, fall back to ext.
+        // Sniff content before extension: a reload can overwrite a file without renaming it.
         if let Ok(mut f) = std::fs::File::open(path) {
             use std::io::Read;
             let mut head = [0u8; 1024];
@@ -50,10 +49,8 @@ impl DocFormat {
             }
             let head = &head[..n];
             if head.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
-                // Fast O(1) spec-compliant EPUB check: first ZIP local file
-                // header has stored compression (method 0 at bytes 8..10),
-                // filename_len == 8 ("mimetype" at 30..38), and payload
-                // "application/epub+zip" right after any extra field.
+                // O(1) spec-EPUB check: the first local header stores "mimetype"
+                // uncompressed, so its 20-byte payload sits at 38 + extra_len.
                 if head.len() >= 58
                     && head[8..10] == [0, 0]
                     && u16::from_le_bytes([head[26], head[27]]) == 8
@@ -68,8 +65,7 @@ impl DocFormat {
                         return Ok(DocFormat::Epub);
                     }
                 }
-                // Fallback for non-spec EPUBs (missing leading mimetype) vs CBZ:
-                // check for META-INF/container.xml via the central directory.
+                // Non-spec EPUBs skip the leading mimetype: distinguish from CBZ by container.xml.
                 use std::io::{BufReader, Seek, SeekFrom};
                 let is_epub = f
                     .seek(SeekFrom::Start(0))
@@ -82,8 +78,7 @@ impl DocFormat {
                     DocFormat::Cbz
                 });
             }
-            // MuPDF tolerates junk before %PDF-; search the sniff
-            // window for the header (covers mislabeled overwrites).
+            // MuPDF tolerates junk before %PDF-, so scan the whole sniff window for the header.
             if head.windows(5).any(|w| w == b"%PDF-") {
                 return Ok(DocFormat::Pdf);
             }
@@ -158,9 +153,8 @@ pub fn open_doc_with_epub_config(
         // Hold `EPUB_LAYOUT_LOCK` across CSS check, Document::open, AND Document::layout
         // so concurrent callers never interleave global MuPDF `fz_user_css` state.
         let _guard = EPUB_LAYOUT_LOCK.lock().expect("EPUB layout lock poisoned");
-        // fz_user_css is process-global shared state, so a per-thread
-        // "already applied" cache is unsound (another thread may have
-        // changed it since). Re-apply on every EPUB open (AGENTS.md).
+        // fz_user_css is process-global, so a per-thread "already applied" cache is
+        // unsound: re-apply on every EPUB open.
         {
             let mut ctx = Context::get();
             ctx.set_use_document_css(true);
@@ -278,9 +272,8 @@ pub(crate) fn open_mupdf_document_with_format(
             let eager = page_count.min(16);
             let mut fallback = PageSizePt::default();
             for i in 0..eager {
-                // One corrupt early page must not make the whole PDF
-                // unopenable: degrade to the fallback size (retried
-                // lazily as a measure job later if it stays unmeasured).
+                // One corrupt early page must not make the PDF unopenable: fall back
+                // to the default size and retry lazily as a measure job.
                 let size = match measure_loaded_page_size(&document, i) {
                     Ok(size) => size,
                     Err(_) if i == 0 => PageSizePt::default(),
@@ -307,16 +300,15 @@ pub(crate) fn open_mupdf_document_with_format(
             if document.is_pdf()
                 && let Ok(pdf_doc) = PdfDocument::try_from(document.clone())
             {
-                // Skip per-page FFI calls altogether when the PDF catalog has
-                // no /PageLabels dictionary (true for most PDFs).
+                // Skip per-page FFI when the catalog has no /PageLabels dictionary (most PDFs).
                 let has_page_labels = pdf_doc
                     .catalog()
                     .ok()
                     .and_then(|cat| cat.get_dict("PageLabels").ok().flatten())
                     .is_some_and(|obj| !obj.is_null().unwrap_or(true));
                 if has_page_labels {
-                    // Label lookup is per-page MuPDF work; cap the eager
-                    // pass (statusline falls back to page numbers beyond).
+                    // Label lookup is per-page MuPDF work, so cap the eager pass;
+                    // the statusline falls back to page numbers beyond it.
                     for (i, slot) in page_labels.iter_mut().take(100_000).enumerate() {
                         if let Ok(label) = pdf_doc.page_label(i) {
                             let trimmed = label.trim();
@@ -331,9 +323,8 @@ pub(crate) fn open_mupdf_document_with_format(
         DocFormat::Cbz => {
             let remap = cbz_remap.as_ref().expect("cbz_remap present");
             let first = measure_cbz_page_size(&document, remap[0])?;
-            // On probe failure `first` is PageSizePt::default() (measured:false),
-            // so page 0 is also retried by lazy measurement instead of being
-            // pinned at a bogus size .
+            // A failed probe yields the unmeasured default, so page 0 is retried
+            // lazily instead of being pinned at a bogus size.
             let seed = PageSizePt {
                 measured: false,
                 ..first
@@ -345,10 +336,8 @@ pub(crate) fn open_mupdf_document_with_format(
         }
     }
 
-    // Outline loading recurses in MuPDF C over nesting depth before
-    // our own caps can engage. Worker threads already have a 64 MiB stack;
-    // when opening a PDF on a smaller stack (e.g. the main thread on CLI boot),
-    // reopen it on a 64 MiB scoped thread to avoid overflowing MuPDF C.
+    // Outline loading recurses in MuPDF C before our caps engage: off a 64 MiB
+    // worker stack, reopen the PDF on a 64 MiB scoped thread to avoid overflow.
     let on_large_stack = std::thread::current()
         .name()
         .is_some_and(|n| n.starts_with("mupdf-worker-"));
@@ -431,7 +420,7 @@ fn measure_cbz_page_size(document: &Document, mupdf_page_idx: usize) -> Result<P
     let page = document.load_page(mupdf_page_idx as i32)?;
     let raw_bounds = page.bounds()?;
     if raw_bounds.width() <= 0.0 || raw_bounds.height() <= 0.0 {
-        // Empty bounds: no trustworthy size; leave unmeasured for lazy retry .
+        // Empty bounds: no trustworthy size, so stay unmeasured for lazy retry.
         return Ok(PageSizePt::default());
     }
     let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
@@ -440,16 +429,12 @@ fn measure_cbz_page_size(document: &Document, mupdf_page_idx: usize) -> Result<P
     drop(device);
 
     let Some((px_w, px_h)) = probe.borrow().dims else {
-        // Probe found no image (corrupt page / run failed): return the
-        // unmeasured default instead of a bogus 1x1 measured size, so lazy
-        // measurement retries this page .
+        // No image found (corrupt page or failed run): return the unmeasured default
+        // instead of a bogus 1x1 size, so lazy measurement retries.
         return Ok(PageSizePt::default());
     };
-    // Size follows the page bounds aspect (MuPDF folds both EXIF
-    // orientation and anisotropic DPI into bounds, and the rasterizer
-    // scales x/y independently — matching bounds aspect is the only
-    // distortion-free choice), at the uniform 144-DPI virtual scale
-    // implied by the pixel area.
+    // Match the page-bounds aspect: MuPDF folds EXIF orientation and anisotropic
+    // DPI into bounds, and the rasterizer scales x/y independently.
     let (effective_width, effective_height) = {
         let bounds_width = raw_bounds.width().max(1.0);
         let bounds_height = raw_bounds.height().max(1.0);
@@ -493,9 +478,8 @@ fn extract_toc_with_format(
         &mut flat,
         &mut bounds_cache,
     );
-    // `chapter_for_page` binary-searches by page_idx (partition_point), so the
-    // flattened TOC must be sorted by page; stable sort keeps same-page
-    // outline (DFS) order .
+    // `chapter_for_page` binary-searches by page_idx, so sort by page; a stable
+    // sort keeps same-page outline (DFS) order.
     flat.sort_by_key(|entry| entry.page_idx);
     flat
 }
@@ -537,9 +521,8 @@ fn flatten_outlines(
                     | mupdf::DestinationKind::FitBH { top: Some(_) }
                     | mupdf::DestinationKind::FitR { .. }
             );
-            // Subtract the target page's bounds origin, like the link code
-            // does; skip loading the PDF page altogether when the destination
-            // has no vertical coordinate to normalize.
+            // Subtract the target page's bounds origin like the link code; skip
+            // loading the page when there is no vertical coordinate to normalize.
             let (origin_y, effective_height) = if skip_page_bounds || !needs_bounds {
                 (0.0, page_h)
             } else {
@@ -622,12 +605,9 @@ fn copy_strided_rows(
     }
 }
 
-/// Rasterize a single MuPDF page into tightly packed RGBA8 bytes, honoring
-/// `should_abort` via `mupdf::Cookie`. When `list_slot` is given, a display
-/// list is built once and reused across zoom buckets (as in Zathura);
-/// otherwise the page runs directly. `cookie_hook` receives the live
-/// cookie pointer while it runs (0 when done) so a canceller on another
-/// thread can abort the run mid-execution.
+/// Rasterize one MuPDF page into tightly packed RGBA8, honoring `should_abort`.
+/// `list_slot` reuses a display list across zoom buckets; `cookie_hook` reports the
+/// live cookie pointer (0 when done) so another thread can abort mid-run.
 pub fn rasterize_mupdf_page(
     document: &Document,
     mupdf_page_idx: usize,
@@ -672,19 +652,15 @@ pub(crate) fn rasterize_mupdf_page_for_format(
     if should_abort() {
         return Ok(None);
     }
-    // Layout pins for the cross-thread abort write (mailbox.rs):
-    // mupdf 0.8's Cookie is a single-field (*mut fz_cookie) wrapper
-    // and fz_cookie.abort is its first field. If upstream changes
-    // either layout, these asserts fail to compile instead of
-    // corrupting memory at runtime.
+    // Layout pins for the cross-thread abort write (mailbox.rs): Cookie wraps
+    // *mut fz_cookie and fz_cookie.abort comes first, so upstream layout changes
+    // fail to compile instead of corrupting memory at runtime.
     const _: () = assert!(std::mem::size_of::<Cookie>() == std::mem::size_of::<usize>());
     const _: () = assert!(std::mem::align_of::<Cookie>() == std::mem::align_of::<usize>());
     let cookie = Cookie::new()?;
     cookie_hook(&cookie as *const Cookie as usize);
-    // Declared after `cookie` so it drops (and unregisters) first:
-    // on the panic path the registry entry is removed before
-    // `Cookie::drop` frees the allocation, so no abort can write
-    // through a dangling pointer.
+    // Declared after `cookie` so it unregisters first: on panic the registry entry
+    // is removed before `Cookie::drop` frees the allocation, so no abort hits a dangling pointer.
     struct CookieGuard<'a>(&'a dyn Fn(usize), std::cell::Cell<bool>);
     impl Drop for CookieGuard<'_> {
         fn drop(&mut self) {
@@ -708,8 +684,7 @@ pub(crate) fn rasterize_mupdf_page_for_format(
         run_annotations,
         allow_display_list,
     );
-    // Unregister before the cookie drops: the registry must never hold
-    // a dangling pointer.
+    // Unregister before the cookie drops so the registry never holds a dangling pointer.
     guard.1.set(false);
     cookie_hook(0);
     let pixmap = run_result?;
@@ -730,12 +705,9 @@ pub(crate) fn rasterize_mupdf_page_for_format(
     Ok(Some(rgba))
 }
 
-/// Build a display list by recording contents+annotations through a
-/// `DisplayListDevice` with the job cookie, so the *build* is also
-/// cancellable mid-run (the crate's `Page::to_display_list` takes no
-/// cookie). Returns None on error or abort — a partially recorded
-/// list is never cached. Byte-identical replay vs the direct path is
-/// covered by tests/engine.rs (`via_list == direct_big`).
+/// Record contents and annotations through a `DisplayListDevice` with the job
+/// cookie, so the build is cancellable too (the crate's `Page::to_display_list`
+/// takes no cookie). Returns None on error or abort; a partial list is never cached.
 fn build_display_list(
     page: &mupdf::Page,
     cookie: &Cookie,
@@ -777,11 +749,8 @@ fn rasterize_with_cookie(
     let mut ctm = Matrix::new_translate(-bounds.x0, -bounds.y0);
     ctm.concat(Matrix::new_scale(scale_x, scale_y));
     let device = Device::from_pixmap(&pixmap)?;
-    // MuPDF abort breaks the recording loop WITHOUT setting the
-    // cookie's incomplete flag, so a build aborted mid-way yields a
-    // partial list that looks successful. Only cache the list when
-    // the job was never aborted (should_abort includes the mailbox's
-    // aborted-mark); a partial list would replay as a truncated page.
+    // An aborted build can yield a partial list that looks successful: MuPDF's
+    // abort breaks the loop without setting `incomplete`. Cache only when never aborted.
     if allow_display_list
         && list_slot.is_none()
         && !should_abort()

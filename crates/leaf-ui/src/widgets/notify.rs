@@ -9,8 +9,7 @@ use leaf_core::notify::ToastItem;
 
 use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, to_iced_color};
 
-/// Inset from window edges; the header/statusline edges are
-/// cleared by adding the bar height to this inset.
+/// Inset from window edges; header/statusline edges add their bar height to it.
 const TOAST_INSET: f32 = SPACING_MD;
 use super::{sharp_card_style, solid_fill};
 
@@ -100,11 +99,8 @@ pub fn notification_stack<'a, M: Clone + 'a>(
         stack_column = stack_column.push(mouse_area(card).on_press(on_dismiss(id)));
     }
 
-    // Bottom corners need a Fill-height container for `align_y` to anchor
-    // the (oldest-first) column to the bottom edge, growing upward with
-    // the newest toast nearest the corner; top corners keep the original
-    // Shrink height. The anchored edge clears the header/statusline;
-    // the other edges keep the original 12px inset.
+    // Bottom corners need Fill height for `align_y` to anchor the oldest-first column at
+    // the bottom (newest nearest the corner); the anchored edge clears the statusline.
     container(stack_column)
         .width(Length::Fill)
         .height(if at_bottom {

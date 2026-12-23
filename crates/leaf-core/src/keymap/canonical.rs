@@ -42,18 +42,15 @@ pub struct RawKeyInput {
     pub is_repeat: bool,
 }
 
-/// Canonicalize a keyboard input into a normalized chord token
-/// (`SPC`, `G`, `:`, `C-o`, `M-x`, ...).
+/// Canonicalize a keyboard input into a normalized chord token (`SPC`, `C-o`, `M-x`).
 pub fn canonicalize_key(input: &RawKeyInput) -> Option<String> {
     canonicalize_key_parts(&input.key, &input.modifiers)
 }
 
-/// Tokenize one logical key + modifiers into canonical chord form.
-/// This is the single token builder every surface (main keymap,
-/// picker control bindings) must use — never hand-build tokens.
+/// Tokenize one logical key + modifiers into canonical chord form; every
+/// surface (main keymap, picker controls) must use this, never hand-build tokens.
 pub fn canonicalize_key_parts(key: &LogicalKey, modifiers: &ModifiersState) -> Option<String> {
-    // Super/logo chords are never ours (compositor owns them); acting on
-    // the plain key underneath would execute unintended bindings.
+    // Compositor owns Super/logo chords; acting on the plain key would fire unintended bindings.
     if modifiers.logo {
         return None;
     }
@@ -98,10 +95,8 @@ pub fn canonicalize_key_parts(key: &LogicalKey, modifiers: &ModifiersState) -> O
 
     let alt = modifiers.alt;
     let shift = modifiers.shift;
-    // Shift is embodied in a plain delivered char (`:` for S-;), so an
-    // S- marker is only added where the char alone would lose it:
-    // named keys/SPC, alphabetic chars under Ctrl/Alt, and shifted
-    // punctuation under Ctrl/Alt (`C-S-:` vs `C-:`).
+    // Shift is embodied in the delivered char, so `S-` is only added where the
+    // char alone loses it: named keys/SPC, or alpha/punctuation under Ctrl/Alt.
     let named_or_spc = matches!(key, LogicalKey::Named(_)) || base == "SPC";
     let alpha_char = matches!(key, LogicalKey::Character(_))
         && base.chars().count() == 1
@@ -137,8 +132,7 @@ pub fn canonicalize_key_parts(key: &LogicalKey, modifiers: &ModifiersState) -> O
     Some(base)
 }
 
-/// Tracks physical key presses across modal transitions so key releases
-/// from opening/closing a modal are cleanly suppressed.
+/// Tracks held keys across modal transitions so opening/closing suppresses their releases.
 #[derive(Debug, Default)]
 pub struct PressedKeyGuard {
     suppressed_codes: HashSet<u32>,
@@ -149,8 +143,7 @@ impl PressedKeyGuard {
         self.suppressed_codes.extend(active_codes);
     }
 
-    /// True while `code` is still held from a modal transition: OS
-    /// autorepeat events for it must not re-fire (open/close again).
+    /// True while `code` is held from a modal transition: autorepeat must not re-fire it.
     pub fn should_ignore_repeat(&self, code: Option<u32>) -> bool {
         code.is_some_and(|c| self.suppressed_codes.contains(&c))
     }

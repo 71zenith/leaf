@@ -17,9 +17,8 @@ use leaf_core::render::TileId;
 
 static NEXT_PRIMITIVE_ID: AtomicU64 = AtomicU64::new(1);
 
-// Panes whose current press began unfocused (focus-only click), keyed
-// by pane. Lives outside widget Tree state on purpose: the Tree node
-// can be recreated between press and release.
+// Panes whose current press began unfocused, keyed by pane. Kept outside widget
+// Tree state because the Tree node can be recreated between press and release.
 thread_local! {
     static UNFOCUSED_PANE_PRESSES: RefCell<HashSet<PaneId>> = RefCell::new(HashSet::new());
 }
@@ -42,9 +41,8 @@ pub struct PendingTextureUpload {
     pub rgba: Arc<[u8]>,
 }
 
-/// Ordered GPU-side operations. Uploads/evictions/clears MUST be
-/// replayed in enqueue order: draining all evictions before uploads
-/// would resurrect tiles already evicted CPU-side (permanent VRAM leak).
+/// Ordered GPU-side operations, replayed in enqueue order: draining evictions
+/// before uploads would resurrect CPU-evicted tiles (permanent VRAM leak).
 #[derive(Debug, Default)]
 pub struct GpuSyncQueue {
     pub ops: Vec<GpuSyncOp>,
@@ -83,9 +81,8 @@ pub enum ViewportInteraction {
         pane_id: PaneId,
         pos: (f32, f32),
     },
-    /// Cursor entered this (unfocused) pane's bounds: hover state belonging
-    /// to the previously focused pane must clear (no PointerMoved is
-    /// delivered to unfocused panes).
+    /// Cursor entered this unfocused pane: the previously focused pane's hover must
+    /// clear because unfocused panes receive no PointerMoved.
     PointerLeft,
     PointerDown {
         pane_id: PaneId,
@@ -139,12 +136,11 @@ pub struct ViewportProgram<M> {
 
 #[derive(Debug, Default)]
 pub struct ViewportState {
-    /// True when the current press began on this pane while it was unfocused
-    /// (focus-only click): the matching release must not fire pane actions,
-    /// even though focus has flipped by then.
+    /// Current press began on this unfocused pane (focus-only click), so its release
+    /// must not fire pane actions even though focus has flipped by then.
     pub pointer_down_unfocused: bool,
-    /// PointerLeft already reported for this entry into an unfocused pane
-    /// (avoids a clear-hover + grace-timer spawn per mouse-move event).
+    /// PointerLeft already reported for this entry into an unfocused pane, avoiding
+    /// a clear-hover and grace-timer spawn per mouse-move event.
     pub left_reported: bool,
 }
 
@@ -184,9 +180,8 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
             iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(pos) = cursor.position_in(bounds) {
                     if !self.is_focused {
-                        // Split click resilience: clicking an unfocused pane focuses only.
-                        // Remember the press began unfocused so the release (by
-                        // which time focus has flipped) is swallowed below.
+                        // Clicking an unfocused pane only focuses it; remember the press so the
+                        // release (by then focus has flipped) is swallowed below.
                         state.pointer_down_unfocused = true;
                         mark_unfocused_press(self.pane_id);
                         return Some(
@@ -251,8 +246,7 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                 }
                 if !self.is_focused && !state.left_reported && cursor.position_in(bounds).is_some()
                 {
-                    // Entering an unfocused pane: the previously focused
-                    // pane's hover/peek must clear (it receives no move).
+                    // Entering an unfocused pane: the previously focused pane's hover must clear.
                     state.left_reported = true;
                     return Some(shader::Action::publish((self.on_interaction)(
                         ViewportInteraction::PointerLeft,
@@ -260,16 +254,12 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                 }
             }
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                // Thread-local press record survives Tree recreation between
-                // press and release (peek-float stack switch); Tree state
-                // alone would lose it and fire the link. Always clear BOTH
-                // flags on release so an out-of-bounds release never leaks
-                // into a later cross-pane drag release.
+                // Clear BOTH flags on release (out-of-bounds too) so a stale press cannot leak
+                // into a later cross-pane drag; the thread-local record survives Tree recreation.
                 let had_local = std::mem::take(&mut state.pointer_down_unfocused);
                 let had_tl = take_unfocused_press(self.pane_id);
                 if (had_local || had_tl) && cursor.position_in(bounds).is_some() {
-                    // Focus-only click: consume the release without publishing
-                    // PointerUp, so no link/selection action fires on it.
+                    // Focus-only click: consume the release so no link/selection action fires.
                     return Some(shader::Action::capture());
                 }
                 if self.is_focused

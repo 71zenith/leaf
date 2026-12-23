@@ -188,8 +188,7 @@ impl LeafApp {
                     shader_mode: view.shader,
                 });
 
-                // Preserve embedded images in original colors when Dark/Sepia
-                // shader is active and `preserve_images` is enabled.
+                // Preserve embedded images under Dark/Sepia when `preserve_images` is set.
                 self.push_preserved_image_quads(
                     &mut pages,
                     tile_id,
@@ -561,8 +560,7 @@ impl LeafApp {
             effective_display_scroll(pane, layout, viewport_width, viewport_height);
         let [lens_x, lens_y, lens_width, lens_height] =
             magnify.lens_rect_in_pane(viewport_width, viewport_height);
-        // Anchor on the lens box's clamped centre, not the raw reticle:
-        // at pane edges the box is displaced inward.
+        // Anchor on the lens box's clamped centre; at pane edges the box is displaced inward.
         let (center_x, center_y) = (lens_x + lens_width * 0.5, lens_y + lens_height * 0.5);
         let target_page =
             layout.page_at_doc_point(display_scroll_x + center_x, display_scroll_y + center_y)?;

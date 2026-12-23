@@ -8,8 +8,8 @@ pub(super) struct ActiveSelection {
 }
 
 impl AppState {
-    /// Extract non-empty text and page highlight rects from the active visual
-    /// or mouse selection so highlights, TTS, and lookups share one seam.
+    /// Extract non-empty text and page rects from the active visual or mouse
+    /// selection so highlights, TTS, and lookups share one seam.
     pub(super) fn active_selection(&mut self) -> Option<ActiveSelection> {
         if let Some((first, last)) = self.visual_bounds()
             && let Some(v) = &self.visual
@@ -49,8 +49,8 @@ impl AppState {
         }
     }
 
-    /// Save the active visual or mouse selection as a persistent highlight
-    /// (with an optional short note, using `[view] highlight_color`).
+    /// Save the active selection as a persistent highlight (optional note,
+    /// `[view] highlight_color`).
     pub fn highlight_add(&mut self, note: String) {
         let default_color = self.config.raw.view.highlight_color;
         self.highlight_add_colored(default_color, note);
@@ -157,8 +157,8 @@ impl AppState {
         }
     }
 
-    /// Remove a highlight by numeric id, or the most recent highlight on the
-    /// active pane's current page when no id is supplied.
+    /// Remove a highlight by id, or the most recent one on the active page when
+    /// no id is given.
     pub fn highlight_remove(&mut self, id_arg: Option<&str>) {
         if let Some(raw) = id_arg.map(str::trim).filter(|s| !s.is_empty()) {
             match raw.parse::<u64>() {

@@ -79,8 +79,7 @@ fn prepare_solid_color(color: [f32; 4], target_is_srgb: u32) -> [f32; 4] {
     }
 }
 
-/// Max recycled GPU textures kept in `ViewportPipeline::texture_pool` so
-/// uniform-size EPUB/PDF page scrolling reuses textures without unbounded VRAM.
+/// Cap on pooled GPU textures so uniform-size page scrolling reuses them without unbounded VRAM.
 const MAX_POOLED_TEXTURES: usize = 16;
 
 struct GpuTile {
@@ -396,20 +395,15 @@ impl Primitive for ViewportPrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
-        // 1. Replay GPU sync ops in enqueue order (lockstep with CPU LRU):
-        // an eviction enqueued after an upload must remove that texture,
-        // and a clear must not be undone by an earlier-queued upload.
-        // The lock is released before any wgpu calls so main-thread
-        // pushes never block on this frame's uploads; ops pushed during
-        // processing simply apply next frame.
+        // Replay in enqueue order (lockstep with CPU LRU): a later eviction must remove it,
+        // a clear must not be undone by an earlier upload; the lock is dropped before wgpu calls.
         let ops: Vec<GpuSyncOp> = {
             let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
             if sync.ops.is_empty() {
                 Vec::new()
             } else {
                 let drained = std::mem::take(&mut sync.ops);
-                // Dedupe uploads keeping the last per tile (preserving the
-                // position of that last occurrence for correct ordering).
+                // Dedupe uploads to the last per tile, preserving that occurrence's position.
                 let mut last_upload_at: FxHashMap<TileId, usize> = FxHashMap::default();
                 for (i, op) in drained.iter().enumerate() {
                     if let GpuSyncOp::Upload(u) = op {
@@ -459,8 +453,7 @@ impl Primitive for ViewportPrimitive {
                 height: upload.height,
                 depth_or_array_layers: 1,
             };
-            // Recycle an evicted texture of identical dimensions when available
-            // (fixed-size EPUB/PDF pages hit this on almost every scroll).
+            // Recycle an evicted same-size texture; fixed-size pages hit this on most scrolls.
             let recycled = pipeline
                 .texture_pool
                 .get_mut(&(upload.width, upload.height))
@@ -542,8 +535,7 @@ impl Primitive for ViewportPrimitive {
 
         let phys_x0 = (bounds.x * scale).floor() as i64;
         let phys_y0 = (bounds.y * scale).floor() as i64;
-        // Floor both edges: ceil on the far edge can paint 1px past the
-        // pane into the header/statusline at fractional scale factors.
+        // Floor both edges: a ceiled far edge can paint 1px past the pane at fractional scale.
         let phys_x1 = ((bounds.x + bounds.width) * scale).floor() as i64;
         let phys_y1 = ((bounds.y + bounds.height) * scale).floor() as i64;
 
@@ -752,11 +744,8 @@ impl Primitive for ViewportPrimitive {
     }
 }
 
-/// Physical-pixel rect for a perimeter frame. Near edges round,
-/// far edges floor — matching the scissor computation above, whose
-/// floored far edge otherwise clips the bottom/right 1px border
-/// quads whenever the rect sits at a fractional offset (the
-/// magnifier lens losing its bottom/right border).
+/// Physical-pixel rect for a perimeter frame: near edges round, far edges floor to
+/// match the scissor, which would otherwise clip the bottom/right 1px border.
 fn frame_phys_rect(bounds: &Rectangle, rect: &Rectangle, scale: f32) -> [f32; 4] {
     let x0 = ((bounds.x + rect.x) * scale).round();
     let y0 = ((bounds.y + rect.y) * scale).round();

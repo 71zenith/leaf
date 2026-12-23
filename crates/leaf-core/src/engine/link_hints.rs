@@ -36,8 +36,8 @@ impl AppState {
             pages
         };
 
-        // Links and images share the hint alphabet: an image hint
-        // copies the image (follow mode) or peeks it (peek mode).
+        // Links and images share the hint alphabet: an image hint copies (follow)
+        // or peeks (peek).
         let hint_version = self.buffers.get(buffer_id).map(|b| b.version()).unwrap_or(
             crate::buffer::BufferVersion::new(buffer_id, crate::buffer::ReloadEpoch(0)),
         );
@@ -148,12 +148,8 @@ impl AppState {
                 }
                 return;
             }
-            // Follow mode on an image hint copies the image itself
-            // (RGBA pixels to the clipboard). Rasterization runs on a
-            // helper thread (it opens its own document handle); the
-            // result returns as WorkerEvent::ImageCopied and is
-            // version-checked there, so a reload landing meanwhile
-            // can't apply this rect to new content.
+            // Follow on an image hint copies the image (RGBA to clipboard). Rasterization
+            // runs on a helper thread; ImageCopied is version-checked so a reload can't apply it.
             let page = matched.link.source_page;
             let version = matched.version;
             let Some(buffer_id) = self.layout.pane_by_id(pane_id).and_then(|p| p.buffer_id) else {

@@ -3,9 +3,8 @@ use crate::pane::{Pane, PaneId};
 /// Geometry inputs that affect how a split's bounds divide into panes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SplitMetrics {
-    /// Display scale factor; pane edges snap to the physical pixel grid
-    /// so the layout, pointer mapping and the rendered view share one
-    /// boundary at fractional DPI.
+    /// Display scale factor; pane edges snap to the physical pixel grid so layout,
+    /// pointer mapping, and the rendered view share one boundary at fractional DPI.
     pub scale_factor: f32,
 }
 
@@ -27,17 +26,12 @@ pub enum SplitLayout {
 }
 
 impl SplitLayout {
-    /// The two pane rectangles, `[x, y, width, height]` in logical
-    /// units, for `bounds = [x, y, width, height]`.
+    /// The two pane rects `[x, y, width, height]` for `bounds`.
     ///
-    /// The split is vertical and non-recursive, so the secondary rect
-    /// always starts where the primary ends and both span the full
-    /// height. The edge snaps to the physical pixel grid; the two
-    /// widths sum to the bounds width exactly, so no seam can open
-    /// between them.
-    ///
-    /// For `Single`, the second rect has zero width and sits at the
-    /// right edge; callers that branch on `is_dual` never read it.
+    /// The split is vertical, so the secondary starts where the primary ends and
+    /// both span the full height. The edge snaps to the physical pixel grid and
+    /// the widths sum exactly to the bounds width, so no seam can open. For
+    /// `Single`, the second rect is zero-width at the right edge and ignored.
     pub fn pane_rects(&self, bounds: [f32; 4], metrics: SplitMetrics) -> [[f32; 4]; 2] {
         let [x, y, width, height] = bounds;
         let scale = if metrics.scale_factor.is_finite() {

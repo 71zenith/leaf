@@ -1,8 +1,7 @@
 use super::*;
 
 impl AppState {
-    /// Focus the pane with `pane_id`, touching its buffer MRU and clearing
-    /// pending chord state when the active slot changes.
+    /// Focus `pane_id`, touching its buffer MRU; a slot change clears pending chord state.
     pub fn focus_pane(&mut self, pane_id: PaneId) -> bool {
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
             return false;
@@ -71,7 +70,7 @@ impl AppState {
     }
 
     pub(super) fn close_active_buffer(&mut self) {
-        // Library is a pseudo-buffer: `:bd` parks it and lands on the
+        // Library is a pseudo-buffer: `:bd` parks it and falls back to the
         // most-recently-used document (or the welcome screen).
         if self.active_pane().library().is_some() {
             self.park_pane_library(self.active_slot);
@@ -140,7 +139,7 @@ impl AppState {
             self.last_dict_scan = None;
         }
         if self.active_pane().buffer_id == Some(closed_buffer_id) {
-            // search hits belong to the closed buffer.
+            // Search hits belong to the closed buffer.
             self.clear_search();
         }
         self.tiles.evict_buffer(closed_buffer_id);
@@ -175,8 +174,7 @@ impl AppState {
         self.schedule_all_pane_renders();
     }
 
-    /// Hover peek state describes the pre-scroll position: drop it
-    /// (and any Tier-1 hover float anchored at it) for `pane_id`.
+    /// Drop `pane_id`'s hover peek and its Tier-1 hover float; both describe the pre-scroll position.
     fn clear_hover_for_pane(&mut self, pane_id: PaneId) {
         if self
             .hovered_link
@@ -211,7 +209,7 @@ impl AppState {
         self.stage_visible_gpu_tiles(false);
     }
 
-    /// Compute normalized UV crop bounds for `page_key` when margin crop is enabled.
+    /// Normalized UV crop bounds for `page_key` when margin crop is enabled.
     pub fn page_crop_uv(&self, page_key: &crate::buffer::PageKey) -> [f32; 4] {
         if !self.crop_margins {
             return [0.0, 0.0, 1.0, 1.0];
@@ -397,14 +395,13 @@ impl AppState {
         let cur_row = row_index_for_page(&rows, pane.active_page);
         let target_row = (cur_row as isize + row_delta).clamp(0, rows.len() as isize - 1) as usize;
         if target_row == cur_row {
-            // at the boundary (or zero delta) turning is a no-op;
-            // jumping would snap the anchor back to the row top.
+            // At the boundary turning is a no-op; jumping would snap the anchor to the row top.
             return;
         }
         let target_page = rows[target_row].min_page();
         let is_seq = row_delta.abs() == 1;
         self.jump_to_page_inner(slot, target_page, 0.0, 0.0, false, is_seq);
-        // Q8/paged turns must persist the reading position.
+        // Paged turns must persist the reading position.
         self.persist_pane_doc_state(slot);
     }
 
@@ -456,8 +453,7 @@ impl AppState {
         self.jump_to_page_inner(slot, page_0based, 0.0, norm_y, record_jump, false);
     }
 
-    /// Jump carrying a page-relative horizontal position (search hits,
-    /// links, bookmarks) that plain `jump_to_page` used to discard.
+    /// Like `jump_to_page` but carries a page-relative horizontal position (search hits, links, bookmarks).
     pub fn jump_to_page_xy(
         &mut self,
         slot: SplitSlot,
@@ -469,9 +465,8 @@ impl AppState {
         self.jump_to_page_inner(slot, page_0based, norm_x, norm_y, record_jump, false);
     }
 
-    /// Convert a page-relative (norm_x, norm_y) into the anchor's
-    /// row-relative fractions (layout anchors are row-relative; in
-    /// single-page rows this is the identity).
+    /// Convert page-relative (`norm_x`, `norm_y`) to row-relative fractions, since
+    /// layout anchors are row-relative; identity for single-page rows.
     pub(super) fn row_norm_for_page(
         &self,
         slot: SplitSlot,
@@ -510,8 +505,7 @@ impl AppState {
         (norm_x, norm_y)
     }
 
-    /// Inverse of `row_norm_for_page` for the pane's current anchor:
-    /// page-relative (norm_x, norm_y) of the anchor point.
+    /// Inverse of `row_norm_for_page`: page-relative (`norm_x`, `norm_y`) of the pane's current anchor.
     pub(super) fn page_norm_for_anchor(&self, slot: SplitSlot) -> (f32, f32) {
         let pane = self.layout.active_pane(slot);
         let page_idx = pane.anchor.anchor_page;
@@ -592,9 +586,8 @@ impl AppState {
         self.schedule_renders_for_slot(slot);
     }
 
-    /// Set the pane anchor/active page to `clamped_page` at
-    /// page-relative (`norm_x`, `norm_y`) (row-relative conversion
-    /// included), clearing smooth scroll.
+    /// Set the pane anchor and active page to `clamped_page` at page-relative
+    /// (`norm_x`, `norm_y`), clearing smooth scroll.
     fn apply_page_anchor(&mut self, slot: SplitSlot, clamped_page: u32, norm_x: f32, norm_y: f32) {
         let (row_x, row_y) = self.row_norm_for_page(slot, clamped_page, norm_x, norm_y);
         let pane_mut = self.layout.active_pane_mut(slot);
@@ -629,9 +622,8 @@ impl AppState {
         self.schedule_renders_for_pane_impl(self.layout.active_pane(slot), false);
     }
 
-    /// `active_page` is a layout-derived value; recompute it from
-    /// the pane's current anchor/viewport instead of trusting the stale
-    /// stored page after zoom, resize, or `:set` view changes.
+    /// Recompute `active_page` from the anchor and viewport; the stored page goes
+    /// stale after zoom, resize, or `:set` view changes.
     pub(super) fn refresh_active_page(&mut self, slot: SplitSlot) {
         let Some(layout) = self.try_layout_for(slot) else {
             return;
@@ -754,9 +746,8 @@ impl AppState {
                 if switched {
                     self.buffers.touch_mru(buffer_id);
                     self.prune_inactive_main_docs();
-                    // Selection/search from the previous document must
-                    // not survive a cross-buffer jump (yank would copy
-                    // text from a document that is not displayed).
+                    // Selection/search from the previous document must not survive
+                    // a cross-buffer jump (yank would copy text that is not displayed).
                     self.selection = None;
                     self.hovered_link = None;
                     if self.search.buffer_id != Some(buffer_id) {

@@ -338,8 +338,8 @@ impl AppState {
             return;
         };
         let Some((page, ny)) = f.jump_target() else {
-            // Q18: payloads without a jump target (e.g. `sys.pipe`
-            // cards) are not dismissed by Enter.
+            // Payloads without a jump target (e.g. `sys.pipe` cards) are not
+            // dismissed by Enter.
             return;
         };
         let slot = self.slot_for_pane_id(f.pane_id).unwrap_or(self.active_slot);
@@ -362,8 +362,8 @@ impl AppState {
         }
     }
 
-    /// Pointer left the window (or window lost focus): clear hover state
-    /// and schedule the Tier-1 hover grace timer via `pending_effects`.
+    /// Pointer left the window or it lost focus: clear hover state and
+    /// schedule the Tier-1 hover grace timer.
     pub fn on_pointer_left(&mut self) {
         self.clear_hovered_link();
         if let Some(f) = &mut self.float

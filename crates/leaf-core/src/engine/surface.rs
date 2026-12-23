@@ -1,26 +1,19 @@
 //! What can capture input, and in which order it unwinds.
 //!
-//! `leaf` has three kinds of input owner: exactly one **exclusive
-//! surface** (document, welcome, library, or a document submode such
-//! as visual or magnify), at most one **picker**, and at most one
-//! **float**. They are not peers — the picker sits above a float,
-//! and both sit above the exclusive surface — so the ordering lives
-//! here as one ladder rather than as a `mode` field kept in step
-//! with the payloads by hand.
+//! Exactly one exclusive surface (document, welcome, library, or a document
+//! submode), at most one picker, and at most one float; they are ordered here
+//! as one ladder rather than a `mode` field kept in step with payloads.
 //!
-//! This module holds policy only. `Surfaces` is a snapshot of facts
-//! (`AppState::surfaces`), so every ladder decision is a pure
-//! function that a test can drive without a window, a worker pool,
-//! or a document.
+//! Policy only: `Surfaces` is a snapshot of facts, so ladder decisions are pure
+//! functions a test can drive without a window, worker pool, or document.
 
 use super::{AppState, InputMode};
 use crate::float::{FloatPayload, FloatTier};
 use crate::keymap::OverlayTier;
 use crate::pane::PaneContent;
 
-/// Which content the focused pane holds. Part of the exclusive
-/// surface's identity: an empty pane is the welcome surface, a
-/// library pane is the library surface.
+/// Which content the focused pane holds; part of the exclusive surface's
+/// identity (empty is welcome, library is library).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneKind {
     Empty,
@@ -28,9 +21,8 @@ pub enum PaneKind {
     Document,
 }
 
-/// The register prompt `m` / `'` opened, waiting for its register
-/// key. Carries no other state, but it is what makes the surface
-/// exclusive, so it cannot be inferred from the document alone.
+/// The register prompt `m` / `'` opened, waiting for its register key. It makes
+/// the surface exclusive, so it cannot be inferred from the document alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MarkPending {
     Set,
@@ -110,9 +102,8 @@ pub struct Surfaces {
 }
 
 impl Surfaces {
-    /// The exclusive surface. Two submodes cannot be active at once;
-    /// if they ever are, the order below decides which one wins, so
-    /// the mapping stays total instead of depending on call order.
+    /// The exclusive surface. Two submodes cannot both be active; if they are, the
+    /// order below decides so the mapping stays total, not call-order dependent.
     pub fn exclusive(&self) -> Exclusive {
         if self.visual {
             Exclusive::Visual
@@ -137,9 +128,8 @@ impl Surfaces {
         self.exclusive().mode()
     }
 
-    /// Who consumes a key press. Mirrors the tiers `OverlayTier`
-    /// names: picker, region select, focused float, then the
-    /// exclusive surface.
+    /// Who consumes a key press, mirroring `OverlayTier`: picker, region select,
+    /// focused float, then the exclusive surface.
     pub fn tier(&self) -> OverlayTier {
         if self.picker {
             return OverlayTier::ModalPicker;
@@ -157,11 +147,9 @@ impl Surfaces {
         OverlayTier::None
     }
 
-    /// The `Esc` ladder, in the order `AGENTS.md` states: picker,
-    /// focused float, pending chord, document submode, then
-    /// search/selection. A focused float closes at step two even
-    /// when nothing else is open — that is why it cannot be folded
-    /// into the exclusive surface.
+    /// The `Esc` ladder: picker, focused float, pending chord, document submode,
+    /// then search/selection. A focused float closes at step two even when nothing
+    /// else is open, so it cannot fold into the exclusive surface.
     pub fn escape_plan(&self, has_chord: bool, has_selection_or_search: bool) -> EscPlan {
         if self.picker {
             return EscPlan::ClosePicker;
@@ -182,8 +170,8 @@ impl Surfaces {
     }
 }
 
-/// The projection from `AppState`'s fields to the facts the ladder
-/// needs. Reading the ladder never touches the payloads themselves.
+/// Projects `AppState` fields into the facts the ladder needs; reading the
+/// ladder never touches the payloads themselves.
 impl AppState {
     pub fn surfaces(&self) -> Surfaces {
         let pane = match &self.active_pane().content {
@@ -208,11 +196,8 @@ impl AppState {
         }
     }
 
-    /// Apply the `Esc` ladder, one step per press.
-    ///
-    /// The plan and its execution live here so the UI cannot drift
-    /// from it: before this, the engine returned "clear the search or
-    /// selection" and `leaf-ui` closed a focused float instead.
+    /// Apply the `Esc` ladder, one step per press. Plan and execution live
+    /// together so the UI cannot drift from it.
     pub fn escape(&mut self) {
         if self.input_router.ime_preedit_active {
             return;

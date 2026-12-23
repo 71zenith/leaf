@@ -114,9 +114,8 @@ struct ClipLayer<'a, M> {
     inner: Element<'a, M>,
 }
 
-/// Hardware-clipped layer wrapper: in Iced 0.14 `container().clip(true)` only
-/// narrows `viewport` and does not push a GPU scissor (`with_layer`), so
-/// widgets such as `Image` or overflowing text can bleed past container bounds.
+/// Hardware-clipped layer wrapper: in Iced 0.14 `container().clip(true)` only narrows
+/// `viewport` without a GPU scissor, so images and overflowing text can bleed out.
 pub fn clip_layer<'a, M: 'a>(inner: Element<'a, M>) -> Element<'a, M> {
     ClipLayer { inner }._boxed()
 }

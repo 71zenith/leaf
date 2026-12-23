@@ -1,10 +1,8 @@
 use super::*;
 
 impl AppState {
-    /// Apply one worker event; its effects join the pending queue.
-    /// Tile evictions (lockstep GPU drops) and queued toasts both land
-    /// there — the UI never polls engine state to discover
-    /// worker-originated notifications.
+    /// Apply one worker event; its effects join the pending queue. Tile evictions
+    /// and toasts both land there, so the UI never polls for worker notifications.
     pub fn handle_worker_event(&mut self, event: WorkerEvent) {
         self.handle_worker_event_inner(event);
         self.flush_tile_evictions();
@@ -19,18 +17,13 @@ impl AppState {
                 height,
                 rgba,
             } => {
-                // buffers.get on a stale slotmap id returns None, so
-                // generation needs no separate check.
+                // A stale slotmap id yields None, so generation needs no separate check.
                 let current_epoch = self.buffers.get(tile_id.buffer_id).map(|b| b.reload_epoch);
                 if current_epoch != Some(tile_id.reload_epoch) {
                     return;
                 }
-                // Drop rasters rendered against a stale page aspect
-                // (in-flight when PageMeasured corrected the size):
-                // the same TileId would otherwise keep the distortion.
-                // 5% + min-size gate: legitimate rasters quantize the
-                // aspect by a few % at small sizes; only gross (seed-
-                // aspect) mismatches on real tiles are dropped.
+                // Drop rasters rendered against a stale page aspect: the same
+                // TileId would keep the distortion; 5% + 32px tolerates quantization.
                 let aspect_stale = width.min(height) >= 32
                     && self
                         .buffers
@@ -43,15 +36,8 @@ impl AppState {
                                 && (tile_aspect - page_aspect).abs() / page_aspect > 0.05
                         });
                 if aspect_stale {
-                    // No upload happened: residency is decided here
-                    // before the UI ever sees the raster.
-                    // Stamp the failed-tile suppression ONLY while the
-                    // page is still unmeasured: a PageMeasured clears
-                    // it when it lands. If measurement already landed
-                    // (the common race — cheap measure beats slow
-                    // raster), the re-render below uses the corrected
-                    // size, so suppressing it would strand a blank
-                    // page until the next user input.
+                    // Suppress the failed tile only while unmeasured (PageMeasured
+                    // clears it); after measurement, suppressing would strand a blank page.
                     let unmeasured = self
                         .buffers
                         .get(tile_id.buffer_id)
@@ -97,9 +83,8 @@ impl AppState {
                 page_idx,
                 size,
             } => {
-                // A failed probe reports the unmeasured default: never
-                // overwrite the seed with it, but do clear the
-                // requested key so a later render pass retries.
+                // A failed probe reports the unmeasured default: never overwrite the
+                // seed with it, but clear the requested key so a later render retries.
                 let page_key = crate::buffer::PageKey::new(
                     crate::buffer::BufferVersion::new(buffer_id, reload_epoch),
                     page_idx as u32,
@@ -127,13 +112,11 @@ impl AppState {
                     }
                 }
                 if aspect_changed {
-                    // Cached rasters were resampled to the old aspect:
-                    // the same TileId would keep the distortion forever.
+                    // Cached rasters were resampled to the old aspect; the same TileId would keep the distortion.
                     self.tiles.evict_page(buffer_id, page_idx as u32);
                 }
                 if size_changed {
-                    // T2: only panes showing this buffer need re-render.
-                    // A buffer in no pane needs nothing scheduled at all
+                    // Only panes showing this buffer need re-render; a buffer in no pane needs nothing.
                     for pane in self.layout.iter() {
                         if pane.buffer_id == Some(buffer_id) {
                             self.schedule_renders_for_pane(pane);
@@ -162,8 +145,7 @@ impl AppState {
                 if search_gen != self.search.generation {
                     return;
                 }
-                // Batches streamed by a pre-reload scan must never mix
-                // into post-reload hits (positions refer to old content).
+                // A pre-reload scan's hits must never mix into post-reload results (old positions).
                 if self
                     .buffers
                     .get(buffer_id)
@@ -174,8 +156,7 @@ impl AppState {
                 if self.search.buffer_id != Some(buffer_id) {
                     return;
                 }
-                // Monotonic within a generation: the panic-path
-                // synthetic event reports 0 and must not regress M/N.
+                // Monotonic within a generation: the panic-path event reports 0 and must not regress M/N.
                 self.search.scanned_pages = scanned_pages.max(self.search.scanned_pages);
                 self.search.total_pages = total_pages;
                 self.search.done = done;
@@ -200,10 +181,8 @@ impl AppState {
                                                 && h.norm_x > cur_x + EPS)))
                             })
                         } else {
-                            // Scans run `start_page..total` then `0..start_page`, so
-                            // `cur_p` is scanned first; any preceding page (`0..cur_p`)
-                            // finishes at `done`. Only jump early if `cur_p` itself has
-                            // a hit strictly before the anchor.
+                            // Scans run `start_page..total` then `0..start_page`, so `cur_p` is scanned
+                            // first; only jump early when `cur_p` has a hit strictly before the anchor.
                             done || self.search.hits.iter().any(|h| {
                                 h.page_idx == cur_p
                                     && (h.norm_y < cur_y - EPS
@@ -240,9 +219,8 @@ impl AppState {
                         );
                     }
                 }
-                // Q15: only clone the hits snapshot when a Search picker
-                // is actually open, and even then only on `done` or when
-                // the hit count crosses a 256-hit boundary.
+                // Clone the hits snapshot only for an open Search picker, and only on
+                // `done` or when the hit count crosses a 256-hit boundary.
                 let refresh_picker = done || hits_before / 256 != self.search.hits.len() / 256;
                 if refresh_picker && self.picker.as_ref().is_some_and(|p| p.source.is_search()) {
                     let header_note = self.search_picker_header_note();
@@ -275,10 +253,8 @@ impl AppState {
                 seq,
                 snapshot,
             } => {
-                // A newer verify (queued or in flight on another worker)
-                // supersedes this snapshot: applying ours first would
-                // bump the epoch and get the newer one rejected as
-                // stale, sticking the buffer on old content.
+                // A newer verify supersedes this snapshot: applying ours first would bump
+                // the epoch and get the newer one rejected as stale, sticking old content.
                 if let Some(mailbox) = self.worker_mailbox() {
                     let newer_pending = mailbox.has_newer_reload(buffer_id, seq);
                     mailbox.finish_reload(buffer_id, seq);
@@ -361,9 +337,8 @@ impl AppState {
                 error_msg,
                 temp_crop: _,
             } => {
-                // Out-of-order completions: an older pipe finishing
-                // after a newer one must not clear the newer pipe's
-                // status or overwrite its result card.
+                // Out-of-order completions: an older pipe finishing after a newer one
+                // must not clear the newer pipe's status or overwrite its result card.
                 if seq != 0 && seq <= self.pipe_finished_seq {
                     return;
                 }
@@ -421,16 +396,14 @@ impl AppState {
                 calibre_books,
                 error,
             } => {
-                // Concurrent reloads may finish out of order: only the
-                // newest snapshot applies.
+                // Concurrent reloads may finish out of order: only the newest snapshot applies.
                 if seq < self.library_applied_seq {
                     return;
                 }
                 self.library_applied_seq = seq;
                 if let Some(err) = error {
-                    // Transient query failure (locked db, flaky fs):
-                    // keep the previously loaded books instead of
-                    // wiping every Calibre section for the session.
+                    // Transient query failure (locked db, flaky fs): keep the loaded books
+                    // instead of wiping every Calibre section for the session.
                     self.push_toast(NotifySeverity::Warn, "Calibre query warning", err);
                     for pane in self.layout.iter_mut() {
                         if let Some(lib) = pane.library_mut() {
@@ -443,8 +416,7 @@ impl AppState {
                     return;
                 }
                 self.last_calibre_books = calibre_books;
-                // Reload invalidates in-memory covers + failures: a
-                // replaced cover.jpg must not serve the stale raster.
+                // Reload invalidates covers + failures so a replaced cover.jpg cannot serve a stale raster.
                 self.invalidate_covers();
                 let (items, sections) = build_library_items_and_sections(
                     self.last_calibre_books.clone(),

@@ -82,10 +82,9 @@ impl AppState {
         self.pane_edge_dir(pane_id)
     }
 
-    /// One edge auto-scroll step: scroll the pane toward the edge the
-    /// pointer is held at and extend the selection head to the text
-    /// now under the (stationary) pointer. Returns true while the
-    /// pointer remains in the edge zone (caller re-arms a timer).
+    /// One edge step: scroll toward the held edge and extend the selection
+    /// head to the text now under the pointer. Returns true while still in
+    /// the edge zone (caller re-arms the timer).
     pub fn selection_edge_step(&mut self, pane_id: PaneId) -> bool {
         let Some(dir) = self.selection_edge_dir(pane_id) else {
             return false;
@@ -165,9 +164,8 @@ impl AppState {
         self.schedule_renders_for_slot(slot);
     }
 
-    /// Place the visual cursor at the char under page-relative
-    /// (`nx`, `ny`) when the visual buffer matches `page_key`.
-    /// Returns true when the cursor moved.
+    /// Place the visual cursor at the char under page-relative (`nx`, `ny`)
+    /// when `page_key`'s buffer matches; returns true when moved.
     pub(super) fn move_visual_cursor_to_point(
         &mut self,
         page_key: &crate::buffer::PageKey,
@@ -200,9 +198,9 @@ impl AppState {
         true
     }
 
-    /// Move the dragging selection's head to the char under
-    /// page-relative (`nx`, `ny`) when `page_key` is the selection's
-    /// version. Returns true when the head moved.
+    /// Move the dragging selection's head to the char under page-relative
+    /// (`nx`, `ny`) when `page_key` is the selection's version; returns true
+    /// when moved.
     pub(super) fn move_selection_head_to_point(
         &mut self,
         page_key: &crate::buffer::PageKey,

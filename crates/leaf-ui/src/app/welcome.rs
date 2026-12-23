@@ -159,9 +159,8 @@ impl LeafApp {
             }
         };
 
-        // Shortcut rows come from the effective welcome keymap: each
-        // configured token resolves to its binding label, unbound
-        // tokens (removed in user config) are skipped.
+        // Shortcut rows come from the effective welcome keymap: each token resolves to
+        // its binding label, and tokens unbound in user config are skipped.
         let mut hints = column![].spacing(SPACING_SM);
         for token in &welcome_config.shortcuts {
             if let Some(label) = self.engine.welcome_shortcut_label(token) {
@@ -174,7 +173,7 @@ impl LeafApp {
             .spacing(SPACING_LG)
             .align_x(Horizontal::Center);
 
-        // Single-row "last read" resume link — tasteful, zero bloat.
+        // Single-row "last read" resume link.
         if let Some((path, title, pct)) = self.engine.last_read_book() {
             let resume_rule = container(crate::widgets::hairline_h(rule_color, ui.hairline()))
                 .width(Length::Fixed(rule_width))

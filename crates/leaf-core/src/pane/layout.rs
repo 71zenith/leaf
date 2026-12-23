@@ -205,9 +205,8 @@ impl SpreadRow {
     }
 }
 
-/// Port of Zathura's `zathura/document.c` spread row builder (`pages_per_row`,
-/// `first_page_column` for `spread_offset`, `page_right_to_left`) with a landscape
-/// solo-row override for wide `.cbz` double-page scans (`w > h`).
+/// Port of Zathura's spread row builder (`spread_offset`, reading direction),
+/// plus a landscape solo-row override for wide `.cbz` double-page scans.
 pub fn build_spread_rows(
     page_sizes: &[PageSizePt],
     spread: SpreadMode,
@@ -316,8 +315,7 @@ pub struct ComputedLayout {
     pub total_width_px: f32,
     pub total_height_px: f32,
     pub overscroll_px: f32,
-    /// The viewport this layout was computed for, so scroll limits are
-    /// readable without the caller carrying them around separately.
+    /// Viewport this layout was computed for, so scroll limits need no extra caller state.
     pub viewport_w: f32,
     pub viewport_h: f32,
     pub scroll_x: f32,
@@ -326,8 +324,7 @@ pub struct ComputedLayout {
     pub active_page: u32,
 }
 
-/// Compute effective scale from `ZoomMode` against the active spread row (or max row width)
-/// following `zathura/adjustment.c`.
+/// Effective scale from `ZoomMode` against the anchor row (or max row width), per Zathura.
 fn resolve_scale_with_metrics(
     rows: &[SpreadRow],
     anchor_row: usize,
@@ -367,10 +364,8 @@ fn resolve_scale_with_metrics(
 }
 
 pub fn row_index_for_page(rows: &[SpreadRow], page_idx: u32) -> usize {
-    // Rows are built in strictly increasing `min_page()` order; binary-search
-    // instead of scanning linearly on large documents. Out-of-range pages
-    // (e.g. a stale anchor after a reload shrinks the book) fall back to the
-    // last row, not the first.
+    // Rows are ordered by `min_page()`, so binary-search; out-of-range pages (a
+    // stale anchor after a reload shrinks the book) fall back to the last row.
     let idx = rows.partition_point(|r| r.min_page() <= page_idx);
     if let Some(cand) = idx.checked_sub(1)
         && rows[cand].contains_page(page_idx)
@@ -380,8 +375,7 @@ pub fn row_index_for_page(rows: &[SpreadRow], page_idx: u32) -> usize {
     rows.len().saturating_sub(1)
 }
 
-/// Pick the active page inside a row by largest visible vertical slice
-/// (`doc_y..doc_y+height` ∩ `scroll_y..scroll_y+viewport_h`).
+/// Pick the row's active page by largest visible vertical slice.
 fn pick_active_page(
     pages: &[PositionedPage],
     scroll_y: f32,
@@ -431,8 +425,7 @@ fn scroll_limits(
 }
 
 impl ComputedLayout {
-    /// Maximum scroll offsets. Callers used to re-derive this from the
-    /// totals and their own copy of the viewport.
+    /// Maximum scroll offsets for this layout.
     pub fn scroll_limits(&self) -> (f32, f32) {
         scroll_limits(
             self.total_width_px,
@@ -443,8 +436,7 @@ impl ComputedLayout {
         )
     }
 
-    /// Slice of rows intersecting the vertical document band `[top, bottom]`
-    /// in O(log N) via `partition_point` (rows are ordered by `doc_y`).
+    /// Rows intersecting the vertical band `[top, bottom]`, in O(log N) (rows ordered by `doc_y`).
     pub fn visible_rows_in_band(&self, top: f32, bottom: f32) -> &[PositionedRow] {
         let start = self
             .rows
@@ -478,9 +470,8 @@ impl ComputedLayout {
         row.pages.iter().find(|p| p.page_idx == page_idx)
     }
 
-    /// Page indices of every row intersecting the viewport, in row
-    /// order (duplicates possible when a page spans rows — callers
-    /// only test membership).
+    /// Page indices of every row intersecting the viewport, in row order;
+    /// duplicates are possible and callers only test membership.
     pub fn visible_page_indices(&self) -> Vec<u32> {
         let top = self.scroll_y;
         let bottom = top + self.viewport_h;
@@ -619,9 +610,9 @@ fn compute_layout_uncached(
                     .fold(0.0f32, f32::max);
                 let total_width_px = max_row_w_px.max(viewport_w);
 
-                // Single centre basis for every row : when some row is
-                // wider than the viewport all rows centre on the total width,
-                // when none is, total == viewport_w so this is viewport-centring.
+                // One centre basis for every row: wider-than-viewport rows centre on the
+                // total width, and when none is wider total == viewport_w, so this is
+                // viewport-centring.
                 let basis = total_width_px.max(viewport_w);
                 let mut cursor_y = CONTINUOUS_TOP_PAD_PX;
                 let mut built_rows = Vec::with_capacity(rows.len());
@@ -761,8 +752,7 @@ fn compute_layout_uncached(
     );
     let scroll_y = raw_scroll_y.clamp(0.0, max_scroll_y);
 
-    // Base the pan decision on total content width, not the anchor row's
-    // width: a narrow anchor row in a book with wider rows still pans.
+    // Pan based on total content width, not the anchor row's: a narrow row still pans in a wider book.
     let raw_scroll_x = if total_width_px <= viewport_w {
         0.0
     } else {
@@ -862,10 +852,8 @@ pub fn anchor_from_scroll(
     }
 }
 
-/// Cursor-anchored progressive zoom (keeps the page point under the
-/// cursor stationary while zooming):
-/// Project `(cursor_x, cursor_y)` in unclamped document coordinates, apply `new_scale`,
-/// keep that exact point pinned under `(cursor_x, cursor_y)`, and clamp last.
+/// Cursor-anchored zoom: project the cursor into unclamped document coordinates,
+/// apply `new_scale`, pin that point under the cursor, and clamp last.
 pub fn zoom_around_cursor_with_metrics(
     buffer: &Buffer,
     old_view: &PaneViewSettings,
@@ -970,8 +958,7 @@ fn distance_to_interval(value: f32, start: f32, end: f32) -> f32 {
     }
 }
 
-/// Effective device-pixel scale: logical zoom times the display scale
-/// factor (clamped to HiDPI range). Shared by zoom buckets and raster sizing.
+/// Logical zoom × display scale (HiDPI-clamped), shared by zoom buckets and raster sizing.
 pub(crate) fn effective_raster_scale(logical_scale: f32, scale_factor: f32) -> f32 {
     logical_scale * scale_factor.clamp(1.0, 3.0)
 }
@@ -983,10 +970,8 @@ pub fn quantize_zoom_bucket(logical_scale: f32, scale_factor: f32) -> u16 {
     (effective_scale * 100.0).round().clamp(10.0, 1200.0) as u16
 }
 
-/// Display scroll including the transient smooth-scroll offset
-/// (clamped to the scrollable range). Hit-testing must use this,
-/// not the raw layout scroll, or clicks land on the wrong
-/// char/link mid-animation.
+/// Scroll including the transient smooth-scroll offset, clamped to the
+/// scrollable range. Hit-testing must use this, not raw layout scroll.
 pub fn effective_display_scroll(
     pane: &Pane,
     layout: &ComputedLayout,
@@ -1012,8 +997,7 @@ mod tests {
 
     use super::*;
 
-    /// Test-only copy of the former production wrapper (deleted
-    /// with the `_with_metrics` migration); defaults match production.
+    /// Test-only convenience wrapper over `compute_layout_with_metrics` with default metrics.
     #[allow(clippy::too_many_arguments)]
     fn compute_layout(
         buffer: &Buffer,

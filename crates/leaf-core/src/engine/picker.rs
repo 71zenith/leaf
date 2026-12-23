@@ -38,12 +38,9 @@ impl AppState {
     }
 
     pub fn open_picker(&mut self, source: PickerSource) {
-        // Mouse openers (header chapter, statusline mode) can reach
-        // here from Visual/LinkHints/etc, states the keyboard router
-        // cannot open pickers from: clear pendings, then unwind the
-        // submode fully (exit_submode_to_base alone stops after
-        // clearing visual pendings, which would leave Visual mode
-        // alive under the picker with a stale cursor).
+        // Mouse openers can arrive from Visual/LinkHints/etc, where the keyboard
+        // router cannot open pickers: clear pendings, then unwind fully
+        // (exit_submode_to_base alone leaves Visual alive with a stale cursor).
         self.clear_visual_pendings();
         self.input_router.resolver.clear();
         if matches!(
@@ -75,9 +72,8 @@ impl AppState {
             picker.refresh_search_results(&self.search.hits, self.search_picker_header_note());
         }
         self.picker = Some(picker);
-        // The exclusive picker supersedes the settings menu (the two
-        // must not coexist; Esc would unwind the picker and strand
-        // the menu).
+        // The exclusive picker supersedes the settings menu; Esc would otherwise
+        // unwind the picker and strand the menu.
         if matches!(
             self.float.as_ref().map(|f| &f.payload),
             Some(crate::float::FloatPayload::SettingsMenu { .. })
@@ -132,13 +128,12 @@ impl AppState {
                 picker.query = query.clone();
             }
             if query.trim().chars().count() < 2 {
-                // Below the debounce/min-length gate: clear immediately
-                // (also cancels any in-flight scan via generation bump).
+                // Below the min-length gate: clear now (also cancels in-flight
+                // scans via generation bump).
                 self.start_search_with_options(String::new(), backward, false);
             } else {
-                // Debounce: typing must not restart a whole-book scan (and
-                // flicker the results) on every keystroke; the seq bump
-                // supersedes any previously armed timer.
+                // Debounce so typing doesn't restart a whole-book scan (and flicker
+                // results) each keystroke; the seq bump supersedes any armed timer.
                 self.search_debounce_seq += 1;
                 let seq = self.search_debounce_seq;
                 let delay_ms = crate::config::constants::SEARCH_DEBOUNCE_MS;
@@ -201,8 +196,8 @@ impl AppState {
         }
     }
 
-    /// Consult `Transient` live preview: moves viewport without pushing Jump List,
-    /// triggering SQLite writes, or issuing `AdjacentPrefetch`.
+    /// Transient live preview: move the viewport without Jump List, SQLite writes,
+    /// or `AdjacentPrefetch`.
     pub(super) fn apply_picker_live_preview(&mut self) {
         if !self.config.raw.picker.live_preview {
             return;
@@ -249,9 +244,8 @@ impl AppState {
         }
     }
 
-    /// Restore the active pane's pre-preview anchor/page when live
-    /// preview moved it (and the buffer still matches). Returns
-    /// whether the restore happened.
+    /// Restore the pre-preview anchor/page if live preview moved it and the buffer
+    /// still matches. Returns whether the restore happened.
     fn restore_picker_preview(&mut self, picker: &PickerState) -> bool {
         if !picker.preview_moved {
             return false;
@@ -289,8 +283,8 @@ impl AppState {
             return;
         };
 
-        // Restore pre-preview state before applying committed jump (or early exit
-        // on empty candidates) so live-preview scroll is never stranded.
+        // Restore pre-preview state before the committed jump (or early exit) so
+        // live-preview scroll is never stranded.
         self.restore_picker_preview(&picker);
 
         if picker.source.is_search() {

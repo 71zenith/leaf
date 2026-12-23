@@ -79,8 +79,7 @@ fn skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Result<(), String
     }
 }
 
-/// Minimal pure-Rust SentencePiece Unigram tokenizer parsed from a base64
-/// serialized `ModelProto`.
+/// Minimal pure-Rust SentencePiece Unigram tokenizer parsed from a `ModelProto`.
 pub struct SentencePieceTokenizer {
     pieces: HashMap<String, (i64, f32)>,
     byte_tokens: [Option<i64>; 256],
@@ -187,8 +186,7 @@ impl SentencePieceTokenizer {
         })
     }
 
-    /// Encode text into SentencePiece token IDs using Viterbi max-score
-    /// Unigram segmentation.
+    /// Encodes text to SentencePiece IDs via Viterbi max-score Unigram segmentation.
     pub fn encode(&self, text: &str) -> Vec<i64> {
         let trimmed = text.trim();
         if trimmed.is_empty() {

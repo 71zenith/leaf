@@ -14,8 +14,7 @@ pub struct XdgDirs {
 }
 
 impl XdgDirs {
-    /// Resolve and create `$XDG_CONFIG_HOME/leaf`, `$XDG_DATA_HOME/leaf`,
-    /// `$XDG_STATE_HOME/leaf`, and `$XDG_CACHE_HOME/leaf` on startup.
+    /// Resolve and create the four `$XDG_*_HOME/leaf` directories on startup.
     pub fn ensure_created() -> std::io::Result<Self> {
         let home = env::var_os("HOME")
             .filter(|s| !s.is_empty())
@@ -109,8 +108,7 @@ pub fn init_logging(state_dir: &Path) -> Option<WorkerGuard> {
     init_logging_with_options(state_dir, None, false)
 }
 
-/// Initialize rotating daily `tracing` logs with optional CLI level override
-/// and optional stderr mirroring.
+/// Initialize rotating daily logs with optional CLI level override and stderr mirroring.
 pub fn init_logging_with_options(
     state_dir: &Path,
     log_level: Option<crate::cli::LogLevel>,
@@ -152,8 +150,7 @@ pub fn init_logging_with_options(
     Some(guard)
 }
 
-/// Install a panic hook that logs panic details through `tracing` before
-/// delegating to the previous hook. Idempotent across multiple calls.
+/// Log panics through `tracing` before delegating to the previous hook; idempotent.
 pub fn install_panic_hook() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {

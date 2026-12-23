@@ -35,8 +35,7 @@ impl MagnifyState {
         box_size: (f32, f32),
         limits: MagnifyLimits,
     ) -> Self {
-        // Entering magnify before the first layout report (viewport still
-        // 0x0) must not pin the lens centre to the origin corner.
+        // A 0x0 viewport (before first layout) must not pin the lens to the origin corner.
         let (eff_w, eff_h) = (
             if pane_w < 10.0 { 800.0 } else { pane_w },
             if pane_h < 10.0 { 600.0 } else { pane_h },
@@ -77,9 +76,8 @@ impl MagnifyState {
         last_mouse: (f32, f32),
     ) {
         self.keyboard_reticle = true;
-        // Anchor only on the transition into keyboard reticle. Re-anchoring
-        // on every nudge let gradual mouse drift ratchet the 8px jitter
-        // threshold away from the original mouse position .
+        // Anchor only on the transition into keyboard reticle: re-anchoring every
+        // nudge lets mouse drift ratchet the jitter threshold away from the original.
         if self.reticle_anchor_mouse.is_none() {
             self.reticle_anchor_mouse = Some(last_mouse);
         }
@@ -121,8 +119,8 @@ impl MagnifyState {
     pub fn lens_rect_in_pane(&self, pane_w: f32, pane_h: f32) -> [f32; 4] {
         let w = self.box_size_px.0.min((pane_w - 16.0).max(80.0));
         let h = self.box_size_px.1.min((pane_h - 16.0).max(60.0));
-        // Clamp the centre first (with box/2 + 8px inset where the pane
-        // can accommodate the box), then centre the box on that clamped
+        // Clamp the centre first (with box/2 + 8px inset when the pane fits the box),
+        // then centre the box on it.
         let center_x = if pane_w >= w + 16.0 {
             self.center_pane_pos
                 .0

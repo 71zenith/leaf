@@ -237,8 +237,7 @@ fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), Strin
         .map_err(|e| format!("dicts.db schema init failed: {e}"))
 }
 
-/// Decompression caps: a small archive must not expand into an
-/// unbounded in-memory JSON tree (zip-bomb OOM in the import thread).
+/// Decompression caps so a zip bomb cannot OOM the import thread.
 const MAX_INDEX_BYTES: u64 = 2_000_000;
 const MAX_BANK_BYTES: u64 = 512_000_000;
 const MAX_TOTAL_BANK_BYTES: u64 = 1_000_000_000;
@@ -261,8 +260,7 @@ fn read_capped_entry<R: Read>(
     Ok(bytes)
 }
 
-/// Read + parse one term/meta bank JSON file, charging its bytes
-/// against the cumulative `total_bank_bytes` cap.
+/// Reads one bank JSON, charging its bytes against the cumulative cap.
 fn read_bank_json(
     archive: &mut ZipArchive<File>,
     bank_name: &str,
@@ -478,9 +476,7 @@ pub fn import_yomitan_zip(
     }
 
     if entry_count == 0 && meta_count == 0 {
-        // Nothing usable imported: failing here drops the transaction,
-        // leaving any previous same-title dictionary intact (instead
-        // of replacing it with an empty shell).
+        // Fail so the transaction rolls back, keeping any same-title dictionary intact.
         return Err(format!(
             "no term or metadata entries imported from \"{title}\" (no matching banks or all rows malformed)"
         ));

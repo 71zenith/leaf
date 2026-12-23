@@ -39,10 +39,8 @@ impl AppState {
                 .chapter_title(pane.anchor.anchor_page)
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Page {}", pane.anchor.anchor_page + 1));
-            // Store PAGE-relative fractions (anchor is row-relative;
-            // jumps consume page-relative and convert) — storing the
-            // row-relative anchor would double-apply slot offsets in
-            // dual-spread views.
+            // Store page-relative fractions: jumps consume page-relative and convert,
+            // so storing the row-relative anchor would double-apply slot offsets in spreads.
             let (page_norm_x, page_norm_y) = self.page_norm_for_anchor(self.active_slot);
             (
                 buffer.path.clone(),

@@ -34,11 +34,8 @@ enum TtsCommand {
     Stop,
 }
 
-/// Live Pocket TTS backend backed by `ort` (`load-dynamic`) and `rodio`
-/// on a dedicated worker thread.
-///
-/// Expects INT8 quantized `model.onnx` and `assets.json` inside `model_dir`
-/// (`$XDG_DATA_HOME/leaf/tts` by default). Never downloads files silently.
+/// Live Pocket TTS backend on a dedicated worker thread (`ort` + `rodio`).
+/// Expects INT8 `model.onnx` and `assets.json` in `model_dir`; never downloads.
 pub struct PocketOnnxBackend {
     cmd_tx: StdSender<TtsCommand>,
     active_seq: Arc<AtomicU64>,
@@ -826,9 +823,8 @@ fn worker_loop(
     let mut prefetched: std::collections::VecDeque<PrefetchedAudio> =
         std::collections::VecDeque::with_capacity(PREFETCH_QUEUE_CAP);
     let mut pending_cmd: Option<TtsCommand> = None;
-    // Keep one persistent audio output stream across sentences so we never
-    // re-open PipeWire/PulseAudio/ALSA between sentences (eliminates ~100ms
-    // gaps and audio clicks).
+    // Reuse one audio stream across sentences: reopening PipeWire/PulseAudio/ALSA
+    // causes ~100ms gaps and clicks.
     let mut audio_stream: Option<rodio::OutputStream> = None;
 
     loop {
