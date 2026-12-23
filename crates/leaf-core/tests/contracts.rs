@@ -1303,6 +1303,11 @@ fn chapter_jumps_visual_paragraph_tts_resume_and_unified_pickers() {
         app.active_pane().effective_view().preserve_images,
         !initial_preserve
     );
+    let _ = cmd(&mut app, "view.toggle_preserve_images");
+    // Toggling into Dark/Sepia with preserve_images enabled automatically
+    // populates cached_page_images without needing to press `f` (link hints).
+    let page_key = app.buffers().get(bid).unwrap().page_key(0);
+    assert!(app.cached_page_images(&page_key).is_some());
 }
 
 #[test]

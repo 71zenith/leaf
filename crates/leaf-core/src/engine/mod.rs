@@ -462,7 +462,7 @@ impl AppState {
             search_debounce_seq: 0,
             yank_ring: Vec::new(),
             text_cache: crate::render::LruCache::new(text_cache_pages),
-            image_cache: crate::render::LruCache::new(64),
+            image_cache: crate::render::LruCache::new(256),
             link_cache: crate::render::LruCache::new(link_cache_pages),
             main_docs: HashMap::new(),
             hovered_link: None,

@@ -486,21 +486,23 @@ fn worker_loop(
                                 },
                             );
                             // Pixels are already on their way to the UI; warm
-                            // text + links for this visible EPUB page from our
-                            // hot Document handle so the main thread never
-                            // needs a synchronous EPUB layout on hover/TTS/visual.
-                            if priority == crate::render::RenderPriority::Visible
-                                && matches!(job.format, DocFormat::Epub | DocFormat::Pdf)
-                            {
+                            // text + links for visible EPUB pages and image
+                            // rects for both visible and prefetched PDF/EPUB
+                            // pages so Dark/Sepia `preserve_images` works
+                            // automatically on first display without pressing `f`.
+                            if matches!(job.format, DocFormat::Epub | DocFormat::Pdf) {
                                 let version =
                                     BufferVersion::new(tile_id.buffer_id, tile_id.reload_epoch);
                                 if extracted_epub_pages.len() >= 256 {
                                     extracted_epub_pages.clear();
                                 }
-                                if extracted_epub_pages.insert((version, tile_id.page_idx))
-                                    && let Some(entry) = doc_cache.get(&version)
-                                {
-                                    let (text, links) = if job.format == DocFormat::Epub {
+                                let is_visible = priority == crate::render::RenderPriority::Visible;
+                                let should_extract_epub_meta =
+                                    is_visible && job.format == DocFormat::Epub;
+                                let need_entry =
+                                    extracted_epub_pages.insert((version, tile_id.page_idx));
+                                if need_entry && let Some(entry) = doc_cache.get(&version) {
+                                    let (text, links) = if should_extract_epub_meta {
                                         (
                                             extract_page_text_from_doc(
                                                 &entry.document,

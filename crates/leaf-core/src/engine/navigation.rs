@@ -321,6 +321,7 @@ impl AppState {
             }
         }
         self.persist_pane_doc_state(slot);
+        self.ensure_visible_page_images(slot);
         self.schedule_renders_for_slot(slot);
     }
 
@@ -678,6 +679,7 @@ impl AppState {
         pane_mut.stop_smooth_scroll();
         self.refresh_active_page(slot);
         self.persist_pane_doc_state(slot);
+        self.ensure_visible_page_images(slot);
         self.schedule_renders_for_slot(slot);
     }
 

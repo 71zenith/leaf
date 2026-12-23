@@ -182,39 +182,18 @@ impl LeafApp {
 
                 // Preserve embedded images in original colors when Dark/Sepia
                 // shader is active and `preserve_images` is enabled.
-                if view.shader != leaf_core::pane::ShaderMode::None
-                    && view.preserve_images
-                    && buffer.format != leaf_core::buffer::DocFormat::Cbz
-                    && let Some(images) = self.engine.cached_page_images(&page_key)
-                {
-                    let [cx, cy, cw, ch] = crop_uv;
-                    let cw = cw.max(1e-4);
-                    let ch = ch.max(1e-4);
-                    for &[ix0, iy0, ix1, iy1] in images {
-                        let vx0 = ix0.max(cx);
-                        let vy0 = iy0.max(cy);
-                        let vx1 = ix1.min(cx + cw);
-                        let vy1 = iy1.min(cy + ch);
-                        if vx1 <= vx0 + 1e-4 || vy1 <= vy0 + 1e-4 {
-                            continue;
-                        }
-                        let rx0 = (vx0 - cx) / cw;
-                        let ry0 = (vy0 - cy) / ch;
-                        let rw = (vx1 - vx0) / cw;
-                        let rh = (vy1 - vy0) / ch;
-                        pages.push(DrawPageQuad {
-                            tile_id,
-                            rect: Rectangle {
-                                x: page_x + rx0 * p.width_px,
-                                y: page_y + ry0 * p.height_px,
-                                width: rw * p.width_px,
-                                height: rh * p.height_px,
-                            },
-                            uv_rect: [vx0, vy0, vx1 - vx0, vy1 - vy0],
-                            shader_mode: leaf_core::pane::ShaderMode::None,
-                        });
-                    }
-                }
+                self.push_preserved_image_quads(
+                    &mut pages,
+                    tile_id,
+                    buffer.format,
+                    &page_key,
+                    &view,
+                    crop_uv,
+                    page_x,
+                    page_y,
+                    p.width_px,
+                    p.height_px,
+                );
 
                 // Hovered link visual highlight (`base0D` tint + crisp 1px border).
                 if is_focused
@@ -525,6 +504,58 @@ impl LeafApp {
             ._boxed()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn push_preserved_image_quads(
+        &self,
+        pages: &mut Vec<DrawPageQuad>,
+        tile_id: Option<leaf_core::render::TileId>,
+        format: leaf_core::buffer::DocFormat,
+        page_key: &leaf_core::buffer::PageKey,
+        view: &leaf_core::config::PaneViewSettings,
+        crop_uv: [f32; 4],
+        page_x: f32,
+        page_y: f32,
+        page_width: f32,
+        page_height: f32,
+    ) {
+        if view.shader == leaf_core::pane::ShaderMode::None
+            || !view.preserve_images
+            || format == leaf_core::buffer::DocFormat::Cbz
+        {
+            return;
+        }
+        let Some(images) = self.engine.cached_page_images(page_key) else {
+            return;
+        };
+        let [cx, cy, cw, ch] = crop_uv;
+        let cw = cw.max(1e-4);
+        let ch = ch.max(1e-4);
+        for &[ix0, iy0, ix1, iy1] in images {
+            let vx0 = ix0.max(cx);
+            let vy0 = iy0.max(cy);
+            let vx1 = ix1.min(cx + cw);
+            let vy1 = iy1.min(cy + ch);
+            if vx1 <= vx0 + 1e-4 || vy1 <= vy0 + 1e-4 {
+                continue;
+            }
+            let rx0 = (vx0 - cx) / cw;
+            let ry0 = (vy0 - cy) / ch;
+            let rw = (vx1 - vx0) / cw;
+            let rh = (vy1 - vy0) / ch;
+            pages.push(DrawPageQuad {
+                tile_id,
+                rect: Rectangle {
+                    x: page_x + rx0 * page_width,
+                    y: page_y + ry0 * page_height,
+                    width: rw * page_width,
+                    height: rh * page_height,
+                },
+                uv_rect: [vx0, vy0, vx1 - vx0, vy1 - vy0],
+                shader_mode: leaf_core::pane::ShaderMode::None,
+            });
+        }
+    }
+
     pub(super) fn view_magnify_lens(
         &self,
         ui: &UiTheme,
@@ -569,6 +600,32 @@ impl LeafApp {
                 magnify_bucket,
             );
 
+        let page_key = buffer.page_key(target_page.page_idx);
+        let crop_uv = self.engine.page_crop_uv(&page_key);
+        let mut pages = vec![DrawPageQuad {
+            tile_id,
+            rect: Rectangle {
+                x: draw_x,
+                y: draw_y,
+                width: zoomed_width,
+                height: zoomed_height,
+            },
+            uv_rect: crop_uv,
+            shader_mode: view.shader,
+        }];
+        self.push_preserved_image_quads(
+            &mut pages,
+            tile_id,
+            buffer.format,
+            &page_key,
+            &view,
+            crop_uv,
+            draw_x,
+            draw_y,
+            zoomed_width,
+            zoomed_height,
+        );
+
         let program = ViewportProgram {
             pane_id: pane.id,
             interactive: false,
@@ -582,19 +639,7 @@ impl LeafApp {
             sepia_ink: ui.palette.sepia_ink,
             wheel_scroll_px: self.engine.config().raw.view.wheel_scroll_px,
             wheel_zoom_step: self.engine.config().raw.view.wheel_zoom_step,
-            pages: vec![DrawPageQuad {
-                tile_id,
-                rect: Rectangle {
-                    x: draw_x,
-                    y: draw_y,
-                    width: zoomed_width,
-                    height: zoomed_height,
-                },
-                uv_rect: self
-                    .engine
-                    .page_crop_uv(&buffer.page_key(target_page.page_idx)),
-                shader_mode: view.shader,
-            }],
+            pages,
             frame_rects: vec![DrawSolidRect {
                 rect: Rectangle {
                     x: draw_x,

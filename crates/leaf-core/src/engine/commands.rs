@@ -249,6 +249,7 @@ impl AppState {
                     ShaderMode::Sepia => ShaderMode::None,
                 };
                 pane.overrides.shader = Some(next);
+                self.ensure_visible_page_images(self.active_slot);
             }
             "view.toggle_spread" => {
                 let pane = self.active_pane_mut();
@@ -534,6 +535,9 @@ impl AppState {
             "view.toggle_preserve_images" => {
                 let next = !self.active_pane().effective_view().preserve_images;
                 self.active_pane_mut().overrides.preserve_images = Some(next);
+                if next {
+                    self.ensure_visible_page_images(self.active_slot);
+                }
                 self.persist_pane_doc_state(self.active_slot);
                 self.push_toast(
                     NotifySeverity::Info,
@@ -709,8 +713,14 @@ impl AppState {
         match key {
             "shader" => match val {
                 "none" => pane.overrides.shader = Some(ShaderMode::None),
-                "dark" => pane.overrides.shader = Some(ShaderMode::Dark),
-                "sepia" => pane.overrides.shader = Some(ShaderMode::Sepia),
+                "dark" => {
+                    pane.overrides.shader = Some(ShaderMode::Dark);
+                    self.ensure_visible_page_images(self.active_slot);
+                }
+                "sepia" => {
+                    pane.overrides.shader = Some(ShaderMode::Sepia);
+                    self.ensure_visible_page_images(self.active_slot);
+                }
                 _ => {
                     self.push_toast(
                         NotifySeverity::Warn,
@@ -720,7 +730,10 @@ impl AppState {
                 }
             },
             "preserve_images" => match val {
-                "true" | "on" | "1" => pane.overrides.preserve_images = Some(true),
+                "true" | "on" | "1" => {
+                    pane.overrides.preserve_images = Some(true);
+                    self.ensure_visible_page_images(self.active_slot);
+                }
                 "false" | "off" | "0" => pane.overrides.preserve_images = Some(false),
                 _ => {
                     self.push_toast(

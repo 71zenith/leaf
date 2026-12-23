@@ -135,6 +135,38 @@ impl AppState {
         Some(arc)
     }
 
+    /// Ensure image bounding boxes are cached for the visible pages in `slot`
+    /// when Dark/Sepia `preserve_images` is active, so images never render
+    /// inverted while waiting for a user action like link hints (`f`).
+    pub(in crate::engine) fn ensure_visible_page_images(&mut self, slot: SplitSlot) {
+        let pane = self.layout.active_pane(slot);
+        let view = pane.effective_view();
+        if view.shader == ShaderMode::None || !view.preserve_images {
+            return;
+        }
+        let Some(buffer_id) = pane.buffer_id else {
+            return;
+        };
+        let Some(buffer) = self.buffers.get(buffer_id) else {
+            return;
+        };
+        if buffer.format == DocFormat::Cbz {
+            return;
+        }
+        let version = buffer.version();
+        let active_page = pane.active_page;
+        let pages: Vec<u32> = self
+            .try_layout_for(slot)
+            .map(|l| l.visible_page_indices())
+            .unwrap_or_else(|| vec![active_page]);
+        for page_idx in pages {
+            let key = crate::buffer::PageKey::new(version, page_idx);
+            if self.image_cache.peek(&key).is_none() {
+                let _ = self.ensure_page_images(buffer_id, page_idx);
+            }
+        }
+    }
+
     pub(in crate::engine) fn prune_inactive_main_docs(&mut self) {
         let mut active: SmallVec<[crate::buffer::BufferVersion; 2]> = SmallVec::new();
         for pane in self.layout.iter() {
