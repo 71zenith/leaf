@@ -231,6 +231,11 @@ pub enum WorkerEvent {
         rgba: Arc<[u8]>,
     },
     Tts(crate::tts::TtsEvent),
+    DownloadFinished {
+        label: String,
+        dict_zip: Option<PathBuf>,
+        error: Option<String>,
+    },
     CoverFailed {
         generation: u64,
         item_key: String,

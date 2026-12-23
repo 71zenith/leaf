@@ -45,6 +45,11 @@ discord-rich-presence = "1.1"
 unicode-normalization = "0.1"
 blake3 = "1.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+percent-encoding = "2.3"
+half = "2.7"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+ureq = "3"
 
 [dev-dependencies]
 tempfile = "3"

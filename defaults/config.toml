@@ -13,8 +13,6 @@ which_key_delay_ms = 300           # ms before passive which-key opens (0 = inst
 
 # Notifications
 toast_position = "top-right"       # "top-right" | "top-left" | "bottom-right" | "bottom-left"
-toast_max_items = 5                # notifications kept on screen
-toast_duration_ms = 3500           # default info toast dwell time (ms)
 
 [window]
 width = 1280.0                     # initial window width (px)
@@ -98,7 +96,6 @@ magnify_click_exit = true          # plain click exits magnify
 [search]
 case_mode = "smart"                # "smart" | "insensitive" | "sensitive"
 whole_word = false                 # match whole words only
-incremental = true                 # live-search as you type (false = Enter only)
 wrap = true                        # wrap n/N search across book boundaries
 
 [picker]
@@ -127,9 +124,6 @@ model_dir = ""                     # empty = $XDG_DATA_HOME/leaf/tts
 voice = "alba"                     # built-in Pocket TTS preset voice
 speed = 1.0                        # playback speed (0.5..=2.0, pitch-preserving WSOLA)
 volume = 1.0                       # playback volume (0.0..=2.0)
-pause_ms = 140                     # inter-sentence pause in ms (0..=2000)
-clause_split_chars = 160           # split long sentences at clause boundaries (60..=1000)
-prefetch_sentences = 3             # lookahead sentences synthesized ahead (1..=5)
 auto_scroll = true                 # follow spoken sentence across pages
 skip_headers_footers = true        # skip running headers, footers, and page numbers
 
@@ -177,9 +171,7 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "SPC f l" = { cmd = "library.open", desc = "library" }
 "SPC s y" = { cmd = "picker.yanks", desc = "yank ring" }
 "SPC e s" = { cmd = "session.toggle", desc = "toggle session" }
-"SPC e t" = { cmd = "session.start", args = ["25"], desc = "25m focus session" }
 "SPC e p" = { cmd = "session.pause", desc = "pause/resume session" }
-"SPC e x" = { cmd = "session.stop", desc = "stop session" }
 "SPC e i" = { cmd = "session.stats", desc = "session stats" }
 "SPC t z" = { cmd = "view.toggle_zen", desc = "zen mode" }
 "SPC t q" = { cmd = "view.settings_menu", desc = "quick settings" }
@@ -207,8 +199,6 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "PageUp" = "nav.prev_page"
 "] ]" = { cmd = "nav.next_chapter", desc = "next chapter" }
 "[ [" = { cmd = "nav.prev_chapter", desc = "prev chapter" }
-"] d" = { cmd = "diff.next", desc = "next diff page" }
-"[ d" = { cmd = "diff.prev", desc = "prev diff page" }
 "%" = { cmd = "nav.goto_percent", desc = "jump to percent" }
 "C-d" = "nav.half_page_down"
 "C-u" = "nav.half_page_up"
@@ -243,7 +233,6 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "SPC t p" = { cmd = "view.toggle_scroll_mode", desc = "scroll mode" }
 "SPC t r" = { cmd = "view.toggle_direction", desc = "reading direction" }
 "SPC t c" = { cmd = "view.toggle_crop", desc = "crop margins" }
-"SPC t v" = { cmd = "diff.toggle", desc = "toggle document diff" }
 "SPC t h" = { cmd = "view.toggle_header", desc = "toggle header" }
 "SPC t b" = { cmd = "view.toggle_statusline", desc = "toggle statusline" }
 "SPC t g" = { cmd = "view.toggle_progress_bar", desc = "toggle progress bar" }
@@ -268,14 +257,8 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "SPC a [" = { cmd = "tts.volume_down", desc = "quieter TTS" }
 "SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
 "SPC h a" = { cmd = "highlight.add", desc = "highlight selection" }
-"SPC h 1" = { cmd = "highlight.add", args = ["yellow"], desc = "highlight yellow" }
-"SPC h 2" = { cmd = "highlight.add", args = ["green"], desc = "highlight green" }
-"SPC h 3" = { cmd = "highlight.add", args = ["blue"], desc = "highlight blue" }
-"SPC h 4" = { cmd = "highlight.add", args = ["red"], desc = "highlight red" }
-"SPC h 5" = { cmd = "highlight.add", args = ["purple"], desc = "highlight purple" }
 "SPC h c" = { cmd = "highlight.set_color", desc = "cycle highlight color" }
 "SPC h d" = { cmd = "highlight.remove", desc = "remove highlight" }
-"SPC h l" = { cmd = "picker.highlights", desc = "highlights" }
 "SPC h e" = { cmd = "highlight.export", desc = "export highlights" }
 
 [keymap.welcome]

@@ -221,6 +221,7 @@ pub struct RawCandidate {
     pub primary: String,
     pub marginalia: String,
     pub mru_rank: Option<usize>,
+    pub frecency_boost: i64,
     pub payload: PickerPayload,
 }
 
@@ -250,6 +251,7 @@ impl RawCandidate {
             primary,
             marginalia,
             mru_rank: None,
+            frecency_boost: 0,
             payload,
         }
     }
@@ -258,6 +260,28 @@ impl RawCandidate {
         self.mru_rank = mru_rank;
         self
     }
+
+    fn with_frecency_boost(mut self, boost: i64) -> Self {
+        self.frecency_boost = boost;
+        self
+    }
+}
+
+/// Time-decayed command frecency score (zoxide/Mozilla-style buckets).
+pub fn command_frecency_score(count: u32, last_used_at: i64, now_unix: i64) -> f64 {
+    let age_secs = now_unix.saturating_sub(last_used_at).max(0);
+    let weight = if age_secs < 3_600 {
+        4.0
+    } else if age_secs < 86_400 {
+        2.0
+    } else if age_secs < 604_800 {
+        1.0
+    } else if age_secs < 2_592_000 {
+        0.5
+    } else {
+        0.25
+    };
+    count as f64 * weight
 }
 
 /// Fuzzy-score one raw candidate against `pattern`: primary-label
@@ -281,8 +305,8 @@ fn score_raw_candidate(
     };
 
     let total_score = match (primary_score, marginalia_score) {
-        (Some(score), _) => (score as i64) * 10 + 10_000,
-        (None, Some(score)) => score as i64,
+        (Some(score), _) => (score as i64) * 10 + 10_000 + item.frecency_boost.min(500),
+        (None, Some(score)) => score as i64 + item.frecency_boost.min(200),
         (None, None) => return None,
     };
     primary_indices.sort_unstable();
@@ -306,6 +330,8 @@ pub struct PickerContext<'a> {
     pub recent_files: &'a [RecentFileEntry],
     pub bookmarks: &'a [BookmarkEntry],
     pub mru_ex_commands: &'a [String],
+    pub command_frecency: &'a HashMap<String, (u32, i64)>,
+    pub now_unix_secs: i64,
     pub search_hits: &'a [SearchHit],
     pub yank_ring: &'a [String],
     pub highlights: &'a [crate::highlights::HighlightEntry],
@@ -639,7 +665,8 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 }
             }
 
-            ctx.commands
+            let mut items: Vec<RawCandidate> = ctx
+                .commands
                 .all()
                 .map(|spec| {
                     let alias_str = if spec.aliases.is_empty() {
@@ -660,6 +687,12 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                             .filter_map(|a| mru_map.get(a).copied())
                             .min()
                     });
+                    let frec = std::iter::once(spec.name)
+                        .chain(spec.aliases.iter().copied())
+                        .filter_map(|k| ctx.command_frecency.get(k))
+                        .map(|&(count, ts)| command_frecency_score(count, ts, ctx.now_unix_secs))
+                        .fold(0.0_f64, f64::max);
+                    let frecency_boost = (frec * 20.0).round() as i64;
                     RawCandidate::new(
                         spec.name.to_owned(),
                         marginalia,
@@ -669,8 +702,22 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                         },
                     )
                     .with_mru_rank(mru_rank)
+                    .with_frecency_boost(frecency_boost)
                 })
-                .collect()
+                .collect();
+            // Sort commands by frecency descending, then MRU recency, then name.
+            items.sort_by(|a, b| {
+                b.frecency_boost
+                    .cmp(&a.frecency_boost)
+                    .then_with(|| match (a.mru_rank, b.mru_rank) {
+                        (Some(x), Some(y)) => x.cmp(&y),
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (None, None) => std::cmp::Ordering::Equal,
+                    })
+                    .then_with(|| a.primary.cmp(&b.primary))
+            });
+            items
         }
         PickerSource::Buffers => {
             // MRU-sorted with the alternate buffer pre-selected at index 0.
@@ -947,5 +994,15 @@ mod tests {
         s.insert(byte, 'x');
         assert_eq!(s, "αxβγ");
         assert_eq!(PickerEdit::MoveLeft, PickerEdit::MoveLeft);
+    }
+
+    #[test]
+    fn command_frecency_decays_by_age_and_rewards_frequency() {
+        let now = 1_700_000_000;
+        let recent_single = super::command_frecency_score(1, now - 60, now);
+        let old_single = super::command_frecency_score(1, now - 10 * 86_400, now);
+        let frequent_old = super::command_frecency_score(20, now - 10 * 86_400, now);
+        assert!(recent_single > old_single);
+        assert!(frequent_old > recent_single);
     }
 }

@@ -27,6 +27,17 @@ impl AppState {
         self.flush_tile_evictions();
     }
 
+    fn start_ocr_region(&mut self, lookup_dict: bool) {
+        if !self.require_open_doc() {
+            return;
+        }
+        if lookup_dict {
+            self.enter_dict_ocr_region();
+        } else {
+            self.enter_region_select(Some("ocr".to_owned()));
+        }
+    }
+
     fn reset_active_anchor_and_rerender(&mut self, sync_analytics: bool) {
         let pane = self.active_pane_mut();
         pane.anchor.anchor_page = pane.active_page;
@@ -101,7 +112,6 @@ impl AppState {
                 }
             }
             "picker.annotations" => self.open_picker(PickerSource::Annotations),
-            "picker.highlights" => self.open_picker(PickerSource::Highlights),
             "picker.search" => {
                 if self.require_open_doc() {
                     self.open_picker(PickerSource::Search { backward: false });
@@ -176,28 +186,6 @@ impl AppState {
                     "Library cover size",
                     format!("{:.0}px", self.config.raw.calibre.card_width),
                 );
-            }
-            "notify.clear" => {
-                self.toasts.clear();
-            }
-            "notify.history" => {
-                let text = if self.toasts.history().is_empty() {
-                    "No notifications yet.".to_owned()
-                } else {
-                    self.toasts
-                        .history()
-                        .iter()
-                        .map(|t| {
-                            if t.body.is_empty() {
-                                t.title.clone()
-                            } else {
-                                format!("{} — {}", t.title, t.body)
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                self.open_centered_text_card("Notifications".to_owned(), text, 440.0, 340.0);
             }
             "library.toggle_view" => self.with_active_library(|lib, viewport_w, viewport_h| {
                 lib.toggle_view_mode(viewport_w, viewport_h)
@@ -486,11 +474,7 @@ impl AppState {
                     self.enter_region_select(inv.args.first().cloned());
                 }
             }
-            "pipe.ocr" => {
-                if self.require_open_doc() {
-                    self.enter_region_select(Some("ocr".to_owned()));
-                }
-            }
+            "pipe.ocr" => self.start_ocr_region(false),
             "dict.lookup" => {
                 let term = inv.args.join(" ");
                 if term.trim().is_empty() {
@@ -523,16 +507,11 @@ impl AppState {
             "tts.prev" => self.tts_step_sentence(false),
             "tts.next_paragraph" => self.tts_step_paragraph(true),
             "tts.prev_paragraph" => self.tts_step_paragraph(false),
-            "session.start" => {
-                let mins = inv.args.first().and_then(|s| s.parse::<u64>().ok());
-                self.session_start(mins);
-            }
             "session.toggle" => {
                 let mins = inv.args.first().and_then(|s| s.parse::<u64>().ok());
                 self.session_toggle(mins);
             }
             "session.pause" => self.session_pause_toggle(),
-            "session.stop" => self.session_stop(),
             "session.stats" => self.session_show_stats(),
             "picker.themes" => self.open_picker(PickerSource::Themes),
             "discord.toggle" => {
@@ -549,9 +528,6 @@ impl AppState {
             "workspace.load" => self.workspace_load(&inv.args.join(" ")),
             "workspace.delete" => self.workspace_delete(&inv.args.join(" ")),
             "picker.workspaces" => self.open_picker(PickerSource::Workspaces),
-            "diff.toggle" => self.diff_toggle(),
-            "diff.next" => self.diff_step_page(true),
-            "diff.prev" => self.diff_step_page(false),
             "search.toggle_case" => {
                 use crate::config::SearchCaseMode;
                 let next = match self.config.raw.search.case_mode {
@@ -600,11 +576,7 @@ impl AppState {
                     self.jump_to_page(self.active_slot, target, 0.0, true);
                 }
             }
-            "dict.ocr" => {
-                if self.require_open_doc() {
-                    self.enter_dict_ocr_region();
-                }
-            }
+            "dict.ocr" => self.start_ocr_region(true),
             "view.toggle_preserve_images" => {
                 let next = !self.active_pane().effective_view().preserve_images;
                 self.active_pane_mut().overrides.preserve_images = Some(next);
@@ -666,12 +638,19 @@ impl AppState {
                         .and_then(|b| b.path.parent())
                         .map(|p| p.to_path_buf())
                 {
-                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-                    self.push_toast(
-                        NotifySeverity::Info,
-                        "Opening folder",
-                        dir.to_string_lossy().into_owned(),
-                    );
+                    if let Err(err) = open::that_detached(&dir) {
+                        self.push_toast(
+                            NotifySeverity::Error,
+                            "Failed to open folder",
+                            err.to_string(),
+                        );
+                    } else {
+                        self.push_toast(
+                            NotifySeverity::Info,
+                            "Opening folder",
+                            dir.to_string_lossy().into_owned(),
+                        );
+                    }
                 } else {
                     self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
                 }
@@ -780,7 +759,7 @@ impl AppState {
             self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :set <key> <value>",
-                "Keys: shader, preserve_images, highlight_color, spread, spread_offset, direction, scroll_mode, crop_margins, sync_scroll, zen, smooth_scroll, show_header, show_statusline, show_progress_bar, font_family, scroll_step_px, zoom_step, wheel_zoom_step, half_page_ratio, wheel_scroll_px, prefetch_pages, search.wrap, search.whole_word, tts.pause_ms, tts.clause_split_chars, tts.prefetch_sentences, dict.ocr_pipe, epub.enabled|font_family|font_size|page_width|page_height|margin",
+                "Keys: shader, preserve_images, highlight_color, spread, spread_offset, direction, scroll_mode, crop_margins, sync_scroll, zen, smooth_scroll, show_header, show_statusline, show_progress_bar, font_family, scroll_step_px, zoom_step, wheel_zoom_step, half_page_ratio, wheel_scroll_px, prefetch_pages, search.wrap, search.whole_word, dict.ocr_pipe, epub.enabled|font_family|font_size|page_width|page_height|margin",
             );
             return;
         }
@@ -981,28 +960,6 @@ impl AppState {
                     self.config.raw.view.sync_scroll = b;
                     self.sync_scroll = b;
                 }
-            }
-            "tts.pause_ms" => {
-                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer ms") else {
-                    return;
-                };
-                self.config.raw.tts.pause_ms = v;
-                self.config.raw.sanitize();
-            }
-            "tts.clause_split_chars" => {
-                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer chars")
-                else {
-                    return;
-                };
-                self.config.raw.tts.clause_split_chars = v;
-                self.config.raw.sanitize();
-            }
-            "tts.prefetch_sentences" => {
-                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer 1..5") else {
-                    return;
-                };
-                self.config.raw.tts.prefetch_sentences = v;
-                self.config.raw.sanitize();
             }
             "dict.ocr_pipe" => {
                 self.config.raw.dict.ocr_pipe = val.trim().to_owned();

@@ -2,84 +2,16 @@ use std::collections::HashMap;
 
 /// Decode a standard base64 string (ignoring ASCII whitespace).
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    fn val(b: u8) -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf = [0u8; 4];
-    let mut count = 0usize;
-    let mut pad = 0usize;
-
-    for &b in input.as_bytes() {
-        if b.is_ascii_whitespace() {
-            continue;
-        }
-        if b == b'=' {
-            buf[count] = 0;
-            count += 1;
-            pad += 1;
-        } else {
-            buf[count] = val(b).ok_or_else(|| format!("invalid base64 byte: {b}"))?;
-            count += 1;
-        }
-        if count == 4 {
-            let n = ((buf[0] as u32) << 18)
-                | ((buf[1] as u32) << 12)
-                | ((buf[2] as u32) << 6)
-                | (buf[3] as u32);
-            out.push((n >> 16) as u8);
-            if pad < 2 {
-                out.push((n >> 8) as u8);
-            }
-            if pad < 1 {
-                out.push(n as u8);
-            }
-            count = 0;
-            pad = 0;
-        }
-    }
-    if count != 0 {
-        return Err("truncated base64 input".to_owned());
-    }
-    Ok(out)
+    use base64::Engine as _;
+    let compact: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(&compact)
+        .map_err(|e| format!("invalid base64 input: {e}"))
 }
 
 /// Convert an IEEE-754 binary16 (half-precision float) bit pattern to `f32`.
 pub fn f16_to_f32(bits: u16) -> f32 {
-    let sign = ((bits >> 15) as u32) << 31;
-    let exp = ((bits >> 10) & 0x1F) as u32;
-    let mant = (bits & 0x03FF) as u32;
-
-    let out_bits = if exp == 0 {
-        if mant == 0 {
-            sign
-        } else {
-            // Subnormal binary16 -> normalized f32.
-            let mut m = mant;
-            let mut e = -1i32;
-            while (m & 0x0400) == 0 {
-                m <<= 1;
-                e -= 1;
-            }
-            m &= 0x03FF;
-            let f32_exp = (127 - 15 + 1 + e) as u32;
-            sign | (f32_exp << 23) | (m << 13)
-        }
-    } else if exp == 0x1F {
-        sign | (0xFF << 23) | (mant << 13)
-    } else {
-        let f32_exp = exp + (127 - 15);
-        sign | (f32_exp << 23) | (mant << 13)
-    };
-    f32::from_bits(out_bits)
+    half::f16::from_bits(bits).to_f32()
 }
 
 /// Decode a base64-encoded little-endian float16 blob into `Vec<f32>`.

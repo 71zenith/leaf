@@ -81,24 +81,6 @@ impl AppState {
             row(None, "zen", "Zen mode", on_off(self.zen_mode)),
             row(
                 None,
-                "header",
-                "Show header",
-                on_off(self.config.raw.view.show_header),
-            ),
-            row(
-                None,
-                "statusline",
-                "Show statusline",
-                on_off(self.config.raw.view.show_statusline),
-            ),
-            row(
-                None,
-                "progress_bar",
-                "Progress bar",
-                on_off(self.config.raw.view.show_progress_bar),
-            ),
-            row(
-                None,
                 "highlight_color",
                 "Highlight color",
                 self.config
@@ -114,7 +96,6 @@ impl AppState {
                 "Theme",
                 self.config.raw.theme.name.clone(),
             ),
-            row(None, "diff", "Document diff", on_off(self.diff_active())),
             row(
                 None,
                 "discord",
@@ -125,14 +106,12 @@ impl AppState {
                 None,
                 "session_pause",
                 "Session",
-                self.session_status_label()
-                    .unwrap_or_else(|| "STOPPED".to_owned()),
-            ),
-            row(
-                None,
-                "session_eta",
-                "Statusline ETA",
-                on_off(self.config.raw.session.statusline_eta),
+                match &self.reading_session {
+                    Some(s) if s.paused_at.is_some() => "PAUSED",
+                    Some(_) => "ACTIVE",
+                    None => "OFF",
+                }
+                .to_owned(),
             ),
             row(None, "session_stats", "Reading stats", String::new()),
             row(Some("NAVIGATE"), "toc", "Table of contents", String::new()),
@@ -147,12 +126,7 @@ impl AppState {
                 speed: self.config.raw.tts.speed,
                 volume: self.config.raw.tts.volume,
                 model_ready: {
-                    let configured = self.config.raw.tts.model_dir.trim();
-                    let dir = if configured.is_empty() {
-                        self.xdg.data_dir.join("tts")
-                    } else {
-                        crate::config::expand_tilde(Path::new(configured))
-                    };
+                    let dir = self.tts_model_dir();
                     dir.join("model.onnx").is_file() && dir.join("assets.json").is_file()
                 },
             },

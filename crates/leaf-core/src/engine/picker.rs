@@ -27,6 +27,8 @@ impl AppState {
             recent_files: &self.recent_files,
             bookmarks,
             mru_ex_commands: &self.mru_ex_commands,
+            command_frecency: &self.command_frecency,
+            now_unix_secs: self.clock.unix_secs(),
             search_hits: &self.search.hits,
             yank_ring: &self.yank_ring,
             highlights: self.highlights.all(),
@@ -128,12 +130,6 @@ impl AppState {
         if let Some(backward) = search_info {
             if let Some(picker) = &mut self.picker {
                 picker.query = query.clone();
-            }
-            if !self.config.raw.search.incremental {
-                if query.trim().is_empty() {
-                    self.start_search_with_options(String::new(), backward, false);
-                }
-                return;
             }
             if query.trim().chars().count() < 2 {
                 // Below the debounce/min-length gate: clear immediately
@@ -446,6 +442,18 @@ impl AppState {
     }
 
     pub(super) fn record_ex_mru(&mut self, token: String) {
+        if let Some(cmd) = token.split_whitespace().next() {
+            let now = self.clock.unix_secs();
+            let entry = self
+                .command_frecency
+                .entry(cmd.to_owned())
+                .or_insert((0, now));
+            entry.0 = entry.0.saturating_add(1);
+            entry.1 = now;
+            if let Some(store) = &self.store {
+                store.record_command_frecency(cmd.to_owned(), now);
+            }
+        }
         self.mru_ex_commands.retain(|s| s != &token);
         self.mru_ex_commands.insert(0, token);
         if self.mru_ex_commands.len() > 50 {

@@ -26,8 +26,6 @@ impl ConfigFile {
         }
 
         self.general.which_key_delay_ms = self.general.which_key_delay_ms.min(10_000);
-        self.general.toast_max_items = self.general.toast_max_items.clamp(1, 20);
-        self.general.toast_duration_ms = self.general.toast_duration_ms.clamp(500, 30_000);
         if self.general.hint_chars.trim().chars().count() < 4 {
             self.general.hint_chars = defaults.general.hint_chars.clone();
         }
@@ -76,9 +74,6 @@ impl ConfigFile {
         }
         clamp!(tts.speed, 0.5, 2.0);
         clamp!(tts.volume, 0.0, 2.0);
-        self.tts.pause_ms = self.tts.pause_ms.min(2000);
-        self.tts.clause_split_chars = self.tts.clause_split_chars.clamp(60, 1000);
-        self.tts.prefetch_sentences = self.tts.prefetch_sentences.clamp(1, 5);
 
         clamp_font!(chrome, picker, overlay, caption);
     }

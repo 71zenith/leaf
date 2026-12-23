@@ -1,27 +1,12 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
 
+use clap::{CommandFactory, Parser, ValueEnum};
+
 use crate::config::expand_tilde;
 
-pub const HELP_TEXT: &str = "\
-Usage: leaf [OPTIONS] [PATH ...]
-
-Options:
-  -h, --help                Print help and exit
-  -V, --version               Print version and exit
-      --print-default-config  Print built-in default config.toml and exit
-  -c, --config <PATH>         Load an alternate config.toml (persists on :config.reload)
-      --no-config           Ignore user config.toml and use built-in defaults
-  -p, --page <PAGE>         Jump to a 1-based page number or PDF label on first file
-      --library             Open directly into the library pane
-      --zen                 Start in zen mode
-      --log-level <LEVEL>   Log level: error, warn, info, debug, trace
-      --log-stderr          Mirror logs to stderr in addition to the log file
-      --                    Stop parsing flags
-";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LogLevel {
     Error,
     Warn,
@@ -31,17 +16,6 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "error" => Some(Self::Error),
-            "warn" => Some(Self::Warn),
-            "info" => Some(Self::Info),
-            "debug" => Some(Self::Debug),
-            "trace" => Some(Self::Trace),
-            _ => None,
-        }
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Error => "error",
@@ -74,27 +48,53 @@ pub struct CliArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
     Run(CliArgs),
-    Help(&'static str),
+    Help(String),
     Version(String),
     PrintDefaultConfig(&'static str),
 }
 
-fn require_value(
-    flag: &str,
-    inline: Option<&str>,
-    iter: &mut impl Iterator<Item = std::ffi::OsString>,
-) -> std::result::Result<String, String> {
-    if let Some(val) = inline {
-        if val.is_empty() {
-            return Err(format!("missing value for {flag}\n\n{HELP_TEXT}"));
-        }
-        return Ok(val.to_owned());
-    }
-    let next = iter
-        .next()
-        .ok_or_else(|| format!("missing value for {flag}\n\n{HELP_TEXT}"))?;
-    next.into_string()
-        .map_err(|_| format!("non-UTF-8 value for {flag}\n\n{HELP_TEXT}"))
+#[derive(Debug, Parser)]
+#[command(
+    name = "leaf",
+    version,
+    about = "Keyboard-first Linux reader for PDF, EPUB, and CBZ"
+)]
+struct RawCli {
+    /// Print built-in default config.toml and exit
+    #[arg(long)]
+    print_default_config: bool,
+
+    /// Load an alternate config.toml (persists on :config.reload)
+    #[arg(short, long, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    /// Ignore user config.toml and use built-in defaults
+    #[arg(long)]
+    no_config: bool,
+
+    /// Jump to a 1-based page number or PDF label on first file
+    #[arg(short, long, value_name = "PAGE")]
+    page: Option<String>,
+
+    /// Open directly into the library pane
+    #[arg(long)]
+    library: bool,
+
+    /// Start in zen mode
+    #[arg(long)]
+    zen: bool,
+
+    /// Log level: error, warn, info, debug, trace
+    #[arg(long, value_enum, ignore_case = true, value_name = "LEVEL")]
+    log_level: Option<LogLevel>,
+
+    /// Mirror logs to stderr in addition to the log file
+    #[arg(long)]
+    log_stderr: bool,
+
+    /// Document paths to open
+    #[arg(value_name = "PATH")]
+    files: Vec<PathBuf>,
 }
 
 /// Parse CLI arguments (excluding `argv[0]`).
@@ -103,94 +103,44 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut iter = args.into_iter().map(|s| s.as_ref().to_os_string());
-    let mut parsed = CliArgs::default();
-    let mut positional_only = false;
+    let argv: Vec<OsString> = std::iter::once(OsString::from("leaf"))
+        .chain(args.into_iter().map(|s| s.as_ref().to_os_string()))
+        .collect();
 
-    while let Some(raw) = iter.next() {
-        if positional_only {
-            parsed.files.push(PathBuf::from(raw));
-            continue;
+    match RawCli::try_parse_from(argv) {
+        Ok(raw) => {
+            if raw.print_default_config {
+                return Ok(CliAction::PrintDefaultConfig(
+                    crate::config::DEFAULT_CONFIG_TOML,
+                ));
+            }
+            if let Some(p) = &raw.page
+                && p.is_empty()
+            {
+                return Err("missing value for --page".to_owned());
+            }
+            Ok(CliAction::Run(CliArgs {
+                files: raw.files,
+                config_path: raw.config.map(|p| expand_tilde(&p)),
+                no_config: raw.no_config,
+                page: raw.page,
+                library: raw.library,
+                zen: raw.zen,
+                log_level: raw.log_level,
+                log_stderr: raw.log_stderr,
+            }))
         }
-        let Ok(text) = raw.clone().into_string() else {
-            parsed.files.push(PathBuf::from(raw));
-            continue;
-        };
-        if text == "--" {
-            positional_only = true;
-            continue;
-        }
-        if text == "-h" || text == "--help" {
-            return Ok(CliAction::Help(HELP_TEXT));
-        }
-        if text == "-V" || text == "--version" {
-            return Ok(CliAction::Version(format!(
+        Err(err) => match err.kind() {
+            clap::error::ErrorKind::DisplayHelp => {
+                Ok(CliAction::Help(RawCli::command().render_help().to_string()))
+            }
+            clap::error::ErrorKind::DisplayVersion => Ok(CliAction::Version(format!(
                 "leaf {}",
                 env!("CARGO_PKG_VERSION")
-            )));
-        }
-        if text == "--print-default-config" {
-            return Ok(CliAction::PrintDefaultConfig(
-                crate::config::DEFAULT_CONFIG_TOML,
-            ));
-        }
-        if text == "--no-config" {
-            parsed.no_config = true;
-            continue;
-        }
-        if text == "--library" {
-            parsed.library = true;
-            continue;
-        }
-        if text == "--zen" {
-            parsed.zen = true;
-            continue;
-        }
-        if text == "--log-stderr" {
-            parsed.log_stderr = true;
-            continue;
-        }
-        if text == "-c" || text == "--config" {
-            let val = require_value(&text, None, &mut iter)?;
-            parsed.config_path = Some(expand_tilde(std::path::Path::new(&val)));
-            continue;
-        }
-        if let Some(val) = text.strip_prefix("--config=") {
-            let val = require_value("--config", Some(val), &mut iter)?;
-            parsed.config_path = Some(expand_tilde(std::path::Path::new(&val)));
-            continue;
-        }
-        if text == "-p" || text == "--page" {
-            let val = require_value(&text, None, &mut iter)?;
-            parsed.page = Some(val);
-            continue;
-        }
-        if let Some(val) = text.strip_prefix("--page=") {
-            let val = require_value("--page", Some(val), &mut iter)?;
-            parsed.page = Some(val);
-            continue;
-        }
-        if text == "--log-level" {
-            let val = require_value(&text, None, &mut iter)?;
-            let level = LogLevel::parse(&val)
-                .ok_or_else(|| format!("invalid log level '{val}'\n\n{HELP_TEXT}"))?;
-            parsed.log_level = Some(level);
-            continue;
-        }
-        if let Some(val) = text.strip_prefix("--log-level=") {
-            let val = require_value("--log-level", Some(val), &mut iter)?;
-            let level = LogLevel::parse(&val)
-                .ok_or_else(|| format!("invalid log level '{val}'\n\n{HELP_TEXT}"))?;
-            parsed.log_level = Some(level);
-            continue;
-        }
-        if text.starts_with('-') && text != "-" {
-            return Err(format!("unknown flag: {text}\n\n{HELP_TEXT}"));
-        }
-        parsed.files.push(PathBuf::from(raw));
+            ))),
+            _ => Err(err.to_string()),
+        },
     }
-
-    Ok(CliAction::Run(parsed))
 }
 
 #[cfg(test)]
@@ -199,8 +149,8 @@ mod tests {
 
     #[test]
     fn help_and_version_short_circuit() {
-        assert_eq!(parse_args(["-h"]), Ok(CliAction::Help(HELP_TEXT)));
-        assert_eq!(parse_args(["--help"]), Ok(CliAction::Help(HELP_TEXT)));
+        assert!(matches!(parse_args(["-h"]), Ok(CliAction::Help(_))));
+        assert!(matches!(parse_args(["--help"]), Ok(CliAction::Help(_))));
         assert_eq!(
             parse_args(["-V"]),
             Ok(CliAction::Version(format!(
@@ -252,20 +202,8 @@ mod tests {
     #[test]
     fn rejects_unknown_flags_missing_values_and_bad_log_levels() {
         assert!(parse_args(["--bogus"]).unwrap_err().contains("--bogus"));
-        assert!(
-            parse_args(["--config"])
-                .unwrap_err()
-                .contains("missing value")
-        );
-        assert!(
-            parse_args(["--page="])
-                .unwrap_err()
-                .contains("missing value")
-        );
-        assert!(
-            parse_args(["--log-level", "verbose"])
-                .unwrap_err()
-                .contains("invalid log level")
-        );
+        assert!(parse_args(["--config"]).is_err());
+        assert!(parse_args(["--page="]).is_err());
+        assert!(parse_args(["--log-level", "verbose"]).is_err());
     }
 }

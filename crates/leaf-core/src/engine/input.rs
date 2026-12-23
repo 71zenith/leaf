@@ -292,18 +292,13 @@ impl AppState {
             "smooth" => "view.toggle_smooth_scroll",
             "crop" => "view.toggle_crop",
             "zen" => "view.toggle_zen",
-            "header" => "view.toggle_header",
-            "statusline" => "view.toggle_statusline",
-            "progress_bar" => "view.toggle_progress_bar",
             "highlight_color" => "highlight.set_color",
             "theme" => "picker.themes",
-            "diff" => "diff.toggle",
             "discord" => "discord.toggle",
             "session_pause" => "session.pause",
-            "session_stop" => "session.stop",
-            "session_eta" => {
-                self.config.raw.session.statusline_eta = !self.config.raw.session.statusline_eta;
-                self.refresh_settings_menu();
+            "session_stop" => {
+                self.session_stop();
+                self.session_show_stats();
                 return;
             }
             "session_start_25" => {

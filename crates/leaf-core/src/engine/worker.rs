@@ -529,6 +529,29 @@ impl AppState {
             WorkerEvent::Tts(ev) => {
                 self.handle_tts_event(ev);
             }
+            WorkerEvent::DownloadFinished {
+                label,
+                dict_zip,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.push_toast(
+                        NotifySeverity::Error,
+                        format!("{label} download failed"),
+                        err,
+                    );
+                } else if let Some(zip_path) = dict_zip {
+                    self.push_toast(
+                        NotifySeverity::Ok,
+                        format!("{label} downloaded"),
+                        "Importing dictionary...",
+                    );
+                    self.import_dict_async(&zip_path.to_string_lossy());
+                } else {
+                    self.push_toast(NotifySeverity::Ok, format!("{label} ready"), "");
+                    self.refresh_settings_menu();
+                }
+            }
             WorkerEvent::DictImportFinished { results } => {
                 self.reopen_dict_reader();
                 for res in results {

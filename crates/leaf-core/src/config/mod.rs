@@ -99,6 +99,7 @@ pub mod constants {
     pub const HOVER_GRACE_MS: u64 = 250;
     pub const TOAST_DURATION_MS: u64 = 3500;
     pub const TOAST_ERROR_DURATION_MS: u64 = 5000;
+    pub const TOAST_MAX_ITEMS: usize = 5;
     pub const MIN_HINT_IMAGE_PT: f32 = 16.0;
     pub const FALLBACK_VIEWPORT_WIDTH: f32 = 800.0;
     pub const FALLBACK_VIEWPORT_HEIGHT: f32 = 600.0;
@@ -153,9 +154,12 @@ pub mod constants {
     pub const DICT_FLOAT_MAX_WIDTH: f32 = 560.0;
     pub const DICT_FLOAT_MAX_HEIGHT: f32 = 360.0;
 
-    // TTS fixed-layout header/footer margin bands.
+    // TTS fixed-layout header/footer margin bands and synthesis tuning.
     pub const TTS_HEADER_MARGIN: f32 = 0.08;
     pub const TTS_FOOTER_MARGIN: f32 = 0.08;
+    pub const TTS_PAUSE_MS: u64 = 140;
+    pub const TTS_CLAUSE_SPLIT_CHARS: usize = 160;
+    pub const TTS_PREFETCH_SENTENCES: usize = 3;
 
     // Float card preferred sizes and fallback anchor rects.
     pub const FLOAT_VERSION_WIDTH: f32 = 420.0;
@@ -208,8 +212,6 @@ pub struct GeneralConfig {
     pub hint_chars: String,
     pub which_key_enabled: bool,
     pub which_key_delay_ms: u64,
-    pub toast_max_items: usize,
-    pub toast_duration_ms: u64,
     pub toast_position: ToastPosition,
 }
 
@@ -281,7 +283,6 @@ pub enum SearchCaseMode {
 pub struct SearchConfig {
     pub case_mode: SearchCaseMode,
     pub whole_word: bool,
-    pub incremental: bool,
     pub wrap: bool,
 }
 
@@ -540,9 +541,6 @@ pub struct TtsConfig {
     pub voice: String,
     pub speed: f32,
     pub volume: f32,
-    pub pause_ms: u64,
-    pub clause_split_chars: usize,
-    pub prefetch_sentences: usize,
     pub auto_scroll: bool,
     pub skip_headers_footers: bool,
 }

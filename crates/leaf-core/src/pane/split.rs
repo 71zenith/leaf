@@ -73,6 +73,17 @@ impl SplitLayout {
         matches!(self, SplitLayout::Dual { .. })
     }
 
+    pub fn slot_for_pane_id(&self, pane_id: PaneId) -> Option<SplitSlot> {
+        match self {
+            SplitLayout::Single(p) if p.id == pane_id => Some(SplitSlot::Primary),
+            SplitLayout::Dual { primary, .. } if primary.id == pane_id => Some(SplitSlot::Primary),
+            SplitLayout::Dual { secondary, .. } if secondary.id == pane_id => {
+                Some(SplitSlot::Secondary)
+            }
+            _ => None,
+        }
+    }
+
     pub fn active_pane(&self, slot: SplitSlot) -> &Pane {
         match self {
             SplitLayout::Single(p) => p,

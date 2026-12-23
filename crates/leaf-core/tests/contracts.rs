@@ -256,7 +256,7 @@ fn configurable_sections_parse() {
             "[mouse]\nright_click = \"peek\"\nmagnify_click_exit = false\n\
              [render]\nworker_threads = 3\nprefetch_pages = 6\n\
              [dict]\nmax_phrase_words = 3\n\
-             [general]\nwhich_key_enabled = false\ntoast_max_items = 3\n\
+             [general]\nwhich_key_enabled = false\n\
              [picker]\nlive_preview = false\n\
              [theme.font_sizes]\nchrome = 19.0\npicker = 17.0\noverlay = 15.0\ncaption = 14.0\n\
              [keymap.visual_remap]\n\"j\" = \"k\"\n",
@@ -273,7 +273,7 @@ fn configurable_sections_parse() {
     assert_eq!(cfg.raw.render.prefetch_pages, 6);
     assert_eq!(cfg.raw.dict.max_phrase_words, 3);
     assert!(!cfg.raw.general.which_key_enabled);
-    assert_eq!(cfg.raw.general.toast_max_items, 3);
+    assert!(!cfg.raw.general.which_key_enabled);
     assert!(!cfg.raw.picker.live_preview);
     assert_eq!(cfg.raw.theme.font_sizes.chrome, 19.0);
     assert_eq!(cfg.raw.theme.font_sizes.picker_marginalia(), 15.0);
@@ -994,6 +994,7 @@ fn background_cli_buffer_and_session_restore() {
     cfg.raw.general.restore_session = true;
 
     let xdg = XdgDirs::from_root(tmp.path());
+    let (store, _init) = StoreHandle::open_and_load(&xdg.state_db()).expect("open store");
     let (tx, _rx) = channel(64);
     let (_clock, clock_handle) = leaf_core::clock::test_clock();
     let mut app = AppState::with_parts(
@@ -1002,7 +1003,7 @@ fn background_cli_buffer_and_session_restore() {
         tx,
         clock_handle,
         Arc::new(RecordingMailbox::new()),
-        None,
+        Some(store),
     );
     app.open_path_in_slot(&pdf1, SplitSlot::Primary).unwrap();
     app.split_active();
@@ -1019,15 +1020,7 @@ fn background_cli_buffer_and_session_restore() {
     app.shutdown_flush();
 
     let (tx2, _rx2) = channel(64);
-    let (_clock2, clock_handle2) = leaf_core::clock::test_clock();
-    let mut restored = AppState::with_parts(
-        xdg,
-        cfg,
-        tx2,
-        clock_handle2,
-        Arc::new(RecordingMailbox::new()),
-        None,
-    );
+    let mut restored = AppState::new(xdg, cfg, tx2);
     restored.restore_last_session();
     assert!(restored.layout().is_dual());
     assert_eq!(
@@ -1345,9 +1338,11 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
 
     let bid_a = app.open_path_in_slot(&pdf_a, SplitSlot::Primary).unwrap();
 
-    // 1. Reading sessions: auto-starts by default, start/stats/stop.
+    // 1. Reading sessions: auto-starts by default, toggle/pause/stats.
     assert!(app.session_status_label().is_some());
-    app.enqueue_command(CommandInvocation::new("session.start").with_args(vec!["25".to_owned()]));
+    let _ = cmd(&mut app, "session.toggle");
+    assert!(app.session_status_label().is_none());
+    app.enqueue_command(CommandInvocation::new("session.toggle").with_args(vec!["25".to_owned()]));
     app.process_commands();
     let _ = app.drain_pending_effects();
     assert!(
@@ -1364,7 +1359,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     let _ = cmd(&mut app, "session.stats");
     assert!(app.float().is_some());
     app.escape();
-    let _ = cmd(&mut app, "session.stop");
+    let _ = cmd(&mut app, "session.toggle");
     assert!(app.session_status_label().is_none());
 
     // 1b. Quick Settings h/l adjusts TTS speed/volume without closing the menu.
@@ -1439,11 +1434,6 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     assert!(app.picker().is_some());
     let _ = cmd(&mut app, "picker.cancel");
 
-    let _ = cmd(&mut app, "diff.toggle");
-    assert!(app.diff_active());
-    let _ = cmd(&mut app, "diff.toggle");
-    assert!(!app.diff_active());
-
     // 5. TTS prefetch & paragraph skip.
     app.focus_pane(app.layout().active_pane(SplitSlot::Primary).id);
     let _ = cmd(&mut app, "tts.toggle");
@@ -1469,9 +1459,6 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
         app.colored_highlight_rects_for_page(bid_a, 0)[0].1,
         HighlightColor::Red
     );
-    let _ = cmd(&mut app, "picker.highlights");
-    assert!(app.picker().is_some());
-    let _ = cmd(&mut app, "picker.cancel");
 
     let hdr_before = app.config().raw.view.show_header;
     let _ = cmd(&mut app, "view.toggle_header");
@@ -1491,9 +1478,6 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     let _ = cmd(&mut app, "file.copy_path");
 
     for (k, v) in [
-        ("tts.pause_ms", "200"),
-        ("tts.clause_split_chars", "120"),
-        ("tts.prefetch_sentences", "4"),
         ("search.whole_word", "true"),
         ("highlight_color", "green"),
         ("dict.ocr_pipe", "ocr_ja"),
@@ -1504,9 +1488,6 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     }
     app.process_commands();
     let _ = app.drain_pending_effects();
-    assert_eq!(app.config().raw.tts.pause_ms, 200);
-    assert_eq!(app.config().raw.tts.clause_split_chars, 120);
-    assert_eq!(app.config().raw.tts.prefetch_sentences, 4);
     assert!(app.config().raw.search.whole_word);
     assert_eq!(app.config().raw.view.highlight_color, HighlightColor::Green);
     assert_eq!(app.config().raw.dict.ocr_pipe, "ocr_ja");
@@ -1523,8 +1504,8 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     assert!(app.picker().is_some());
     let _ = cmd(&mut app, "picker.cancel");
 
-    let _ = cmd(&mut app, "session.start");
-    let _ = cmd(&mut app, "session.stop");
+    let _ = cmd(&mut app, "session.toggle");
+    let _ = cmd(&mut app, "session.toggle");
     let _ = cmd(&mut app, "session.stats");
     assert!(app.float().is_some());
     app.escape();

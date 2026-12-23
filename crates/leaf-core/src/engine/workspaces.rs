@@ -8,13 +8,19 @@ impl AppState {
     }
 
     pub fn workspace_save(&mut self, raw_name: &str) {
+        self.workspace_save_inner(raw_name, true);
+    }
+
+    pub(super) fn workspace_save_inner(&mut self, raw_name: &str, notify: bool) {
         let name = raw_name.trim();
         if name.is_empty() {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Workspace name required",
-                "Usage: :workspace.save <name>",
-            );
+            if notify {
+                self.push_toast(
+                    NotifySeverity::Warn,
+                    "Workspace name required",
+                    "Usage: :workspace.save <name>",
+                );
+            }
             return;
         }
         let dual = self.layout.is_dual();
@@ -52,17 +58,25 @@ impl AppState {
         if let Some(store) = &self.store {
             store.save_workspace(record);
         }
-        self.push_toast(NotifySeverity::Ok, "Workspace saved", format!("\"{name}\""));
+        if notify {
+            self.push_toast(NotifySeverity::Ok, "Workspace saved", format!("\"{name}\""));
+        }
     }
 
     pub fn workspace_load(&mut self, raw_name: &str) {
+        self.workspace_load_inner(raw_name, true);
+    }
+
+    pub(super) fn workspace_load_inner(&mut self, raw_name: &str, notify: bool) {
         let name = raw_name.trim();
         let Some(ws) = self.workspaces.get(name).cloned() else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Workspace not found",
-                format!("No saved workspace \"{name}\""),
-            );
+            if notify {
+                self.push_toast(
+                    NotifySeverity::Warn,
+                    "Workspace not found",
+                    format!("No saved workspace \"{name}\""),
+                );
+            }
             return;
         };
         if ws.dual {

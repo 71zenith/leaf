@@ -4,8 +4,6 @@ use std::time::Instant;
 
 use super::*;
 
-pub use super::diff::DiffKind;
-
 /// Active reading/focus session tracked via `Clock` (zero idle polling).
 #[derive(Debug, Clone)]
 pub struct ReadingSession {
@@ -68,7 +66,7 @@ impl AppState {
             self.push_toast(
                 NotifySeverity::Info,
                 "No active session",
-                "Start one with :session.start [mins]",
+                "Start one with :session.toggle [mins]",
             );
             return;
         };
@@ -89,7 +87,7 @@ impl AppState {
             self.push_toast(
                 NotifySeverity::Info,
                 "No active session",
-                "Start one with :session.start [mins]",
+                "Start one with :session.toggle [mins]",
             );
         }
     }
@@ -170,10 +168,16 @@ impl AppState {
             if rem == 0 {
                 Some("SESS DONE".to_owned())
             } else {
-                Some(format!("SESS {}", format_short_elapsed(rem)))
+                Some(format!(
+                    "SESS {}",
+                    crate::analytics::format_duration_compact(rem)
+                ))
             }
         } else {
-            Some(format!("SESS {}", format_short_elapsed(elapsed)))
+            Some(format!(
+                "SESS {}",
+                crate::analytics::format_duration_compact(elapsed)
+            ))
         }
     }
 
@@ -209,13 +213,19 @@ impl AppState {
                 "—".to_owned()
             };
             let mut rows = vec![
-                ("Elapsed".to_owned(), format_short_elapsed(cur_secs)),
+                (
+                    "Elapsed".to_owned(),
+                    crate::analytics::format_duration_compact(cur_secs),
+                ),
                 ("Pages".to_owned(), format!("{cur_pages} unique")),
                 ("Pace".to_owned(), pace),
             ];
             if let Some(target) = sess.target_secs {
                 let rem = target.saturating_sub(cur_secs);
-                rows.push(("Remaining".to_owned(), format_short_elapsed(rem)));
+                rows.push((
+                    "Remaining".to_owned(),
+                    crate::analytics::format_duration_compact(rem),
+                ));
             }
             sections.push(StatsSection {
                 title: "CURRENT SESSION",
@@ -261,7 +271,7 @@ impl AppState {
                 .map(|(i, rec)| {
                     (
                         format!("#{} · {} pages", i + 1, rec.pages_read),
-                        format_short_elapsed(rec.duration_sec),
+                        crate::analytics::format_duration_compact(rec.duration_sec),
                     )
                 })
                 .collect();
@@ -300,13 +310,5 @@ impl AppState {
                     .is_some_and(|s| s.paused_at.is_some()),
             },
         });
-    }
-}
-
-fn format_short_elapsed(secs: u64) -> String {
-    if secs >= 3600 {
-        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
-    } else {
-        format!("{}:{:02}", secs / 60, secs % 60)
     }
 }

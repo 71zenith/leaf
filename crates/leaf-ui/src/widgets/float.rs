@@ -97,6 +97,26 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         .clip(true);
 
     let header_div = super::hairline_h(sep_color, hairline);
+    let value_color = to_iced_color(palette.base0d);
+    let button_bg = to_iced_color(palette.base02);
+    let selected_color = to_iced_color(palette.base06);
+    let make_card_btn = |lbl: String, action: &'static str, accent: bool, fill: bool| {
+        let fg = if accent { value_color } else { selected_color };
+        let btn_container = container(
+            text(lbl)
+                .font(bold_font)
+                .size(ui.sizes.caption)
+                .color(fg)
+                .wrapping(text::Wrapping::None),
+        )
+        .padding([SPACING_XS, SPACING_SM])
+        .align_x(Horizontal::Center)
+        .width(if fill { Length::Fill } else { Length::Shrink })
+        .style(move |_| sharp_card_style(button_bg, sep_color, hairline));
+        mouse_area(btn_container)
+            .on_press(on_settings(action))
+            ._boxed()
+    };
 
     // 1px vertical scroll-position hairline on the right inner edge of overflowing floats.
     let with_scroll_hairline = |content: Element<'a, M>,
@@ -247,10 +267,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let mut col = column![].spacing(1.0).width(Length::Fill);
 
             let make_divider = || {
-                container(space::horizontal().height(Length::Fixed(hairline)))
+                container(super::hairline_h(divider_color, hairline))
                     .width(Length::Fill)
-                    .height(Length::Fixed(hairline))
-                    .style(move |_| solid_fill(divider_color))
                     ._boxed()
             };
             let make_section_header = |title: &'static str| {
@@ -265,23 +283,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 .width(Length::Fill)
                 ._boxed()
             };
-            let make_btn = |lbl: String, action: &'static str, accent: bool, fill: bool| {
-                let fg = if accent { value_color } else { selected_color };
-                let btn_container = container(
-                    text(lbl)
-                        .font(bold_font)
-                        .size(ui.sizes.caption)
-                        .color(fg)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding([SPACING_XS, SPACING_SM])
-                .align_x(Horizontal::Center)
-                .width(if fill { Length::Fill } else { Length::Shrink })
-                .style(move |_| sharp_card_style(button_bg, divider_color, hairline));
-                mouse_area(btn_container)
-                    .on_press(on_settings(action))
-                    ._boxed()
-            };
+            let make_btn = make_card_btn;
 
             // Window rows around `selected` so short panes/splits never clip the active row.
             let max_visible_rows =
@@ -435,41 +437,42 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             .width(Length::Fill)
             .align_y(Vertical::Center);
 
-            let speed_row = row![
-                make_btn("-".to_owned(), "tts_speed_down", false, false),
-                container(speed_bar)
-                    .width(Length::Fill)
-                    .padding([0.0, SPACING_XS])
-                    ._boxed(),
-                text(format!("{:.1}x", tts.speed))
-                    .font(bold_font)
-                    .size(ui.sizes.caption)
-                    .color(value_color)
-                    .wrapping(text::Wrapping::None)
-                    ._boxed(),
-                make_btn("+".to_owned(), "tts_speed_up", false, false),
-            ]
-            .spacing(SPACING_XS)
-            .width(Length::Fill)
-            .align_y(Vertical::Center);
+            let make_slider_row = |bar: Element<'a, M>,
+                                   readout: String,
+                                   down_action: &'static str,
+                                   up_action: &'static str| {
+                row![
+                    make_btn("-".to_owned(), down_action, false, false),
+                    container(bar)
+                        .width(Length::Fill)
+                        .padding([0.0, SPACING_XS])
+                        ._boxed(),
+                    text(readout)
+                        .font(bold_font)
+                        .size(ui.sizes.caption)
+                        .color(value_color)
+                        .wrapping(text::Wrapping::None)
+                        ._boxed(),
+                    make_btn("+".to_owned(), up_action, false, false),
+                ]
+                .spacing(SPACING_XS)
+                .width(Length::Fill)
+                .align_y(Vertical::Center)
+            };
 
-            let volume_row = row![
-                make_btn("-".to_owned(), "tts_volume_down", false, false),
-                container(volume_bar)
-                    .width(Length::Fill)
-                    .padding([0.0, SPACING_XS])
-                    ._boxed(),
-                text(format!("{}%", (tts.volume * 100.0).round() as i32))
-                    .font(bold_font)
-                    .size(ui.sizes.caption)
-                    .color(value_color)
-                    .wrapping(text::Wrapping::None)
-                    ._boxed(),
-                make_btn("+".to_owned(), "tts_volume_up", false, false),
-            ]
-            .spacing(SPACING_XS)
-            .width(Length::Fill)
-            .align_y(Vertical::Center);
+            let speed_row = make_slider_row(
+                speed_bar,
+                format!("{:.1}x", tts.speed),
+                "tts_speed_down",
+                "tts_speed_up",
+            );
+
+            let volume_row = make_slider_row(
+                volume_bar,
+                format!("{}%", (tts.volume * 100.0).round() as i32),
+                "tts_volume_down",
+                "tts_volume_up",
+            );
 
             col = col.push(
                 container(make_divider())
@@ -548,26 +551,9 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let label_color = to_iced_color(palette.base04);
             let value_color = to_iced_color(palette.base0d);
             let divider_color = to_iced_color(palette.base03);
-            let button_bg = to_iced_color(palette.base02);
-            let selected_color = to_iced_color(palette.base06);
             let hairline = ui.hairline();
             let make_btn = |lbl: &'static str, action: &'static str, accent: bool| {
-                let fg = if accent { value_color } else { selected_color };
-                mouse_area(
-                    container(
-                        text(lbl)
-                            .font(bold_font)
-                            .size(ui.sizes.caption)
-                            .color(fg)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .padding([SPACING_XS, SPACING_SM])
-                    .align_x(Horizontal::Center)
-                    .width(Length::Fill)
-                    .style(move |_| sharp_card_style(button_bg, divider_color, hairline)),
-                )
-                .on_press(on_settings(action))
-                ._boxed()
+                make_card_btn(lbl.to_owned(), action, accent, true)
             };
 
             let mut flat_lines: Vec<(bool, Option<&str>, String, String)> = Vec::new();
@@ -586,10 +572,8 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             for (div_before, header_opt, k, v) in &flat_lines[start..end] {
                 if *div_before {
                     col = col.push(
-                        container(space::horizontal().height(Length::Fixed(hairline)))
+                        container(super::hairline_h(divider_color, hairline))
                             .width(Length::Fill)
-                            .height(Length::Fixed(hairline))
-                            .style(move |_| solid_fill(divider_color))
                             ._boxed(),
                     );
                 }

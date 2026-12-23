@@ -1,7 +1,6 @@
 mod bookmarks;
 mod commands;
 mod dict;
-pub mod diff;
 pub mod downloads;
 mod highlights;
 mod input;
@@ -233,6 +232,7 @@ pub struct AppState {
     bookmarks: BookmarkStore,
     highlights: crate::highlights::HighlightStore,
     mru_ex_commands: Vec<String>,
+    command_frecency: HashMap<String, (u32, i64)>,
     selection: Option<SelectionState>,
     visual: Option<crate::pane::visual::VisualState>,
     visual_last: Option<crate::pane::visual::VisualState>,
@@ -251,7 +251,6 @@ pub struct AppState {
     workspaces: std::collections::BTreeMap<String, crate::store::WorkspaceRecord>,
     session_history: Vec<crate::store::SessionRecord>,
     reading_session: Option<sessions::ReadingSession>,
-    diff_mode: bool,
     search_whole_word: bool,
     region_output_override: Option<String>,
     cover_cache: CoverCache,
@@ -321,6 +320,7 @@ impl AppState {
             epub_layouts,
             workspaces,
             session_history,
+            command_frecency,
         } = initial_data;
 
         let mut bookmarks = BookmarkStore::default();
@@ -375,6 +375,7 @@ impl AppState {
         state.epub_layout_cache = epub_layouts;
         state.workspaces = workspaces;
         state.session_history = session_history;
+        state.command_frecency = command_frecency;
         state
     }
 
@@ -420,7 +421,7 @@ impl AppState {
             None
         });
         let text_cache_pages = crate::config::constants::TEXT_CACHE_PAGES;
-        let toast_max_items = config.raw.general.toast_max_items;
+        let toast_max_items = crate::config::constants::TOAST_MAX_ITEMS;
         let search_whole_word = config.raw.search.whole_word;
         let crop_margins = config.raw.view.crop_margins;
         let sync_scroll = config.raw.view.sync_scroll;
@@ -475,6 +476,7 @@ impl AppState {
             bookmarks: BookmarkStore::default(),
             highlights: crate::highlights::HighlightStore::load(highlights_path),
             mru_ex_commands: Vec::new(),
+            command_frecency: HashMap::new(),
             selection: None,
             visual: None,
             visual_last: None,
@@ -492,7 +494,6 @@ impl AppState {
             workspaces: std::collections::BTreeMap::new(),
             session_history: Vec::new(),
             reading_session,
-            diff_mode: false,
             search_whole_word,
             region_output_override: None,
             cover_cache: CoverCache::default(),
@@ -552,8 +553,8 @@ impl AppState {
         title: impl Into<String>,
         body: impl Into<String>,
     ) {
-        let info_ms = self.config.raw.general.toast_duration_ms;
-        let err_ms = info_ms.max(crate::config::constants::TOAST_ERROR_DURATION_MS);
+        let info_ms = crate::config::constants::TOAST_DURATION_MS;
+        let err_ms = crate::config::constants::TOAST_ERROR_DURATION_MS;
         let item = self
             .toasts
             .push_with_durations(severity, title, body, info_ms, err_ms);
@@ -688,7 +689,7 @@ impl AppState {
         }
         self.config = new_cfg;
         self.toasts
-            .set_max_items(self.config.raw.general.toast_max_items);
+            .set_max_items(crate::config::constants::TOAST_MAX_ITEMS);
         crate::buffer::set_epub_font_family(if self.config.raw.epub.enabled {
             self.config.raw.epub.font_family.clone().into()
         } else {
@@ -843,7 +844,7 @@ impl AppState {
             d.shutdown();
         }
         if self.config.raw.general.restore_session {
-            self.save_session_snapshot();
+            self.workspace_save_inner("_last", false);
         }
         if let Some(store) = &self.store {
             store.flush_sync();
@@ -851,83 +852,13 @@ impl AppState {
         sweep_pid_temp_dir();
     }
 
-    fn session_file_path(&self) -> PathBuf {
-        self.xdg.state_dir.join("session.json")
-    }
-
-    fn save_session_snapshot(&self) {
-        #[derive(serde::Serialize)]
-        struct SessionSnapshot {
-            primary: Option<PathBuf>,
-            secondary: Option<PathBuf>,
-            ratio: f32,
-            active_secondary: bool,
-        }
-        let path_for = |bid: Option<BufferId>| {
-            bid.and_then(|id| self.buffers.get(id))
-                .map(|b| b.path.clone())
-        };
-        let (primary, secondary, ratio) = match &self.layout {
-            SplitLayout::Single(p) => (path_for(p.buffer_id), None, 0.5),
-            SplitLayout::Dual {
-                primary,
-                secondary,
-                ratio,
-            } => (
-                path_for(primary.buffer_id),
-                path_for(secondary.buffer_id),
-                *ratio,
-            ),
-        };
-        let snap = SessionSnapshot {
-            primary,
-            secondary,
-            ratio,
-            active_secondary: self.active_slot == SplitSlot::Secondary,
-        };
-        if let Ok(json) = serde_json::to_string_pretty(&snap) {
-            let path = self.session_file_path();
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(path, json);
-        }
-    }
-
-    /// Reopen the previous session's panes/split when `[general] restore_session = true`.
+    /// Reopen the previous session's panes/split from the reserved `"_last"`
+    /// workspace when `[general] restore_session = true`.
     pub fn restore_last_session(&mut self) {
-        #[derive(serde::Deserialize)]
-        struct SessionSnapshot {
-            primary: Option<PathBuf>,
-            secondary: Option<PathBuf>,
-            ratio: f32,
-            active_secondary: bool,
-        }
         if !self.config.raw.general.restore_session {
             return;
         }
-        let Ok(raw) = std::fs::read_to_string(self.session_file_path()) else {
-            return;
-        };
-        let Ok(snap) = serde_json::from_str::<SessionSnapshot>(&raw) else {
-            return;
-        };
-        if let Some(primary) = snap.primary.filter(|p| p.exists()) {
-            let _ = self.open_path_in_slot_auto(&primary, SplitSlot::Primary);
-        }
-        if let Some(secondary) = snap.secondary.filter(|p| p.exists()) {
-            self.split_active();
-            if let SplitLayout::Dual { ratio, .. } = &mut self.layout {
-                *ratio = snap.ratio.clamp(0.15, 0.85);
-            }
-            let _ = self.open_path_in_slot_auto(&secondary, SplitSlot::Secondary);
-            let target = if snap.active_secondary {
-                SplitSlot::Secondary
-            } else {
-                SplitSlot::Primary
-            };
-            self.set_active_slot(target);
-        }
+        self.workspace_load_inner("_last", false);
     }
 
     pub fn status_mode_label(&self) -> String {

@@ -281,23 +281,6 @@ impl LeafApp {
                     });
                 }
 
-                for (r, diff_kind) in self.engine.diff_rects_for_pane(pane.id, p.page_idx) {
-                    let diff_rgb = match diff_kind {
-                        leaf_core::engine::sessions::DiffKind::Changed => ui.palette.base0a,
-                        leaf_core::engine::sessions::DiffKind::OnlyHere => ui.palette.base0b,
-                    };
-                    overlay_rects.push(DrawSolidRect {
-                        rect: Rectangle {
-                            x: page_x + r[0] * p.width_px,
-                            y: page_y + r[1] * p.height_px,
-                            width: (r[2] - r[0]) * p.width_px,
-                            height: (r[3] - r[1]) * p.height_px,
-                        },
-                        color: [diff_rgb.r, diff_rgb.g, diff_rgb.b, 0.22],
-                        border_color: Some([diff_rgb.r, diff_rgb.g, diff_rgb.b, 0.70]),
-                    });
-                }
-
                 for (r, hl_color) in self
                     .engine
                     .colored_highlight_rects_for_page(buffer.id, p.page_idx)

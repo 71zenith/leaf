@@ -95,9 +95,6 @@ impl LeafApp {
             if self.engine.sync_scroll() && self.engine.layout().is_dual() {
                 scroll_flags.push("SYNC");
             }
-            if self.engine.diff_active() {
-                scroll_flags.push("DIFF");
-            }
 
             data.search_counter = (self.engine.search().buffer_id == Some(buffer.id))
                 .then(|| self.engine.search().status_badge())

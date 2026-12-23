@@ -66,7 +66,7 @@ impl AppState {
         crate::text::merge_line_union_rects(text.chars[start..end].iter())
     }
 
-    fn tts_model_dir(&self) -> PathBuf {
+    pub(super) fn tts_model_dir(&self) -> PathBuf {
         let configured = self.config.raw.tts.model_dir.trim();
         if configured.is_empty() {
             self.xdg.data_dir.join("tts")
@@ -85,7 +85,7 @@ impl AppState {
             header_margin: crate::config::constants::TTS_HEADER_MARGIN,
             footer_margin: crate::config::constants::TTS_FOOTER_MARGIN,
             apply_margin_bands: !is_epub,
-            clause_split_chars: self.config.raw.tts.clause_split_chars,
+            clause_split_chars: crate::config::constants::TTS_CLAUSE_SPLIT_CHARS,
         };
         let Some(text) = self.ensure_page_text(buffer_id, page_idx) else {
             return Vec::new();
@@ -119,9 +119,10 @@ impl AppState {
             self.jump_to_page(self.active_slot, sentence.page_idx, 0.0, false);
         }
         self.tts_backend.set_volume(self.config.raw.tts.volume);
-        self.tts_backend.set_pause_ms(self.config.raw.tts.pause_ms);
         self.tts_backend
-            .set_prefetch_cap(self.config.raw.tts.prefetch_sentences);
+            .set_pause_ms(crate::config::constants::TTS_PAUSE_MS);
+        self.tts_backend
+            .set_prefetch_cap(crate::config::constants::TTS_PREFETCH_SENTENCES);
         self.tts_backend.start_sentence(
             seq,
             sentence.text,
@@ -131,7 +132,7 @@ impl AppState {
         );
         // Pre-synthesize lookahead sentences so large sentences are already
         // decoded before playback reaches them (zero lag between sentences).
-        let prefetch_count = self.config.raw.tts.prefetch_sentences.clamp(1, 5);
+        let prefetch_count = crate::config::constants::TTS_PREFETCH_SENTENCES;
         for lookahead in 1..=prefetch_count {
             if let Some(next) = self.tts.sentences.get(self.tts.sentence_idx + lookahead) {
                 self.tts_backend.prefetch_sentence(

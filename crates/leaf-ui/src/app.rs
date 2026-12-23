@@ -81,7 +81,6 @@ pub enum Message {
     PickerHoverRow(usize),
     OpenTocPicker,
     OpenPath(PathBuf),
-    ProgressScrub(PaneId, f32),
     StatuslineModeClick,
     StatuslineZoomClick,
     StatuslineTtsClick,
@@ -567,30 +566,6 @@ impl LeafApp {
                 self.sync_pane_viewports();
                 self.apply_effects()
             }
-            Message::ProgressScrub(pane_id, frac) => {
-                let slot = match self.engine.layout() {
-                    SplitLayout::Single(p) if p.id == pane_id => Some(SplitSlot::Primary),
-                    SplitLayout::Dual { primary, .. } if primary.id == pane_id => {
-                        Some(SplitSlot::Primary)
-                    }
-                    SplitLayout::Dual { secondary, .. } if secondary.id == pane_id => {
-                        Some(SplitSlot::Secondary)
-                    }
-                    _ => None,
-                };
-                if let Some(slot) = slot {
-                    let buf_id = self.engine.layout().active_pane(slot).buffer_id;
-                    if let Some(bid) = buf_id
-                        && let Some(buf) = self.engine.buffers().get(bid)
-                    {
-                        let count = buf.page_count().max(1);
-                        let target = ((count as f32 - 1.0) * frac.clamp(0.0, 1.0)).round() as u32;
-                        self.engine.jump_to_page(slot, target, 0.0, true);
-                        self.engine.stage_visible_gpu_tiles(false);
-                    }
-                }
-                self.apply_effects()
-            }
             Message::StatuslineModeClick => self.dispatch_command("picker.commands"),
             Message::StatuslineTtsClick => self.dispatch_command("tts.toggle"),
             Message::StatuslineSessionClick => self.dispatch_command("session.stats"),
@@ -939,9 +914,10 @@ impl LeafApp {
             ));
         }
 
-        // Minimal drag-and-drop overlay: flat 1px base0d frame + centered label.
+        // Light translucent drag-and-drop overlay with crisp base0d border.
         if self.file_hovered {
             let accent = to_iced_color(ui.palette.base0d);
+            let wash = iced::Color::from_rgba(1.0, 1.0, 1.0, 0.14);
             let card_bg = to_iced_color(ui.palette.base01);
             let fg = to_iced_color(ui.palette.base06);
             let hairline = ui.hairline();
@@ -960,6 +936,7 @@ impl LeafApp {
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center)
                     .style(move |_| container::Style {
+                        background: Some(iced::Background::Color(wash)),
                         border: crate::theme::sharp_border(accent, (hairline * 2.0).max(2.0)),
                         ..Default::default()
                     })
@@ -1020,17 +997,13 @@ impl LeafApp {
 
         let mut col = column![].width(Length::Fill).height(Length::Fill);
         if self.progress_bar_visible() {
-            let pane_id = pane.id;
-            let total_pages = buffer.map(|b| b.page_count() as u32).unwrap_or(0);
             // Progress bars take dedicated layout height and stay locally active on every buffer pane.
             col = col.push(pane_top_progress_strip(
                 ui,
                 buffer.is_some(),
                 is_active,
                 progress,
-                total_pages,
                 chapter_ticks,
-                move |frac| Message::ProgressScrub(pane_id, frac),
             ));
         }
 

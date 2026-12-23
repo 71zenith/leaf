@@ -334,6 +334,11 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
             ended_at     INTEGER NOT NULL,
             duration_sec INTEGER NOT NULL,
             pages_read   INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS command_frecency (
+            command      TEXT PRIMARY KEY,
+            count        INTEGER NOT NULL,
+            last_used_at INTEGER NOT NULL
         );",
     )?;
     Ok(conn)

@@ -84,6 +84,7 @@ pub struct InitialStoreData {
     pub epub_layouts: HashMap<PathBuf, CachedEpubLayout>,
     pub workspaces: std::collections::BTreeMap<String, WorkspaceRecord>,
     pub session_history: Vec<SessionRecord>,
+    pub command_frecency: HashMap<String, (u32, i64)>,
 }
 
 enum StoreMsg {
@@ -113,6 +114,10 @@ enum StoreMsg {
     SaveWorkspace(WorkspaceRecord),
     DeleteWorkspace(String),
     RecordSession(SessionRecord),
+    RecordCommandFrecency {
+        command: String,
+        last_used_at: i64,
+    },
     DeleteDocState(PathBuf),
     Flush(SyncSender<()>),
     Shutdown(SyncSender<()>),
@@ -250,6 +255,18 @@ impl StoreHandle {
                                 tracing::error!(%e, "sqlite session history write failed");
                             }
                         }
+                        Ok(StoreMsg::RecordCommandFrecency { command, last_used_at }) => {
+                            if let Err(e) = conn.execute(
+                                "INSERT INTO command_frecency (command, count, last_used_at)
+                                 VALUES (?1, 1, ?2)
+                                 ON CONFLICT(command) DO UPDATE SET
+                                    count = count + 1,
+                                    last_used_at = excluded.last_used_at",
+                                params![command, last_used_at],
+                            ) {
+                                tracing::error!(%e, %command, "sqlite command frecency write failed");
+                            }
+                        }
                         Ok(StoreMsg::DeleteDocState(file_path)) => {
                             pending_docs.remove(&file_path);
                             if let Err(e) = delete_doc_state_row(&conn, &file_path) {
@@ -359,6 +376,13 @@ impl StoreHandle {
 
     pub fn record_session(&self, rec: SessionRecord) {
         self.send_logged(StoreMsg::RecordSession(rec));
+    }
+
+    pub fn record_command_frecency(&self, command: String, last_used_at: i64) {
+        self.send_logged(StoreMsg::RecordCommandFrecency {
+            command,
+            last_used_at,
+        });
     }
 
     pub fn delete_doc_state(&self, file_path: PathBuf) {
@@ -715,6 +739,21 @@ fn load_initial_sync_with_options(
         })
     }) {
         out.session_history.extend(s_rows.flatten());
+    }
+
+    if let Ok(mut f_stmt) =
+        conn.prepare("SELECT command, count, last_used_at FROM command_frecency")
+        && let Ok(f_rows) = f_stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?.max(0) as u32,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+    {
+        for (cmd, count, last_used_at) in f_rows.flatten() {
+            out.command_frecency.insert(cmd, (count, last_used_at));
+        }
     }
 
     Ok(out)

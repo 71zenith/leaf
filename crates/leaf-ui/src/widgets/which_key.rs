@@ -134,10 +134,8 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
 
     let cols_total_w = num_cols as f32 * col_w + (num_cols.saturating_sub(1) as f32) * SPACING_MD;
     let divider_color = to_iced_color(palette.base03);
-    let divider = container(space::horizontal().height(Length::Fixed(hairline)))
-        .width(Length::Fixed(cols_total_w))
-        .height(Length::Fixed(hairline))
-        .style(move |_| super::solid_fill(divider_color));
+    let divider =
+        container(super::hairline_h(divider_color, hairline)).width(Length::Fixed(cols_total_w));
     let card_content = column![prefix_header, divider, cols_row]
         .spacing(SPACING_SM)
         .padding([SPACING_SM, SPACING_LG]);

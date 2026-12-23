@@ -332,8 +332,6 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("library.toggle_view", "Toggle Library Grid / List view"),
     CommandSpec::new("library.zoom_in", "Increase Library grid cover width"),
     CommandSpec::new("library.zoom_out", "Decrease Library grid cover width"),
-    CommandSpec::new("notify.clear", "Dismiss all active toast notifications"),
-    CommandSpec::new("notify.history", "Show recent notification history"),
     CommandSpec::new("library.filter", "Filter Library items"),
     CommandSpec::new("library.filter_next", "Jump to next visible Library item"),
     CommandSpec::new(
@@ -421,13 +419,11 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("tts.next_paragraph", "Skip to next TTS paragraph"),
     CommandSpec::new("tts.prev_paragraph", "Skip to previous TTS paragraph"),
     CommandSpec::with_aliases(
-        "session.start",
-        "Start reading session (:session.start [mins])",
+        "session.toggle",
+        "Start or stop reading session (:session.toggle [mins])",
         &["session", "timer"],
     ),
-    CommandSpec::new("session.toggle", "Start or stop active reading session"),
     CommandSpec::new("session.pause", "Pause or resume active reading session"),
-    CommandSpec::new("session.stop", "Stop active reading session"),
     CommandSpec::with_aliases(
         "session.stats",
         "Show reading session stats, totals, and recent history",
@@ -455,13 +451,6 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         &["wsdel"],
     ),
     CommandSpec::with_aliases("picker.workspaces", "Open saved workspaces picker", &["ws"]),
-    CommandSpec::with_aliases(
-        "diff.toggle",
-        "Toggle side-by-side smart document diff",
-        &["diff"],
-    ),
-    CommandSpec::new("diff.next", "Jump to next differing page in diff mode"),
-    CommandSpec::new("diff.prev", "Jump to previous differing page in diff mode"),
     CommandSpec::new(
         "search.toggle_case",
         "Cycle search case sensitivity (smart/sensitive/insensitive)",
@@ -488,7 +477,6 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("view.toggle_progress_bar", "Toggle progress strip"),
     CommandSpec::new("file.copy_path", "Copy current document path to clipboard"),
     CommandSpec::new("file.reveal", "Open current document folder"),
-    CommandSpec::new("picker.highlights", "Browse document highlights only"),
     CommandSpec::new("tts.speed_up", "Increase TTS playback speed"),
     CommandSpec::new("tts.speed_down", "Decrease TTS playback speed"),
     CommandSpec::new("tts.volume_up", "Increase TTS playback volume"),

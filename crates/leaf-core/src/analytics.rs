@@ -84,7 +84,7 @@ fn trimmed_median_pace(samples: &[f32]) -> Option<f32> {
     }
 }
 
-fn format_duration_compact(total_secs: u64) -> String {
+pub(crate) fn format_duration_compact(total_secs: u64) -> String {
     if total_secs < 60 {
         return format!("{total_secs}s");
     }
