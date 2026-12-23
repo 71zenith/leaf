@@ -3,6 +3,12 @@
 All notable changes to `leaf` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- **Nix package**: added `sqlite` to the flake's build and runtime inputs so `nix run github:71zenith/leaf` links instead of failing with `mold: fatal: library not found: sqlite3`.
+- **Downloads**: repointed Pocket TTS and the English Yomitan dictionary at working public mirrors (the previous sources returned `401`/`404`).
+
 ## [0.8.0] - 2026-12-23
 
 ### Added

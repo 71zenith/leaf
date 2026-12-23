@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/71zenith/leaf/actions/workflows/ci.yml"><img src="https://github.com/71zenith/leaf/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c46b6b?style=flat-square" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/version-0.7.0-6c95b8?style=flat-square" alt="Version: 0.7.0" />
+  <img src="https://img.shields.io/badge/version-0.8.0-6c95b8?style=flat-square" alt="Version: 0.7.0" />
   <img src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-7ea883?style=flat-square" alt="Platform: Linux / Wayland" />
 </p>
 

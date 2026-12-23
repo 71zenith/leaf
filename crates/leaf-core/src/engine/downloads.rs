@@ -5,11 +5,11 @@ use super::*;
 use crate::render::WorkerEvent;
 
 const POCKET_TTS_MODEL_URL: &str =
-    "https://huggingface.co/kyutai/pocket-tts-onnx/resolve/main/model_int8.onnx";
+    "https://huggingface.co/thewh1teagle/pocket-tts-onnx/resolve/main/en/model.onnx";
 const POCKET_TTS_ASSETS_URL: &str =
-    "https://huggingface.co/kyutai/pocket-tts-onnx/resolve/main/assets.json";
+    "https://huggingface.co/thewh1teagle/pocket-tts-onnx/resolve/main/en/assets.json";
 const DICT_EN_URL: &str =
-    "https://github.com/MarvNC/kaikki-to-yomitan/releases/latest/download/kty-en-en.zip";
+    "https://github.com/Ajatt-Tools/kaikki-to-rikaitan/releases/latest/download/kty-en-en.zip";
 const DICT_JP_URL: &str =
     "https://github.com/themoeway/jmdict-yomitan/releases/latest/download/JMdict_english.zip";
 
@@ -35,8 +35,8 @@ fn download_url_to_file(url: &str, dest: &Path) -> std::result::Result<(), Strin
 }
 
 impl AppState {
-    /// Explicitly download Pocket TTS INT8 model files into `[tts] model_dir`
-    /// (or `$XDG_DATA_HOME/leaf/tts`). Never runs silently at startup.
+    /// Download Pocket TTS INT8 model files into `[tts] model_dir` (or
+    /// `$XDG_DATA_HOME/leaf/tts`). Never runs silently at startup.
     pub fn download_tts_model(&mut self) {
         let target_dir = self.tts_model_dir();
         if let Err(err) = std::fs::create_dir_all(&target_dir) {
@@ -68,7 +68,7 @@ impl AppState {
             });
     }
 
-    /// Explicitly download and auto-import an open-license Yomitan v3 dictionary (`en` or `jp`).
+    /// Download and auto-import an open-license Yomitan v3 dictionary (`en` or `jp`).
     pub fn download_dict(&mut self, raw_lang: &str) {
         let lang = raw_lang.trim().to_ascii_lowercase();
         let (label, url, filename) = match lang.as_str() {
