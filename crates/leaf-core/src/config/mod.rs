@@ -126,7 +126,7 @@ pub mod constants {
 
     // Picker layout.
     pub const PICKER_VISIBLE_ROWS: usize = 18;
-    pub const PICKER_MAX_WIDTH: f32 = 680.0;
+    pub const PICKER_MAX_WIDTH: f32 = 840.0;
 
     // Render pool and cache sizing.
     pub const TEXT_CACHE_PAGES: usize = 64;

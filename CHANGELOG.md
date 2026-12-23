@@ -3,6 +3,30 @@
 All notable changes to `leaf` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-23
+
+### Added
+- **Command palette frecency**: SQLite-persisted `command_frecency` table with time-decayed ranking (`<1h` 4×, `<1d` 2×, `<1w` 1×, `<30d` 0.5×, older 0.25×), sorting habitual commands first on empty queries and breaking fuzzy ties.
+- **Command palette / picker UX**: wider modal (`840px`), inline description line for the selected command, match counter (`M / N`), 2px vertical scroll-position hairline, dimmed namespace prefixes (`view.`, `tts.`, `nav.`), `•` frecency dot on empty queries, terminal-style block cursor with exact shaped glyph alignment, and `C-j` / `C-k` navigation aliases.
+- **Quick Settings**: `h`/`l` (and `Left`/`Right`) live adjustment without closing the menu, TTS `STOP` and `VOICE` buttons, clickable speed & volume bars, inline `[h/l skip]` hint, `DOWNLOAD MODEL` button when Pocket TTS isn't installed, `Cover offset` / `Highlight color` / `Session` (`ACTIVE`/`PAUSED`/`OFF`) rows, and row windowing on short panes.
+- **Reading sessions & stats**: `session.pause` (`SPC e p`, `SESS PAUSED` in `base0a`), structured scrollable `StatsCard` with `PAUSE`/`RESUME`/`STOP` and `START 25m` / `START 50m` buttons.
+- **Light theme & navigation**: built-in `base16_light` theme, clickable welcome shortcuts + single-row `LAST` resume link, active-pane progress strip focus color (`base0d` active / `base04` inactive), internal (`base0a`) vs external (`base0d`) link hint colors, `epub.font_up` / `epub.font_down`, `library.zoom_in` / `library.zoom_out`, numeric `[view] zoom_mode` defaults, search picker `[smart]`/`[word]` badge, and friendly `which-key` group breadcrumbs.
+- **Pure-Rust HTTP downloads**: replaced `curl` in `tts.download` / `dict.download` with `ureq` emitting `WorkerEvent::DownloadFinished` toasts and auto-importing downloaded dictionaries.
+- **CLI & crate cleanup**: switched `cli.rs` to `clap` (`derive`), `tokenizer.rs` to `base64` and `half`, `float.rs` to `percent-encoding`, and `file.reveal` to `open::that_detached`.
+
+### Changed
+- **Unified persistence**: merged `restore_session` into the reserved `"_last"` SQLite workspace (removed `session.json`).
+- **Session commands**: collapsed `session.start` and `session.stop` into `session.toggle [mins]` alongside `session.pause` and `session.stats`.
+- **TTS click-to-jump**: now requires `Alt+Left-Click` so plain left-click remains free for text selection/highlighting.
+- **Unshifted TTS chords**: paragraph skip moved to `SPC a j` / `SPC a k`.
+- **Statusline**: prioritized `M/N` search counter ahead of `TTS` on narrow panes, added `·` separator after pending keys, and added pointer hover cursors on clickable tokens.
+- **Lean defaults**: moved internal TTS/toast tunables (`pause_ms`, `clause_split_chars`, `prefetch_sentences`, `toast_max_items`, `toast_duration_ms`) into `config::constants`; search is always incremental; raised `which_key_delay_ms` to `300`.
+- **Drag-and-drop overlay**: light translucent wash with `base0d` border *(note: native Wayland DnD awaits `winit` Wayland `wl_data_device` support)*.
+
+### Removed
+- Removed Document Diff (`diff.toggle`, `diff.next`, `diff.prev`, `] d` / `[ d`, `SPC t v`, overlay pass).
+- Removed redundant `picker.highlights` (`SPC h l` — use `picker.annotations` under `SPC b`), `SPC h 1..5`, `SPC e t` / `SPC e x`, and `notify.clear` / `notify.history`.
+
 ## [0.7.0] - 2026-12-23
 
 ### Added

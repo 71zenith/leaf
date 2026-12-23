@@ -212,6 +212,8 @@ pub enum PickerPayload {
 pub struct PickerCandidate {
     pub primary: String,
     pub marginalia: String,
+    pub detail: Option<String>,
+    pub is_frequent: bool,
     pub match_indices: Vec<u32>,
     pub payload: PickerPayload,
 }
@@ -220,6 +222,7 @@ pub struct PickerCandidate {
 pub struct RawCandidate {
     pub primary: String,
     pub marginalia: String,
+    pub detail: Option<String>,
     pub mru_rank: Option<usize>,
     pub frecency_boost: i64,
     pub payload: PickerPayload,
@@ -230,6 +233,8 @@ impl PickerCandidate {
         Self {
             primary,
             marginalia,
+            detail: None,
+            is_frequent: false,
             match_indices: Vec::new(),
             payload,
         }
@@ -239,6 +244,8 @@ impl PickerCandidate {
         Self {
             primary: raw.primary.clone(),
             marginalia: raw.marginalia.clone(),
+            detail: raw.detail.clone(),
+            is_frequent: raw.frecency_boost > 0,
             match_indices,
             payload: raw.payload.clone(),
         }
@@ -250,10 +257,16 @@ impl RawCandidate {
         Self {
             primary,
             marginalia,
+            detail: None,
             mru_rank: None,
             frecency_boost: 0,
             payload,
         }
+    }
+
+    fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     fn with_mru_rank(mut self, mru_rank: Option<usize>) -> Self {
@@ -701,6 +714,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                             record_ex_mru: Some(spec.name.to_owned()),
                         },
                     )
+                    .with_detail(spec.description)
                     .with_mru_rank(mru_rank)
                     .with_frecency_boost(frecency_boost)
                 })

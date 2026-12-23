@@ -138,6 +138,8 @@ impl PickerState {
                 PickerCandidate {
                     primary,
                     marginalia: item.marginalia.clone(),
+                    detail: item.detail.clone(),
+                    is_frequent: item.frecency_boost > 0,
                     match_indices: indices,
                     payload,
                 },

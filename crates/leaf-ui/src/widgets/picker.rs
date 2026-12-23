@@ -466,8 +466,8 @@ pub fn match_picker_command(
         Key::Named(Named::ArrowDown) => Some(picker_command("picker.next")),
         Key::Named(Named::Space) if modifiers.control() => Some(picker_confirm(true)),
         Key::Character(s) if modifiers.control() => match s.to_ascii_lowercase().as_str() {
-            "n" => Some(picker_command("picker.next")),
-            "p" => Some(picker_command("picker.prev")),
+            "n" | "j" => Some(picker_command("picker.next")),
+            "p" | "k" => Some(picker_command("picker.prev")),
             "u" => Some(picker_command("picker.clear_query")),
             "w" => Some(picker_command("picker.delete_word")),
             " " => Some(picker_confirm(true)),
@@ -512,10 +512,15 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let marginalia_color = to_iced_color(palette.base04);
     let meta_color = to_iced_color(palette.base04);
 
-    let candidate_count_label = if let Some(note) = &picker.header_note {
-        format!("{note} · {}", picker.candidates.len())
+    let count_str = if !picker.query.trim().is_empty() && !picker.raw_items.is_empty() {
+        format!("{} / {}", picker.candidates.len(), picker.raw_items.len())
     } else {
         format!("{}", picker.candidates.len())
+    };
+    let candidate_count_label = if let Some(note) = &picker.header_note {
+        format!("{note} · {count_str}")
+    } else {
+        count_str
     };
     let header_row = row![
         text(picker.source.title())
@@ -642,14 +647,34 @@ pub fn picker_modal<'a, M: Clone + 'a>(
             } else {
                 0.0
             };
-            let primary_avail_px = (row_inner_w - marginalia_width - gap).max(40.0);
+            let show_frec_dot = picker.query.trim().is_empty()
+                && matches!(
+                    picker.source,
+                    leaf_core::picker::PickerSource::Commands { .. }
+                )
+                && candidate.is_frequent;
+            let dot_reserve = if show_frec_dot {
+                label_advance * 2.0
+            } else {
+                0.0
+            };
+            let primary_avail_px = (row_inner_w - marginalia_width - gap - dot_reserve).max(40.0);
             let max_primary_chars = (primary_avail_px / label_advance).floor().max(6.0) as usize;
 
+            let dim_ns = matches!(
+                picker.source,
+                leaf_core::picker::PickerSource::Commands { .. }
+            );
             let primary_el = render_highlighted_label(
                 theme,
                 candidate,
                 max_primary_chars,
                 label_color,
+                if dim_ns {
+                    marginalia_color
+                } else {
+                    label_color
+                },
                 match_color,
             );
             let primary_box = container(primary_el)
@@ -657,7 +682,18 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 .clip(true)
                 .align_y(Vertical::Center);
 
-            let mut row_items = row![primary_box._boxed()].align_y(Vertical::Center);
+            let mut row_items = row![].align_y(Vertical::Center);
+            if show_frec_dot {
+                row_items = row_items.push(
+                    text("• ")
+                        .font(bold_font)
+                        .size(theme.sizes.picker)
+                        .color(match_color)
+                        .wrapping(text::Wrapping::None)
+                        ._boxed(),
+                );
+            }
+            row_items = row_items.push(primary_box._boxed());
 
             if !candidate.marginalia.is_empty() {
                 let m_color = if is_selected {
@@ -704,8 +740,56 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         }
     }
 
-    let card_body =
-        column![header_row, prompt_row, prompt_divider, list_column].width(Length::Fixed(card_w));
+    // 2px vertical scroll-position hairline when picker overflows.
+    let list_section: Element<'a, M> = if picker.candidates.len() > picker.visible_rows {
+        let total = picker.candidates.len() as f32;
+        let vis = picker.visible_rows.max(1) as f32;
+        let max_scroll = (total - vis).max(1.0);
+        let frac = (start_idx as f32 / max_scroll).clamp(0.0, 1.0);
+        let thumb_ratio = (vis / total).clamp(0.1, 1.0);
+        let top_gap = ((1.0 - thumb_ratio) * frac * 100.0).round() as u16;
+        let thumb_h = (thumb_ratio * 100.0).round().max(10.0) as u16;
+        let bot_gap = 100u16.saturating_sub(top_gap + thumb_h);
+        let bar = column![
+            space::vertical().height(Length::FillPortion(top_gap.max(1))),
+            container(space::horizontal().width(Length::Fixed(2.0)))
+                .width(Length::Fixed(2.0))
+                .height(Length::FillPortion(thumb_h.max(1)))
+                .style(move |_| solid_fill(marginalia_color)),
+            space::vertical().height(Length::FillPortion(bot_gap.max(1))),
+        ]
+        .width(Length::Fixed(2.0))
+        .height(Length::Fixed(visible.len() as f32 * row_h));
+        let track = container(bar)
+            .width(Length::Fixed(2.0))
+            .style(move |_| solid_fill(active_background));
+        row![list_column, track].width(Length::Fill)._boxed()
+    } else {
+        list_column._boxed()
+    };
+
+    let selected_detail = picker
+        .selected_candidate()
+        .and_then(|c| c.detail.as_deref())
+        .filter(|d| !d.is_empty());
+    let mut card_items =
+        column![header_row._boxed(), prompt_row._boxed()].width(Length::Fixed(card_w));
+    if let Some(detail) = selected_detail {
+        card_items = card_items.push(
+            container(
+                text(detail.to_owned())
+                    .font(font)
+                    .size(theme.sizes.caption)
+                    .color(marginalia_color)
+                    .wrapping(text::Wrapping::None),
+            )
+            .width(Length::Fill)
+            .padding([0.0, SPACING_MD])
+            .clip(true)
+            ._boxed(),
+        );
+    }
+    let card_body = card_items.push(prompt_divider._boxed()).push(list_section);
 
     let card = mouse_area(
         container(card_body)
@@ -735,13 +819,23 @@ fn render_highlighted_label<'a, M: 'a>(
     candidate: &PickerCandidate,
     max_chars: usize,
     base_color: iced::Color,
+    ns_color: iced::Color,
     hit_color: iced::Color,
 ) -> Element<'a, M> {
     let font = theme.font();
     let bold_font = theme.bold_font();
     let font_size = theme.sizes.picker;
+    let ns_end = if ns_color != base_color {
+        candidate
+            .primary
+            .find('.')
+            .map(|b| candidate.primary[..=b].chars().count())
+            .unwrap_or(0)
+    } else {
+        0
+    };
 
-    if candidate.match_indices.is_empty() {
+    if candidate.match_indices.is_empty() && ns_end == 0 {
         let s = super::truncate_ellipsis(&candidate.primary, max_chars);
         return text(s)
             .font(font)
@@ -760,7 +854,7 @@ fn render_highlighted_label<'a, M: 'a>(
 
     let mut spans: Vec<iced::advanced::text::Span<'_, ()>> = Vec::new();
     let mut current_text = String::new();
-    let mut cur_hit = false;
+    let mut cur_kind = 0u8; // 0 = base, 1 = hit, 2 = ns
     let mut m_pos = 0usize;
     let matches = &candidate.match_indices;
 
@@ -769,17 +863,30 @@ fn render_highlighted_label<'a, M: 'a>(
             m_pos += 1;
         }
         let is_hit = idx < max_hit_idx && m_pos < matches.len() && (matches[m_pos] as usize) == idx;
-        if idx > 0 && is_hit != cur_hit && !current_text.is_empty() {
-            let color = if cur_hit { hit_color } else { base_color };
-            let f = if cur_hit { bold_font } else { font };
+        let kind = if is_hit {
+            1
+        } else if idx < ns_end && idx < max_hit_idx {
+            2
+        } else {
+            0
+        };
+        if idx > 0 && kind != cur_kind && !current_text.is_empty() {
+            let (color, f) = match cur_kind {
+                1 => (hit_color, bold_font),
+                2 => (ns_color, font),
+                _ => (base_color, font),
+            };
             spans.push(span(std::mem::take(&mut current_text)).color(color).font(f));
         }
-        cur_hit = is_hit;
+        cur_kind = kind;
         current_text.push(ch);
     }
     if !current_text.is_empty() {
-        let color = if cur_hit { hit_color } else { base_color };
-        let f = if cur_hit { bold_font } else { font };
+        let (color, f) = match cur_kind {
+            1 => (hit_color, bold_font),
+            2 => (ns_color, font),
+            _ => (base_color, font),
+        };
         spans.push(span(current_text).color(color).font(f));
     }
 
