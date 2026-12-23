@@ -66,6 +66,14 @@ pub struct PageDwellRecord {
     pub last_ts: i64,
 }
 
+#[derive(Debug, Clone)]
+pub struct SessionRecord {
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub duration_sec: u64,
+    pub pages_read: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct InitialStoreData {
     pub docs: HashMap<PathBuf, SavedDocState>,
@@ -75,6 +83,7 @@ pub struct InitialStoreData {
     pub page_dwell: Vec<PageDwellRecord>,
     pub epub_layouts: HashMap<PathBuf, CachedEpubLayout>,
     pub workspaces: std::collections::BTreeMap<String, WorkspaceRecord>,
+    pub session_history: Vec<SessionRecord>,
 }
 
 enum StoreMsg {
@@ -103,6 +112,7 @@ enum StoreMsg {
     SaveEpubLayout(CachedEpubLayout),
     SaveWorkspace(WorkspaceRecord),
     DeleteWorkspace(String),
+    RecordSession(SessionRecord),
     DeleteDocState(PathBuf),
     Flush(SyncSender<()>),
     Shutdown(SyncSender<()>),
@@ -231,6 +241,15 @@ impl StoreHandle {
                                 tracing::error!(%e, %name, "sqlite workspace delete failed");
                             }
                         }
+                        Ok(StoreMsg::RecordSession(rec)) => {
+                            if let Err(e) = conn.execute(
+                                "INSERT INTO reading_sessions (started_at, ended_at, duration_sec, pages_read)
+                                 VALUES (?1, ?2, ?3, ?4)",
+                                params![rec.started_at, rec.ended_at, rec.duration_sec as i64, rec.pages_read as i64],
+                            ) {
+                                tracing::error!(%e, "sqlite session history write failed");
+                            }
+                        }
                         Ok(StoreMsg::DeleteDocState(file_path)) => {
                             pending_docs.remove(&file_path);
                             if let Err(e) = delete_doc_state_row(&conn, &file_path) {
@@ -336,6 +355,10 @@ impl StoreHandle {
 
     pub fn delete_workspace(&self, name: String) {
         self.send_logged(StoreMsg::DeleteWorkspace(name));
+    }
+
+    pub fn record_session(&self, rec: SessionRecord) {
+        self.send_logged(StoreMsg::RecordSession(rec));
     }
 
     pub fn delete_doc_state(&self, file_path: PathBuf) {
@@ -676,6 +699,22 @@ fn load_initial_sync_with_options(
         for ws in ws_rows.flatten() {
             out.workspaces.insert(ws.name.clone(), ws);
         }
+    }
+
+    if let Ok(mut s_stmt) = conn.prepare(
+        "SELECT started_at, ended_at, duration_sec, pages_read
+         FROM reading_sessions
+         ORDER BY ended_at DESC
+         LIMIT 50",
+    ) && let Ok(s_rows) = s_stmt.query_map([], |row| {
+        Ok(SessionRecord {
+            started_at: row.get(0)?,
+            ended_at: row.get(1)?,
+            duration_sec: row.get::<_, i64>(2)?.max(0) as u64,
+            pages_read: row.get::<_, i64>(3)?.max(0) as u32,
+        })
+    }) {
+        out.session_history.extend(s_rows.flatten());
     }
 
     Ok(out)

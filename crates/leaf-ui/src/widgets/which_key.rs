@@ -53,13 +53,13 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     let max_fit_cols = ((inner_avail + SPACING_MD) / (col_w + SPACING_MD))
         .floor()
         .max(1.0) as usize;
-    // Column count derives from a target row count (never one entry per
-    // column): a handful of entries must stay a single compact column.
-    const MAX_ROWS_PER_COL: usize = 8;
+    // Balance entries into up to 3 columns so larger leader menus stay compact
+    // and readable without spilling vertically.
+    const MAX_ROWS_PER_COL: usize = 4;
     let num_cols = entries
         .len()
         .div_ceil(MAX_ROWS_PER_COL)
-        .clamp(1, 5)
+        .clamp(1, 3)
         .min(max_fit_cols);
     let rows_per_column = entries.len().div_ceil(num_cols).max(1);
     let max_label_fit_chars = ((col_w - key_col_w - SPACING_SM - 4.0).max(40.0) / char_advance)

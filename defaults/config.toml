@@ -5,7 +5,6 @@
 [general]
 # Session & navigation
 restore_session = false            # reopen last panes/split on bare `leaf` launch
-auto_start_session = false         # automatically start a reading session on launch
 hint_chars = "asdfghjklweruiop"    # on-canvas link hint alphabet
 
 # Which-key popup
@@ -51,6 +50,8 @@ zoom_mode = "fit_width"            # "fit_width" | "fit_page"
 spread = "single"                  # "single" | "dual"
 direction = "ltr"                  # "ltr" | "rtl"
 spread_offset = false              # isolate cover page on first row in dual mode
+crop_margins = false               # trim empty page margins via UV crop
+sync_scroll = false                # synchronize scrolling across dual panes
 shader = "none"                    # "none" | "dark" | "sepia"
 preserve_images = true             # keep embedded images uninverted in dark/sepia mode
 highlight_color = "yellow"         # default color for highlight.add ("yellow"|"green"|"blue"|"red"|"purple")
@@ -145,10 +146,10 @@ show_library = false               # show activity while browsing the library
 debounce_secs = 15                 # seconds before updating presence (1..=300)
 ignore_paths = []                  # glob patterns excluded from presence
 
-[analytics]
-enabled = true                     # track local reading speed and ETA
+[session]
+enabled = true                     # auto-start/save reading sessions & track local ETA
 statusline_eta = true              # show remaining-time ETA in statusline
-ignore_paths = []                  # glob patterns excluded from analytics
+ignore_paths = []                  # glob patterns excluded from session/ETA tracking
 
 [pipes.echo]
 program = "echo"                   # external argv program (no shell expansion)
@@ -176,6 +177,7 @@ args = ["{selection}"]             # whole-token substitution only
 "SPC e s" = { cmd = "session.toggle", desc = "toggle session" }
 "SPC e x" = { cmd = "session.stop", desc = "stop session" }
 "SPC e i" = { cmd = "session.stats", desc = "session stats" }
+"SPC e h" = { cmd = "session.history", desc = "session history" }
 "SPC t z" = { cmd = "view.toggle_zen", desc = "zen mode" }
 "SPC t q" = { cmd = "view.settings_menu", desc = "quick settings" }
 "SPC w v" = { cmd = "pane.split_vertical", desc = "split" }
@@ -243,11 +245,13 @@ args = ["{selection}"]             # whole-token substitution only
 "SPC t b" = { cmd = "view.toggle_statusline", desc = "toggle statusline" }
 "SPC t g" = { cmd = "view.toggle_progress_bar", desc = "toggle progress bar" }
 "SPC t t" = { cmd = "picker.toc", desc = "table of contents" }
+"SPC t e" = { cmd = "picker.themes", desc = "theme switcher" }
+"SPC t x" = { cmd = "discord.toggle", desc = "discord presence" }
 "K" = { cmd = "dict.lookup", desc = "dictionary lookup" }
-"SPC d o" = { cmd = "dict.ocr", desc = "OCR -> dictionary" }
 "SPC m" = { cmd = "mode.magnify", desc = "magnify" }
 "SPC r" = { cmd = "mode.region_select", desc = "region select" }
-"SPC o" = { cmd = "pipe.ocr", desc = "ocr region" }
+"SPC o o" = { cmd = "pipe.ocr", desc = "ocr region" }
+"SPC o d" = { cmd = "dict.ocr", desc = "ocr -> dictionary" }
 "SPC a a" = { cmd = "tts.toggle", desc = "toggle read aloud" }
 "SPC a r" = { cmd = "tts.read_selection", desc = "read selection" }
 "SPC a s" = { cmd = "tts.stop", desc = "stop read aloud" }
@@ -261,11 +265,11 @@ args = ["{selection}"]             # whole-token substitution only
 "SPC a [" = { cmd = "tts.volume_down", desc = "quieter TTS" }
 "SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
 "SPC h a" = { cmd = "highlight.add", desc = "highlight selection" }
-"SPC h 1" = { cmd = "highlight.add yellow", desc = "highlight yellow" }
-"SPC h 2" = { cmd = "highlight.add green", desc = "highlight green" }
-"SPC h 3" = { cmd = "highlight.add blue", desc = "highlight blue" }
-"SPC h 4" = { cmd = "highlight.add red", desc = "highlight red" }
-"SPC h 5" = { cmd = "highlight.add purple", desc = "highlight purple" }
+"SPC h 1" = { cmd = "highlight.add", args = ["yellow"], desc = "highlight yellow" }
+"SPC h 2" = { cmd = "highlight.add", args = ["green"], desc = "highlight green" }
+"SPC h 3" = { cmd = "highlight.add", args = ["blue"], desc = "highlight blue" }
+"SPC h 4" = { cmd = "highlight.add", args = ["red"], desc = "highlight red" }
+"SPC h 5" = { cmd = "highlight.add", args = ["purple"], desc = "highlight purple" }
 "SPC h c" = { cmd = "highlight.set_color", desc = "cycle highlight color" }
 "SPC h d" = { cmd = "highlight.remove", desc = "remove highlight" }
 "SPC h l" = { cmd = "picker.annotations", desc = "annotations" }

@@ -9,8 +9,9 @@ Usage: leaf [OPTIONS] [PATH ...]
 
 Options:
   -h, --help                Print help and exit
-  -V, --version             Print version and exit
-  -c, --config <PATH>       Load an alternate config.toml (persists on :config.reload)
+  -V, --version               Print version and exit
+      --print-default-config  Print built-in default config.toml and exit
+  -c, --config <PATH>         Load an alternate config.toml (persists on :config.reload)
       --no-config           Ignore user config.toml and use built-in defaults
   -p, --page <PAGE>         Jump to a 1-based page number or PDF label on first file
       --library             Open directly into the library pane
@@ -75,6 +76,7 @@ pub enum CliAction {
     Run(CliArgs),
     Help(&'static str),
     Version(String),
+    PrintDefaultConfig(&'static str),
 }
 
 fn require_value(
@@ -126,6 +128,11 @@ where
                 "leaf {}",
                 env!("CARGO_PKG_VERSION")
             )));
+        }
+        if text == "--print-default-config" {
+            return Ok(CliAction::PrintDefaultConfig(
+                crate::config::DEFAULT_CONFIG_TOML,
+            ));
         }
         if text == "--no-config" {
             parsed.no_config = true;

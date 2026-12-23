@@ -326,6 +326,16 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
     ensure_document_state_columns(&conn)?;
     migrate_path_storage(&conn);
     migrate_to_v3(&conn);
+    // Created after migrate_to_v3 because v3 dropped the unused legacy table.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS reading_sessions (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            started_at   INTEGER NOT NULL,
+            ended_at     INTEGER NOT NULL,
+            duration_sec INTEGER NOT NULL,
+            pages_read   INTEGER NOT NULL
+        );",
+    )?;
     Ok(conn)
 }
 

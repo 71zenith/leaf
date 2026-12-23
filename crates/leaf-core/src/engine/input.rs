@@ -207,15 +207,13 @@ impl AppState {
                 true
             }
             RouteOutcome::FloatJump => {
-                let settings_selected = match self.float.as_ref().map(|f| &f.payload) {
-                    Some(FloatPayload::SettingsMenu { selected, .. }) => Some(*selected),
+                let settings_action = match self.float.as_ref().map(|f| &f.payload) {
+                    Some(FloatPayload::SettingsMenu { selected, rows, .. }) => {
+                        rows.get(*selected).map(|r| r.action)
+                    }
                     _ => None,
                 };
-                if let Some(selected) = settings_selected {
-                    let action = crate::float::SETTINGS_MENU_ACTIONS
-                        .get(selected)
-                        .copied()
-                        .unwrap_or("shader");
+                if let Some(action) = settings_action {
                     self.handle_settings_action(action);
                     return true;
                 }
@@ -234,7 +232,7 @@ impl AppState {
 
     pub fn handle_settings_action(&mut self, action: &'static str) {
         match action {
-            "toc" | "commands" | "recent" => {
+            "toc" | "commands" | "recent" | "theme" | "session_stats" => {
                 self.close_float();
             }
             _ => {}
@@ -247,8 +245,17 @@ impl AppState {
             "direction" => "view.toggle_direction",
             "scroll_mode" => "view.toggle_scroll_mode",
             "smooth" => "view.toggle_smooth_scroll",
+            "crop" => "view.toggle_crop",
             "zen" => "view.toggle_zen",
+            "theme" => "picker.themes",
             "diff" => "diff.toggle",
+            "discord" => "discord.toggle",
+            "session_stats" => "session.stats",
+            "tts_toggle" => "tts.toggle",
+            "tts_prev" => "tts.prev",
+            "tts_next" => "tts.next",
+            "tts_speed_down" => "tts.speed_down",
+            "tts_speed_up" | "tts_speed" => "tts.speed_up",
             "toc" => "picker.toc",
             "commands" => "picker.commands",
             "recent" => "picker.buffers",

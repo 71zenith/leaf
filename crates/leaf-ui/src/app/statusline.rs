@@ -122,23 +122,9 @@ impl LeafApp {
                         format!("-> p.{}", page_idx + 1)
                     }
                 });
-            let mut eta_parts = Vec::new();
-            if let Some(sess) = self.engine.session_status_label() {
-                eta_parts.push(sess);
-            }
-            if self.engine.config().raw.analytics.enabled
-                && self.engine.config().raw.analytics.statusline_eta
-                && !self.engine.config().is_analytics_ignored(&buffer.path)
-                && let Some(eta) = self
-                    .engine
-                    .analytics()
-                    .statusline_eta(buffer, pane.active_page)
-            {
-                eta_parts.push(eta);
-            }
-            if !eta_parts.is_empty() {
-                data.eta_label = Some(eta_parts.join(" · "));
-            }
+            data.eta_label = self
+                .engine
+                .statusline_session_and_eta(buffer, pane.active_page);
         } else if let Some(library) = pane.library() {
             if library.filter_locked {
                 data.filter_label = library.status_filter_badge();

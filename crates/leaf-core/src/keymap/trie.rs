@@ -85,7 +85,9 @@ fn group_label(key: &str) -> String {
     match key {
         "SPC" => "+leader".to_owned(),
         "a" => "+audio".to_owned(),
+        "e" => "+session".to_owned(),
         "h" => "+highlight".to_owned(),
+        "o" => "+ocr".to_owned(),
         "w" => "+window".to_owned(),
         "f" => "+file".to_owned(),
         "t" => "+toggle".to_owned(),

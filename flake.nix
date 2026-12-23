@@ -67,6 +67,7 @@
           postInstall = ''
             install -Dm644 assets/leaf.desktop $out/share/applications/leaf.desktop
             install -Dm644 assets/leaf.svg $out/share/icons/hicolor/scalable/apps/leaf.svg
+            install -Dm644 assets/leaf.png $out/share/icons/hicolor/256x256/apps/leaf.png
             wrapProgram $out/bin/leaf \
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
               --set-default ORT_DYLIB_PATH "${pkgs.onnxruntime}/lib/libonnxruntime.so"
@@ -90,6 +91,10 @@
         type = "app";
         program = "${self.packages.${system}.default}/bin/leaf";
       };
+    });
+
+    checks = forAllSystems (system: {
+      default = self.packages.${system}.default;
     });
 
     devShells = forAllSystems (

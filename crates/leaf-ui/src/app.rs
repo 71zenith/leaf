@@ -58,7 +58,6 @@ impl Hash for WorkerStreamHandle {
 pub enum TimerKind {
     ResizeSettle,
     WhichKey,
-    WhichKeyHide,
     HoverGrace,
     DiscordDebounce,
     SearchDebounce,
@@ -494,20 +493,7 @@ impl LeafApp {
                     Task::none()
                 }
                 TimerKind::WhichKey => {
-                    if self.engine.on_which_key_timer(seq) {
-                        delayed_task(
-                            Duration::from_millis(
-                                leaf_core::config::constants::WHICH_KEY_HIDE_DELAY_MS,
-                            ),
-                            seq,
-                            |s| Message::Timer(TimerKind::WhichKeyHide, s),
-                        )
-                    } else {
-                        Task::none()
-                    }
-                }
-                TimerKind::WhichKeyHide => {
-                    self.engine.on_which_key_hide_timer(seq);
+                    let _ = self.engine.on_which_key_timer(seq);
                     Task::none()
                 }
                 TimerKind::HoverGrace => {

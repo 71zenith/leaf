@@ -228,11 +228,39 @@ impl HighlightStore {
             .collect()
     }
 
+    pub fn for_doc_color(
+        &self,
+        doc_path: &Path,
+        color: Option<HighlightColor>,
+    ) -> Vec<HighlightEntry> {
+        let mut out: Vec<HighlightEntry> = self
+            .entries
+            .iter()
+            .filter(|e| e.doc_path == doc_path && color.is_none_or(|c| e.color == c))
+            .cloned()
+            .collect();
+        out.sort_by_key(|e| (e.page, e.id));
+        out
+    }
+
     pub fn export_markdown(&self, doc_path: &Path, title: &str) -> String {
-        let items = self.for_doc(doc_path);
+        self.export_markdown_filtered(doc_path, title, None)
+    }
+
+    pub fn export_markdown_filtered(
+        &self,
+        doc_path: &Path,
+        title: &str,
+        color: Option<HighlightColor>,
+    ) -> String {
+        let items = self.for_doc_color(doc_path, color);
         let mut out = format!("# {title}\n");
         for entry in items {
-            out.push_str(&format!("\n### Page {}\n\n", entry.page + 1));
+            out.push_str(&format!(
+                "\n### Page {} ({})\n\n",
+                entry.page + 1,
+                entry.color.label()
+            ));
             for line in entry.text.lines() {
                 out.push_str(&format!("> {line}\n"));
             }

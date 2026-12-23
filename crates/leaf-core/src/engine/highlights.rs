@@ -123,6 +123,9 @@ impl AppState {
         let now_unix = self.clock.unix_secs();
         self.highlights
             .add_with_color(doc_path, page, rects, text, note, color, now_unix);
+        self.exit_visual();
+        self.selection = None;
+        self.refresh_selection_or_search_flag();
         self.push_toast(
             NotifySeverity::Ok,
             format!("Highlighted ({})", color.label()),
@@ -204,6 +207,24 @@ impl AppState {
     }
 
     pub fn highlight_export_markdown(&mut self) {
+        self.highlight_export_markdown_filtered(None);
+    }
+
+    pub fn highlight_export_markdown_filtered(&mut self, color_arg: Option<&str>) {
+        let color_filter = match color_arg.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => match crate::highlights::HighlightColor::parse(raw) {
+                Some(c) => Some(c),
+                None => {
+                    self.push_toast(
+                        NotifySeverity::Warn,
+                        "Invalid highlight color",
+                        "Expected yellow|green|blue|red|purple",
+                    );
+                    return;
+                }
+            },
+            None => None,
+        };
         let Some(buffer_id) = self.active_pane().buffer_id else {
             self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
             return;
@@ -211,12 +232,15 @@ impl AppState {
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
-        let items = self.highlights.for_doc(&buffer.path);
+        let items = self.highlights.for_doc_color(&buffer.path, color_filter);
         if items.is_empty() {
             self.push_toast(
                 NotifySeverity::Warn,
                 "No highlights",
-                "Highlight text first before exporting",
+                match color_filter {
+                    Some(c) => format!("No {} highlights in this document", c.label()),
+                    None => "Highlight text first before exporting".to_owned(),
+                },
             );
             return;
         }
@@ -229,7 +253,9 @@ impl AppState {
         } else {
             buffer.title.clone()
         };
-        let md = self.highlights.export_markdown(&buffer.path, &title);
+        let md = self
+            .highlights
+            .export_markdown_filtered(&buffer.path, &title, color_filter);
         self.pending_effects.push(EngineEffect::CopyToClipboard(md));
         self.push_toast(
             NotifySeverity::Ok,

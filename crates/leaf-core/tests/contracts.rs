@@ -1099,7 +1099,11 @@ fn highlights_add_persist_and_export_markdown() {
         "expected CopyToClipboard markdown in {effects:?}"
     );
 
-    // Visual `H` highlights the selection and exits visual mode.
+    // Highlighting cleared the selection and exited visual mode.
+    assert_eq!(app.mode(), InputMode::Normal);
+
+    // Visual `H` highlights a new selection and exits visual mode.
+    let _ = cmd(&mut app, "visual.enter_line");
     app.on_visual_key("H");
     assert_eq!(app.mode(), InputMode::Normal);
     assert_eq!(app.highlight_rects_for_page(bid, 0).len(), 2);
@@ -1341,8 +1345,8 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
 
     let bid_a = app.open_path_in_slot(&pdf_a, SplitSlot::Primary).unwrap();
 
-    // 1. Reading sessions: start, record page visit, status label, stop.
-    assert!(app.session_status_label().is_none());
+    // 1. Reading sessions: auto-starts by default, start/stats/stop.
+    assert!(app.session_status_label().is_some());
     app.enqueue_command(CommandInvocation::new("session.start").with_args(vec!["25".to_owned()]));
     app.process_commands();
     let _ = app.drain_pending_effects();
@@ -1467,4 +1471,33 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
     assert!(app.config().raw.search.whole_word);
     assert_eq!(app.config().raw.view.highlight_color, HighlightColor::Green);
     assert_eq!(app.config().raw.dict.ocr_pipe, "ocr_ja");
+
+    // 7. Distinct base0E purple, filtered export, session history,
+    // theme switcher, rules crop/sync, and --print-default-config.
+    let cfg = Config::default();
+    assert_ne!(cfg.palette.base0e, cfg.palette.base04);
+    assert!(matches!(
+        leaf_core::cli::parse_args(["--print-default-config"]),
+        Ok(leaf_core::cli::CliAction::PrintDefaultConfig(_))
+    ));
+    let _ = cmd(&mut app, "picker.themes");
+    assert!(app.picker().is_some());
+    let _ = cmd(&mut app, "picker.cancel");
+
+    let _ = cmd(&mut app, "session.start");
+    let _ = cmd(&mut app, "session.stop");
+    let _ = cmd(&mut app, "session.history");
+    assert!(app.float().is_some());
+    app.escape();
+
+    let rule_toml = "[[rules]]\npattern = \"*.pdf\"\ncrop_margins = true\nsync_scroll = true\n";
+    let rule_cfg = Config::from_toml_str(Some(rule_toml), None).unwrap();
+    assert_eq!(
+        rule_cfg.crop_margins_override_for_path(Some(std::path::Path::new("book.pdf"))),
+        Some(true)
+    );
+    assert_eq!(
+        rule_cfg.sync_scroll_override_for_path(Some(std::path::Path::new("book.pdf"))),
+        Some(true)
+    );
 }

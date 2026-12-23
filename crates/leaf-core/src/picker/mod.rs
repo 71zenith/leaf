@@ -25,6 +25,7 @@ pub enum PickerSource {
     TtsVoices,
     Dicts,
     Workspaces,
+    Themes,
 }
 
 impl PickerSource {
@@ -50,6 +51,7 @@ impl PickerSource {
             PickerSource::TtsVoices => "TTS Voices",
             PickerSource::Dicts => "Dictionaries (RET toggle · C-RET remove)",
             PickerSource::Workspaces => "Workspaces (RET load · C-RET delete)",
+            PickerSource::Themes => "Themes",
         }
     }
 
@@ -68,6 +70,7 @@ impl PickerSource {
             PickerSource::TtsVoices => "voice preset",
             PickerSource::Dicts => "dictionary title",
             PickerSource::Workspaces => "workspace name",
+            PickerSource::Themes => "theme name",
         }
     }
 
@@ -140,6 +143,13 @@ impl PickerSource {
                     "No saved workspaces (:workspace.save <name>)"
                 }
             }
+            PickerSource::Themes => {
+                if has_query {
+                    "No matching themes"
+                } else {
+                    "No themes found"
+                }
+            }
         }
     }
 
@@ -195,6 +205,7 @@ pub enum PickerPayload {
     Highlight(crate::highlights::HighlightEntry),
     Dict(String),
     Workspace(String),
+    Theme(String),
 }
 
 #[derive(Debug, Clone)]
@@ -764,20 +775,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 .iter()
                 .filter(|h| ctx.active_buffer.is_none_or(|b| b.path == h.doc_path))
             {
-                let primary = if h.note.trim().is_empty() {
-                    sanitize_single_line(&h.text)
-                } else {
-                    format!(
-                        "{} — {}",
-                        sanitize_single_line(&h.note),
-                        sanitize_single_line(&h.text)
-                    )
-                };
-                out.push(RawCandidate::new(
-                    primary,
-                    format!("hl · {} · p.{}", h.color.label(), h.page + 1),
-                    PickerPayload::Highlight(h.clone()),
-                ));
+                out.push(highlight_candidate(h, true));
             }
             out
         }
@@ -785,22 +783,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             .highlights
             .iter()
             .filter(|h| ctx.active_buffer.is_none_or(|b| b.path == h.doc_path))
-            .map(|h| {
-                let primary = if h.note.trim().is_empty() {
-                    sanitize_single_line(&h.text)
-                } else {
-                    format!(
-                        "{} — {}",
-                        sanitize_single_line(&h.note),
-                        sanitize_single_line(&h.text)
-                    )
-                };
-                RawCandidate::new(
-                    primary,
-                    format!("{} · p.{}", h.color.label(), h.page + 1),
-                    PickerPayload::Highlight(h.clone()),
-                )
-            })
+            .map(|h| highlight_candidate(h, false))
             .collect(),
         PickerSource::Search { .. } => Vec::new(),
         PickerSource::Yanks => ctx
@@ -814,21 +797,11 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 )
             })
             .collect(),
-        PickerSource::TtsVoices => crate::tts::BUILTIN_VOICES
-            .iter()
-            .map(|&voice| {
-                let note = if ctx.config.raw.tts.voice == voice {
-                    "active"
-                } else {
-                    "preset"
-                };
-                RawCandidate::new(
-                    voice.to_owned(),
-                    note.to_owned(),
-                    PickerPayload::TtsVoice(voice.to_owned()),
-                )
-            })
-            .collect(),
+        PickerSource::TtsVoices => preset_candidates(
+            crate::tts::BUILTIN_VOICES,
+            &ctx.config.raw.tts.voice,
+            PickerPayload::TtsVoice,
+        ),
         PickerSource::Dicts => ctx
             .dicts
             .iter()
@@ -859,7 +832,51 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                 )
             })
             .collect(),
+        PickerSource::Themes => preset_candidates(
+            crate::config::theme::BUILTIN_THEME_NAMES,
+            &ctx.config.raw.theme.name,
+            PickerPayload::Theme,
+        ),
     }
+}
+
+fn highlight_candidate(
+    h: &crate::highlights::HighlightEntry,
+    with_kind_prefix: bool,
+) -> RawCandidate {
+    let primary = if h.note.trim().is_empty() {
+        sanitize_single_line(&h.text)
+    } else {
+        format!(
+            "{} — {}",
+            sanitize_single_line(&h.note),
+            sanitize_single_line(&h.text)
+        )
+    };
+    let meta = if with_kind_prefix {
+        format!("hl · {} · p.{}", h.color.label(), h.page + 1)
+    } else {
+        format!("{} · p.{}", h.color.label(), h.page + 1)
+    };
+    RawCandidate::new(primary, meta, PickerPayload::Highlight(h.clone()))
+}
+
+fn preset_candidates(
+    items: &[&str],
+    active: &str,
+    make_payload: impl Fn(String) -> PickerPayload,
+) -> Vec<RawCandidate> {
+    items
+        .iter()
+        .map(|&name| {
+            let note = if active == name { "active" } else { "preset" };
+            RawCandidate::new(
+                name.to_owned(),
+                note.to_owned(),
+                make_payload(name.to_owned()),
+            )
+        })
+        .collect()
 }
 
 fn sanitize_single_line(s: &str) -> String {

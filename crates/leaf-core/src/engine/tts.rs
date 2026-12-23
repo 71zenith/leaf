@@ -232,6 +232,9 @@ impl AppState {
         self.tts.sentence_idx = 0;
         self.tts.sentences = sentences;
         self.tts.one_shot = true;
+        self.exit_visual();
+        self.selection = None;
+        self.refresh_selection_or_search_flag();
         self.tts_start_current();
     }
 

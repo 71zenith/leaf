@@ -422,6 +422,9 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("session.toggle", "Start or stop active reading session"),
     CommandSpec::new("session.stop", "Stop active reading session"),
     CommandSpec::new("session.stats", "Show active reading session stats"),
+    CommandSpec::new("session.history", "Show completed reading session history"),
+    CommandSpec::with_aliases("picker.themes", "Switch Base16 color theme", &["theme"]),
+    CommandSpec::new("discord.toggle", "Toggle Discord Rich Presence"),
     CommandSpec::with_aliases(
         "workspace.save",
         "Save named workspace (:workspace.save <name>)",

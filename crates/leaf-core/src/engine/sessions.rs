@@ -57,13 +57,19 @@ impl AppState {
     }
 
     pub fn session_stop(&mut self) {
-        let Some(sess) = self.reading_session.take() else {
+        if !self.session_finish_and_persist(true) {
             self.push_toast(
                 NotifySeverity::Info,
                 "No active session",
                 "Start one with :session.start [mins]",
             );
-            return;
+        }
+    }
+
+    /// Persist the active reading session (shared by manual stop and auto-close on exit).
+    pub(super) fn session_finish_and_persist(&mut self, notify: bool) -> bool {
+        let Some(sess) = self.reading_session.take() else {
+            return false;
         };
         let elapsed = self
             .clock
@@ -73,11 +79,61 @@ impl AppState {
         let mins = elapsed / 60;
         let secs = elapsed % 60;
         let pages = sess.pages_read.len();
-        self.push_toast(
-            NotifySeverity::Ok,
-            "Reading session ended",
-            format!("{mins}m {secs:02}s · {pages} pages"),
-        );
+        // Skip empty 0-second shutdown artifacts unless the user stopped manually.
+        if notify || elapsed >= 5 || pages > 0 {
+            let ended_at = self.clock.unix_secs();
+            let rec = crate::store::SessionRecord {
+                started_at: ended_at.saturating_sub(elapsed as i64),
+                ended_at,
+                duration_sec: elapsed,
+                pages_read: pages as u32,
+            };
+            self.session_history.insert(0, rec.clone());
+            if self.session_history.len() > 50 {
+                self.session_history.truncate(50);
+            }
+            if let Some(store) = &self.store {
+                store.record_session(rec);
+            }
+        }
+        if notify {
+            self.push_toast(
+                NotifySeverity::Ok,
+                "Reading session ended",
+                format!("{mins}m {secs:02}s · {pages} pages"),
+            );
+        }
+        true
+    }
+
+    pub fn session_show_history(&mut self) {
+        if self.session_history.is_empty() {
+            self.push_toast(
+                NotifySeverity::Info,
+                "No session history",
+                "Completed sessions appear here after :session.stop",
+            );
+            return;
+        }
+        let total_secs: u64 = self.session_history.iter().map(|s| s.duration_sec).sum();
+        let total_pages: u32 = self.session_history.iter().map(|s| s.pages_read).sum();
+        let mut lines = vec![format!(
+            "Total: {}m · {} pages ({} sessions)",
+            total_secs / 60,
+            total_pages,
+            self.session_history.len()
+        )];
+        lines.push("—".to_owned());
+        for (i, rec) in self.session_history.iter().take(12).enumerate() {
+            lines.push(format!(
+                "#{:<2} {:>3}m {:02}s · {:>3} pages",
+                i + 1,
+                rec.duration_sec / 60,
+                rec.duration_sec % 60,
+                rec.pages_read
+            ));
+        }
+        self.open_centered_text_card("Session History".to_owned(), lines.join("\n"), 360.0, 280.0);
     }
 
     pub fn session_record_current_page(&mut self) {
@@ -128,37 +184,98 @@ impl AppState {
         }
     }
 
+    /// Unified statusline readout combining the active reading session timer
+    /// and estimated time remaining from local pace tracking.
+    pub fn statusline_session_and_eta(&self, buffer: &Buffer, active_page: u32) -> Option<String> {
+        let mut parts = Vec::with_capacity(2);
+        if let Some(sess) = self.session_status_label() {
+            parts.push(sess);
+        }
+        if self.config.raw.session.enabled
+            && self.config.raw.session.statusline_eta
+            && !self.config.is_analytics_ignored(&buffer.path)
+            && let Some(eta) = self.analytics.statusline_eta(buffer, active_page)
+        {
+            parts.push(eta);
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+
     pub fn session_show_stats(&mut self) {
-        let Some(sess) = &self.reading_session else {
-            self.push_toast(
-                NotifySeverity::Info,
-                "No active session",
-                "Run :session.start [minutes] to start a session",
-            );
-            return;
-        };
-        let elapsed = self
-            .clock
-            .now()
-            .saturating_duration_since(sess.started_at)
-            .as_secs();
-        let pages = sess.pages_read.len();
-        let pace = if elapsed >= 30 && pages > 0 {
-            format!("{:.1} pages/hr", pages as f64 * 3600.0 / elapsed as f64)
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur_secs = 0u64;
+        let mut cur_pages = 0u32;
+
+        if let Some(sess) = &self.reading_session {
+            cur_secs = self
+                .clock
+                .now()
+                .saturating_duration_since(sess.started_at)
+                .as_secs();
+            cur_pages = sess.pages_read.len() as u32;
+            let pace = if cur_secs >= 30 && cur_pages > 0 {
+                format!(
+                    "{:.1} pages/hr",
+                    cur_pages as f64 * 3600.0 / cur_secs as f64
+                )
+            } else {
+                "—".to_owned()
+            };
+            lines.push("CURRENT SESSION".to_owned());
+            lines.push(format!(
+                "  Elapsed    {}m {:02}s",
+                cur_secs / 60,
+                cur_secs % 60
+            ));
+            lines.push(format!("  Pages      {cur_pages} unique"));
+            lines.push(format!("  Pace       {pace}"));
+            if let Some(target) = sess.target_secs {
+                let rem = target.saturating_sub(cur_secs);
+                lines.push(format!("  Remaining  {}m {:02}s", rem / 60, rem % 60));
+            }
+            lines.push(String::new());
+        }
+
+        let hist_secs: u64 = self.session_history.iter().map(|s| s.duration_sec).sum();
+        let hist_pages: u32 = self.session_history.iter().map(|s| s.pages_read).sum();
+        let total_secs = hist_secs + cur_secs;
+        let total_pages = hist_pages + cur_pages;
+        let avg_pace = if total_secs >= 60 && total_pages > 0 {
+            format!(
+                "{:.1} pages/hr",
+                total_pages as f64 * 3600.0 / total_secs as f64
+            )
         } else {
             "—".to_owned()
         };
-        let mut lines = vec![
-            format!("Elapsed:   {}m {:02}s", elapsed / 60, elapsed % 60),
-            format!("Pages:     {pages} unique"),
-            format!("Pace:      {pace}"),
-        ];
-        if let Some(target) = sess.target_secs {
-            let rem = target.saturating_sub(elapsed);
-            lines.push(format!("Remaining: {}m {:02}s", rem / 60, rem % 60));
+        lines.push("ALL-TIME TOTALS".to_owned());
+        lines.push(format!(
+            "  Sessions   {}",
+            self.session_history.len() + usize::from(self.reading_session.is_some())
+        ));
+        lines.push(format!(
+            "  Time       {}h {:02}m",
+            total_secs / 3600,
+            (total_secs % 3600) / 60
+        ));
+        lines.push(format!("  Pages      {total_pages}"));
+        lines.push(format!("  Avg pace   {avg_pace}"));
+
+        if !self.session_history.is_empty() {
+            lines.push(String::new());
+            lines.push("RECENT".to_owned());
+            for (i, rec) in self.session_history.iter().take(6).enumerate() {
+                lines.push(format!(
+                    "  #{:<2} {:>3}m {:02}s · {:>3} pages",
+                    i + 1,
+                    rec.duration_sec / 60,
+                    rec.duration_sec % 60,
+                    rec.pages_read
+                ));
+            }
         }
-        let body = lines.join("\n");
-        self.open_centered_text_card("Reading Session".to_owned(), body, 320.0, 180.0);
+
+        self.open_centered_text_card("Reading Stats".to_owned(), lines.join("\n"), 380.0, 340.0);
     }
 
     // -------------------------------------------------------------------------

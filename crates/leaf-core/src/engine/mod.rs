@@ -246,6 +246,7 @@ pub struct AppState {
     saved_docs: HashMap<PathBuf, SavedDocState>,
     epub_layout_cache: HashMap<PathBuf, crate::store::CachedEpubLayout>,
     workspaces: std::collections::BTreeMap<String, crate::store::WorkspaceRecord>,
+    session_history: Vec<crate::store::SessionRecord>,
     reading_session: Option<sessions::ReadingSession>,
     diff_mode: bool,
     search_whole_word: bool,
@@ -299,7 +300,7 @@ impl AppState {
     pub fn new(xdg: XdgDirs, config: Config, worker_events_tx: Sender<WorkerEvent>) -> Self {
         let (store, initial_data) = match StoreHandle::open_and_load_with_options(
             &xdg.state_db(),
-            config.raw.analytics.enabled,
+            config.raw.session.enabled,
         ) {
             Ok((handle, data)) => (Some(handle), data),
             Err(err) => {
@@ -316,6 +317,7 @@ impl AppState {
             page_dwell,
             epub_layouts,
             workspaces,
+            session_history,
         } = initial_data;
 
         let mut bookmarks = BookmarkStore::default();
@@ -369,6 +371,7 @@ impl AppState {
         state.saved_docs = docs;
         state.epub_layout_cache = epub_layouts;
         state.workspaces = workspaces;
+        state.session_history = session_history;
         state
     }
 
@@ -416,10 +419,12 @@ impl AppState {
         let text_cache_pages = crate::config::constants::TEXT_CACHE_PAGES;
         let toast_max_items = config.raw.general.toast_max_items;
         let search_whole_word = config.raw.search.whole_word;
+        let crop_margins = config.raw.view.crop_margins;
+        let sync_scroll = config.raw.view.sync_scroll;
         let reading_session = config
             .raw
-            .general
-            .auto_start_session
+            .session
+            .enabled
             .then(|| sessions::ReadingSession {
                 started_at: clock.now(),
                 target_secs: None,
@@ -480,6 +485,7 @@ impl AppState {
             saved_docs: HashMap::new(),
             epub_layout_cache: HashMap::new(),
             workspaces: std::collections::BTreeMap::new(),
+            session_history: Vec::new(),
             reading_session,
             diff_mode: false,
             search_whole_word,
@@ -510,8 +516,8 @@ impl AppState {
             pointer_drag_moved: false,
             pointer_drag_origin: None,
             last_library_click: None,
-            crop_margins: false,
-            sync_scroll: false,
+            crop_margins,
+            sync_scroll,
             selection_press_anchor: None,
             pending_open_seq: 0,
             pending_open_by_pane: HashMap::new(),
@@ -668,7 +674,7 @@ impl AppState {
         let old_workers = self.config.raw.render.worker_threads;
         let old_vram = self.config.raw.render.vram_budget_mb;
         let old_ram = self.config.raw.render.ram_budget_mb;
-        let old_analytics = self.config.raw.analytics.enabled;
+        let old_analytics = self.config.raw.session.enabled;
         let old_library_path = self.config.raw.calibre.library_path.clone();
 
         self.trie = KeyTrie::from_config(&new_cfg.raw);
@@ -722,8 +728,8 @@ impl AppState {
         if self.config.raw.render.ram_budget_mb != old_ram {
             restart_fields.push("render.ram_budget_mb");
         }
-        if self.config.raw.analytics.enabled != old_analytics {
-            restart_fields.push("analytics.enabled");
+        if self.config.raw.session.enabled != old_analytics {
+            restart_fields.push("session.enabled");
         }
         if !restart_fields.is_empty() {
             self.push_toast(
@@ -825,6 +831,7 @@ impl AppState {
         }
         let now = self.clock.now();
         let now_unix = self.clock.unix_secs();
+        self.session_finish_and_persist(false);
         self.analytics
             .flush_on_shutdown_at(now, now_unix, self.store.as_ref());
         if let Some(d) = &mut self.discord {

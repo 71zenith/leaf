@@ -472,6 +472,18 @@ impl AppState {
             }
             "session.stop" => self.session_stop(),
             "session.stats" => self.session_show_stats(),
+            "session.history" => self.session_show_history(),
+            "picker.themes" => self.open_picker(PickerSource::Themes),
+            "discord.toggle" => {
+                self.config.raw.discord.enabled = !self.config.raw.discord.enabled;
+                let on = self.config.raw.discord.enabled;
+                self.reload_discord_worker();
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "Discord presence",
+                    if on { "ON" } else { "OFF" },
+                );
+            }
             "workspace.save" => self.workspace_save(&inv.args.join(" ")),
             "workspace.load" => self.workspace_load(&inv.args.join(" ")),
             "workspace.delete" => self.workspace_delete(&inv.args.join(" ")),
@@ -621,7 +633,9 @@ impl AppState {
                 self.highlight_set_color(inv.args.first().map(String::as_str));
             }
             "highlight.remove" => self.highlight_remove(inv.args.first().map(String::as_str)),
-            "highlight.export" => self.highlight_export_markdown(),
+            "highlight.export" => {
+                self.highlight_export_markdown_filtered(inv.args.first().map(String::as_str))
+            }
             "sys.pipe" => {
                 if self.require_open_doc() {
                     self.execute_sys_pipe(&inv.args);
@@ -703,7 +717,7 @@ impl AppState {
             self.push_toast(
                 NotifySeverity::Warn,
                 "Usage: :set <key> <value>",
-                "Keys: shader, spread, spread_offset, direction, scroll_mode, zen, smooth_scroll, font_family, scroll_step_px, zoom_step, wheel_zoom_step, half_page_ratio, wheel_scroll_px, prefetch_pages, search.wrap, epub.enabled|font_family|font_size|page_width|page_height|margin",
+                "Keys: shader, preserve_images, highlight_color, spread, spread_offset, direction, scroll_mode, crop_margins, sync_scroll, zen, smooth_scroll, show_header, show_statusline, show_progress_bar, font_family, scroll_step_px, zoom_step, wheel_zoom_step, half_page_ratio, wheel_scroll_px, prefetch_pages, search.wrap, search.whole_word, tts.pause_ms, tts.clause_split_chars, tts.prefetch_sentences, dict.ocr_pipe, epub.enabled|font_family|font_size|page_width|page_height|margin",
             );
             return;
         }
@@ -891,6 +905,18 @@ impl AppState {
             "show_progress_bar" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.config.raw.view.show_progress_bar = b;
+                }
+            }
+            "crop_margins" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    self.config.raw.view.crop_margins = b;
+                    self.crop_margins = b;
+                }
+            }
+            "sync_scroll" => {
+                if let Ok(b) = val.parse::<bool>() {
+                    self.config.raw.view.sync_scroll = b;
+                    self.sync_scroll = b;
                 }
             }
             "tts.pause_ms" => {

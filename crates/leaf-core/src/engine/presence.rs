@@ -147,7 +147,7 @@ impl AppState {
         let file_path = buffer.path.clone();
         let format = buffer.format;
         let ignored =
-            !self.config.raw.analytics.enabled || self.config.is_analytics_ignored(&file_path);
+            !self.config.raw.session.enabled || self.config.is_analytics_ignored(&file_path);
         let pages = self.visible_pages_for_slot(self.active_slot);
         self.analytics.on_page_or_buffer_change_at(
             pane_id,

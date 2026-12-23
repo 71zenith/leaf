@@ -8,9 +8,7 @@ use leaf_core::cli::{CliAction, parse_args};
 use leaf_core::config::{Config, XdgDirs, init_logging_with_options, install_panic_hook};
 
 use crate::app::LeafApp;
-use crate::theme::{
-    font_for_family, load_custom_font_bytes,
-};
+use crate::theme::{font_for_family, load_custom_font_bytes};
 
 #[expect(clippy::print_stdout, clippy::print_stderr)]
 fn main() -> iced::Result {
@@ -21,6 +19,10 @@ fn main() -> iced::Result {
         }
         Ok(CliAction::Version(version)) => {
             println!("{version}");
+            std::process::exit(0);
+        }
+        Ok(CliAction::PrintDefaultConfig(toml)) => {
+            print!("{toml}");
             std::process::exit(0);
         }
         Ok(CliAction::Run(cli)) => cli,

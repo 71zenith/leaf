@@ -20,7 +20,7 @@ pub use xdg::{
     XdgDirs, init_logging, init_logging_with_options, install_panic_hook, prune_old_logs,
 };
 
-const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.toml");
+pub(crate) const DEFAULT_CONFIG_TOML: &str = include_str!("../../../../defaults/config.toml");
 
 /// The embedded defaults/config.toml parsed once as a TOML value.
 /// Every config section's `Default` deserializes its subsection
@@ -163,8 +163,8 @@ pub mod constants {
     pub const FLOAT_VERSION_HEIGHT: f32 = 140.0;
     pub const FLOAT_PIPE_WIDTH: f32 = 520.0;
     pub const FLOAT_PIPE_HEIGHT: f32 = 360.0;
-    pub const FLOAT_SETTINGS_WIDTH: f32 = 280.0;
-    pub const FLOAT_SETTINGS_HEIGHT: f32 = 420.0;
+    pub const FLOAT_SETTINGS_WIDTH: f32 = 340.0;
+    pub const FLOAT_SETTINGS_HEIGHT: f32 = 580.0;
     pub const FLOAT_PEEK_LINK_WIDTH: f32 = 420.0;
     pub const FLOAT_PEEK_LINK_HEIGHT: f32 = 240.0;
     pub const FLOAT_PEEK_FOOTNOTE_WIDTH: f32 = 440.0;
@@ -206,7 +206,6 @@ pub enum ToastPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     pub restore_session: bool,
-    pub auto_start_session: bool,
     pub hint_chars: String,
     pub which_key_enabled: bool,
     pub which_key_delay_ms: u64,
@@ -240,7 +239,7 @@ impl_section_defaults! {
     WelcomeConfig => &["welcome"],
     CalibreConfig => &["calibre"],
     DiscordConfig => &["discord"],
-    AnalyticsConfig => &["analytics"],
+    SessionConfig => &["session"],
     DictConfig => &["dict"],
     TtsConfig => &["tts"],
 }
@@ -252,6 +251,8 @@ pub struct ViewConfig {
     pub spread: SpreadMode,
     pub direction: ReadingDirection,
     pub spread_offset: bool,
+    pub crop_margins: bool,
+    pub sync_scroll: bool,
     pub shader: ShaderMode,
     pub preserve_images: bool,
     pub highlight_color: crate::highlights::HighlightColor,
@@ -513,11 +514,14 @@ pub struct DiscordConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AnalyticsConfig {
+pub struct SessionConfig {
     pub enabled: bool,
     pub statusline_eta: bool,
     pub ignore_paths: Vec<String>,
 }
+
+/// Kept as a type alias for callers referring to the former `[analytics]` name.
+pub type AnalyticsConfig = SessionConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -574,6 +578,8 @@ pub struct RuleConfig {
     pub shader: Option<ShaderMode>,
     pub smooth_scroll: Option<bool>,
     pub zen_mode: Option<bool>,
+    pub crop_margins: Option<bool>,
+    pub sync_scroll: Option<bool>,
     pub scroll_step_px: Option<f32>,
     pub discord_private: Option<bool>,
     pub analytics_ignore: Option<bool>,
@@ -594,7 +600,8 @@ pub struct ConfigFile {
     pub theme: ThemeConfig,
     pub calibre: CalibreConfig,
     pub discord: DiscordConfig,
-    pub analytics: AnalyticsConfig,
+    #[serde(alias = "analytics")]
+    pub session: SessionConfig,
     pub dict: DictConfig,
     pub tts: TtsConfig,
     pub welcome: WelcomeConfig,
@@ -717,8 +724,10 @@ impl Config {
 
         let mut raw: ConfigFile = base_val.try_into()?;
         raw.sanitize();
-        // Resolve palette: user overrides on top of defaults/themes/base16_mono.toml (or custom theme file).
-        let mut palette_val: toml::Value = toml::from_str(theme::DEFAULT_BASE16_MONO_TOML)?;
+        // Resolve palette: user overrides on top of built-in theme preset (or custom theme file).
+        let mut palette_val: toml::Value = toml::from_str(
+            theme::builtin_theme_toml(&raw.theme.name).unwrap_or(theme::DEFAULT_BASE16_MONO_TOML),
+        )?;
         if let Some(dir) = config_dir {
             let custom_theme = dir.join("themes").join(format!("{}.toml", raw.theme.name));
             if custom_theme.exists()
@@ -756,7 +765,7 @@ impl Config {
         }
 
         let discord_ignore_set = build_glob_set(&raw.discord.ignore_paths)?;
-        let analytics_ignore_set = build_glob_set(&raw.analytics.ignore_paths)?;
+        let analytics_ignore_set = build_glob_set(&raw.session.ignore_paths)?;
 
         Ok(Self {
             raw,
@@ -797,7 +806,7 @@ impl Config {
     }
 
     pub fn is_analytics_ignored(&self, path: &Path) -> bool {
-        if !self.raw.analytics.enabled {
+        if !self.raw.session.enabled {
             return true;
         }
         if let Some(v) = self.first_rule_field(path, |r| r.analytics_ignore) {
@@ -853,6 +862,14 @@ impl Config {
 
     pub fn zen_override_for_path(&self, path: Option<&Path>) -> Option<bool> {
         self.first_rule_field(path?, |r| r.zen_mode)
+    }
+
+    pub fn crop_margins_override_for_path(&self, path: Option<&Path>) -> Option<bool> {
+        self.first_rule_field(path?, |r| r.crop_margins)
+    }
+
+    pub fn sync_scroll_override_for_path(&self, path: Option<&Path>) -> Option<bool> {
+        self.first_rule_field(path?, |r| r.sync_scroll)
     }
 }
 

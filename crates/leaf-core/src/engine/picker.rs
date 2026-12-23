@@ -432,6 +432,16 @@ impl AppState {
                     self.workspace_load(&name);
                 }
             }
+            PickerPayload::Theme(name) => {
+                self.config.raw.theme.name = name.clone();
+                if let Some(raw) = crate::config::theme::builtin_theme_toml(&name)
+                    && let Ok(parsed) = toml::from_str::<crate::config::Base16ThemeRaw>(raw)
+                {
+                    self.config.raw.theme.palette = parsed.clone();
+                    self.config.palette = crate::config::ThemePalette::from_raw(&parsed);
+                }
+                self.push_toast(NotifySeverity::Ok, "Theme switched", name);
+            }
         }
     }
 

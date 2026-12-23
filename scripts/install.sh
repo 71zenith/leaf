@@ -16,6 +16,9 @@ fi
 install -Dm755 target/release/leaf "$BIN_DIR/leaf"
 install -Dm644 assets/leaf.desktop "$APP_DIR/leaf.desktop"
 install -Dm644 assets/leaf.svg "$ICON_DIR/leaf.svg"
+if [[ -f assets/leaf.png ]]; then
+    install -Dm644 assets/leaf.png "$PREFIX/share/icons/hicolor/256x256/apps/leaf.png"
+fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true

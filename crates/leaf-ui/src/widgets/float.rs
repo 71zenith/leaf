@@ -6,7 +6,7 @@ use iced::{Element, Length, Padding, Rectangle};
 
 use leaf_core::float::{
     DictRenderLine, FLOAT_VISIBLE_DICT_LINES, FloatPayload, FloatSurfaceState,
-    SETTINGS_MENU_ACTIONS, build_dict_render_lines,
+    build_dict_render_lines,
 };
 use leaf_core::pane::ShaderMode;
 use leaf_core::render::TileId;
@@ -163,47 +163,70 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         }
         FloatPayload::SettingsMenu {
             selected,
-            shader,
-            preserve_images,
-            zoom,
-            spread,
-            rtl,
-            paged,
-            smooth,
-            zen,
-            diff,
+            rows,
+            tts,
         } => {
             let label_color = to_iced_color(palette.base04);
+            let section_color = to_iced_color(palette.base04);
             let value_color = to_iced_color(palette.base0d);
+            let divider_color = to_iced_color(palette.base03);
+            let button_bg = to_iced_color(palette.base02);
             // Selected row = active emphasis (base06), not the blue
             // reserved for values/links (AGENTS.md palette rule).
             let selected_color = to_iced_color(palette.base06);
-            let on_off = |b: bool| if b { "ON" } else { "OFF" };
-            // Row actions come from core's SETTINGS_MENU_ACTIONS by
-            // position — the widget only supplies labels/values, so
-            // keyboard and mouse dispatch can never drift apart.
-            let rows: [(&str, String); 12] = [
-                ("Shader", shader.clone()),
-                ("Preserve images", on_off(*preserve_images).to_owned()),
-                ("Zoom", zoom.clone()),
-                ("Spread", on_off(*spread).to_owned()),
-                ("Direction", if *rtl { "RTL" } else { "LTR" }.to_owned()),
-                (
-                    "Scroll mode",
-                    if *paged { "PAGED" } else { "CONTINUOUS" }.to_owned(),
-                ),
-                ("Smooth scroll", on_off(*smooth).to_owned()),
-                ("Zen", on_off(*zen).to_owned()),
-                ("Document diff", on_off(*diff).to_owned()),
-                ("Table of contents", String::new()),
-                ("Recent files", String::new()),
-                ("Command palette", String::new()),
-            ];
-            debug_assert_eq!(rows.len(), SETTINGS_MENU_ACTIONS.len());
-            let mut col = column![].spacing(2.0).width(Length::Fill);
-            let selected_bg = to_iced_color(palette.base02);
-            for (row_idx, (label, value)) in rows.into_iter().enumerate() {
-                let action = SETTINGS_MENU_ACTIONS[row_idx];
+            let hairline = ui.hairline();
+            let mut col = column![].spacing(1.0).width(Length::Fill);
+
+            let make_divider = || {
+                container(space::horizontal().height(Length::Fixed(hairline)))
+                    .width(Length::Fill)
+                    .height(Length::Fixed(hairline))
+                    .style(move |_| solid_fill(divider_color))
+                    ._boxed()
+            };
+            let make_section_header = |title: &'static str| {
+                container(
+                    text(title)
+                        .font(bold_font)
+                        .size(ui.sizes.caption)
+                        .color(section_color)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([SPACING_XS, SPACING_MD])
+                .width(Length::Fill)
+                ._boxed()
+            };
+            let make_btn = |lbl: String, action: &'static str, accent: bool, fill: bool| {
+                let fg = if accent { value_color } else { selected_color };
+                let btn_container = container(
+                    text(lbl)
+                        .font(bold_font)
+                        .size(ui.sizes.caption)
+                        .color(fg)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([SPACING_XS, SPACING_SM])
+                .align_x(Horizontal::Center)
+                .width(if fill { Length::Fill } else { Length::Shrink })
+                .style(move |_| sharp_card_style(button_bg, divider_color, hairline));
+                mouse_area(btn_container)
+                    .on_press(on_settings(action))
+                    ._boxed()
+            };
+
+            for (row_idx, item) in rows.iter().enumerate() {
+                if let Some(sec) = item.section {
+                    if row_idx > 0 {
+                        col = col.push(
+                            container(make_divider())
+                                .padding([SPACING_XS, 0.0])
+                                .width(Length::Fill)
+                                ._boxed(),
+                        );
+                    }
+                    col = col.push(make_section_header(sec));
+                }
+                let action = item.action;
                 let is_selected = row_idx == *selected;
                 let row_label_color = if is_selected {
                     selected_color
@@ -212,7 +235,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 };
                 let r = row![
                     container(
-                        text(label.to_owned())
+                        text(item.label)
                             .font(font)
                             .size(ui.sizes.overlay)
                             .color(row_label_color)
@@ -221,7 +244,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                     .width(Length::Fill)
                     .clip(true)
                     ._boxed(),
-                    text(value)
+                    text(item.value.clone())
                         .font(bold_font)
                         .size(ui.sizes.overlay)
                         .color(value_color)
@@ -234,12 +257,12 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 col = col.push(
                     mouse_area(
                         container(r)
-                            .padding([SPACING_SM, SPACING_MD])
+                            .padding([SPACING_XS, SPACING_MD])
                             .width(Length::Fill)
                             .clip(true)
                             .style(move |_| {
                                 if is_selected {
-                                    solid_fill(selected_bg)
+                                    solid_fill(button_bg)
                                 } else {
                                     container::Style::default()
                                 }
@@ -249,6 +272,67 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                     ._boxed(),
                 );
             }
+
+            // Dedicated compact TTS control block with transport buttons + visual speed bar.
+            let ratio = ((tts.speed - 0.5) / 1.5).clamp(0.0, 1.0);
+            let filled_steps = (ratio * 100.0).round().clamp(0.0, 100.0) as u16;
+            let empty_steps = 100u16.saturating_sub(filled_steps);
+            let speed_bar = row![
+                container(space::horizontal().height(Length::Fixed(4.0)))
+                    .width(Length::FillPortion(filled_steps.max(1)))
+                    .height(Length::Fixed(4.0))
+                    .style(move |_| solid_fill(value_color))
+                    ._boxed(),
+                container(space::horizontal().height(Length::Fixed(4.0)))
+                    .width(Length::FillPortion(empty_steps.max(1)))
+                    .height(Length::Fixed(4.0))
+                    .style(move |_| solid_fill(divider_color))
+                    ._boxed(),
+            ]
+            .width(Length::Fill)
+            .align_y(Vertical::Center);
+
+            let transport_row = row![
+                make_btn("<".to_owned(), "tts_prev", false, false),
+                make_btn(tts.state_label.to_owned(), "tts_toggle", true, true),
+                make_btn(">".to_owned(), "tts_next", false, false),
+            ]
+            .spacing(SPACING_XS)
+            .width(Length::Fill)
+            .align_y(Vertical::Center);
+
+            let speed_row = row![
+                make_btn("-".to_owned(), "tts_speed_down", false, false),
+                container(speed_bar)
+                    .width(Length::Fill)
+                    .padding([0.0, SPACING_XS])
+                    ._boxed(),
+                text(format!("{:.1}x", tts.speed))
+                    .font(bold_font)
+                    .size(ui.sizes.caption)
+                    .color(value_color)
+                    .wrapping(text::Wrapping::None)
+                    ._boxed(),
+                make_btn("+".to_owned(), "tts_speed_up", false, false),
+            ]
+            .spacing(SPACING_XS)
+            .width(Length::Fill)
+            .align_y(Vertical::Center);
+
+            col = col.push(
+                container(make_divider())
+                    .padding([SPACING_XS, 0.0])
+                    .width(Length::Fill)
+                    ._boxed(),
+            );
+            col = col.push(make_section_header("TTS"));
+            col = col.push(
+                container(column![transport_row, speed_row].spacing(SPACING_XS))
+                    .padding([SPACING_XS, SPACING_MD])
+                    .width(Length::Fill)
+                    ._boxed(),
+            );
+
             container(col).padding([SPACING_SM, 0.0])._boxed()
         }
         FloatPayload::Dictionary {

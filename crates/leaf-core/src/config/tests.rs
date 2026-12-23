@@ -44,7 +44,7 @@ fn section_defaults_match_embedded_toml() {
     assert_matches(&["render"], &RenderConfig::default());
     assert_matches(&["calibre"], &CalibreConfig::default());
     assert_matches(&["discord"], &DiscordConfig::default());
-    assert_matches(&["analytics"], &AnalyticsConfig::default());
+    assert_matches(&["session"], &SessionConfig::default());
     assert_matches(&["dict"], &DictConfig::default());
     assert_matches(&["theme", "font_sizes"], &FontSizes::default());
     assert_matches(&["welcome"], &WelcomeConfig::default());

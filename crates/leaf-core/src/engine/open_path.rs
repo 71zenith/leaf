@@ -385,6 +385,12 @@ impl AppState {
         {
             self.zen_mode = z;
         }
+        if let Some(crop) = self.config.crop_margins_override_for_path(Some(canonical)) {
+            self.crop_margins = crop;
+        }
+        if let Some(sync) = self.config.sync_scroll_override_for_path(Some(canonical)) {
+            self.sync_scroll = sync;
+        }
 
         if let Some(buffer) = self.buffers.get(buffer_id) {
             if let Some(w) = &self.watcher {

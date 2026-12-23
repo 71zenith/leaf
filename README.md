@@ -5,6 +5,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/71zenith/leaf/actions/workflows/ci.yml"><img src="https://github.com/71zenith/leaf/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c46b6b?style=flat-square" alt="License: MIT" /></a>
   <img src="https://img.shields.io/badge/version-0.7.0-6c95b8?style=flat-square" alt="Version: 0.7.0" />
   <img src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-7ea883?style=flat-square" alt="Platform: Linux / Wayland" />
@@ -36,13 +37,26 @@ A fast, minimal, keyboard-first Linux reader for **PDF**, **EPUB**, and **`.cbz`
 nix run github:71zenith/leaf -- [OPTIONS] [path ...]
 ```
 
+### NixOS
+
+```nix
+# flake.nix inputs:
+leaf.url = "github:71zenith/leaf";
+
+# configuration.nix:
+environment.systemPackages = [
+  inputs.leaf.packages.${pkgs.system}.default
+];
+```
+
 ### Build from source
 
 ```sh
 nix develop                                   # or direnv allow
 cargo build --release                         # fat LTO, stripped, opt-level 3
+./target/release/leaf --print-default-config > ~/.config/leaf/config.toml
 ./target/release/leaf [OPTIONS] [path ...]
-bash scripts/install.sh                       # install binary, .desktop, and SVG icon to ~/.local
+bash scripts/install.sh                       # install binary, .desktop, and icons to ~/.local
 ```
 
 With no file arguments, `leaf` opens the Welcome screen (`SPC f f` opens a file dialog, `:open <path>` opens a path). Pass `--no-default-features` to omit the optional Pocket TTS (`ort`/`rodio`) backend.

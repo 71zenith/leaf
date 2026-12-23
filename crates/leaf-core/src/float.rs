@@ -32,21 +32,23 @@ pub enum FloatTier {
     Focused,
 }
 
-/// Settings-menu row actions in display order (keyboard + mouse share it).
-pub const SETTINGS_MENU_ACTIONS: [&str; 12] = [
-    "shader",
-    "preserve_images",
-    "zoom_cycle",
-    "spread",
-    "direction",
-    "scroll_mode",
-    "smooth",
-    "zen",
-    "diff",
-    "toc",
-    "recent",
-    "commands",
-];
+/// Single row descriptor for the quick-settings float so core owns order,
+/// labels, values, and action dispatch without drifting from the UI widget.
+#[derive(Debug, Clone)]
+pub struct SettingsMenuRow {
+    pub action: &'static str,
+    pub label: &'static str,
+    pub value: String,
+    /// Optional subsection header rendered above this row with a 1px divider.
+    pub section: Option<&'static str>,
+}
+
+/// Live TTS state embedded in the dedicated quick-settings TTS control block.
+#[derive(Debug, Clone)]
+pub struct SettingsTtsControls {
+    pub state_label: &'static str,
+    pub speed: f32,
+}
 
 #[derive(Debug, Clone)]
 pub enum FloatPayload {
@@ -67,15 +69,8 @@ pub enum FloatPayload {
     },
     SettingsMenu {
         selected: usize,
-        shader: String,
-        preserve_images: bool,
-        zoom: String,
-        spread: bool,
-        rtl: bool,
-        paged: bool,
-        smooth: bool,
-        zen: bool,
-        diff: bool,
+        rows: Vec<SettingsMenuRow>,
+        tts: SettingsTtsControls,
     },
     Dictionary {
         result: LookupResult,
@@ -239,8 +234,8 @@ impl FloatSurfaceState {
                 let next = (*scroll_line as isize + delta).clamp(0, max_scroll as isize) as usize;
                 *scroll_line = next;
             }
-            FloatPayload::SettingsMenu { selected, .. } => {
-                let max = SETTINGS_MENU_ACTIONS.len() as isize - 1;
+            FloatPayload::SettingsMenu { selected, rows, .. } => {
+                let max = rows.len().saturating_sub(1) as isize;
                 *selected = (*selected as isize + delta).clamp(0, max.max(0)) as usize;
             }
             FloatPayload::Dictionary {

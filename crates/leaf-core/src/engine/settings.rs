@@ -2,22 +2,102 @@ use super::*;
 
 impl AppState {
     pub fn settings_menu_payload(&self) -> FloatPayload {
+        use crate::float::{SettingsMenuRow, SettingsTtsControls};
         let view = self.active_pane().effective_view();
+        let on_off = |b: bool| if b { "ON" } else { "OFF" }.to_owned();
+        let tts_state = match self.tts_playback_state() {
+            crate::tts::TtsPlaybackState::Playing => "PAUSE",
+            crate::tts::TtsPlaybackState::Paused => "RESUME",
+            crate::tts::TtsPlaybackState::Stopped => "PLAY",
+        };
+        let row = |section: Option<&'static str>,
+                   action: &'static str,
+                   label: &'static str,
+                   value: String| SettingsMenuRow {
+            action,
+            label,
+            value,
+            section,
+        };
+        let rows = vec![
+            row(
+                Some("VIEW"),
+                "shader",
+                "Shader",
+                view.shader.label().unwrap_or("NONE").to_owned(),
+            ),
+            row(
+                None,
+                "preserve_images",
+                "Preserve images",
+                on_off(view.preserve_images),
+            ),
+            row(
+                None,
+                "zoom_cycle",
+                "Zoom",
+                match view.zoom_mode {
+                    crate::pane::ZoomMode::FitWidth => "FIT-W".to_owned(),
+                    crate::pane::ZoomMode::FitPage => "FIT-P".to_owned(),
+                    crate::pane::ZoomMode::Manual(m) => format!("{:.0}%", m * 100.0),
+                },
+            ),
+            row(
+                None,
+                "spread",
+                "Spread",
+                on_off(view.spread != crate::pane::SpreadMode::Single),
+            ),
+            row(
+                None,
+                "direction",
+                "Direction",
+                if view.direction == crate::pane::ReadingDirection::Rtl {
+                    "RTL"
+                } else {
+                    "LTR"
+                }
+                .to_owned(),
+            ),
+            row(
+                None,
+                "scroll_mode",
+                "Scroll mode",
+                if view.scroll_mode == crate::pane::ScrollMode::Paged {
+                    "PAGED"
+                } else {
+                    "CONTINUOUS"
+                }
+                .to_owned(),
+            ),
+            row(None, "smooth", "Smooth scroll", on_off(view.smooth_scroll)),
+            row(None, "crop", "Crop margins", on_off(self.crop_margins)),
+            row(None, "zen", "Zen mode", on_off(self.zen_mode)),
+            row(
+                Some("TOOLS"),
+                "theme",
+                "Theme",
+                self.config.raw.theme.name.clone(),
+            ),
+            row(None, "diff", "Document diff", on_off(self.diff_active())),
+            row(
+                None,
+                "discord",
+                "Discord presence",
+                on_off(self.config.raw.discord.enabled),
+            ),
+            row(None, "session_stats", "Reading stats", String::new()),
+            row(Some("NAVIGATE"), "toc", "Table of contents", String::new()),
+            row(None, "recent", "Recent files", String::new()),
+            row(None, "commands", "Command palette", String::new()),
+        ];
         FloatPayload::SettingsMenu {
             selected: 0,
-            shader: view.shader.label().unwrap_or("NONE").to_owned(),
-            preserve_images: view.preserve_images,
-            zoom: match view.zoom_mode {
-                crate::pane::ZoomMode::FitWidth => "FIT-W".to_owned(),
-                crate::pane::ZoomMode::FitPage => "FIT-P".to_owned(),
-                crate::pane::ZoomMode::Manual(m) => format!("{:.0}%", m * 100.0),
+            rows,
+            tts: SettingsTtsControls {
+                state_label: tts_state,
+                speed: self.config.raw.tts.speed,
             },
-            spread: view.spread != crate::pane::SpreadMode::Single,
-            rtl: view.direction == crate::pane::ReadingDirection::Rtl,
-            paged: view.scroll_mode == crate::pane::ScrollMode::Paged,
-            smooth: view.smooth_scroll,
-            zen: self.zen_mode,
-            diff: self.diff_active(),
         }
     }
 
