@@ -11,6 +11,10 @@ edition = "2024"
 rust-version = "1.92"
 license = "MIT"
 description = "Keyboard-first Linux reader for PDF, EPUB, and CBZ"
+repository = "https://github.com/71zenith/leaf"
+homepage = "https://github.com/71zenith/leaf"
+keywords = ["pdf", "epub", "cbz", "reader", "vim"]
+categories = ["multimedia", "gui"]
 
 [workspace.lints.rust]
 unsafe_code = "warn"

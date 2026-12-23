@@ -12,6 +12,86 @@
     systems = ["x86_64-linux"];
     forAllSystems = nixpkgs.lib.genAttrs systems;
   in {
+    packages = forAllSystems (
+      system: let
+        pkgs = import nixpkgs {inherit system;};
+        runtimeLibs = with pkgs; [
+          wayland
+          vulkan-loader
+          libxkbcommon
+          libX11
+          dbus
+          onnxruntime
+          alsa-lib
+        ];
+      in {
+        default = pkgs.rustPlatform.buildRustPackage {
+          pname = "leaf";
+          version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
+          src = self;
+
+          cargoLock = {
+            lockFile = ./Cargo.lock;
+            allowBuiltinFetchGit = true;
+          };
+
+          nativeBuildInputs = with pkgs; [
+            pkg-config
+            gnumake
+            mold
+            llvmPackages.libclang
+            makeWrapper
+          ];
+
+          buildInputs = with pkgs; [
+            wayland
+            libxkbcommon
+            vulkan-loader
+            libX11
+            fontconfig
+            freetype
+            expat
+            zlib
+            libpng
+            brotli
+            dbus
+            onnxruntime
+            alsa-lib
+          ];
+
+          LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+          BINDGEN_EXTRA_CLANG_ARGS = "-I${pkgs.glibc.dev}/include -I${pkgs.llvmPackages.clang}/resource-root/include";
+          ORT_DYLIB_PATH = "${pkgs.onnxruntime}/lib/libonnxruntime.so";
+          RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+
+          postInstall = ''
+            install -Dm644 assets/leaf.desktop $out/share/applications/leaf.desktop
+            install -Dm644 assets/leaf.svg $out/share/icons/hicolor/scalable/apps/leaf.svg
+            wrapProgram $out/bin/leaf \
+              --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
+              --set-default ORT_DYLIB_PATH "${pkgs.onnxruntime}/lib/libonnxruntime.so"
+          '';
+
+          doCheck = false;
+
+          meta = with pkgs.lib; {
+            description = "Keyboard-first Linux reader for PDF, EPUB, and CBZ";
+            homepage = "https://github.com/71zenith/leaf";
+            license = licenses.mit;
+            platforms = ["x86_64-linux"];
+            mainProgram = "leaf";
+          };
+        };
+      }
+    );
+
+    apps = forAllSystems (system: {
+      default = {
+        type = "app";
+        program = "${self.packages.${system}.default}/bin/leaf";
+      };
+    });
+
     devShells = forAllSystems (
       system: let
         pkgs = import nixpkgs {inherit system;};
@@ -34,6 +114,7 @@
 
             # Formatting for this flake
             alejandra
+            just
           ];
 
           buildInputs = with pkgs; [

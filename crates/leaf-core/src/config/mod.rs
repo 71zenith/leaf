@@ -206,6 +206,7 @@ pub enum ToastPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeneralConfig {
     pub restore_session: bool,
+    pub auto_start_session: bool,
     pub hint_chars: String,
     pub which_key_enabled: bool,
     pub which_key_delay_ms: u64,

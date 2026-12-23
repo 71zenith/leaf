@@ -416,6 +416,16 @@ impl AppState {
         let text_cache_pages = crate::config::constants::TEXT_CACHE_PAGES;
         let toast_max_items = config.raw.general.toast_max_items;
         let search_whole_word = config.raw.search.whole_word;
+        let reading_session = config
+            .raw
+            .general
+            .auto_start_session
+            .then(|| sessions::ReadingSession {
+                started_at: clock.now(),
+                target_secs: None,
+                pages_read: HashSet::new(),
+                completed_notified: false,
+            });
         let link_cache_pages = crate::config::constants::LINK_CACHE_PAGES;
 
         let highlights_path = xdg.data_dir.join("highlights.json");
@@ -470,7 +480,7 @@ impl AppState {
             saved_docs: HashMap::new(),
             epub_layout_cache: HashMap::new(),
             workspaces: std::collections::BTreeMap::new(),
-            reading_session: None,
+            reading_session,
             diff_mode: false,
             search_whole_word,
             region_output_override: None,

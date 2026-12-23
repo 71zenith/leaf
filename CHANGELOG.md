@@ -6,10 +6,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 ## [0.7.0] - 2026-12-23
 
 ### Added
-- **Reading sessions** (`session.start`, `session.toggle`, `session.stop`, `session.stats`, `SPC S s/x/i`): focus timer with countdown or stopwatch, unique pages visited, reading pace, summary float, and live `SESS` statusline badge.
-- **Smart document diff** (`diff.toggle`, `diff.next`, `diff.prev`, `SPC t D`, `] d` / `[ d`): side-by-side line diff overlays in Dual Split.
-- **Persistent workspaces** (`workspace.save`, `workspace.load`, `workspace.delete`, `picker.workspaces`, `SPC w l` / `SPC w S`): SQLite-backed named layouts storing split state, active pane, documents, and pages.
-- **Multi-color highlights** (`SPC h 1..5`, `SPC h c`, `picker.highlights`, `SPC h f`): Base16 accent colors (`yellow`, `green`, `blue`, `red`, `purple`), color cycling, configurable `[view] highlight_color`, and highlights-only picker.
+- **Reading sessions** (`session.start`, `session.toggle`, `session.stop`, `session.stats`, `SPC e s/x/i`): focus timer with countdown or stopwatch, unique pages visited, reading pace, summary float, live `SESS` statusline badge, and `[general] auto_start_session`.
+- **Desktop & repo polish**: `assets/leaf.svg` (`base08` icon), `assets/leaf.desktop`, `assets/showcase.png`, `scripts/install.sh`, `justfile`, `.github/workflows/release.yml`, issue templates, `.gitattributes`, `CONTRIBUTING.md`, `flake.nix` `packages.default`/`apps.default`, and `Cargo.toml` metadata.
+- **Smart document diff** (`diff.toggle`, `diff.next`, `diff.prev`, `SPC t v`, `] d` / `[ d`): side-by-side line diff overlays in Dual Split.
+- **Persistent workspaces** (`workspace.save`, `workspace.load`, `workspace.delete`, `picker.workspaces`, `SPC w l` / `SPC w n`): SQLite-backed named layouts storing split state, active pane, documents, and pages.
+- **Multi-color highlights** (`SPC h 1..5`, `SPC h c`, `picker.highlights`, `SPC h h`): Base16 accent colors (`yellow`, `green`, `blue`, `red`, `purple`), color cycling, configurable `[view] highlight_color`, and highlights-only picker.
 - **Search & navigation upgrades** (`search.toggle_case`, `search.toggle_whole_word`, `nav.goto_percent`, `SPC s c/w/x`, `%`): smart/sensitive/insensitive cycling, whole-word matching (`[search] whole_word`), and percentage jumps with `<count>%` support.
 - **Visual text objects & marks**: sentence (`is`/`as`), delimited (`i"`/`a"`, `i'`/`a'`, `i(`/`)`/`a(`/`)`, `i[`/`]`/`a[`/`]`, `i{`/`}`/`a{`/`}`), and mark registers (`m<a-z>`, `'<a-z>`, `` `<a-z> ``) inside Visual mode.
 - **Yomitan + OCR combo** (`dict.ocr`, `SPC d o`): crop a region, run `[dict] ocr_pipe`, and open the Yomitan dictionary float on the recognized text.
@@ -19,6 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 - **Release tooling**: `scripts/release.sh` and maximum-optimization release profile (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`).
 
 ### Changed
+- Default UI font now uses the system monospace font (`Family::Monospace`) instead of bundled `DejaVu Sans Mono` binaries.
 - Performance: dynamic GPU uniform buffer offsets, texture pooling, `O(log N)` LRU/`TileCache` eviction, `O(1)` EPUB detection with worker-0 affinity, SQLite EPUB layout cache, font pre-warming, active-page-first search with haystack cache, `Arc<PageTextData>`, and single-pass CBZ central-directory parsing.
 - Worker pool extracts image bounding boxes for both visible and prefetched PDF/EPUB pages; `image_cache` raised from 64 to 256 entries.
 

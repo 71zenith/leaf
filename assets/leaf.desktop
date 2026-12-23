@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=leaf
+GenericName=Document Reader
+Comment=Keyboard-first Linux reader for PDF, EPUB, and CBZ
+Exec=leaf %F
+Icon=leaf
+Terminal=false
+Type=Application
+Categories=Office;Viewer;Graphics;
+MimeType=application/pdf;application/epub+zip;application/x-cbz;application/vnd.comicbook+zip;
+Keywords=pdf;epub;cbz;ebook;comic;reader;

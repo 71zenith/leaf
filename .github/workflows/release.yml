@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux x86_64 release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Build release binary
+        run: |
+          nix develop --command cargo build --release --locked
+          cp target/release/leaf "leaf-${GITHUB_REF_NAME}-x86_64-linux"
+          sha256sum "leaf-${GITHUB_REF_NAME}-x86_64-linux" > "leaf-${GITHUB_REF_NAME}-x86_64-linux.sha256"
+
+      - name: Extract changelog notes
+        id: notes
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          awk "/^## \\[${VERSION}\\]/{flag=1; next} /^## \\[/{flag=0} flag" CHANGELOG.md > release_notes.md
+          if [[ ! -s release_notes.md ]]; then
+            echo "Release ${GITHUB_REF_NAME}" > release_notes.md
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release_notes.md
+          files: |
+            leaf-${{ github.ref_name }}-x86_64-linux
+            leaf-${{ github.ref_name }}-x86_64-linux.sha256
