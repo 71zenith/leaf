@@ -14,6 +14,8 @@ const DICT_JP_URL: &str =
     "https://github.com/themoeway/jmdict-yomitan/releases/latest/download/JMdict_english.zip";
 
 fn download_url_to_file(url: &str, dest: &Path) -> std::result::Result<(), String> {
+    #[expect(deprecated, reason = "ring TLS provider chosen over aws-lc-rs")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut resp = ureq::get(url)
         .call()
         .map_err(|e| format!("HTTP request failed for {url}: {e}"))?;
