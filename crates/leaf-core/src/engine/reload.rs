@@ -160,7 +160,7 @@ impl AppState {
             let path = buffer.path.clone();
             let old_count = buffer.page_count().max(1);
 
-            match open_mupdf_document(&path, &epub_cfg) {
+            match open_mupdf_document(&path, &epub_cfg, &self.passwords) {
                 Ok((doc, snapshot)) => {
                     if let Some(new_epoch) = self.buffers.apply_reload_snapshot(buffer_id, snapshot)
                     {

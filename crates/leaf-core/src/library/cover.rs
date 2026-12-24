@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use image::{DynamicImage, ImageFormat, imageops::FilterType};
 
-use crate::buffer::{DocFormat, build_cbz_page_remap, open_doc_with_epub_config};
+use crate::buffer::{DocFormat, PasswordStore, build_cbz_page_remap, open_doc_with_epub_config};
 use crate::config::EpubConfig;
 use crate::render::LruCache;
 
@@ -128,6 +128,7 @@ pub fn load_or_generate_cover(
     doc_fallback: Option<(DocFormat, &Path)>,
     covers_dir: &Path,
     epub_cfg: &EpubConfig,
+    passwords: &PasswordStore,
 ) -> Result<Option<CachedCover>, String> {
     let _ = item_key;
     // Disk thumbnail first, keyed by the cover source so a replaced `cover.jpg` misses.
@@ -196,8 +197,8 @@ pub fn load_or_generate_cover(
     } else {
         0
     };
-    let document =
-        open_doc_with_epub_config(doc_path, format, epub_cfg).map_err(|e| e.to_string())?;
+    let document = open_doc_with_epub_config(doc_path, format, epub_cfg, passwords)
+        .map_err(|e| e.to_string())?;
     let page = document
         .load_page(mupdf_page_idx as i32)
         .map_err(|e| e.to_string())?;

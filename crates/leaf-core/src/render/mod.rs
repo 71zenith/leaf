@@ -8,7 +8,7 @@ pub use mailbox::{
     MeasurePageJob, OpenDocumentJob, RenderCoverJob, RenderMailbox, RenderPageJob, RenderPriority,
     SearchDocumentJob, VerifyReloadJob, WorkerJob,
 };
-pub use pool::{WorkerEvent, WorkerPool};
+pub use pool::{OpenFailure, WorkerEvent, WorkerPool};
 pub use requests::{RecordingMailbox, TileRequest, TileRequests, WorkerMailbox};
 
 /// Clamp rendered pixel dimensions so `max(w, h) <= max_texture_edge` (2560..=3072px)

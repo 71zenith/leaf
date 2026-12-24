@@ -322,7 +322,15 @@ impl AppState {
                             }
                         }
                     }
-                    Err(err) => {
+                    Err(OpenFailure::PasswordRequired) => {
+                        self.open_password_picker(
+                            path,
+                            target_slot,
+                            jump_origin,
+                            pending_page_spec,
+                        );
+                    }
+                    Err(OpenFailure::Other(err)) => {
                         self.push_toast(NotifySeverity::Error, "Open failed", err);
                     }
                 }

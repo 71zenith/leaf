@@ -27,6 +27,10 @@ _Avoid_: doc, document handle
 A viewport region displaying one **buffer**, the welcome screen, or the library.
 _Avoid_: split, window, view
 
+**password prompt**:
+A masked **picker** that unlocks one encrypted **buffer**'s document; accepted passwords live only in memory for the session.
+_Avoid_: login, unlock dialog
+
 **spread**:
 A horizontal group of one or more pages laid out side by side as a single row.
 _Avoid_: page pair, row

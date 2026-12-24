@@ -29,6 +29,7 @@ struct InterceptedInput<'a, M> {
     picker_bindings: &'a BTreeMap<String, BindingValue>,
     query: String,
     cursor: usize,
+    masks_query: bool,
     placeholder: String,
     font: iced::Font,
     text_size: f32,
@@ -346,10 +347,19 @@ impl<'a, M> InterceptedInput<'a, M> {
             );
             return;
         }
-        let query_chars = self.query.chars().count();
+        let mask = |s: &str| {
+            if self.masks_query {
+                "•".repeat(s.chars().count())
+            } else {
+                s.to_owned()
+            }
+        };
+        let display_query = mask(&self.query);
+        let display_preedit = mask(&state.preedit);
+        let query_chars = display_query.chars().count();
         let cursor = self.cursor.min(query_chars);
-        let before: String = self.query.chars().take(cursor).collect();
-        let current_ch = self.query.chars().nth(cursor);
+        let before: String = display_query.chars().take(cursor).collect();
+        let current_ch = display_query.chars().nth(cursor);
         let cell_w = measure_cell(current_ch);
         let cursor_offset_px = measure_width(&before);
         let avail_w = (bounds.width - SPACING_XS * 2.0 - cell_w).max(1.0);
@@ -360,11 +370,11 @@ impl<'a, M> InterceptedInput<'a, M> {
         // Draw the cursor first, then all text in one pass so moving it never re-spaces glyphs.
         draw_block_cursor(renderer, cursor_x, cell_w);
 
-        let full_text = if state.preedit.is_empty() {
-            self.query.clone()
+        let full_text = if display_preedit.is_empty() {
+            display_query
         } else {
-            let after: String = self.query.chars().skip(cursor).collect();
-            format!("{before}{}{after}", state.preedit)
+            let after: String = display_query.chars().skip(cursor).collect();
+            format!("{before}{display_preedit}{after}")
         };
         renderer.fill_text(
             mk_text(full_text, f32::INFINITY),
@@ -374,7 +384,7 @@ impl<'a, M> InterceptedInput<'a, M> {
         );
 
         // Invert the single character under the block cursor for crisp readability.
-        if state.preedit.is_empty()
+        if display_preedit.is_empty()
             && let Some(ch) = current_ch
         {
             renderer.fill_text(
@@ -510,29 +520,37 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     } else {
         format!("{}", picker.candidates.len())
     };
-    let candidate_count_label = if let Some(note) = &picker.header_note {
+    let is_password = picker.source.masks_query();
+    let candidate_count_label = if is_password {
+        picker.header_note.clone().unwrap_or_default()
+    } else if let Some(note) = &picker.header_note {
         format!("{note} · {count_str}")
     } else {
         count_str
     };
-    let header_row = row![
+    let mut header_row = row![
         text(picker.source.title())
             .font(bold_font)
             .size(theme.sizes.picker_marginalia())
             .color(meta_color)
             .wrapping(text::Wrapping::None),
         space::horizontal().width(Length::Fill),
-        container(
-            text(candidate_count_label)
-                .font(font)
-                .size(theme.sizes.picker_marginalia())
-                .color(marginalia_color)
-                .wrapping(text::Wrapping::None)
-        )
-        .align_x(Horizontal::Right),
     ]
     .padding([SPACING_SM, SPACING_MD])
     .align_y(Vertical::Center);
+    if !candidate_count_label.is_empty() {
+        header_row = header_row.push(
+            container(
+                text(candidate_count_label)
+                    .font(font)
+                    .size(theme.sizes.picker_marginalia())
+                    .color(marginalia_color)
+                    .wrapping(text::Wrapping::None),
+            )
+            .align_x(Horizontal::Right)
+            ._boxed(),
+        );
+    }
 
     let input = text_input(picker.source.query_placeholder(), "")
         .id(PICKER_INPUT_ID)
@@ -558,6 +576,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         picker_bindings,
         query: picker.query.clone(),
         cursor: picker.query_cursor,
+        masks_query: is_password,
         placeholder: picker.source.query_placeholder().to_owned(),
         font,
         text_size: theme.sizes.picker,
@@ -594,7 +613,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let (start_idx, visible) = picker.visible_slice();
     let mut list_column = column![].width(Length::Fill);
 
-    if visible.is_empty() {
+    if visible.is_empty() && !is_password {
         list_column = list_column.push(
             container(
                 text(picker.source.empty_text(!picker.query.is_empty()))

@@ -26,9 +26,14 @@ pub enum PickerSource {
     Dicts,
     Workspaces,
     Themes,
+    Password,
 }
 
 impl PickerSource {
+    pub fn masks_query(self) -> bool {
+        matches!(self, PickerSource::Password)
+    }
+
     pub fn is_search(self) -> bool {
         matches!(self, PickerSource::Search { .. })
     }
@@ -52,6 +57,7 @@ impl PickerSource {
             PickerSource::Dicts => "Dictionaries (RET toggle · C-RET remove)",
             PickerSource::Workspaces => "Workspaces (RET load · C-RET delete)",
             PickerSource::Themes => "Themes",
+            PickerSource::Password => "Encrypted Document",
         }
     }
 
@@ -70,6 +76,7 @@ impl PickerSource {
             PickerSource::Dicts => "dictionary title",
             PickerSource::Workspaces => "workspace name",
             PickerSource::Themes => "theme name",
+            PickerSource::Password => "password",
         }
     }
 
@@ -147,6 +154,7 @@ impl PickerSource {
                     "No themes found"
                 }
             }
+            PickerSource::Password => "Enter password",
         }
     }
 
@@ -887,6 +895,7 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             &ctx.config.raw.theme.name,
             PickerPayload::Theme,
         ),
+        PickerSource::Password => Vec::new(),
     }
 }
 

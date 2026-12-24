@@ -169,6 +169,7 @@ impl AppState {
             let path = buffer.path.clone();
             let format = buffer.format;
             let epub_cfg = self.config.raw.epub.clone();
+            let passwords = self.passwords.clone();
             let mu_idx = buffer.mupdf_page_index(page as usize);
             let region_copy_dpi = crate::config::constants::REGION_COPY_DPI;
             let region_copy_max_edge = crate::config::constants::REGION_COPY_MAX_EDGE;
@@ -180,6 +181,7 @@ impl AppState {
                         &path,
                         format,
                         &epub_cfg,
+                        &passwords,
                         mu_idx,
                         rect,
                         region_copy_dpi,

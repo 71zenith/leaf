@@ -133,6 +133,7 @@ impl AppState {
             &path,
             format,
             &epub_cfg,
+            &self.passwords,
             mu_idx,
             [nx0.min(nx1), ny0.min(ny1), nx0.max(nx1), ny0.max(ny1)],
             crate::config::constants::REGION_COPY_DPI,

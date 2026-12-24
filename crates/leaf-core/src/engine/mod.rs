@@ -9,6 +9,7 @@ mod library;
 mod link_hints;
 mod navigation;
 mod open_path;
+mod password;
 mod picker;
 mod pointer;
 mod presence;
@@ -37,8 +38,8 @@ use crate::analytics::AnalyticsEngine;
 use crate::bookmarks::{BookmarkEntry, BookmarkStore, is_local_register, is_valid_mark_register};
 use crate::buffer::{
     Buffer, BufferId, BufferManager, BufferVersion, DocFormat, DocumentMetadataSnapshot,
-    DocumentWatcher, LinkTarget, PageLink, buffer_generation, extract_page_links_from_doc,
-    open_mupdf_document,
+    DocumentWatcher, LinkTarget, PageLink, PasswordStore, buffer_generation,
+    extract_page_links_from_doc, open_mupdf_document,
 };
 use crate::clock::{Clock, SystemClock};
 use crate::command::{CommandInvocation, CommandQueue, CommandRegistry};
@@ -75,7 +76,7 @@ use crate::pipe::{
 };
 use crate::render::mailbox::RenderMailbox;
 use crate::render::{
-    MeasurePageJob, OpenDocumentJob, RenderCoverJob, RenderPageJob, SearchDocumentJob,
+    MeasurePageJob, OpenDocumentJob, OpenFailure, RenderCoverJob, RenderPageJob, SearchDocumentJob,
     TileAcceptance, TileCache, TileId, TileRequests, VerifyReloadJob, WorkerEvent, WorkerMailbox,
     WorkerPool, clamp_raster_dimensions,
 };
@@ -288,6 +289,10 @@ pub struct AppState {
     pending_open_seq: u64,
     pending_open_by_pane: HashMap<PaneId, (u64, PathBuf, Option<JumpTarget>)>,
     pending_page_spec_by_pane: HashMap<PaneId, String>,
+    /// Session-only passwords for encrypted documents, shared with workers.
+    passwords: PasswordStore,
+    /// The encrypted document awaiting a password in the picker.
+    password_request: Option<password::PasswordRequest>,
     dict_reader: Option<DictReader>,
     last_dict_scan: Option<(BufferId, u32, std::ops::Range<usize>)>,
     tts: tts::TtsState,
@@ -329,6 +334,7 @@ impl AppState {
             .collect();
         analytics.hydrate(page_dwell, pace_by_path);
 
+        let passwords = PasswordStore::new();
         let watcher = DocumentWatcher::spawn(
             crate::config::constants::RELOAD_DEBOUNCE_MS,
             worker_events_tx.clone(),
@@ -346,6 +352,7 @@ impl AppState {
                 search_throttle_pages: crate::config::constants::SEARCH_THROTTLE_PAGES,
                 display_list_cache: crate::config::constants::DISPLAY_LIST_CACHE,
             },
+            passwords.clone(),
         );
         let tile_requests: Arc<dyn TileRequests> =
             Arc::new(WorkerMailbox::new(Arc::clone(pool.mailbox())));
@@ -372,6 +379,7 @@ impl AppState {
         state.workspaces = workspaces;
         state.session_history = session_history;
         state.command_frecency = command_frecency;
+        state.passwords = passwords;
         state
     }
 
@@ -522,6 +530,8 @@ impl AppState {
             pending_open_seq: 0,
             pending_open_by_pane: HashMap::new(),
             pending_page_spec_by_pane: HashMap::new(),
+            passwords: PasswordStore::new(),
+            password_request: None,
             dict_reader: None,
             last_dict_scan: None,
             tts: tts::TtsState::default(),

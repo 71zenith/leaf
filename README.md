@@ -20,6 +20,7 @@ A fast, minimal, keyboard-first Linux reader for **PDF**, **EPUB**, and **`.cbz`
 ## Highlights
 
 - **Custom `wgpu` viewport**: crisp HiDPI tiled rendering, continuous & paged modes, dual spreads with cover offset, RTL reading, smart margin crop, and Dark/Sepia shaders that **automatically preserve embedded images** in both the viewport and magnifier lens.
+- **Encrypted PDFs**: masked password prompt on open with wrong-password retry; passwords stay in memory for the session and are never written to disk.
 - **Modal, command-first workflow**: every keybinding, chord, picker action, and Ex command (`:`) dispatches the same registered dot-namespaced commands. `SPC` is the leader with a passive `which-key` popup.
 - **Visual mode & annotations**: char/line selection, text objects (`is`/`as`, `i"`/`a"`, `i(`/`a(`, `i[`/`a[`, `i{`/`a{`), marks (`m<a-z>` / `'<a-z>`), multi-color highlights (`SPC h 1..5`) with notes, highlights-only picker (`SPC h f`), and Markdown export.
 - **Reading sessions & workspaces**: focus timer with stats and statusline indicator (`SPC e s/i/x`), plus SQLite-backed named workspaces (`SPC w n` / `SPC w l`) storing split layout, open files, and page positions.

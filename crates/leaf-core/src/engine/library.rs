@@ -323,14 +323,8 @@ impl AppState {
             self.open_path_on_worker_in_slot_with_jump(&path, target_slot, jump_origin)
                 .map(|_| ())
         } else {
-            self.open_path_in_slot(&path, target_slot).map(|_| {
-                if let Some(origin) = jump_origin {
-                    self.layout
-                        .active_pane_mut(target_slot)
-                        .jumplist
-                        .push(origin);
-                }
-            })
+            self.open_path_in_slot_with_prompt(&path, target_slot, jump_origin)
+                .map(|_| ())
         };
 
         match open_res {

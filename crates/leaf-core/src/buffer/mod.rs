@@ -1,6 +1,7 @@
 pub mod backend;
 pub mod cbz;
 mod fonts;
+pub mod passwords;
 pub mod watcher;
 
 use std::collections::HashMap;
@@ -15,6 +16,7 @@ pub fn next_sizes_version() -> u64 {
     NEXT_SIZES_VERSION.fetch_add(1, Ordering::Relaxed)
 }
 
+pub(crate) use backend::open_mupdf_document_with_password;
 pub use backend::{
     DocFormat, DocumentMetadataSnapshot, LinkTarget, PageLink, PageSizePt, TocEntry,
     chapter_for_page, extract_page_links_from_doc, measure_page_size, open_doc_with_epub_config,
@@ -24,6 +26,7 @@ pub(crate) use backend::{open_mupdf_document_with_format, rasterize_mupdf_page_f
 pub use cbz::build_cbz_page_remap;
 pub(crate) use fonts::prewarm_font_source;
 pub use fonts::set_epub_font_family;
+pub use passwords::PasswordStore;
 pub use watcher::DocumentWatcher;
 
 slotmap::new_key_type! {

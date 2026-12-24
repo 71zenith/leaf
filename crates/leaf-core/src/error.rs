@@ -27,8 +27,11 @@ pub enum LeafError {
     #[error("Unsupported or empty document: {0}")]
     UnsupportedDocument(String),
 
-    #[error("Password-protected PDFs are not supported in v1")]
-    PasswordProtected,
+    #[error("Document requires a password")]
+    PasswordRequired,
+
+    #[error("Incorrect password")]
+    IncorrectPassword,
 
     #[error("File not found: {0}")]
     FileNotFound(PathBuf),

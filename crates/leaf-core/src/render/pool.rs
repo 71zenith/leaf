@@ -11,8 +11,9 @@ use mupdf::{DisplayList, Document};
 use crate::buffer::cbz::remap_page_index;
 use crate::buffer::{
     BufferId, BufferVersion, DocFormat, DocumentMetadataSnapshot, PageLink, PageSizePt,
-    ReloadEpoch, extract_page_links_from_doc, measure_page_size, open_doc_with_epub_config,
-    open_mupdf_document_with_format, prewarm_font_source, rasterize_mupdf_page_for_format,
+    PasswordStore, ReloadEpoch, extract_page_links_from_doc, measure_page_size,
+    open_doc_with_epub_config, open_mupdf_document_with_format, prewarm_font_source,
+    rasterize_mupdf_page_for_format,
 };
 use crate::config::EpubConfig;
 use crate::dict::ImportedDictSummary;
@@ -199,7 +200,7 @@ pub enum WorkerEvent {
         pane_id: PaneId,
         path: PathBuf,
         request_seq: u64,
-        result: std::result::Result<DocumentMetadataSnapshot, String>,
+        result: std::result::Result<DocumentMetadataSnapshot, OpenFailure>,
     },
     PipeFinished {
         seq: u64,
@@ -295,6 +296,14 @@ pub struct WorkerLimits {
     pub display_list_cache: usize,
 }
 
+/// Failure reason for an async `OpenDocument` job; distinct so the engine can
+/// prompt for a password instead of toasting a generic open error.
+#[derive(Debug, Clone)]
+pub enum OpenFailure {
+    PasswordRequired,
+    Other(String),
+}
+
 pub struct WorkerPool {
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
@@ -307,6 +316,7 @@ impl WorkerPool {
         epub_config: EpubConfig,
         events_tx: Sender<WorkerEvent>,
         limits: WorkerLimits,
+        passwords: PasswordStore,
     ) -> Self {
         let count = worker_count.clamp(1, 4);
         let mailbox = Arc::new(RenderMailbox::new());
@@ -316,13 +326,14 @@ impl WorkerPool {
         for idx in 0..count {
             let mailbox = Arc::clone(&mailbox);
             let epub_config = Arc::clone(&epub_cfg);
+            let passwords = passwords.clone();
             let tx = events_tx.clone();
             let handle = thread::Builder::new()
                 .name(format!("mupdf-worker-{idx}"))
                 // MuPDF outline loading recurses in C over hostile nesting depth; a
                 // 2MiB default stack overflows before leaf's own depth cap can engage.
                 .stack_size(64 * 1024 * 1024)
-                .spawn(move || worker_loop(idx, count, mailbox, epub_config, tx, limits))
+                .spawn(move || worker_loop(idx, count, mailbox, epub_config, passwords, tx, limits))
                 .expect("failed to spawn mupdf worker thread");
             handles.push(handle);
         }
@@ -365,6 +376,7 @@ fn worker_loop(
     worker_count: usize,
     mailbox: Arc<RenderMailbox>,
     epub_config: Arc<RwLock<EpubConfig>>,
+    passwords: PasswordStore,
     tx: Sender<WorkerEvent>,
     limits: WorkerLimits,
 ) {
@@ -461,6 +473,7 @@ fn worker_loop(
                         &mut display_list_order,
                         limits,
                         &mut preopened_docs,
+                        &passwords,
                         &job,
                     );
 
@@ -556,9 +569,12 @@ fn worker_loop(
                             &mut doc_cache,
                             &mut display_list_order,
                             &mut preopened_docs,
-                            key,
-                            &measure_job.path,
-                            measure_job.format,
+                            &passwords,
+                            WorkerDocTarget {
+                                key,
+                                path: &measure_job.path,
+                                format: measure_job.format,
+                            },
                             &epub_config,
                         )
                         .ok()?;
@@ -591,19 +607,27 @@ fn worker_loop(
                         &mut doc_cache,
                         &mut display_list_order,
                         &mut preopened_docs,
+                        &passwords,
                         &mut text_cache,
                         &search_job,
                         &tx,
                     );
                 }
                 WorkerJob::OpenDocument(open_job) => {
-                    handle_open_document(&epub_config, &mut preopened_docs, &open_job, &tx);
+                    handle_open_document(
+                        &epub_config,
+                        &mut preopened_docs,
+                        &passwords,
+                        &open_job,
+                        &tx,
+                    );
                 }
                 WorkerJob::VerifyReload(reload_job) => {
                     handle_verify_reload(
                         &mailbox,
                         &epub_config,
                         &mut preopened_docs,
+                        &passwords,
                         &reload_job,
                         &tx,
                     );
@@ -620,6 +644,7 @@ fn worker_loop(
                         doc_fallback,
                         &cover_job.covers_dir,
                         &epub_config,
+                        &passwords,
                     ) {
                         Ok(Some(cover)) => {
                             send_event(
@@ -698,7 +723,9 @@ fn worker_loop(
                             pane_id,
                             path,
                             request_seq,
-                            result: Err("worker panicked during open".to_owned()),
+                            result: Err(OpenFailure::Other(
+                                "worker panicked during open".to_owned(),
+                            )),
                         },
                     );
                 }
@@ -742,6 +769,7 @@ fn handle_search_job(
     doc_cache: &mut WorkerDocCache,
     display_list_order: &mut LruCache<DisplayListKey, ()>,
     preopened_docs: &mut PreopenedDocs,
+    passwords: &PasswordStore,
     text_cache: &mut WorkerTextCache,
     job: &SearchDocumentJob,
     tx: &Sender<WorkerEvent>,
@@ -775,9 +803,12 @@ fn handle_search_job(
         doc_cache,
         display_list_order,
         preopened_docs,
-        version,
-        &job.path,
-        job.format,
+        passwords,
+        WorkerDocTarget {
+            key: version,
+            path: &job.path,
+            format: job.format,
+        },
         epub_config,
     ) else {
         send_progress(0, Vec::new(), true);
@@ -966,22 +997,25 @@ fn insert_preopened(
 fn handle_open_document(
     epub_config: &Arc<RwLock<EpubConfig>>,
     preopened_docs: &mut PreopenedDocs,
+    passwords: &PasswordStore,
     job: &OpenDocumentJob,
     tx: &Sender<WorkerEvent>,
 ) {
     let epub_config = epub_config_snapshot(epub_config);
-    let result = match open_mupdf_document_with_format(&job.path, job.format, &epub_config) {
-        Ok((document, snapshot)) => {
-            if preopened_docs.len() >= 4
-                && let Some(evict_key) = preopened_docs.keys().next().cloned()
-            {
-                preopened_docs.remove(&evict_key);
+    let result =
+        match open_mupdf_document_with_format(&job.path, job.format, &epub_config, None, passwords)
+        {
+            Ok((document, snapshot)) => {
+                make_room_for_preopened(preopened_docs, &job.path);
+                insert_preopened(preopened_docs, &job.path, epub_config, document);
+                Ok(snapshot)
             }
-            insert_preopened(preopened_docs, &job.path, epub_config, document);
-            Ok(snapshot)
-        }
-        Err(err) => Err(err.to_string()),
-    };
+            Err(
+                crate::error::LeafError::PasswordRequired
+                | crate::error::LeafError::IncorrectPassword,
+            ) => Err(OpenFailure::PasswordRequired),
+            Err(err) => Err(OpenFailure::Other(err.to_string())),
+        };
     send_event(
         tx,
         WorkerEvent::DocumentOpened {
@@ -998,20 +1032,16 @@ fn handle_verify_reload(
     mailbox: &RenderMailbox,
     epub_config: &Arc<RwLock<EpubConfig>>,
     preopened_docs: &mut PreopenedDocs,
+    passwords: &PasswordStore,
     job: &VerifyReloadJob,
     tx: &Sender<WorkerEvent>,
 ) {
     let epub_config = epub_config_snapshot(epub_config);
     // Partial/corrupt writes fail cleanly here without disturbing the active document.
     if let Ok((document, snapshot)) =
-        open_mupdf_document_with_format(&job.path, job.format, &epub_config)
+        open_mupdf_document_with_format(&job.path, job.format, &epub_config, None, passwords)
     {
-        if preopened_docs.len() >= 4
-            && !preopened_docs.contains_key(&job.path)
-            && let Some(evict_key) = preopened_docs.keys().next().cloned()
-        {
-            preopened_docs.remove(&evict_key);
-        }
+        make_room_for_preopened(preopened_docs, &job.path);
         insert_preopened(preopened_docs, &job.path, epub_config, document);
         send_event(
             tx,
@@ -1046,6 +1076,7 @@ fn handle_render_job(
     display_list_order: &mut LruCache<DisplayListKey, ()>,
     limits: WorkerLimits,
     preopened_docs: &mut PreopenedDocs,
+    passwords: &PasswordStore,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
     let key = BufferVersion::new(job.tile_id.buffer_id, job.tile_id.reload_epoch);
@@ -1074,9 +1105,12 @@ fn handle_render_job(
         doc_cache,
         display_list_order,
         preopened_docs,
-        key,
-        &job.path,
-        job.format,
+        passwords,
+        WorkerDocTarget {
+            key,
+            path: &job.path,
+            format: job.format,
+        },
         epub_config,
     )?;
     // Disjoint field borrows: replay against the document while mutating its lists slot.
@@ -1118,16 +1152,33 @@ fn handle_render_job(
     }
 }
 
+/// Caps pre-opened handles at four, evicting an arbitrary one unless `path` is replaced in place.
+fn make_room_for_preopened(preopened_docs: &mut PreopenedDocs, path: &Path) {
+    if preopened_docs.len() >= 4
+        && !preopened_docs.contains_key(path)
+        && let Some(evict_key) = preopened_docs.keys().next().cloned()
+    {
+        preopened_docs.remove(&evict_key);
+    }
+}
+
+/// Identifies the worker-side document a job needs.
+struct WorkerDocTarget<'p> {
+    key: BufferVersion,
+    path: &'p Path,
+    format: DocFormat,
+}
+
 fn get_or_open_worker_doc<'a>(
     limits: WorkerLimits,
     doc_cache: &'a mut WorkerDocCache,
     display_list_order: &mut LruCache<DisplayListKey, ()>,
     preopened_docs: &mut PreopenedDocs,
-    key: BufferVersion,
-    path: &Path,
-    format: DocFormat,
+    passwords: &PasswordStore,
+    target: WorkerDocTarget<'_>,
     epub_config: &Arc<RwLock<EpubConfig>>,
 ) -> std::result::Result<&'a mut WorkerDoc, String> {
+    let WorkerDocTarget { key, path, format } = target;
     // Drop any older reload_epoch handle for this same buffer so worker RAM stays bounded.
     doc_cache
         .retain(|version, _| !(version.buffer_id == key.buffer_id && version.epoch < key.epoch));
@@ -1160,8 +1211,8 @@ fn get_or_open_worker_doc<'a>(
             });
             return Ok(doc_cache.get_mut(&key).expect("just inserted"));
         }
-        let opened =
-            open_doc_with_epub_config(path, format, &epub_config).map_err(|e| e.to_string())?;
+        let opened = open_doc_with_epub_config(path, format, &epub_config, passwords)
+            .map_err(|e| e.to_string())?;
         entry.insert(WorkerDoc {
             document: opened,
             lists: HashMap::new(),

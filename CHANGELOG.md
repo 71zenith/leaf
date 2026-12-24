@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+### Added
+- **Password decryption**: masked password prompt for encrypted PDFs on open (CLI, dialog, drag-and-drop, library, picker, workspaces), session-only in-memory password cache shared with the worker pool for rendering, search, and reloads, with wrong-password retry and `ESC` cancel.
+
 ### Fixed
 - **Nix package**: added `sqlite` to the flake's build and runtime inputs so `nix run github:71zenith/leaf` links instead of failing with `mold: fatal: library not found: sqlite3`.
 - **Downloads**: repointed Pocket TTS and the English Yomitan dictionary at working public mirrors (the previous sources returned `401`/`404`).

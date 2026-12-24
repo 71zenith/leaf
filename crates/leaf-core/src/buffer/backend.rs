@@ -12,6 +12,7 @@ use mupdf::{
 
 use crate::buffer::cbz::{CbzIndex, build_cbz_page_remap, remap_page_index};
 use crate::buffer::fonts::{EpubFontScope, init_mupdf_font_loader};
+use crate::buffer::passwords::PasswordStore;
 use crate::config::EpubConfig;
 use crate::error::{LeafError, Result};
 
@@ -139,12 +140,43 @@ pub struct DocumentMetadataSnapshot {
     pub cbz_remap: Option<Vec<usize>>,
 }
 
+fn authenticate_document(
+    mut document: Document,
+    path: &Path,
+    password: Option<&str>,
+    passwords: &PasswordStore,
+) -> Result<Document> {
+    if document.needs_password()? {
+        let candidate = password
+            .map(str::to_owned)
+            .or_else(|| passwords.get(path))
+            .ok_or(LeafError::PasswordRequired)?;
+        if !document.authenticate(&candidate)? {
+            return Err(LeafError::IncorrectPassword);
+        }
+    }
+    Ok(document)
+}
+
 /// Open a raw `!Send` `mupdf::Document`, applying EPUB User CSS and fixed-page
 /// layout under `EPUB_LAYOUT_LOCK` when `format == DocFormat::Epub`.
 pub fn open_doc_with_epub_config(
     path: &Path,
     format: DocFormat,
     epub_cfg: &EpubConfig,
+    passwords: &PasswordStore,
+) -> Result<Document> {
+    open_doc_with_password(path, format, epub_cfg, None, passwords)
+}
+
+/// Like `open_doc_with_epub_config`, trying `password` before the cached one so
+/// a password prompt can verify a candidate without mutating the cache.
+pub(crate) fn open_doc_with_password(
+    path: &Path,
+    format: DocFormat,
+    epub_cfg: &EpubConfig,
+    password: Option<&str>,
+    passwords: &PasswordStore,
 ) -> Result<Document> {
     init_mupdf_font_loader();
     if format == DocFormat::Epub {
@@ -160,7 +192,7 @@ pub fn open_doc_with_epub_config(
             ctx.set_use_document_css(true);
             ctx.set_user_css(&css)?;
         }
-        let mut document = Document::open(path)?;
+        let mut document = authenticate_document(Document::open(path)?, path, password, passwords)?;
         document.layout(
             epub_cfg.page_width,
             epub_cfg.page_height,
@@ -168,7 +200,7 @@ pub fn open_doc_with_epub_config(
         )?;
         Ok(document)
     } else {
-        Ok(Document::open(path)?)
+        authenticate_document(Document::open(path)?, path, password, passwords)
     }
 }
 
@@ -177,12 +209,32 @@ pub fn open_doc_with_epub_config(
 pub fn open_mupdf_document(
     path: &Path,
     epub_cfg: &EpubConfig,
+    passwords: &PasswordStore,
+) -> Result<(Document, DocumentMetadataSnapshot)> {
+    open_detected_document(path, epub_cfg, None, passwords)
+}
+
+/// Open and inspect a document while verifying an explicit password candidate.
+pub(crate) fn open_mupdf_document_with_password(
+    path: &Path,
+    epub_cfg: &EpubConfig,
+    password: &str,
+    passwords: &PasswordStore,
+) -> Result<(Document, DocumentMetadataSnapshot)> {
+    open_detected_document(path, epub_cfg, Some(password), passwords)
+}
+
+fn open_detected_document(
+    path: &Path,
+    epub_cfg: &EpubConfig,
+    password: Option<&str>,
+    passwords: &PasswordStore,
 ) -> Result<(Document, DocumentMetadataSnapshot)> {
     if !path.exists() {
         return Err(LeafError::FileNotFound(path.to_path_buf()));
     }
     let format = DocFormat::detect(path)?;
-    open_mupdf_document_with_format(path, format, epub_cfg)
+    open_mupdf_document_with_format(path, format, epub_cfg, password, passwords)
 }
 
 /// Like `open_mupdf_document`, skipping redundant `DocFormat::detect` when the
@@ -191,6 +243,8 @@ pub(crate) fn open_mupdf_document_with_format(
     path: &Path,
     format: DocFormat,
     epub_cfg: &EpubConfig,
+    password: Option<&str>,
+    passwords: &PasswordStore,
 ) -> Result<(Document, DocumentMetadataSnapshot)> {
     if !path.exists() {
         return Err(LeafError::FileNotFound(path.to_path_buf()));
@@ -202,11 +256,7 @@ pub(crate) fn open_mupdf_document_with_format(
         None
     };
 
-    let document = open_doc_with_epub_config(path, format, epub_cfg)?;
-
-    if document.needs_password()? {
-        return Err(LeafError::PasswordProtected);
-    }
+    let document = open_doc_with_password(path, format, epub_cfg, password, passwords)?;
 
     let mupdf_count = document.page_count()?.max(0) as usize;
     if mupdf_count == 0 {
@@ -346,7 +396,7 @@ pub(crate) fn open_mupdf_document_with_format(
             std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
                 .spawn_scoped(scope, || {
-                    open_doc_with_epub_config(path, format, epub_cfg)
+                    open_doc_with_epub_config(path, format, epub_cfg, passwords)
                         .ok()
                         .map(|reopened_doc| {
                             extract_toc_with_format(&reopened_doc, &page_sizes, page_count, format)

@@ -38,6 +38,9 @@ impl AppState {
     }
 
     pub fn open_picker(&mut self, source: PickerSource) {
+        if source != PickerSource::Password {
+            self.password_request = None;
+        }
         // Mouse openers can arrive from Visual/LinkHints/etc, where the keyboard
         // router cannot open pickers: clear pendings, then unwind fully
         // (exit_submode_to_base alone leaves Visual alive with a stale cursor).
@@ -267,6 +270,9 @@ impl AppState {
         let Some(picker) = self.picker.take() else {
             return;
         };
+        if picker.source == PickerSource::Password {
+            self.password_request = None;
+        }
         if picker.source.is_search() {
             self.clear_search();
         }
@@ -279,6 +285,15 @@ impl AppState {
     }
 
     pub fn commit_picker(&mut self, secondary_action: bool) {
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.source == PickerSource::Password)
+        {
+            let password = self.picker.as_ref().map(|p| p.query.clone());
+            self.submit_password(password.unwrap_or_default());
+            return;
+        }
         let Some(picker) = self.picker.take() else {
             return;
         };
@@ -348,7 +363,7 @@ impl AppState {
             PickerPayload::Buffer(buffer_id) => {
                 if let Some(buffer) = self.buffers.get(buffer_id) {
                     let path = buffer.path.clone();
-                    if let Err(err) = self.open_path_in_slot(&path, target_slot) {
+                    if let Err(err) = self.open_path_in_slot_with_prompt(&path, target_slot, None) {
                         self.push_toast(
                             NotifySeverity::Error,
                             "Buffer switch failed",

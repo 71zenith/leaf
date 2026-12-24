@@ -11,7 +11,8 @@ impl AppState {
         if DocFormat::detect(raw_path).ok() == Some(DocFormat::Epub) {
             self.open_path_on_worker_in_slot(raw_path, slot).map(|_| ())
         } else {
-            self.open_path_in_slot(raw_path, slot).map(|_| ())
+            self.open_path_in_slot_with_prompt(raw_path, slot, None)
+                .map(|_| ())
         }
     }
 
@@ -22,7 +23,8 @@ impl AppState {
         if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
             return Ok(existing_id);
         }
-        let (doc, snapshot) = open_mupdf_document(&canonical, &self.config.raw.epub)?;
+        let (doc, snapshot) =
+            open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords)?;
         let id = self.buffers.insert_or_replace(canonical, snapshot);
         if let Some(buffer) = self.buffers.get(id) {
             let epoch = buffer.reload_epoch;
@@ -78,9 +80,44 @@ impl AppState {
         if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
             return Ok(self.attach_existing_buffer_in_slot(&canonical, existing_id, slot));
         }
-        let (doc, snapshot) = open_mupdf_document(&canonical, &self.config.raw.epub)?;
+        let (doc, snapshot) =
+            open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords)?;
         self.record_epub_layout_cache(&canonical, &snapshot);
         Ok(self.attach_snapshot_in_slot(canonical, snapshot, Some(doc), slot))
+    }
+
+    /// Open `raw_path` in `slot`, opening a masked password picker when the
+    /// document is encrypted. Returns `Ok(None)` while awaiting the password.
+    pub(in crate::engine) fn open_path_in_slot_with_prompt(
+        &mut self,
+        raw_path: &Path,
+        slot: SplitSlot,
+        jump_origin: Option<JumpTarget>,
+    ) -> Result<Option<BufferId>> {
+        let canonical = Self::canonicalize_open_path(raw_path)?;
+        let pane_id = self.layout.active_pane(slot).id;
+        self.pending_open_by_pane.remove(&pane_id);
+        let pending_page_spec = self.pending_page_spec_by_pane.remove(&pane_id);
+
+        let id = if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
+            self.attach_existing_buffer_in_slot(&canonical, existing_id, slot)
+        } else {
+            match open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords) {
+                Ok((doc, snapshot)) => {
+                    self.record_epub_layout_cache(&canonical, &snapshot);
+                    self.attach_snapshot_in_slot(canonical, snapshot, Some(doc), slot)
+                }
+                Err(LeafError::PasswordRequired | LeafError::IncorrectPassword) => {
+                    self.open_password_picker(canonical, slot, jump_origin, pending_page_spec);
+                    return Ok(None);
+                }
+                Err(err) => return Err(err),
+            }
+        };
+        if let Some(origin) = jump_origin {
+            self.layout.active_pane_mut(slot).jumplist.push(origin);
+        }
+        Ok(Some(id))
     }
 
     pub(in crate::engine) fn epub_layout_stamp(

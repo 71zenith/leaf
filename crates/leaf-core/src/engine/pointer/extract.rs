@@ -13,9 +13,12 @@ impl AppState {
     ) -> Option<T> {
         if let Some(doc) = self.main_docs.get(&version) {
             extract(doc)
-        } else if let Ok(doc) =
-            crate::buffer::open_doc_with_epub_config(path, format, &self.config.raw.epub)
-        {
+        } else if let Ok(doc) = crate::buffer::open_doc_with_epub_config(
+            path,
+            format,
+            &self.config.raw.epub,
+            &self.passwords,
+        ) {
             let res = extract(&doc);
             self.main_docs.insert(version, doc);
             res

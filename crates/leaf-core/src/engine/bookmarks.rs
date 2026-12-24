@@ -132,8 +132,8 @@ impl AppState {
             })
         };
 
-        match self.open_path_in_slot(&entry.target_path, self.active_slot) {
-            Ok(_) => {
+        match self.open_path_in_slot_with_prompt(&entry.target_path, self.active_slot, None) {
+            Ok(Some(_)) => {
                 if let Some(origin) = origin_jump {
                     self.active_pane_mut().jumplist.push(origin);
                 }
@@ -145,6 +145,7 @@ impl AppState {
                     false,
                 );
             }
+            Ok(None) => {}
             Err(err) => {
                 self.push_toast(
                     NotifySeverity::Error,
