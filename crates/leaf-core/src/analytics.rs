@@ -40,6 +40,18 @@ impl FormatDwellPolicy {
     }
 }
 
+/// The pane, document and visible pages a page-change event describes.
+#[derive(Debug, Clone)]
+pub struct PageChange {
+    pub pane_id: PaneId,
+    pub file_path: PathBuf,
+    pub format: DocFormat,
+    pub pages: SmallVec<[usize; 2]>,
+    pub is_sequential: bool,
+    pub window_focused: bool,
+    pub ignored: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ActiveDwell {
     pub pane_id: PaneId,
@@ -203,20 +215,22 @@ impl AnalyticsEngine {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn on_page_or_buffer_change_at(
         &mut self,
-        pane_id: PaneId,
-        file_path: PathBuf,
-        format: DocFormat,
-        pages: SmallVec<[usize; 2]>,
-        is_sequential: bool,
-        window_focused: bool,
-        ignored: bool,
+        change: PageChange,
         now: Instant,
         now_unix: i64,
         store: Option<&StoreHandle>,
     ) {
+        let PageChange {
+            pane_id,
+            file_path,
+            format,
+            pages,
+            is_sequential,
+            window_focused,
+            ignored,
+        } = change;
         let already_active_same_pages = !ignored
             && self.active.as_ref().is_some_and(|a| {
                 a.pane_id == pane_id && a.file_path == file_path && a.pages == pages

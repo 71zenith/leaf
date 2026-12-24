@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::Sender;
 use smallvec::SmallVec;
 
-use crate::analytics::AnalyticsEngine;
+use crate::analytics::{AnalyticsEngine, PageChange};
 use crate::bookmarks::{BookmarkEntry, BookmarkStore, is_local_register, is_valid_mark_register};
 use crate::buffer::{
     Buffer, BufferId, BufferManager, BufferVersion, DocFormat, DocumentMetadataSnapshot,

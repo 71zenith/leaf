@@ -47,6 +47,17 @@ impl HighlightColor {
     }
 }
 
+/// A highlight before the store assigns its id.
+#[derive(Debug, Clone)]
+pub struct NewHighlight {
+    pub doc_path: PathBuf,
+    pub page: u32,
+    pub rects: Vec<[f32; 4]>,
+    pub text: String,
+    pub note: String,
+    pub color: HighlightColor,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HighlightEntry {
     pub id: u64,
@@ -117,27 +128,27 @@ impl HighlightStore {
         created_at: i64,
     ) -> HighlightEntry {
         self.add_with_color(
+            NewHighlight {
+                doc_path,
+                page,
+                rects,
+                text,
+                note,
+                color: HighlightColor::Yellow,
+            },
+            created_at,
+        )
+    }
+
+    pub fn add_with_color(&mut self, new: NewHighlight, created_at: i64) -> HighlightEntry {
+        let NewHighlight {
             doc_path,
             page,
             rects,
             text,
             note,
-            HighlightColor::Yellow,
-            created_at,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_with_color(
-        &mut self,
-        doc_path: PathBuf,
-        page: u32,
-        rects: Vec<[f32; 4]>,
-        text: String,
-        note: String,
-        color: HighlightColor,
-        created_at: i64,
-    ) -> HighlightEntry {
+            color,
+        } = new;
         let id = self.next_id;
         self.next_id += 1;
         let entry = HighlightEntry {

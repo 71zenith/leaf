@@ -953,15 +953,19 @@ fn worker_loop(
                     &samples,
                     sample_rate,
                     seq,
-                    &active_seq,
-                    &paused,
-                    &volume_bits,
-                    &pause_ms,
-                    &prefetch_cap,
-                    &cmd_rx,
-                    model,
-                    &mut prefetched,
-                    &mut pending_cmd,
+                    PlaybackControls {
+                        active_seq: &active_seq,
+                        paused: &paused,
+                        volume_bits: &volume_bits,
+                        pause_ms: &pause_ms,
+                        prefetch_cap: &prefetch_cap,
+                        cmd_rx: &cmd_rx,
+                    },
+                    PlaybackQueue {
+                        model,
+                        prefetched: &mut prefetched,
+                        pending_cmd: &mut pending_cmd,
+                    },
                 ) {
                     tracing::warn!(%message, "TTS audio playback failed");
                     audio_stream = None;
@@ -982,22 +986,44 @@ fn worker_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// State the control thread flips while a sentence plays.
+struct PlaybackControls<'a> {
+    active_seq: &'a AtomicU64,
+    paused: &'a AtomicBool,
+    volume_bits: &'a AtomicU32,
+    pause_ms: &'a AtomicU64,
+    prefetch_cap: &'a AtomicUsize,
+    cmd_rx: &'a Receiver<TtsCommand>,
+}
+
+/// Synthesis state that playback advances while the sink drains.
+struct PlaybackQueue<'a> {
+    model: &'a mut LoadedModel,
+    prefetched: &'a mut std::collections::VecDeque<PrefetchedAudio>,
+    pending_cmd: &'a mut Option<TtsCommand>,
+}
+
 fn play_pcm_blocking(
     stream: &rodio::OutputStream,
     samples: &[f32],
     sample_rate: u32,
     seq: u64,
-    active_seq: &AtomicU64,
-    paused: &AtomicBool,
-    volume_bits: &AtomicU32,
-    pause_ms: &AtomicU64,
-    prefetch_cap: &AtomicUsize,
-    cmd_rx: &Receiver<TtsCommand>,
-    model: &mut LoadedModel,
-    prefetched: &mut std::collections::VecDeque<PrefetchedAudio>,
-    pending_cmd: &mut Option<TtsCommand>,
+    controls: PlaybackControls<'_>,
+    queue: PlaybackQueue<'_>,
 ) -> Result<(), String> {
+    let PlaybackControls {
+        active_seq,
+        paused,
+        volume_bits,
+        pause_ms,
+        prefetch_cap,
+        cmd_rx,
+    } = controls;
+    let PlaybackQueue {
+        model,
+        prefetched,
+        pending_cmd,
+    } = queue;
     if samples.is_empty() {
         return Ok(());
     }

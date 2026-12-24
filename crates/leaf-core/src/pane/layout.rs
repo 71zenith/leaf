@@ -997,21 +997,14 @@ mod tests {
 
     use super::*;
 
-    /// Test-only convenience wrapper over `compute_layout_with_metrics` with default metrics.
-    #[allow(clippy::too_many_arguments)]
-    fn compute_layout(
-        buffer: &Buffer,
+    fn test_view(
         scroll_mode: ScrollMode,
         zoom_mode: ZoomMode,
         spread: SpreadMode,
         direction: ReadingDirection,
         spread_offset: bool,
-        anchor: ScrollAnchor,
-        just_jumped: bool,
-        viewport_w: f32,
-        viewport_h: f32,
-    ) -> Arc<ComputedLayout> {
-        let view = PaneViewSettings {
+    ) -> PaneViewSettings {
+        PaneViewSettings {
             scroll_mode,
             zoom_mode,
             spread,
@@ -1021,7 +1014,17 @@ mod tests {
             preserve_images: true,
             smooth_scroll: false,
             scroll_step_px: 64.0,
-        };
+        }
+    }
+
+    /// Test-only convenience wrapper over `compute_layout_with_metrics` with default metrics.
+    fn compute_layout(
+        buffer: &Buffer,
+        view: PaneViewSettings,
+        anchor: ScrollAnchor,
+        just_jumped: bool,
+        (viewport_w, viewport_h): (f32, f32),
+    ) -> Arc<ComputedLayout> {
         compute_layout_with_metrics(
             buffer,
             &view,
@@ -1120,19 +1123,20 @@ mod tests {
         let buffer = buffer_with_sizes(&[(800.0, 100.0), (200.0, 100.0)]);
         let layout = compute_layout(
             &buffer,
-            ScrollMode::Continuous,
-            ZoomMode::Manual(1.0),
-            SpreadMode::Single,
-            ReadingDirection::Ltr,
-            false,
+            test_view(
+                ScrollMode::Continuous,
+                ZoomMode::Manual(1.0),
+                SpreadMode::Single,
+                ReadingDirection::Ltr,
+                false,
+            ),
             ScrollAnchor {
                 anchor_page: 1,
                 norm_y: 0.0,
                 norm_x: 0.0,
             },
             false,
-            400.0,
-            600.0,
+            (400.0, 600.0),
         );
         // narrow row centred on total width basis: (800-200)/2.
         assert_eq!(layout.rows[1].doc_x, 300.0);
@@ -1143,19 +1147,20 @@ mod tests {
         let buffer = buffer_with_sizes(&[(200.0, 100.0)]);
         let layout = compute_layout(
             &buffer,
-            ScrollMode::Continuous,
-            ZoomMode::Manual(1.0),
-            SpreadMode::Single,
-            ReadingDirection::Ltr,
-            false,
+            test_view(
+                ScrollMode::Continuous,
+                ZoomMode::Manual(1.0),
+                SpreadMode::Single,
+                ReadingDirection::Ltr,
+                false,
+            ),
             ScrollAnchor {
                 anchor_page: 0,
                 norm_y: 0.0,
                 norm_x: 1.0,
             },
             false,
-            400.0,
-            600.0,
+            (400.0, 600.0),
         );
         assert_eq!(layout.scroll_x, 0.0);
     }
@@ -1167,19 +1172,20 @@ mod tests {
         for scroll_mode in [ScrollMode::Continuous, ScrollMode::Paged] {
             let layout = compute_layout(
                 &buffer,
-                scroll_mode,
-                ZoomMode::Manual(1.0),
-                SpreadMode::Dual,
-                ReadingDirection::Ltr,
-                false,
+                test_view(
+                    scroll_mode,
+                    ZoomMode::Manual(1.0),
+                    SpreadMode::Dual,
+                    ReadingDirection::Ltr,
+                    false,
+                ),
                 ScrollAnchor {
                     anchor_page: 1,
                     norm_y: 0.0,
                     norm_x: 0.0,
                 },
                 false,
-                400.0,
-                600.0,
+                (400.0, 600.0),
             );
             assert_eq!(layout.active_page, 0, "{scroll_mode:?}");
         }
@@ -1189,19 +1195,20 @@ mod tests {
         for scroll_mode in [ScrollMode::Continuous, ScrollMode::Paged] {
             let layout = compute_layout(
                 &buffer,
-                scroll_mode,
-                ZoomMode::Manual(1.0),
-                SpreadMode::Dual,
-                ReadingDirection::Ltr,
-                false,
+                test_view(
+                    scroll_mode,
+                    ZoomMode::Manual(1.0),
+                    SpreadMode::Dual,
+                    ReadingDirection::Ltr,
+                    false,
+                ),
                 ScrollAnchor {
                     anchor_page: 1,
                     norm_y: 0.0,
                     norm_x: 0.0,
                 },
                 false,
-                400.0,
-                600.0,
+                (400.0, 600.0),
             );
             assert_eq!(layout.active_page, 1, "{scroll_mode:?}");
         }

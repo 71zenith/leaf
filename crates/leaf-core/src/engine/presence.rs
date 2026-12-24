@@ -147,13 +147,15 @@ impl AppState {
             !self.config.raw.session.enabled || self.config.is_analytics_ignored(&file_path);
         let pages = self.visible_pages_for_slot(self.active_slot);
         self.analytics.on_page_or_buffer_change_at(
-            pane_id,
-            file_path,
-            format,
-            pages,
-            is_sequential,
-            self.window_focused,
-            ignored,
+            PageChange {
+                pane_id,
+                file_path,
+                format,
+                pages,
+                is_sequential,
+                window_focused: self.window_focused,
+                ignored,
+            },
             now,
             now_unix,
             self.store.as_ref(),

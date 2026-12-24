@@ -1,4 +1,5 @@
 use super::*;
+use crate::highlights::NewHighlight;
 
 pub(super) struct ActiveSelection {
     pub(super) buffer_id: BufferId,
@@ -121,8 +122,17 @@ impl AppState {
             return;
         };
         let now_unix = self.clock.unix_secs();
-        self.highlights
-            .add_with_color(doc_path, page, rects, text, note, color, now_unix);
+        self.highlights.add_with_color(
+            NewHighlight {
+                doc_path,
+                page,
+                rects,
+                text,
+                note,
+                color,
+            },
+            now_unix,
+        );
         self.exit_visual();
         self.selection = None;
         self.refresh_selection_or_search_flag();
