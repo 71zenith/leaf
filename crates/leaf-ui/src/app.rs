@@ -23,11 +23,11 @@ use crate::theme::{UiTheme, build_iced_theme, load_custom_font_bytes, to_iced_co
 use crate::viewport::{
     GpuSyncOp, GpuSyncQueue, PendingTextureUpload, SharedGpuSync, ViewportInteraction,
 };
-use crate::widgets::float::floating_surface_card;
+use crate::widgets::float::{FloatMessages, FloatViewport, floating_surface_card};
 use crate::widgets::header::{header_bar, pane_top_progress_strip};
-use crate::widgets::library::library_pane_view;
+use crate::widgets::library::{LibraryAssets, library_pane_view};
 use crate::widgets::notify::notification_stack;
-use crate::widgets::picker::{PICKER_INPUT_ID, picker_modal};
+use crate::widgets::picker::{PICKER_INPUT_ID, PickerFrame, PickerMessages, picker_modal};
 use crate::widgets::solid_fill;
 use crate::widgets::which_key::which_key_popup;
 
@@ -881,17 +881,21 @@ impl LeafApp {
                 ui,
                 picker,
                 &self.engine.config().raw.keymap.picker,
-                leaf_core::config::constants::PICKER_MAX_WIDTH,
-                self.window_size.width,
-                self.engine.input_router().ime_preedit_active,
-                search_badge,
-                Message::PickerEdit,
-                Message::PickerIgnoreInput,
-                Message::PickerCommand,
-                Message::PickerBackdropDismiss,
-                Message::Noop,
-                Message::PickerSelectRow,
-                Message::PickerHoverRow,
+                PickerFrame {
+                    max_card_width: leaf_core::config::constants::PICKER_MAX_WIDTH,
+                    window_width: self.window_size.width,
+                    ime_preedit: self.engine.input_router().ime_preedit_active,
+                    search_badge,
+                },
+                PickerMessages {
+                    on_edit: Message::PickerEdit,
+                    on_noop: Message::PickerIgnoreInput,
+                    on_command: Message::PickerCommand,
+                    on_backdrop_click: Message::PickerBackdropDismiss,
+                    on_card_click: Message::Noop,
+                    on_select_row: Message::PickerSelectRow,
+                    on_hover_row: Message::PickerHoverRow,
+                },
             ));
         }
 
@@ -1039,8 +1043,10 @@ impl LeafApp {
                     pane.id,
                     library,
                     pane.last_viewport,
-                    &self.engine.config().raw.calibre.format_priority,
-                    &self.cover_handles,
+                    LibraryAssets {
+                        format_priority: &self.engine.config().raw.calibre.format_priority,
+                        covers: &self.cover_handles,
+                    },
                     Message::LibraryClickItem,
                     Message::LibraryFocusPane(pane.id),
                 )],
@@ -1068,20 +1074,24 @@ impl LeafApp {
                 ui,
                 f,
                 pane.last_viewport,
-                peek_tile_id,
-                peek_page_aspect,
-                view.shader,
-                self.engine.config().raw.view.wheel_scroll_px,
-                self.engine.config().raw.view.wheel_zoom_step,
-                Arc::clone(&self.gpu_sync),
-                self.modifiers,
-                Message::Viewport,
-                Message::FloatMouseEnter,
-                Message::FloatMouseExit,
-                Message::FloatPromoteFocus,
-                Message::SettingsAction,
-                Message::DictEntryClick,
-                Message::TtsBarClick,
+                FloatViewport {
+                    peek_tile_id,
+                    peek_page_aspect,
+                    pane_shader: view.shader,
+                    wheel_scroll_px: self.engine.config().raw.view.wheel_scroll_px,
+                    wheel_zoom_step: self.engine.config().raw.view.wheel_zoom_step,
+                    gpu_sync: Arc::clone(&self.gpu_sync),
+                    modifiers: self.modifiers,
+                },
+                FloatMessages {
+                    on_viewport: Message::Viewport,
+                    on_enter: Message::FloatMouseEnter,
+                    on_exit: Message::FloatMouseExit,
+                    on_promote: Message::FloatPromoteFocus,
+                    on_settings: Message::SettingsAction,
+                    on_dict_entry: Message::DictEntryClick,
+                    on_tts_bar: Message::TtsBarClick,
+                },
             ));
         }
 

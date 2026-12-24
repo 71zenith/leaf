@@ -480,23 +480,47 @@ pub fn match_picker_command(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Window-dependent presentation inputs for the picker card.
+pub struct PickerFrame {
+    pub max_card_width: f32,
+    pub window_width: f32,
+    pub ime_preedit: bool,
+    pub search_badge: Option<String>,
+}
+
+/// Messages the picker card emits.
+pub struct PickerMessages<M> {
+    pub on_edit: fn(PickerEdit, Option<u32>) -> M,
+    pub on_noop: fn(String) -> M,
+    pub on_command: fn(CommandInvocation) -> M,
+    pub on_backdrop_click: M,
+    pub on_card_click: M,
+    pub on_select_row: fn(usize) -> M,
+    pub on_hover_row: fn(usize) -> M,
+}
+
 pub fn picker_modal<'a, M: Clone + 'a>(
     theme: &UiTheme,
     picker: &'a PickerState,
     picker_bindings: &'a BTreeMap<String, BindingValue>,
-    max_card_width: f32,
-    window_width: f32,
-    ime_preedit: bool,
-    search_badge: Option<String>,
-    on_edit: fn(PickerEdit, Option<u32>) -> M,
-    on_noop: fn(String) -> M,
-    on_command: fn(CommandInvocation) -> M,
-    on_backdrop_click: M,
-    on_card_click: M,
-    on_select_row: fn(usize) -> M,
-    on_hover_row: fn(usize) -> M,
+    frame: PickerFrame,
+    messages: PickerMessages<M>,
 ) -> Element<'a, M> {
+    let PickerFrame {
+        max_card_width,
+        window_width,
+        ime_preedit,
+        search_badge,
+    } = frame;
+    let PickerMessages {
+        on_edit,
+        on_noop,
+        on_command,
+        on_backdrop_click,
+        on_card_click,
+        on_select_row,
+        on_hover_row,
+    } = messages;
     let palette = &theme.palette;
     let hairline = theme.hairline();
     let card_w = (window_width - 32.0).clamp(0.0, max_card_width.max(320.0));

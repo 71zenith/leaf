@@ -17,26 +17,53 @@ use crate::viewport::{
     DrawPageQuad, DrawSolidRect, SharedGpuSync, ViewportInteraction, ViewportProgram,
 };
 
-#[allow(clippy::too_many_arguments)]
+/// Page-peek rendering and input-tuning inputs for the float's embedded viewport.
+pub struct FloatViewport {
+    pub peek_tile_id: Option<TileId>,
+    pub peek_page_aspect: Option<f32>,
+    pub pane_shader: ShaderMode,
+    pub wheel_scroll_px: f32,
+    pub wheel_zoom_step: f32,
+    pub gpu_sync: SharedGpuSync,
+    pub modifiers: Modifiers,
+}
+
+/// Messages the floating card emits.
+pub struct FloatMessages<M> {
+    pub on_viewport: fn(ViewportInteraction) -> M,
+    pub on_enter: M,
+    pub on_exit: M,
+    pub on_promote: M,
+    pub on_settings: fn(&'static str) -> M,
+    pub on_dict_entry: fn(usize) -> M,
+    pub on_tts_bar: fn(bool, f32) -> M,
+}
+
 pub fn floating_surface_card<'a, M: Clone + 'static>(
     ui: &UiTheme,
     float_state: &FloatSurfaceState,
     pane_size: (f32, f32),
-    peek_tile_id: Option<TileId>,
-    peek_page_aspect: Option<f32>,
-    pane_shader: ShaderMode,
-    wheel_scroll_px: f32,
-    wheel_zoom_step: f32,
-    gpu_sync: SharedGpuSync,
-    modifiers: Modifiers,
-    on_viewport: fn(ViewportInteraction) -> M,
-    on_enter: M,
-    on_exit: M,
-    on_promote: M,
-    on_settings: fn(&'static str) -> M,
-    on_dict_entry: fn(usize) -> M,
-    on_tts_bar: fn(bool, f32) -> M,
+    viewport: FloatViewport,
+    messages: FloatMessages<M>,
 ) -> Element<'a, M> {
+    let FloatViewport {
+        peek_tile_id,
+        peek_page_aspect,
+        pane_shader,
+        wheel_scroll_px,
+        wheel_zoom_step,
+        gpu_sync,
+        modifiers,
+    } = viewport;
+    let FloatMessages {
+        on_viewport,
+        on_enter,
+        on_exit,
+        on_promote,
+        on_settings,
+        on_dict_entry,
+        on_tts_bar,
+    } = messages;
     let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();

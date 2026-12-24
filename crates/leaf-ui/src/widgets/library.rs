@@ -153,17 +153,46 @@ use crate::theme::{
     SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color,
 };
 
-#[allow(clippy::too_many_arguments)]
+/// Config-derived lookups shared by every library item.
+pub struct LibraryAssets<'a> {
+    pub format_priority: &'a [String],
+    pub covers: &'a HashMap<String, iced_image::Handle>,
+}
+
+/// One library item as drawn in a grid card or list row.
+struct ItemCard<'a> {
+    item: &'a LibraryItem,
+    section_kind: leaf_core::library::SectionKind,
+    selected: bool,
+    cover_handle: Option<iced_image::Handle>,
+}
+
+/// Resolved colors and hairline width for a list row.
+#[derive(Clone, Copy)]
+struct RowStyle {
+    selected_background: iced::Color,
+    accent: iced::Color,
+    divider_color: iced::Color,
+    primary_foreground: iced::Color,
+    active_foreground: iced::Color,
+    secondary_foreground: iced::Color,
+    muted_foreground: iced::Color,
+    hairline: f32,
+}
+
 pub fn library_pane_view<'a, M: Clone + 'a>(
     ui: &UiTheme,
     pane_id: PaneId,
     library: &LibraryState,
     pane_size: (f32, f32),
-    format_priority: &[String],
-    covers: &HashMap<String, iced_image::Handle>,
+    assets: LibraryAssets<'_>,
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
     on_focus_pane: M,
 ) -> Element<'a, M> {
+    let LibraryAssets {
+        format_priority,
+        covers,
+    } = assets;
     let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
@@ -290,13 +319,14 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                             cards_row = cards_row.push(grid_card(
                                 ui,
                                 pane_id,
-                                item,
-                                section.kind,
-                                card_w,
-                                cover_h,
-                                is_selected,
+                                ItemCard {
+                                    item,
+                                    section_kind: section.kind,
+                                    selected: is_selected,
+                                    cover_handle,
+                                },
+                                (card_w, cover_h),
                                 format_priority,
-                                cover_handle,
                                 on_click_item,
                             ));
                         }
@@ -314,21 +344,24 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                             content = content.push(list_row(
                                 ui,
                                 pane_id,
-                                item,
-                                section.kind,
-                                inner_w,
-                                is_selected,
+                                ItemCard {
+                                    item,
+                                    section_kind: section.kind,
+                                    selected: is_selected,
+                                    cover_handle,
+                                },
+                                (inner_w, label_advance),
                                 format_priority,
-                                cover_handle,
-                                label_advance,
-                                selected_background,
-                                accent,
-                                divider_color,
-                                primary_foreground,
-                                active_foreground,
-                                secondary_foreground,
-                                muted_foreground,
-                                hairline,
+                                RowStyle {
+                                    selected_background,
+                                    accent,
+                                    divider_color,
+                                    primary_foreground,
+                                    active_foreground,
+                                    secondary_foreground,
+                                    muted_foreground,
+                                    hairline,
+                                },
                                 on_click_item,
                             ));
                         }
@@ -465,19 +498,20 @@ fn section_header<'a, M: 'a>(
         ._boxed()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn grid_card<'a, M: Clone + 'a>(
     ui: &UiTheme,
     pane_id: PaneId,
-    item: &LibraryItem,
-    section_kind: leaf_core::library::SectionKind,
-    card_w: f32,
-    cover_h: f32,
-    selected: bool,
+    card: ItemCard<'_>,
+    (card_w, cover_h): (f32, f32),
     format_priority: &[String],
-    cover_handle: Option<iced_image::Handle>,
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
 ) -> Element<'a, M> {
+    let ItemCard {
+        item,
+        section_kind,
+        selected,
+        cover_handle,
+    } = card;
     let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
@@ -617,27 +651,31 @@ fn grid_card<'a, M: Clone + 'a>(
         ._boxed()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn list_row<'a, M: Clone + 'a>(
     ui: &UiTheme,
     pane_id: PaneId,
-    item: &LibraryItem,
-    section_kind: leaf_core::library::SectionKind,
-    inner_w: f32,
-    selected: bool,
+    card: ItemCard<'_>,
+    (inner_w, label_advance): (f32, f32),
     format_priority: &[String],
-    cover_handle: Option<iced_image::Handle>,
-    label_advance: f32,
-    selected_background: iced::Color,
-    accent: iced::Color,
-    divider_color: iced::Color,
-    primary_foreground: iced::Color,
-    active_foreground: iced::Color,
-    secondary_foreground: iced::Color,
-    muted_foreground: iced::Color,
-    hairline: f32,
+    style: RowStyle,
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
 ) -> Element<'a, M> {
+    let ItemCard {
+        item,
+        section_kind,
+        selected,
+        cover_handle,
+    } = card;
+    let RowStyle {
+        selected_background,
+        accent,
+        divider_color,
+        primary_foreground,
+        active_foreground,
+        secondary_foreground,
+        muted_foreground,
+        hairline,
+    } = style;
     let font = ui.font();
     let placeholder_background = to_iced_color(ui.palette.base01);
     let strip_color = if selected {
