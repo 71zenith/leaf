@@ -286,6 +286,15 @@ fn epub_config_snapshot(epub_config: &Arc<RwLock<EpubConfig>>) -> EpubConfig {
         .clone()
 }
 
+/// Per-thread dependencies shared by every job handler.
+#[derive(Clone, Copy)]
+struct WorkerEnv<'a> {
+    mailbox: &'a RenderMailbox,
+    limits: WorkerLimits,
+    epub_config: &'a Arc<RwLock<EpubConfig>>,
+    passwords: &'a PasswordStore,
+}
+
 /// Per-worker resource limits from `[render]` config.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkerLimits {
@@ -394,6 +403,13 @@ fn worker_loop(
         std::collections::HashSet::new();
     let mut seen_removed_seq = 0u64;
 
+    let env = WorkerEnv {
+        mailbox: &mailbox,
+        limits,
+        epub_config: &epub_config,
+        passwords: &passwords,
+    };
+
     while let Some(job) = mailbox.pop_blocking_for(worker_idx, worker_count) {
         let removed = mailbox.removed_buffers_since(&mut seen_removed_seq);
         if !removed.is_empty() {
@@ -467,13 +483,10 @@ fn worker_loop(
                     }
 
                     let res = handle_render_job(
-                        &mailbox,
-                        &epub_config,
+                        env,
                         &mut doc_cache,
                         &mut display_list_order,
-                        limits,
                         &mut preopened_docs,
-                        &passwords,
                         &job,
                     );
 
@@ -601,13 +614,10 @@ fn worker_loop(
                 }
                 WorkerJob::SearchDocument(search_job) => {
                     handle_search_job(
-                        &mailbox,
-                        limits,
-                        &epub_config,
+                        env,
                         &mut doc_cache,
                         &mut display_list_order,
                         &mut preopened_docs,
-                        &passwords,
                         &mut text_cache,
                         &search_job,
                         &tx,
@@ -761,19 +771,21 @@ fn worker_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_search_job(
-    mailbox: &RenderMailbox,
-    limits: WorkerLimits,
-    epub_config: &Arc<RwLock<EpubConfig>>,
+    env: WorkerEnv<'_>,
     doc_cache: &mut WorkerDocCache,
     display_list_order: &mut LruCache<DisplayListKey, ()>,
     preopened_docs: &mut PreopenedDocs,
-    passwords: &PasswordStore,
     text_cache: &mut WorkerTextCache,
     job: &SearchDocumentJob,
     tx: &Sender<WorkerEvent>,
 ) {
+    let WorkerEnv {
+        mailbox,
+        limits,
+        epub_config,
+        passwords,
+    } = env;
     text_cache.prune_old_epochs(job.buffer_id, job.reload_epoch);
     let clamped = crate::search::clamp_search_query(&job.query);
     let norm_query = normalize_search_query_with_case(&clamped, job.case_sensitive);
@@ -1068,17 +1080,19 @@ fn handle_verify_reload(
 
 type RenderedTileBytes = (u32, u32, Arc<[u8]>);
 
-#[allow(clippy::too_many_arguments)]
 fn handle_render_job(
-    mailbox: &RenderMailbox,
-    epub_config: &Arc<RwLock<EpubConfig>>,
+    env: WorkerEnv<'_>,
     doc_cache: &mut WorkerDocCache,
     display_list_order: &mut LruCache<DisplayListKey, ()>,
-    limits: WorkerLimits,
     preopened_docs: &mut PreopenedDocs,
-    passwords: &PasswordStore,
     job: &RenderPageJob,
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
+    let WorkerEnv {
+        mailbox,
+        limits,
+        epub_config,
+        passwords,
+    } = env;
     let key = BufferVersion::new(job.tile_id.buffer_id, job.tile_id.reload_epoch);
     // Drop display lists from older epochs of this buffer.
     for (version, entry) in doc_cache.iter_mut() {
