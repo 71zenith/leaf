@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::channel::mpsc::Sender;
 
-use crate::buffer::{DocFormat, PasswordStore, open_doc_with_epub_config, save_rgba_png};
+use crate::buffer::{
+    DocFormat, PasswordStore, RasterHooks, RasterRequest, open_doc_with_epub_config, save_rgba_png,
+};
 use crate::config::{EpubConfig, PipeConfig};
 use crate::error::Result;
 use crate::pane::PaneId;
@@ -164,14 +166,15 @@ pub fn rasterize_page_region_rgba(
     };
     let Some(samples) = crate::buffer::rasterize_mupdf_page_for_format(
         &document,
-        mupdf_page_idx,
-        pw,
-        ph,
-        &|| false,
+        RasterRequest {
+            mupdf_page_idx,
+            target_w: pw,
+            target_h: ph,
+            format,
+            record_display_list: false,
+        },
+        RasterHooks::NEVER_ABORT,
         &mut None,
-        &|_| {},
-        format,
-        false,
     )?
     else {
         return Err(crate::error::LeafError::Io(std::io::Error::other(

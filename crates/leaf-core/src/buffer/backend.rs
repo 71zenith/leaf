@@ -512,114 +512,105 @@ fn extract_toc_with_format(
     let Ok(outlines) = document.outlines() else {
         return Vec::new();
     };
-    let mut flat = Vec::new();
-    // Memoised per-page dest bounds: outlines often have many entries per page.
-    let mut bounds_cache: std::collections::HashMap<usize, Option<(f32, f32)>> =
-        std::collections::HashMap::new();
-    let mut outline_budget: usize = 10_000;
-    flatten_outlines(
+    let mut flattener = OutlineFlattener {
         document,
-        &outlines,
-        0,
-        &mut outline_budget,
         page_sizes,
         page_count,
-        format == DocFormat::Epub,
-        &mut flat,
-        &mut bounds_cache,
-    );
+        skip_page_bounds: format == DocFormat::Epub,
+        // Hostile PDFs can nest outlines 10^5 deep; the budget caps total entries.
+        budget: 10_000,
+        out: Vec::new(),
+        bounds_cache: std::collections::HashMap::new(),
+    };
+    flattener.walk(&outlines, 0);
+    let mut flat = flattener.out;
     // `chapter_for_page` binary-searches by page_idx, so sort by page; a stable
     // sort keeps same-page outline (DFS) order.
     flat.sort_by_key(|entry| entry.page_idx);
     flat
 }
 
-#[allow(clippy::too_many_arguments)]
-fn flatten_outlines(
-    document: &Document,
-    outlines: &[Outline],
-    depth: usize,
-    budget: &mut usize,
-    page_sizes: &[PageSizePt],
+/// Walks an outline tree into a flat, bounded `TocEntry` list.
+struct OutlineFlattener<'a> {
+    document: &'a Document,
+    page_sizes: &'a [PageSizePt],
     page_count: usize,
     skip_page_bounds: bool,
-    out: &mut Vec<TocEntry>,
-    bounds_cache: &mut std::collections::HashMap<usize, Option<(f32, f32)>>,
-) {
-    // Hostile PDFs can nest outlines 10^5 deep: cap both depth and
-    // total entries so open can never stack-overflow or balloon.
-    if depth > 32 || *budget == 0 {
-        return;
-    }
-    for item in outlines {
-        if *budget == 0 {
+    budget: usize,
+    out: Vec<TocEntry>,
+    // Memoised per-page dest bounds: outlines often have many entries per page.
+    bounds_cache: std::collections::HashMap<usize, Option<(f32, f32)>>,
+}
+
+impl OutlineFlattener<'_> {
+    fn walk(&mut self, outlines: &[Outline], depth: usize) {
+        // Hostile PDFs can nest outlines 10^5 deep: cap both depth and
+        // total entries so open can never stack-overflow or balloon.
+        if depth > 32 || self.budget == 0 {
             return;
         }
-        *budget -= 1;
-        let title = item.title.trim();
-        if let Some(dest) = &item.dest {
-            let page_idx = (dest.loc.page_number as usize).min(page_count.saturating_sub(1));
-            let page_h = page_sizes
-                .get(page_idx)
-                .map(|s| s.height)
-                .unwrap_or(1.0)
-                .max(1.0);
-            let needs_bounds = matches!(
-                dest.kind,
-                mupdf::DestinationKind::XYZ { top: Some(_), .. }
-                    | mupdf::DestinationKind::FitH { top: Some(_) }
-                    | mupdf::DestinationKind::FitBH { top: Some(_) }
-                    | mupdf::DestinationKind::FitR { .. }
-            );
-            // Subtract the target page's bounds origin like the link code; skip
-            // loading the page when there is no vertical coordinate to normalize.
-            let (origin_y, effective_height) = if skip_page_bounds || !needs_bounds {
-                (0.0, page_h)
-            } else {
-                let bounds_cached = bounds_cache.entry(page_idx).or_insert_with(|| {
-                    document
-                        .load_page(page_idx as i32)
-                        .ok()
-                        .and_then(|page| page.bounds().ok())
-                        .filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0)
-                        .map(|bounds| (bounds.y0, bounds.height()))
-                });
-                bounds_cached.unwrap_or((0.0, page_h))
-            };
-            let norm_y = match dest.kind {
-                mupdf::DestinationKind::XYZ { top: Some(t), .. }
-                | mupdf::DestinationKind::FitH { top: Some(t) }
-                | mupdf::DestinationKind::FitBH { top: Some(t) } => {
-                    normalized_clamped(t, origin_y, effective_height)
-                }
-                // MuPDF maps the rect's first y to `bottom` (min-Y);
-                // in page space that is the visual top edge.
-                mupdf::DestinationKind::FitR { bottom, .. } => {
-                    normalized_clamped(bottom, origin_y, effective_height)
-                }
-                _ => 0.0,
-            };
-            if !title.is_empty() {
-                out.push(TocEntry {
-                    title: title.to_owned(),
-                    depth,
-                    page_idx: page_idx as u32,
-                    norm_y,
-                });
+        for item in outlines {
+            if self.budget == 0 {
+                return;
             }
-        }
-        if !item.down.is_empty() {
-            flatten_outlines(
-                document,
-                &item.down,
-                depth + 1,
-                budget,
-                page_sizes,
-                page_count,
-                skip_page_bounds,
-                out,
-                bounds_cache,
-            );
+            self.budget -= 1;
+            let title = item.title.trim();
+            if let Some(dest) = &item.dest {
+                let page_idx =
+                    (dest.loc.page_number as usize).min(self.page_count.saturating_sub(1));
+                let page_h = self
+                    .page_sizes
+                    .get(page_idx)
+                    .map(|s| s.height)
+                    .unwrap_or(1.0)
+                    .max(1.0);
+                let needs_bounds = matches!(
+                    dest.kind,
+                    mupdf::DestinationKind::XYZ { top: Some(_), .. }
+                        | mupdf::DestinationKind::FitH { top: Some(_) }
+                        | mupdf::DestinationKind::FitBH { top: Some(_) }
+                        | mupdf::DestinationKind::FitR { .. }
+                );
+                // Subtract the target page's bounds origin like the link code; skip
+                // loading the page when there is no vertical coordinate to normalize.
+                let (origin_y, effective_height) = if self.skip_page_bounds || !needs_bounds {
+                    (0.0, page_h)
+                } else {
+                    let bounds_cached = self.bounds_cache.entry(page_idx).or_insert_with(|| {
+                        self.document
+                            .load_page(page_idx as i32)
+                            .ok()
+                            .and_then(|page| page.bounds().ok())
+                            .filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0)
+                            .map(|bounds| (bounds.y0, bounds.height()))
+                    });
+                    bounds_cached.unwrap_or((0.0, page_h))
+                };
+                let norm_y = match dest.kind {
+                    mupdf::DestinationKind::XYZ { top: Some(t), .. }
+                    | mupdf::DestinationKind::FitH { top: Some(t) }
+                    | mupdf::DestinationKind::FitBH { top: Some(t) } => {
+                        normalized_clamped(t, origin_y, effective_height)
+                    }
+                    // MuPDF maps the rect's first y to `bottom` (min-Y);
+                    // in page space that is the visual top edge.
+                    mupdf::DestinationKind::FitR { bottom, .. } => {
+                        normalized_clamped(bottom, origin_y, effective_height)
+                    }
+                    _ => 0.0,
+                };
+                if !title.is_empty() {
+                    self.out.push(TocEntry {
+                        title: title.to_owned(),
+                        depth,
+                        page_idx: page_idx as u32,
+                        norm_y,
+                    });
+                }
+            }
+            if !item.down.is_empty() {
+                self.walk(&item.down, depth + 1);
+            }
         }
     }
 }
@@ -669,29 +660,63 @@ pub fn rasterize_mupdf_page(
 ) -> Result<Option<Arc<[u8]>>> {
     rasterize_mupdf_page_for_format(
         document,
-        mupdf_page_idx,
-        target_w,
-        target_h,
-        should_abort,
+        RasterRequest {
+            mupdf_page_idx,
+            target_w,
+            target_h,
+            format: DocFormat::Pdf,
+            record_display_list: true,
+        },
+        RasterHooks {
+            should_abort,
+            cookie_hook,
+        },
         list_slot,
-        cookie_hook,
-        DocFormat::Pdf,
-        true,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What to rasterize and at which size.
+#[derive(Clone, Copy)]
+pub(crate) struct RasterRequest {
+    pub mupdf_page_idx: usize,
+    pub target_w: u32,
+    pub target_h: u32,
+    pub format: DocFormat,
+    pub record_display_list: bool,
+}
+
+/// Cross-thread cancellation seams for one raster run.
+#[derive(Clone, Copy)]
+pub(crate) struct RasterHooks<'a> {
+    pub should_abort: &'a dyn Fn() -> bool,
+    pub cookie_hook: &'a dyn Fn(usize),
+}
+
+impl RasterHooks<'static> {
+    /// One-shot rasters (covers, region pipes) that nothing cancels.
+    pub(crate) const NEVER_ABORT: Self = Self {
+        should_abort: &|| false,
+        cookie_hook: &|_| {},
+    };
+}
+
 pub(crate) fn rasterize_mupdf_page_for_format(
     document: &Document,
-    mupdf_page_idx: usize,
-    target_w: u32,
-    target_h: u32,
-    should_abort: &dyn Fn() -> bool,
+    request: RasterRequest,
+    hooks: RasterHooks<'_>,
     list_slot: &mut Option<mupdf::DisplayList>,
-    cookie_hook: &dyn Fn(usize),
-    format: DocFormat,
-    record_display_list: bool,
 ) -> Result<Option<Arc<[u8]>>> {
+    let RasterRequest {
+        mupdf_page_idx,
+        target_w,
+        target_h,
+        format,
+        record_display_list,
+    } = request;
+    let RasterHooks {
+        should_abort,
+        cookie_hook,
+    } = hooks;
     if should_abort() {
         return Ok(None);
     }
@@ -726,13 +751,14 @@ pub(crate) fn rasterize_mupdf_page_for_format(
     let run_result = rasterize_with_cookie(
         &cookie,
         &page,
-        w,
-        h,
+        (w, h),
         &bounds,
         list_slot,
         should_abort,
-        run_annotations,
-        allow_display_list,
+        DisplayListPolicy {
+            run_annotations,
+            allow_display_list,
+        },
     );
     // Unregister before the cookie drops so the registry never holds a dangling pointer.
     guard.1.set(false);
@@ -777,18 +803,25 @@ fn build_display_list(
     Some(list)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct DisplayListPolicy {
+    run_annotations: bool,
+    allow_display_list: bool,
+}
+
 fn rasterize_with_cookie(
     cookie: &Cookie,
     page: &mupdf::Page,
-    w: u32,
-    h: u32,
+    (w, h): (u32, u32),
     bounds: &mupdf::Rect,
     list_slot: &mut Option<mupdf::DisplayList>,
     should_abort: &dyn Fn() -> bool,
-    run_annotations: bool,
-    allow_display_list: bool,
+    policy: DisplayListPolicy,
 ) -> Result<mupdf::Pixmap> {
+    let DisplayListPolicy {
+        run_annotations,
+        allow_display_list,
+    } = policy;
     let colorspace = Colorspace::device_rgb();
     let mut pixmap = Pixmap::new_with_w_h(&colorspace, w as i32, h as i32, true)?;
     pixmap.clear_with(255)?;

@@ -11,9 +11,9 @@ use mupdf::{DisplayList, Document};
 use crate::buffer::cbz::remap_page_index;
 use crate::buffer::{
     BufferId, BufferVersion, DocFormat, DocumentMetadataSnapshot, PageLink, PageSizePt,
-    PasswordStore, ReloadEpoch, extract_page_links_from_doc, measure_page_size,
-    open_doc_with_epub_config, open_mupdf_document_with_format, prewarm_font_source,
-    rasterize_mupdf_page_for_format,
+    PasswordStore, RasterHooks, RasterRequest, ReloadEpoch, extract_page_links_from_doc,
+    measure_page_size, open_doc_with_epub_config, open_mupdf_document_with_format,
+    prewarm_font_source, rasterize_mupdf_page_for_format,
 };
 use crate::config::EpubConfig;
 use crate::dict::ImportedDictSummary;
@@ -1149,17 +1149,18 @@ fn handle_render_job(
             mailbox.register_cookie(tile_id, ptr);
         }
     };
-    match rasterize_mupdf_page_for_format(
-        document,
-        job.mupdf_page_idx,
-        job.target_w,
-        job.target_h,
-        &abort_check,
-        slot,
-        &cookie_hook,
-        job.format,
+    let request = RasterRequest {
+        mupdf_page_idx: job.mupdf_page_idx,
+        target_w: job.target_w,
+        target_h: job.target_h,
+        format: job.format,
         record_display_list,
-    ) {
+    };
+    let hooks = RasterHooks {
+        should_abort: &abort_check,
+        cookie_hook: &cookie_hook,
+    };
+    match rasterize_mupdf_page_for_format(document, request, hooks, slot) {
         Ok(Some(bytes)) => Ok(Some((job.target_w, job.target_h, bytes))),
         Ok(None) => Ok(None),
         Err(e) => Err(e.to_string()),
