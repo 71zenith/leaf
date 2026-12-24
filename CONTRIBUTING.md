@@ -11,7 +11,7 @@ nix develop   # or `direnv allow`
 ## Workflow
 
 1. Follow the invariants and code standards in [`AGENTS.md`](AGENTS.md) and canonical terms in [`GLOSSARY.md`](GLOSSARY.md).
-2. Keep changes focused and add unit tests or cross-boundary tests in `crates/leaf-core/tests/contracts.rs`.
+2. Keep changes focused and add unit tests or cross-boundary tests in `crates/leaf-core/tests/contracts/`.
 3. Run the verification gate before opening a PR:
    ```sh
    nix develop --command cargo fmt --all

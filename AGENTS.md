@@ -6,7 +6,7 @@
 
 - **Domain terms / naming:** `GLOSSARY.md` (canonical terms and `_Avoid_` synonyms).
 - **Config, defaults, bindings, tunables:** `defaults/config.toml` (single source of defaults).
-- **Public `leaf-core` API surface:** `crates/leaf-core/tests/contracts.rs`.
+- **Public `leaf-core` API surface:** `crates/leaf-core/tests/contracts/`.
 - **Releases & user-visible changes:** `CHANGELOG.md`, `scripts/release.sh`, `.github/workflows/release.yml`.
 - **Desktop integration & assets:** `assets/leaf.svg` (`base08`), `assets/leaf.desktop`, `assets/showcase.png`, `scripts/install.sh`.
 - **Task runner:** `justfile` (`check`, `fmt`, `release`, `install`, `clean`, `smoke`).
@@ -51,10 +51,10 @@ Completion bar: `check: OK` after the final edit. For UI-visible changes, also r
 
 ## Code standards
 
-- **Naming & reuse:** follow `GLOSSARY.md` (one word per concept; avoid synonyms). Reuse existing canonical homes instead of adding duplicates: `config::expand_tilde`, `config` clamp helpers, `keymap::canonicalize_key`, `push_toast`, `apply_effects` drain, `Clock`, `TileRequests`. Keep visibility narrow (`private` < `pub(super)` < `pub(crate)` < `pub`); `pub` commits to `crates/leaf-core/tests/contracts.rs`.
+- **Naming & reuse:** follow `GLOSSARY.md` (one word per concept; avoid synonyms). Reuse existing canonical homes instead of adding duplicates: `config::expand_tilde`, `config` clamp helpers, `keymap::canonicalize_key`, `push_toast`, `apply_effects` drain, `Clock`, `TileRequests`. Keep visibility narrow (`private` < `pub(super)` < `pub(crate)` < `pub`); `pub` commits to `crates/leaf-core/tests/contracts/`.
 - **Module shape:** one responsibility per `snake_case` file; target ≤1200 lines, split past ~1500 along a responsibility seam (avoid fragments under ~100 lines). Spread `impl AppState` across `engine/*.rs` by concern. Keep functions small enough to name in one phrase.
 - **Errors:** handle recoverable failures with `LeafError`/`Result` and toast on the main thread; never cache failures. Restrict `unwrap`/`expect` in production to lock poisoning (`.expect("<name> lock poisoned")`) and stated invariants.
 - **Config:** delegate section defaults via `section_default`; match field names to TOML keys and `:set` names; expose user-relevant tunables with sanitize clamps.
-- **Tests:** unit tests beside pure logic; cross-boundary behaviour in `crates/leaf-core/tests/contracts.rs`; drive engine tests via `AppState::with_parts`. Ship bugfixes and behaviour changes with a test in the same commit.
+- **Tests:** unit tests beside pure logic; cross-boundary behaviour in `crates/leaf-core/tests/contracts/`; drive engine tests via `AppState::with_parts`. Ship bugfixes and behaviour changes with a test in the same commit.
 - **Comments:** write for the next human, not the model. Explain *why*, never *what*, in one to three lines with one idea each. `///` states the contract and non-obvious invariants; `//` explains a local decision. Delete restatements, history ("used to", "now"), and step-by-step narration — git and `CHANGELOG.md` own history. Keep concrete facts only when they change a decision (units, limits, ordering, external quirks). No commented-out code; tie any `TODO`/`FIXME` to a concrete next step. If it needs more than a short paragraph, move it to a doc, a test, or a better function name.
 - **Commits:** use concise Conventional Commits (`type(scope): summary`, imperative), one concern per commit. Update `AGENTS.md` or `GLOSSARY.md` when a term or hard-to-reverse decision changes.
