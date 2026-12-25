@@ -614,17 +614,7 @@ fn float_stats_body<'a, M: Clone + 'static>(
             );
         }
         if let Some(title) = header_opt {
-            col = col.push(
-                container(
-                    text(*title)
-                        .font(bold_font)
-                        .size(ui.sizes.caption)
-                        .color(label_color)
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding([SPACING_XS, SPACING_MD])
-                ._boxed(),
-            );
+            col = col.push(super::section_label(ui, title, label_color, SPACING_MD));
         } else {
             let r = row![
                 container(
@@ -716,7 +706,6 @@ fn float_dict_body<'a, M: Clone + 'static>(
         )
     };
     let muted_color = to_iced_color(palette.base04);
-    let dim_color = to_iced_color(palette.base04);
     let accent_color = to_iced_color(palette.base0d);
     let heading_color = to_iced_color(palette.base06);
     let body_padding_horizontal = SPACING_LG;
@@ -729,7 +718,7 @@ fn float_dict_body<'a, M: Clone + 'static>(
     let (lines, _starts) = build_dict_render_lines(result, wrap_cols);
     let (start, end) = super::scroll_window(*scroll_line, FLOAT_VISIBLE_DICT_LINES, lines.len());
 
-    let mut list_column = column![].spacing(3.0).width(Length::Fill);
+    let mut list_column = column![].spacing(SPACING_XS).width(Length::Fill);
     for line in &lines[start..end] {
         match line {
             DictRenderLine::Divider => {
@@ -852,7 +841,7 @@ fn float_dict_body<'a, M: Clone + 'static>(
                         text(tags_trunc)
                             .font(font)
                             .size(ui.sizes.caption)
-                            .color(dim_color)
+                            .color(muted_color)
                             .wrapping(text::Wrapping::None)
                             ._boxed(),
                     );
