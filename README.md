@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/71zenith/leaf/actions/workflows/ci.yml"><img src="https://github.com/71zenith/leaf/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c46b6b?style=flat-square" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/version-0.8.0-6c95b8?style=flat-square" alt="Version: 0.7.0" />
+  <img src="https://img.shields.io/badge/version-0.8.0-6c95b8?style=flat-square" alt="Version: 0.8.0" />
   <img src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-7ea883?style=flat-square" alt="Platform: Linux / Wayland" />
 </p>
 
@@ -22,13 +22,12 @@ A fast, minimal, keyboard-first Linux reader for **PDF**, **EPUB**, and **`.cbz`
 - **Custom `wgpu` viewport**: crisp HiDPI tiled rendering, continuous & paged modes, dual spreads with cover offset, RTL reading, smart margin crop, and Dark/Sepia shaders that **automatically preserve embedded images** in both the viewport and magnifier lens.
 - **Encrypted PDFs**: masked password prompt on open with wrong-password retry; passwords stay in memory for the session and are never written to disk.
 - **Modal, command-first workflow**: every keybinding, chord, picker action, and Ex command (`:`) dispatches the same registered dot-namespaced commands. `SPC` is the leader with a passive `which-key` popup.
-- **Visual mode & annotations**: char/line selection, text objects (`is`/`as`, `i"`/`a"`, `i(`/`a(`, `i[`/`a[`, `i{`/`a{`), marks (`m<a-z>` / `'<a-z>`), multi-color highlights (`SPC h 1..5`) with notes, highlights-only picker (`SPC h f`), and Markdown export.
-- **Reading sessions & workspaces**: focus timer with stats and statusline indicator (`SPC e s/i/x`), plus SQLite-backed named workspaces (`SPC w n` / `SPC w l`) storing split layout, open files, and page positions.
-- **Smart document diff**: side-by-side line diff overlays in Dual Split (`SPC t v`, `] d` / `[ d`).
-- **Search & navigation**: incremental NFD/cross-page search, case-mode cycling (`SPC s c`), whole-word toggle (`SPC s w`), `%` percentage jumps, TOC picker (`SPC t t`), on-canvas link hints (`f`/`F`), and jumplist (`C-o`/`C-i`).
-- **Offline Pocket TTS** *(default-on `tts` feature)*: INT8 ONNX synthesis (`$XDG_DATA_HOME/leaf/tts/`) with lookahead prefetch, clause splitting for instant start on long sentences, pitch-preserving WSOLA speed (`0.5–2.0×`), click-to-jump follow-along, paragraph skip (`SPC a }` / `{`), and automatic header/footer/page-number skipping.
-- **Yomitan dictionaries & OCR pipes**: shift-hover/lookup (`K`), OCR region pipes (`SPC o`), and direct OCR-to-dictionary lookup (`SPC d o`).
-- **Unified Library**: Calibre-backed grid/list browser (`SPC f l`) with structured filter tokens (`author:`, `series:`, `fmt:`, `status:`).
+- **Visual mode & annotations**: char/line selection, text objects (`is`/`as`, `i"`/`a"`, `i(`/`a(`, `i[`/`a[`, `i{`/`a{`), marks (`m<a-z>` / `'<a-z>`), multi-color highlights (`SPC h a/c/d/e`) with SQLite persistence and Markdown export, and unified annotations picker (`SPC b`).
+- **Reading sessions & workspaces**: focus timer with stats and statusline indicator (`SPC e s/p/i`), plus SQLite-backed named workspaces (`SPC w n` / `SPC w l`) storing split layout, open files, and page positions.
+- **Page map & navigation**: responsive full-viewport thumbnail page map (`SPC p`), incremental NFD/cross-page search, case-mode cycling (`SPC s c`), whole-word toggle (`SPC s w`), `%` percentage jumps, TOC picker (`SPC t t`), keymaps picker (`SPC k`), on-canvas link hints (`f`/`F`), and jumplist (`C-o`/`C-i`).
+- **Offline Pocket TTS** *(default-on `tts` feature)*: INT8 ONNX synthesis (`$XDG_DATA_HOME/leaf/tts/`) with lookahead prefetch, pitch-preserving WSOLA speed (`0.5–2.0×`), per-book resume (`SPC a g`), chapter stop (`SPC a c`), sleep timer (`SPC a t`), offline WAV export (`SPC a w`), paragraph skip (`SPC a j` / `SPC a k`), and automatic header/footer/page-number skipping.
+- **Yomitan dictionaries & OCR pipes**: shift-hover/lookup (`K`), OCR region pipes (`SPC o o`), and direct OCR-to-dictionary lookup (`SPC o d`).
+- **Unified Library & remote URLs**: Calibre-backed grid/list browser (`SPC f l`, searchable via `SPC f s` or `/` with structured filter tokens and `f` link-hint open), plus direct `http://`/`https://` URL opening.
 
 ## Quickstart
 
