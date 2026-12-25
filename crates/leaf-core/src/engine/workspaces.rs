@@ -15,11 +15,9 @@ impl AppState {
         let name = raw_name.trim();
         if name.is_empty() {
             if notify {
-                self.push_toast(
-                    NotifySeverity::Warn,
-                    "Workspace name required",
-                    "Usage: :workspace.save <name>",
-                );
+                // `SPC w n` has no args: open Ex prompt prefilled so the user can type a name.
+                self.open_picker(crate::picker::PickerSource::Commands { ex: true });
+                self.update_picker_query("workspace.save ".to_owned());
             }
             return;
         }

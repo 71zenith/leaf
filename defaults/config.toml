@@ -36,7 +36,7 @@ caption = 15.0                     # float footers and toast bodies
 [welcome]
 message = "hello"                  # greeting prefix before the username
 show_username = true               # append $USER to the greeting
-shortcuts = ["SPC f f", "SPC f r", "SPC b", "q"]  # rows read from the welcome keymap
+shortcuts = ["SPC f f", "SPC ,", "SPC b", "q"]  # rows read from the welcome keymap
 
 # ------------------------------------------------------------------------------
 # Reading, layout & rendering
@@ -261,6 +261,7 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "SPC a g" = { cmd = "tts.resume", desc = "resume saved TTS" }
 "SPC a c" = { cmd = "tts.toggle_chapter_stop", desc = "chapter stop" }
 "SPC a w" = { cmd = "tts.export", desc = "export TTS WAV" }
+"SPC a t" = { cmd = "tts.sleep", desc = "TTS sleep timer" }
 "SPC h a" = { cmd = "highlight.add", desc = "highlight selection" }
 "SPC h c" = { cmd = "highlight.set_color", desc = "cycle highlight color" }
 "SPC h d" = { cmd = "highlight.remove", desc = "remove highlight" }
@@ -277,12 +278,17 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "j" = "magnify.down"
 "k" = "magnify.up"
 "l" = "magnify.right"
+"Left" = "magnify.left"
+"Down" = "magnify.down"
+"Up" = "magnify.up"
+"Right" = "magnify.right"
 "H" = "magnify.narrow"
 "J" = "magnify.taller"
 "K" = "magnify.shorter"
 "L" = "magnify.wider"
 "+" = "magnify.zoom_in"
 "-" = "magnify.zoom_out"
+"q" = "magnify.exit"
 "SPC m" = "magnify.exit"
 
 [keymap.library]
@@ -290,12 +296,20 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "j" = "library.down"
 "k" = "library.up"
 "l" = "library.right"
+"Left" = "library.left"
+"Down" = "library.down"
+"Up" = "library.up"
+"Right" = "library.right"
 "{" = "library.prev_section"
 "}" = "library.next_section"
 "g g" = "library.first"
 "G" = "library.last"
+"Home" = "library.first"
+"End" = "library.last"
 "C-d" = "library.half_page_down"
 "C-u" = "library.half_page_up"
+"PageDown" = "library.half_page_down"
+"PageUp" = "library.half_page_up"
 "v" = "library.toggle_view"
 "+" = "library.zoom_in"
 "-" = "library.zoom_out"

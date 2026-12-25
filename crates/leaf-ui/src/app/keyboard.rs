@@ -212,6 +212,30 @@ impl LeafApp {
                     self.engine.stage_visible_gpu_tiles(false);
                     return self.apply_effects();
                 }
+                if self.engine.page_map().is_some() {
+                    let dy_rows = match delta {
+                        mouse::ScrollDelta::Lines { y, .. } => {
+                            if y > 0.0 {
+                                -1
+                            } else if y < 0.0 {
+                                1
+                            } else {
+                                0
+                            }
+                        }
+                        mouse::ScrollDelta::Pixels { y, .. } => {
+                            if y > 10.0 {
+                                -1
+                            } else if y < -10.0 {
+                                1
+                            } else {
+                                0
+                            }
+                        }
+                    };
+                    self.engine.handle_page_map_wheel(dy_rows);
+                    return self.apply_effects();
+                }
                 let slot = self.slot_at_cursor();
                 let line_height_px = self.engine.config().raw.view.wheel_scroll_px;
                 let dy_px = match delta {
