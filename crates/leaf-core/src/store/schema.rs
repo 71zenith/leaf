@@ -97,7 +97,13 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
             note       TEXT NOT NULL,
             color      TEXT NOT NULL,
             created_at INTEGER NOT NULL
-        );",
+        );
+        CREATE INDEX IF NOT EXISTS idx_highlights_doc_path
+            ON highlights(doc_path);
+        CREATE INDEX IF NOT EXISTS idx_document_state_last_opened
+            ON document_state(last_opened DESC);
+        CREATE INDEX IF NOT EXISTS idx_reading_sessions_started_at
+            ON reading_sessions(started_at DESC);",
     )?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(conn)

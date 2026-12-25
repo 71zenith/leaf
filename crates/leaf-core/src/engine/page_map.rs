@@ -154,6 +154,36 @@ impl AppState {
         self.request_page_map_tiles();
     }
 
+    pub fn handle_page_map_wheel(&mut self, dy_rows: i32) {
+        if dy_rows == 0 {
+            return;
+        }
+        let Some(mut map) = self.page_map.clone() else {
+            return;
+        };
+        let Some(buffer) = self.buffers.get(map.buffer_id) else {
+            return;
+        };
+        let page_count = buffer.page_count();
+        if page_count == 0 {
+            return;
+        }
+        let (pw, ph) = self.active_pane().last_viewport;
+        let grid = PageMapGrid::compute(pw, ph);
+        let total_rows = page_count.div_ceil(grid.cols.max(1));
+        let max_scroll = total_rows.saturating_sub(grid.rows);
+        map.scroll_row = if dy_rows > 0 {
+            map.scroll_row
+                .saturating_add(dy_rows as usize)
+                .min(max_scroll)
+        } else {
+            map.scroll_row
+                .saturating_sub(dy_rows.unsigned_abs() as usize)
+        };
+        self.page_map = Some(map);
+        self.request_page_map_tiles();
+    }
+
     /// Queue missing low-res thumbnail tiles for the currently visible page-map rows.
     pub fn request_page_map_tiles(&mut self) {
         let Some(map) = self.page_map.clone() else {
@@ -168,8 +198,6 @@ impl AppState {
         let grid = PageMapGrid::compute(pw, ph);
         let cols = grid.cols;
         let vis_rows = grid.rows;
-        let view = pane.effective_view();
-        let preserve_images = view.preserve_images && view.shader != crate::pane::ShaderMode::None;
         let start_page = (map.scroll_row * cols) as u32;
         let end_page = ((map.scroll_row + vis_rows + 1) * cols).min(page_count as usize) as u32;
         let scale = self.scale_factor.max(1.0);
@@ -212,11 +240,6 @@ impl AppState {
                 target_h,
             };
             self.tile_requests.enqueue_single_visible(job);
-        }
-        if preserve_images {
-            for page_idx in start_page..end_page {
-                self.ensure_page_images(map.buffer_id, page_idx);
-            }
         }
     }
 }

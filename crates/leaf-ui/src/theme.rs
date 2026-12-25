@@ -33,6 +33,14 @@ pub struct SystemMonoFont {
     pub font_bytes: Vec<Vec<u8>>,
 }
 
+static SYSTEM_MONO_FAMILY: OnceLock<Option<String>> = OnceLock::new();
+
+/// Return the cached system monospace family name resolved at startup (if any)
+/// without spawning extra `fc-match` subprocesses or re-reading font files.
+pub fn cached_system_mono_family() -> Option<&'static str> {
+    SYSTEM_MONO_FAMILY.get().and_then(|opt| opt.as_deref())
+}
+
 /// Resolve the user's fontconfig `monospace` font (Regular + Bold) so
 /// `theme.font_family = ""` never falls back to a broken/boxy fontdb guess.
 pub fn resolve_system_monospace() -> Option<SystemMonoFont> {
@@ -56,6 +64,7 @@ pub fn resolve_system_monospace() -> Option<SystemMonoFont> {
     }
 
     let (family, regular) = query("monospace")?;
+    let _ = SYSTEM_MONO_FAMILY.set(Some(family.clone()));
     let mut font_bytes = vec![regular];
     if let Some((_, bold)) = query("monospace:weight=bold")
         && bold != font_bytes[0]

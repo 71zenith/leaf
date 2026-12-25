@@ -568,6 +568,8 @@ impl Primitive for ViewportPrimitive {
             pipeline.last_target_size = (target_w, target_h);
         }
 
+        let page_staging_start = pipeline.page_staging.len();
+        let solid_staging_start = pipeline.solid_staging.len();
         let before_start = pipeline.solid_staging.len() as u32;
         let mut pages = Vec::new();
 
@@ -640,6 +642,7 @@ impl Primitive for ViewportPrimitive {
 
         if !pipeline.page_staging.is_empty() {
             let needed_pages = pipeline.page_staging.len() / pipeline.page_uniform_stride;
+            let mut reallocated = false;
             if needed_pages > pipeline.page_uniform_cap {
                 pipeline.page_uniform_cap = needed_pages.next_power_of_two();
                 pipeline.page_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -655,10 +658,20 @@ impl Primitive for ViewportPrimitive {
                     &pipeline.sampler,
                     &pipeline.page_uniform_buffer,
                 );
+                reallocated = true;
             }
-            queue.write_buffer(&pipeline.page_uniform_buffer, 0, &pipeline.page_staging);
+            if reallocated {
+                queue.write_buffer(&pipeline.page_uniform_buffer, 0, &pipeline.page_staging);
+            } else if pipeline.page_staging.len() > page_staging_start {
+                queue.write_buffer(
+                    &pipeline.page_uniform_buffer,
+                    page_staging_start as u64,
+                    &pipeline.page_staging[page_staging_start..],
+                );
+            }
         }
 
+        let mut solid_reallocated = false;
         if pipeline.solid_staging.len() > pipeline.solid_instance_cap {
             pipeline.solid_instance_cap = pipeline.solid_staging.len().next_power_of_two();
             pipeline.solid_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -667,13 +680,23 @@ impl Primitive for ViewportPrimitive {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            solid_reallocated = true;
         }
         if !pipeline.solid_staging.is_empty() {
-            queue.write_buffer(
-                &pipeline.solid_instance_buffer,
-                0,
-                bytemuck::cast_slice(&pipeline.solid_staging),
-            );
+            if solid_reallocated {
+                queue.write_buffer(
+                    &pipeline.solid_instance_buffer,
+                    0,
+                    bytemuck::cast_slice(&pipeline.solid_staging),
+                );
+            } else if pipeline.solid_staging.len() > solid_staging_start {
+                let offset = (solid_staging_start * std::mem::size_of::<SolidInstance>()) as u64;
+                queue.write_buffer(
+                    &pipeline.solid_instance_buffer,
+                    offset,
+                    bytemuck::cast_slice(&pipeline.solid_staging[solid_staging_start..]),
+                );
+            }
         }
 
         let mut prep = pipeline.prepared.lock().expect("prepared lock");

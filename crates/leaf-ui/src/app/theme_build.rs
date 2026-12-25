@@ -1,18 +1,9 @@
-use std::sync::OnceLock;
-
 use leaf_core::AppState;
 
-use crate::theme::{UiTheme, build_iced_theme, resolve_system_monospace};
+use crate::theme::{UiTheme, build_iced_theme, cached_system_mono_family};
 
 use super::LeafApp;
 use super::welcome::home_username_color;
-
-fn cached_system_mono_family() -> Option<&'static str> {
-    static FAMILY: OnceLock<Option<String>> = OnceLock::new();
-    FAMILY
-        .get_or_init(|| resolve_system_monospace().map(|s| s.family))
-        .as_deref()
-}
 
 impl LeafApp {
     pub(super) fn build_ui_theme(engine: &AppState) -> UiTheme {
