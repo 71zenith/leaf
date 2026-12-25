@@ -479,15 +479,23 @@ fn grid_card<'a, M: Clone + 'a>(
         .spacing(1.0),
     )
     .width(Length::Fill)
-    .height(Length::Fixed((LIBRARY_CARD_META_H - hairline).max(1.0)))
+    .height(Length::Fill)
     .padding(Padding::from([SPACING_XS, SPACING_SM]))
     .clip(true)
     .style(move |_| solid_fill(footer_background));
 
-    let meta_divider = super::hairline_h(divider_color, hairline);
+    let meta_divider = super::hairline_h(
+        if selected {
+            border_color
+        } else {
+            divider_color
+        },
+        hairline,
+    );
     let card = container(column![well, meta_divider, meta].width(Length::Fill))
         .width(Length::Fixed(card_w))
         .height(Length::Fixed(cover_h + LIBRARY_CARD_META_H))
+        .padding(hairline)
         .clip(true)
         .style(move |_| sharp_outline_style(border_color, hairline));
 
@@ -545,6 +553,7 @@ fn list_row<'a, M: Clone + 'a>(
         .height(Length::Fixed(38.0))
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
+        .padding(hairline)
         .style(move |_| sharp_outline_style(divider_color, hairline))
         ._boxed()
     } else {
