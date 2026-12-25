@@ -1,19 +1,18 @@
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, mouse_area, row, shader, text};
-use iced::{Element, Length, Padding, Rectangle};
+use iced::{Element, Length, Rectangle};
 
 use leaf_core::buffer::Buffer;
 use leaf_core::engine::page_map::{
-    PAGE_MAP_CELL_H, PAGE_MAP_CELL_W, PAGE_MAP_GAP, PAGE_MAP_HEADER_H, PAGE_MAP_PAD,
-    PAGE_MAP_ZOOM_BUCKET, PageMapState,
+    PAGE_MAP_GAP, PAGE_MAP_PAD, PAGE_MAP_ZOOM_BUCKET, PageMapGrid, PageMapState,
 };
 use leaf_core::pane::Pane;
 use leaf_core::render::TileId;
 
-use crate::theme::{SPACING_SM, SPACING_XS, UiTheme, to_iced_color};
+use crate::theme::{UiTheme, to_iced_color};
 use crate::viewport::{DrawPageQuad, DrawSolidRect, ViewportProgram};
-use crate::widgets::{sharp_card_style, solid_fill, surface_header};
+use crate::widgets::{sharp_card_style, solid_fill};
 
 use super::{LeafApp, Message};
 
@@ -30,8 +29,11 @@ impl LeafApp {
         let font = ui.font();
         let bold_font = ui.bold_font();
         let (pw, ph) = pane.last_viewport;
-        let cols = PageMapState::cols_for_width(pw);
-        let vis_rows = PageMapState::visible_rows(ph);
+        let grid_metrics = PageMapGrid::compute(pw, ph);
+        let cols = grid_metrics.cols;
+        let vis_rows = grid_metrics.rows;
+        let cell_w = grid_metrics.cell_w;
+        let cell_h = grid_metrics.cell_h;
 
         let void_bg = to_iced_color(palette.base00);
         let card_bg = to_iced_color(palette.base01);
@@ -43,28 +45,12 @@ impl LeafApp {
         let accent_fg = to_iced_color(palette.base0d);
         let shader_mode = pane.effective_view().shader;
 
-        let header = surface_header(
-            ui,
-            &format!(
-                "PAGE MAP · p.{}/{}",
-                map.selected_page + 1,
-                buffer.page_count()
-            ),
-            Some("hjkl move  enter jump  esc close"),
-            PAGE_MAP_HEADER_H,
-            PAGE_MAP_PAD,
-            Some(card_bg),
-            (pw - PAGE_MAP_PAD * 2.0).max(40.0),
-        );
-
-        let header_div = crate::widgets::hairline_h(def_border, hairline);
-
         let start_row = map.scroll_row;
         let total_rows = buffer.page_count().div_ceil(cols.max(1));
         let end_row = (start_row + vis_rows).min(total_rows);
         let label_h = (ui.sizes.caption * 1.6).ceil().max(18.0);
-        let thumb_w = (PAGE_MAP_CELL_W - hairline * 2.0).max(20.0);
-        let thumb_h = (PAGE_MAP_CELL_H - label_h - hairline * 3.0).max(20.0);
+        let thumb_w = (cell_w - hairline * 2.0).max(20.0);
+        let thumb_h = (cell_h - label_h - hairline * 3.0).max(20.0);
 
         let mut grid = column![].spacing(PAGE_MAP_GAP).width(Length::Fill);
         for row_idx in start_row..end_row {
@@ -147,7 +133,7 @@ impl LeafApp {
                         .wrapping(text::Wrapping::None),
                 )
                 .width(Length::Fill)
-                .height(Length::Fixed(label_h))
+                .height(Length::Fill)
                 .align_x(Horizontal::Center)
                 .align_y(Vertical::Center)
                 .style(move |_| solid_fill(footer_bg));
@@ -157,8 +143,9 @@ impl LeafApp {
                     crate::widgets::hairline_h(border_color, hairline),
                     footer,
                 ])
-                .width(Length::Fixed(PAGE_MAP_CELL_W))
-                .height(Length::Fixed(PAGE_MAP_CELL_H))
+                .width(Length::Fixed(cell_w))
+                .height(Length::Fixed(cell_h))
+                .padding(hairline)
                 .clip(true)
                 .style(move |_| sharp_card_style(card_bg, border_color, hairline));
 
@@ -171,31 +158,16 @@ impl LeafApp {
             grid = grid.push(r._boxed());
         }
 
-        let grid_row_w =
-            cols as f32 * PAGE_MAP_CELL_W + cols.saturating_sub(1) as f32 * PAGE_MAP_GAP;
-        let horiz_pad = (PAGE_MAP_PAD + ((pw - PAGE_MAP_PAD * 2.0 - grid_row_w).max(0.0) * 0.5))
-            .floor()
-            .max(SPACING_SM);
-
         let body = container(grid)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(Padding {
-                top: PAGE_MAP_PAD,
-                right: horiz_pad,
-                bottom: SPACING_XS,
-                left: horiz_pad,
-            })
+            .padding(PAGE_MAP_PAD)
             .clip(true);
 
-        container(
-            column![header, header_div, body]
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| solid_fill(void_bg))
-        ._boxed()
+        container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| solid_fill(void_bg))
+            ._boxed()
     }
 }

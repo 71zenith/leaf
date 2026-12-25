@@ -6,11 +6,41 @@ use crate::render::{RenderPageJob, TileId};
 /// Low-resolution zoom bucket used for page-map thumbnails so they reuse the
 /// existing `TileCache` and `wgpu` shader pipeline without extra memory overhead.
 pub const PAGE_MAP_ZOOM_BUCKET: u16 = 25;
-pub const PAGE_MAP_CELL_W: f32 = 136.0;
-pub const PAGE_MAP_CELL_H: f32 = 200.0;
+pub const PAGE_MAP_TARGET_W: f32 = 136.0;
+pub const PAGE_MAP_CELL_ASPECT: f32 = 136.0 / 200.0;
 pub const PAGE_MAP_GAP: f32 = 14.0;
 pub const PAGE_MAP_PAD: f32 = 24.0;
-pub const PAGE_MAP_HEADER_H: f32 = 28.0;
+
+/// Responsive page-map grid geometry filling the entire pane on any window size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageMapGrid {
+    pub cols: usize,
+    pub rows: usize,
+    pub cell_w: f32,
+    pub cell_h: f32,
+}
+
+impl PageMapGrid {
+    pub fn compute(pane_w: f32, pane_h: f32) -> Self {
+        let avail_w = (pane_w - PAGE_MAP_PAD * 2.0).max(64.0);
+        let avail_h = (pane_h - PAGE_MAP_PAD * 2.0).max(96.0);
+        let cols = crate::library::grid_cols(avail_w, PAGE_MAP_TARGET_W, PAGE_MAP_GAP);
+        let cell_w =
+            ((avail_w - PAGE_MAP_GAP * cols.saturating_sub(1) as f32) / cols as f32).max(48.0);
+        let ideal_h = cell_w / PAGE_MAP_CELL_ASPECT;
+        let rows = ((avail_h + PAGE_MAP_GAP) / (ideal_h + PAGE_MAP_GAP))
+            .round()
+            .max(1.0) as usize;
+        let cell_h =
+            ((avail_h - PAGE_MAP_GAP * rows.saturating_sub(1) as f32) / rows as f32).max(64.0);
+        Self {
+            cols,
+            rows,
+            cell_w,
+            cell_h,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageMapState {
@@ -21,18 +51,6 @@ pub struct PageMapState {
 }
 
 impl PageMapState {
-    pub fn cols_for_width(pane_w: f32) -> usize {
-        crate::library::grid_cols(pane_w - PAGE_MAP_PAD * 2.0, PAGE_MAP_CELL_W, PAGE_MAP_GAP)
-    }
-
-    pub fn visible_rows(pane_h: f32) -> usize {
-        crate::library::grid_cols(
-            pane_h - PAGE_MAP_HEADER_H - PAGE_MAP_PAD * 2.0,
-            PAGE_MAP_CELL_H,
-            PAGE_MAP_GAP,
-        )
-    }
-
     pub fn ensure_selected_visible(&mut self, cols: usize, vis_rows: usize) {
         let sel_row = (self.selected_page as usize) / cols.max(1);
         if sel_row < self.scroll_row {
@@ -66,15 +84,14 @@ impl AppState {
             return;
         }
         let (pw, ph) = pane.last_viewport;
-        let cols = PageMapState::cols_for_width(pw);
-        let vis_rows = PageMapState::visible_rows(ph);
+        let grid = PageMapGrid::compute(pw, ph);
         let mut state = PageMapState {
             pane_id,
             buffer_id,
             selected_page: active_page.min(page_count.saturating_sub(1)),
             scroll_row: 0,
         };
-        state.ensure_selected_visible(cols, vis_rows);
+        state.ensure_selected_visible(grid.cols, grid.rows);
         self.exit_submode_to_base();
         self.page_map = Some(state);
         self.request_page_map_tiles();
@@ -100,12 +117,13 @@ impl AppState {
             return;
         }
         let (pw, ph) = self.active_pane().last_viewport;
-        let cols = PageMapState::cols_for_width(pw);
-        let vis_rows = PageMapState::visible_rows(ph);
+        let grid = PageMapGrid::compute(pw, ph);
+        let cols = grid.cols;
+        let vis_rows = grid.rows;
         let max_page = page_count.saturating_sub(1);
 
         match token {
-            "Enter" | "Return" => {
+            "RET" | "Enter" => {
                 self.page_map_jump_to(map.selected_page);
                 return;
             }
@@ -146,13 +164,14 @@ impl AppState {
         let page_count = buffer.page_count() as u32;
         let pane = self.active_pane();
         let (pw, ph) = pane.last_viewport;
-        let cols = PageMapState::cols_for_width(pw);
-        let vis_rows = PageMapState::visible_rows(ph);
+        let grid = PageMapGrid::compute(pw, ph);
+        let cols = grid.cols;
+        let vis_rows = grid.rows;
         let start_page = (map.scroll_row * cols) as u32;
         let end_page = ((map.scroll_row + vis_rows + 1) * cols).min(page_count as usize) as u32;
         let scale = self.scale_factor.max(1.0);
-        let base_w = (PAGE_MAP_CELL_W * scale).round().max(64.0);
-        let base_h = (PAGE_MAP_CELL_H * scale).round().max(90.0);
+        let base_w = (grid.cell_w * scale).round().max(64.0);
+        let base_h = (grid.cell_h * scale).round().max(90.0);
 
         for page_idx in start_page..end_page {
             if self

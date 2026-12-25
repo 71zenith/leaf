@@ -108,17 +108,25 @@ impl LeafApp {
             data.scroll_flags = scroll_flags;
             data.shader_label = view.shader.label();
             data.zoom_label = view.zoom_mode.format_status(layout.scale);
-            data.hovered_link = self
-                .engine
-                .hovered_link()
-                .as_ref()
-                .filter(|(pane_id, _)| *pane_id == pane.id)
-                .map(|(_, link)| match &link.target {
-                    leaf_core::buffer::LinkTarget::External(url) => url.clone(),
-                    leaf_core::buffer::LinkTarget::Internal { page_idx, .. } => {
-                        format!("-> p.{}", page_idx + 1)
-                    }
-                });
+            if let Some(map) = self.engine.page_map().filter(|m| m.pane_id == pane.id) {
+                data.physical_page_label =
+                    format!("{}/{}", map.selected_page + 1, buffer.page_count());
+                data.logical_page_label = buffer
+                    .page_label(map.selected_page as usize)
+                    .map(|label| format!("({label})"));
+            } else {
+                data.hovered_link = self
+                    .engine
+                    .hovered_link()
+                    .as_ref()
+                    .filter(|(pane_id, _)| *pane_id == pane.id)
+                    .map(|(_, link)| match &link.target {
+                        leaf_core::buffer::LinkTarget::External(url) => url.clone(),
+                        leaf_core::buffer::LinkTarget::Internal { page_idx, .. } => {
+                            format!("-> p.{}", page_idx + 1)
+                        }
+                    });
+            }
             data.eta_label = self
                 .engine
                 .statusline_session_and_eta(buffer, pane.active_page);
