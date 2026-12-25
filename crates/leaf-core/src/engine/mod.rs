@@ -304,6 +304,28 @@ pub struct AppState {
     tts_backend: Arc<dyn crate::tts::TtsBackend>,
 }
 
+macro_rules! app_getters {
+    () => {};
+    ($name:ident : &$ty:ty; $($rest:tt)*) => {
+        pub fn $name(&self) -> &$ty { &self.$name }
+        app_getters!($($rest)*);
+    };
+    ($name:ident, $name_mut:ident : &mut $ty:ty; $($rest:tt)*) => {
+        pub fn $name(&self) -> &$ty { &self.$name }
+        pub fn $name_mut(&mut self) -> &mut $ty { &mut self.$name }
+        app_getters!($($rest)*);
+    };
+    ($name:ident, $name_mut:ident : Option<&mut $ty:ty>; $($rest:tt)*) => {
+        pub fn $name(&self) -> Option<&$ty> { self.$name.as_ref() }
+        pub fn $name_mut(&mut self) -> Option<&mut $ty> { self.$name.as_mut() }
+        app_getters!($($rest)*);
+    };
+    ($name:ident : $ty:ty; $($rest:tt)*) => {
+        pub fn $name(&self) -> $ty { self.$name }
+        app_getters!($($rest)*);
+    };
+}
+
 impl AppState {
     pub fn new(xdg: XdgDirs, config: Config, worker_events_tx: Sender<WorkerEvent>) -> Self {
         let (store, initial_data) = match StoreHandle::open_and_load_with_options(
@@ -441,13 +463,13 @@ impl AppState {
             config.raw.render.vram_budget_mb,
             config.raw.render.ram_budget_mb,
         );
-        crate::buffer::set_epub_font_family(if config.raw.epub.enabled {
-            config.raw.epub.font_family.clone().into()
-        } else {
-            None
-        });
-        let text_cache_pages = crate::config::constants::TEXT_CACHE_PAGES;
-        let toast_max_items = crate::config::constants::TOAST_MAX_ITEMS;
+        crate::buffer::set_epub_font_family(
+            config
+                .raw
+                .epub
+                .enabled
+                .then(|| config.raw.epub.font_family.clone()),
+        );
         let search_whole_word = config.raw.search.whole_word;
         let crop_margins = config.raw.view.crop_margins;
         let sync_scroll = config.raw.view.sync_scroll;
@@ -463,7 +485,6 @@ impl AppState {
                 pages_read: HashSet::new(),
                 completed_notified: false,
             });
-        let link_cache_pages = crate::config::constants::LINK_CACHE_PAGES;
 
         let tts_backend = crate::tts::default_tts_backend(worker_events_tx.clone());
         let tts_stop_at_chapter_end = config.raw.tts.stop_at_chapter_end;
@@ -496,7 +517,7 @@ impl AppState {
             active_pipe: None,
             toasts: {
                 let mut q = ToastQueue::default();
-                q.set_max_items(toast_max_items);
+                q.set_max_items(crate::config::constants::TOAST_MAX_ITEMS);
                 q
             },
             suppress_info_toasts: false,
@@ -511,9 +532,9 @@ impl AppState {
             search: SearchState::default(),
             search_debounce_seq: 0,
             yank_ring: Vec::new(),
-            text_cache: crate::render::LruCache::new(text_cache_pages),
+            text_cache: crate::render::LruCache::new(crate::config::constants::TEXT_CACHE_PAGES),
             image_cache: crate::render::LruCache::new(256),
-            link_cache: crate::render::LruCache::new(link_cache_pages),
+            link_cache: crate::render::LruCache::new(crate::config::constants::LINK_CACHE_PAGES),
             main_docs: HashMap::new(),
             hovered_link: None,
             store,
@@ -677,8 +698,7 @@ impl AppState {
         }
         if defer_if_cached
             && let Some(pane) = self.layout.pane_by_id(pane_id)
-            && let Some(buffer_id) = pane.buffer_id
-            && let Some(buffer) = self.buffers.get(buffer_id)
+            && let Some(buffer) = self.buffer_for_pane(pane)
             && self
                 .tiles
                 .best_available_with_epoch_fallback_cached(
@@ -707,10 +727,7 @@ impl AppState {
     /// 1-based physical page number. Returns `true` when the spec matched.
     pub fn jump_to_page_spec(&mut self, spec: &str) -> bool {
         let token = spec.trim();
-        let Some(buffer_id) = self.active_pane().buffer_id else {
-            return false;
-        };
-        let Some(buffer) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.active_buffer() else {
             return false;
         };
         let total = buffer.page_count();
@@ -749,35 +766,28 @@ impl AppState {
             ConfigSource::NoConfig => Config::default(),
         };
         tracing::info!(source = ?self.config_source, "config reloaded");
-        let old_epub = self.config.raw.epub.clone();
-        let old_workers = self.config.raw.render.worker_threads;
-        let old_vram = self.config.raw.render.vram_budget_mb;
-        let old_ram = self.config.raw.render.ram_budget_mb;
-        let old_analytics = self.config.raw.session.enabled;
-        let old_library_path = self.config.raw.calibre.library_path.clone();
-
         self.trie = KeyTrie::from_config(&new_cfg.raw);
         if let Some(pool) = &self.pool {
             pool.update_epub_config(new_cfg.raw.epub.clone());
         }
-        self.config = new_cfg;
+        let old_raw = std::mem::replace(&mut self.config, new_cfg).raw;
         self.toasts
             .set_max_items(crate::config::constants::TOAST_MAX_ITEMS);
-        crate::buffer::set_epub_font_family(if self.config.raw.epub.enabled {
-            self.config.raw.epub.font_family.clone().into()
-        } else {
-            None
-        });
+        crate::buffer::set_epub_font_family(
+            self.config
+                .raw
+                .epub
+                .enabled
+                .then(|| self.config.raw.epub.font_family.clone()),
+        );
 
         // Re-evaluate [[rules]] base_view per pane, preserving live WindowOverrides.
-        let mut pane_paths: Vec<(PaneId, Option<PathBuf>)> = Vec::new();
-        for pane in self.layout.iter() {
-            let path = pane
-                .buffer_id
-                .and_then(|buffer_id| self.buffers.get(buffer_id))
-                .map(|b| b.path.clone());
-            pane_paths.push((pane.id, path));
-        }
+        let pane_paths: Vec<(PaneId, Option<PathBuf>)> = self
+            .layout
+            .iter()
+            .into_iter()
+            .map(|p| (p.id, self.buffer_for_pane(p).map(|b| b.path.clone())))
+            .collect();
         for (pid, path) in pane_paths {
             let base_view = self.config.view_settings_for_path(path.as_deref());
             if let Some(pane) = self.layout.pane_by_id_mut(pid) {
@@ -792,23 +802,32 @@ impl AppState {
             state.card_width = self.config.raw.calibre.card_width;
         }
 
-        if self.config.raw.epub != old_epub {
+        if self.config.raw.epub != old_raw.epub {
             self.reflow_open_epubs();
         }
 
-        let mut restart_fields: Vec<&'static str> = Vec::new();
-        if self.config.raw.render.worker_threads != old_workers {
-            restart_fields.push("render.worker_threads");
-        }
-        if self.config.raw.render.vram_budget_mb != old_vram {
-            restart_fields.push("render.vram_budget_mb");
-        }
-        if self.config.raw.render.ram_budget_mb != old_ram {
-            restart_fields.push("render.ram_budget_mb");
-        }
-        if self.config.raw.session.enabled != old_analytics {
-            restart_fields.push("session.enabled");
-        }
+        let (old_r, new_r) = (&old_raw.render, &self.config.raw.render);
+        let restart_fields: Vec<&'static str> = [
+            (
+                new_r.worker_threads != old_r.worker_threads,
+                "render.worker_threads",
+            ),
+            (
+                new_r.vram_budget_mb != old_r.vram_budget_mb,
+                "render.vram_budget_mb",
+            ),
+            (
+                new_r.ram_budget_mb != old_r.ram_budget_mb,
+                "render.ram_budget_mb",
+            ),
+            (
+                self.config.raw.session.enabled != old_raw.session.enabled,
+                "session.enabled",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(changed, name)| changed.then_some(name))
+        .collect();
         if !restart_fields.is_empty() {
             tracing::warn!(fields = ?restart_fields, "config reload requires restart for fields");
             self.toast_info(
@@ -821,7 +840,7 @@ impl AppState {
         self.schedule_all_pane_renders();
 
         // A changed Calibre path invalidates the book list; reload live and parked libraries.
-        if self.config.raw.calibre.library_path != old_library_path {
+        if self.config.raw.calibre.library_path != old_raw.calibre.library_path {
             self.last_calibre_books = Vec::new();
             self.invalidate_covers();
             let pane_ids: Vec<PaneId> = self
@@ -855,10 +874,7 @@ impl AppState {
 
     pub fn persist_pane_doc_state(&mut self, slot: SplitSlot) {
         let pane = self.layout.active_pane(slot);
-        let Some(buffer_id) = pane.buffer_id else {
-            return;
-        };
-        let Some(buffer) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffer_for_pane(pane) else {
             return;
         };
         let eff = pane.effective_view();
@@ -884,24 +900,18 @@ impl AppState {
     pub fn shutdown_flush(&mut self) {
         tracing::info!("shutting down engine; flushing state");
         // Persist every pane's position (paged turns included) before flushing the store.
-        let slots: Vec<SplitSlot> = match &self.layout {
-            SplitLayout::Single(_) => vec![SplitSlot::Primary],
-            SplitLayout::Dual { .. } => vec![SplitSlot::Primary, SplitSlot::Secondary],
-        };
-        // Same-buffer dual: both panes share a store key, so persist only the active slot.
-        let (primary_buffer_id, secondary_buffer_id) = match &self.layout {
-            SplitLayout::Single(p) => (p.buffer_id, None),
+        match &self.layout {
+            SplitLayout::Single(_) => self.persist_pane_doc_state(SplitSlot::Primary),
+            // Same-buffer dual: both panes share a store key, so persist only the active slot.
             SplitLayout::Dual {
                 primary, secondary, ..
-            } => (primary.buffer_id, secondary.buffer_id),
-        };
-        let same_buffer_dual =
-            primary_buffer_id.is_some() && primary_buffer_id == secondary_buffer_id;
-        for slot in slots {
-            if same_buffer_dual && slot != self.active_slot {
-                continue;
+            } if primary.buffer_id.is_some() && primary.buffer_id == secondary.buffer_id => {
+                self.persist_pane_doc_state(self.active_slot);
             }
-            self.persist_pane_doc_state(slot);
+            SplitLayout::Dual { .. } => {
+                self.persist_pane_doc_state(SplitSlot::Primary);
+                self.persist_pane_doc_state(SplitSlot::Secondary);
+            }
         }
         let now = self.clock.now();
         let now_unix = self.clock.unix_secs();
@@ -931,21 +941,12 @@ impl AppState {
     }
 
     pub fn status_mode_label(&self) -> String {
-        if self.mode() == InputMode::Magnify
-            && let Some(mag) = &self.magnify
-        {
-            return mag.status_badge();
+        match (self.mode(), &self.magnify, &self.link_hints) {
+            (InputMode::Magnify, Some(mag), _) => mag.status_badge(),
+            (InputMode::LinkHints, _, Some(h)) if h.peek_only => "PEEK".to_owned(),
+            (InputMode::LinkHints, _, Some(_)) => "FOLLOW".to_owned(),
+            (mode, _, _) => mode.status_label().to_owned(),
         }
-        if self.mode() == InputMode::LinkHints
-            && let Some(hints) = &self.link_hints
-        {
-            return if hints.peek_only {
-                "PEEK".to_owned()
-            } else {
-                "FOLLOW".to_owned()
-            };
-        }
-        self.mode().status_label().to_owned()
     }
 
     pub fn status_pipe_label(&self) -> Option<String> {
@@ -1003,17 +1004,9 @@ impl AppState {
     fn slot_for_pane_id(&self, id: PaneId) -> Option<SplitSlot> {
         match &self.layout {
             SplitLayout::Single(p) => (p.id == id).then_some(SplitSlot::Primary),
-            SplitLayout::Dual {
-                primary, secondary, ..
-            } => {
-                if primary.id == id {
-                    Some(SplitSlot::Primary)
-                } else if secondary.id == id {
-                    Some(SplitSlot::Secondary)
-                } else {
-                    None
-                }
-            }
+            SplitLayout::Dual { primary, .. } if primary.id == id => Some(SplitSlot::Primary),
+            SplitLayout::Dual { secondary, .. } if secondary.id == id => Some(SplitSlot::Secondary),
+            SplitLayout::Dual { .. } => None,
         }
     }
 
@@ -1055,34 +1048,34 @@ impl AppState {
         self.sync_discord_immediate();
     }
 
-    pub fn command_queue(&self) -> &CommandQueue {
-        &self.command_queue
+    app_getters! {
+        command_queue: &CommandQueue;
+        config: &Config;
+        input_router, input_router_mut: &mut InputRouter;
+        buffers, buffers_mut: &mut BufferManager;
+        layout, layout_mut: &mut SplitLayout;
+        active_slot: SplitSlot;
+        zen_mode: bool;
+        scale_factor: f32;
+        tiles: &TileCache;
+        picker, picker_mut: Option<&mut PickerState>;
+        float, float_mut: Option<&mut FloatSurfaceState>;
+        magnify: &Option<MagnifyState>;
+        link_hints: &Option<LinkHintState>;
+        toasts, toasts_mut: &mut ToastQueue;
+        cover_cache: &CoverCache;
+        analytics: &AnalyticsEngine;
+        hovered_link: &Option<(PaneId, PageLink)>;
+        search: &SearchState;
+        selection: &Option<SelectionState>;
+        visual: &Option<crate::pane::visual::VisualState>;
+        visual_last: &Option<crate::pane::visual::VisualState>;
+        yank_ring: &Vec<String>;
+        bookmarks: &BookmarkStore;
+        recent_files: &Vec<RecentFileEntry>;
+        search_debounce_seq: u64;
     }
 
-    pub fn config(&self) -> &Config {
-        &self.config
-    }
-    pub fn input_router(&self) -> &InputRouter {
-        &self.input_router
-    }
-    pub fn input_router_mut(&mut self) -> &mut InputRouter {
-        &mut self.input_router
-    }
-    pub fn buffers(&self) -> &BufferManager {
-        &self.buffers
-    }
-    pub fn buffers_mut(&mut self) -> &mut BufferManager {
-        &mut self.buffers
-    }
-    pub fn layout(&self) -> &SplitLayout {
-        &self.layout
-    }
-    pub fn layout_mut(&mut self) -> &mut SplitLayout {
-        &mut self.layout
-    }
-    pub fn active_slot(&self) -> SplitSlot {
-        self.active_slot
-    }
     pub fn mode(&self) -> InputMode {
         self.surfaces().mode()
     }
@@ -1091,35 +1084,9 @@ impl AppState {
     pub fn overlay_tier(&self) -> crate::keymap::OverlayTier {
         self.surfaces().tier()
     }
-    pub fn zen_mode(&self) -> bool {
-        self.zen_mode
-    }
-    pub fn scale_factor(&self) -> f32 {
-        self.scale_factor
-    }
-    pub fn tiles(&self) -> &TileCache {
-        &self.tiles
-    }
-    pub fn picker(&self) -> Option<&PickerState> {
-        self.picker.as_ref()
-    }
-    pub fn picker_mut(&mut self) -> Option<&mut PickerState> {
-        self.picker.as_mut()
-    }
-    pub fn float(&self) -> Option<&FloatSurfaceState> {
-        self.float.as_ref()
-    }
-    pub fn float_mut(&mut self) -> Option<&mut FloatSurfaceState> {
-        self.float.as_mut()
-    }
-    pub fn magnify(&self) -> &Option<MagnifyState> {
-        &self.magnify
-    }
+
     pub fn region_select_state(&self) -> &Option<RegionSelectState> {
         &self.region_select
-    }
-    pub fn link_hints(&self) -> &Option<LinkHintState> {
-        &self.link_hints
     }
 
     pub fn best_available_tile_id(&self, tile_id: &TileId) -> Option<TileId> {
@@ -1130,18 +1097,7 @@ impl AppState {
             tile_id.zoom_bucket,
         )
     }
-    pub fn toasts(&self) -> &ToastQueue {
-        &self.toasts
-    }
-    pub fn toasts_mut(&mut self) -> &mut ToastQueue {
-        &mut self.toasts
-    }
-    pub fn cover_cache(&self) -> &CoverCache {
-        &self.cover_cache
-    }
-    pub fn analytics(&self) -> &AnalyticsEngine {
-        &self.analytics
-    }
+
     /// Record input for pace sampling; uses the store handle locally to keep the
     /// disjoint-field borrow split.
     pub fn analytics_on_input(&mut self) {
@@ -1149,33 +1105,6 @@ impl AppState {
         let now_unix = self.clock.unix_secs();
         self.analytics
             .on_input_at(now, now_unix, self.store.as_ref());
-    }
-    pub fn hovered_link(&self) -> &Option<(PaneId, PageLink)> {
-        &self.hovered_link
-    }
-    pub fn search(&self) -> &SearchState {
-        &self.search
-    }
-    pub fn selection(&self) -> &Option<SelectionState> {
-        &self.selection
-    }
-    pub fn visual(&self) -> &Option<crate::pane::visual::VisualState> {
-        &self.visual
-    }
-    pub fn visual_last(&self) -> &Option<crate::pane::visual::VisualState> {
-        &self.visual_last
-    }
-    pub fn yank_ring(&self) -> &Vec<String> {
-        &self.yank_ring
-    }
-    pub fn bookmarks(&self) -> &BookmarkStore {
-        &self.bookmarks
-    }
-    pub fn recent_files(&self) -> &Vec<RecentFileEntry> {
-        &self.recent_files
-    }
-    pub fn search_debounce_seq(&self) -> u64 {
-        self.search_debounce_seq
     }
 
     /// Route one raw key through the input router: the UI supplies the overlay tier
@@ -1203,22 +1132,20 @@ impl AppState {
         }
     }
 
+    fn welcome_node(&self, token: &str) -> Option<&crate::keymap::trie::TrieNode> {
+        token
+            .split_whitespace()
+            .try_fold(&self.trie.welcome, |node, part| node.children.get(part))
+    }
+
     /// Display label for a welcome-mode keymap token, walking the welcome trie
     /// (global layer merged in); `None` when unbound.
     pub fn welcome_shortcut_label(&self, token: &str) -> Option<String> {
-        let mut node = &self.trie.welcome;
-        for part in token.split_whitespace() {
-            node = node.children.get(part)?;
-        }
-        node.label.clone()
+        self.welcome_node(token)?.label.clone()
     }
 
     pub fn welcome_shortcut_action(&self, token: &str) -> Option<CommandInvocation> {
-        let mut node = &self.trie.welcome;
-        for part in token.split_whitespace() {
-            node = node.children.get(part)?;
-        }
-        node.action.as_ref()?.first().cloned()
+        self.welcome_node(token)?.action.as_ref()?.first().cloned()
     }
 
     /// Most recently read book `(path, title, progress_pct)` for the welcome screen.
@@ -1260,30 +1187,11 @@ impl AppState {
         // Submodes anchored to another pane are invisible but still swallow keys: drop them.
         let active_id = self.active_pane().id;
         let active_buf = self.active_pane().buffer_id;
-        if self
-            .link_hints
-            .as_ref()
-            .is_some_and(|h| h.pane_id != active_id)
-        {
-            self.link_hints = None;
-        }
-        if self
-            .page_map
-            .as_ref()
-            .is_some_and(|m| m.pane_id != active_id || Some(m.buffer_id) != active_buf)
-        {
-            self.page_map = None;
-        }
-        if self
-            .region_select
-            .as_ref()
-            .is_some_and(|r| r.pane_id != active_id)
-        {
-            self.region_select = None;
-        }
-        if self.float.as_ref().is_some_and(|f| f.pane_id != active_id) {
-            self.float = None;
-        }
+        self.link_hints.take_if(|h| h.pane_id != active_id);
+        self.page_map
+            .take_if(|m| m.pane_id != active_id || Some(m.buffer_id) != active_buf);
+        self.region_select.take_if(|r| r.pane_id != active_id);
+        self.float.take_if(|f| f.pane_id != active_id);
         self.refresh_selection_or_search_flag();
     }
 }

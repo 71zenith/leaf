@@ -212,6 +212,32 @@ impl LeafApp {
         Subscription::batch(subs)
     }
 
+    fn flush_with_idle(&mut self) -> Task<Message> {
+        let task = self.apply_effects();
+        self.resolve_ipc_idle_if_ready();
+        task
+    }
+
+    fn sync_stage_and_flush(&mut self) -> Task<Message> {
+        self.sync_pane_viewports();
+        self.engine.stage_visible_gpu_tiles(false);
+        self.apply_effects()
+    }
+
+    fn handle_settings_action(&mut self, action: &'static str) -> Task<Message> {
+        let prev_font_path = self.engine.config().raw.theme.font_path.clone();
+        self.engine.handle_settings_action(action);
+        self.finish_engine_step(prev_font_path)
+    }
+
+    fn send_ipc_reply(reply: ipc_server::IpcReplySlot, resp: leaf_core::ipc::IpcResponse) -> bool {
+        reply
+            .lock()
+            .expect("ipc reply lock poisoned")
+            .take()
+            .is_some_and(|tx| tx.send(resp).is_ok())
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Worker(ev) => {
@@ -223,11 +249,11 @@ impl LeafApp {
                     return iced::exit();
                 }
                 if let WorkerEvent::CoverReady {
-                    generation: _,
                     item_key,
                     width,
                     height,
                     rgba,
+                    ..
                 } = &ev
                 {
                     let handle = iced_image::Handle::from_rgba(*width, *height, rgba.to_vec());
@@ -241,9 +267,7 @@ impl LeafApp {
                 }
                 self.cover_handles
                     .retain(|k, _| self.engine.cover_cache().contains(k));
-                let task = self.apply_effects();
-                self.resolve_ipc_idle_if_ready();
-                task
+                self.flush_with_idle()
             }
             Message::Event(ev, status) => self.handle_iced_event(ev, status),
             Message::WindowOpened(id) => {
@@ -254,50 +278,40 @@ impl LeafApp {
                 Task::none()
             }
             Message::Viewport(interaction) => {
+                let mods = (
+                    self.modifiers.shift(),
+                    self.modifiers.alt(),
+                    self.modifiers.control(),
+                );
                 match interaction {
                     ViewportInteraction::FocusPane(pid) => {
                         if self.engine.picker().is_none() {
                             self.focus_pane_by_id(pid);
                         }
-                    }
-                    ViewportInteraction::PointerMoved { pane_id, pos } => {
-                        let mods = (
-                            self.modifiers.shift(),
-                            self.modifiers.alt(),
-                            self.modifiers.control(),
-                        );
-                        self.engine
-                            .on_pane_pointer_moved_with_mods(pane_id, pos, mods);
-                        return self.apply_effects();
+                        return Task::none();
                     }
                     ViewportInteraction::PointerLeft => {
                         return self.clear_hover_on_pointer_left();
                     }
+                    ViewportInteraction::PointerMoved { pane_id, pos } => {
+                        self.engine
+                            .on_pane_pointer_moved_with_mods(pane_id, pos, mods);
+                    }
                     ViewportInteraction::RightClick { pane_id, pos } => {
                         self.engine.on_pane_right_click(pane_id, pos);
-                        return self.apply_effects();
                     }
                     ViewportInteraction::MiddleClick { pane_id, pos } => {
                         self.engine.on_pane_middle_click(pane_id, pos);
-                        return self.apply_effects();
                     }
                     ViewportInteraction::PointerDown { pane_id, pos } => {
                         self.engine.analytics_on_input();
                         self.engine.on_pane_pointer_down(pane_id, pos);
-                        return self.apply_effects();
                     }
                     ViewportInteraction::PointerUp { pane_id, pos } => {
-                        let mods = (
-                            self.modifiers.shift(),
-                            self.modifiers.alt(),
-                            self.modifiers.control(),
-                        );
                         self.engine.on_pane_pointer_up_with_mods(pane_id, pos, mods);
-                        return self.apply_effects();
                     }
                     ViewportInteraction::WheelScroll { pane_id, dx, dy } => {
                         self.engine.handle_wheel_scroll(pane_id, dx, dy);
-                        return self.apply_effects();
                     }
                     ViewportInteraction::WheelZoom {
                         pane_id,
@@ -306,36 +320,29 @@ impl LeafApp {
                     } => {
                         self.engine
                             .handle_wheel_zoom(pane_id, factor, cursor_pane_pos);
-                        return self.apply_effects();
                     }
                 }
-                Task::none()
+                self.apply_effects()
             }
-            Message::OpenDialogResult(path) => {
-                if let Some(p) = path {
-                    match self
-                        .engine
-                        .open_path_on_worker_in_slot(&p, self.engine.active_slot())
-                    {
-                        Ok(Some(_)) => {
-                            self.sync_pane_viewports();
-                            self.engine.stage_visible_gpu_tiles(false);
-                            return self.apply_effects();
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            tracing::warn!(path = %p.display(), %err, "failed to open file from dialog");
-                            self.engine.push_toast(
-                                NotifySeverity::Error,
-                                "Open failed",
-                                err.to_string(),
-                            );
-                            return self.apply_effects();
-                        }
+            Message::OpenDialogResult(Some(p)) => {
+                match self
+                    .engine
+                    .open_path_on_worker_in_slot(&p, self.engine.active_slot())
+                {
+                    Ok(Some(_)) => self.sync_stage_and_flush(),
+                    Ok(None) => Task::none(),
+                    Err(err) => {
+                        tracing::warn!(path = %p.display(), %err, "failed to open file from dialog");
+                        self.engine.push_toast(
+                            NotifySeverity::Error,
+                            "Open failed",
+                            err.to_string(),
+                        );
+                        self.apply_effects()
                     }
                 }
-                Task::none()
             }
+            Message::OpenDialogResult(None) => Task::none(),
             Message::Timer(kind, seq) => match kind {
                 TimerKind::ResizeSettle => {
                     tracing::debug!(
@@ -382,11 +389,9 @@ impl LeafApp {
                     .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
                     .unwrap_or(1.0 / 60.0);
                 let still = self.engine.step_smooth_scroll(dt);
-                self.last_anim_instant = if still { Some(now) } else { None };
+                self.last_anim_instant = still.then_some(now);
                 self.engine.stage_visible_gpu_tiles(true);
-                let task = self.apply_effects();
-                self.resolve_ipc_idle_if_ready();
-                task
+                self.flush_with_idle()
             }
             Message::FontLoaded(res) => {
                 match res {
@@ -396,11 +401,7 @@ impl LeafApp {
                 Task::none()
             }
             Message::HeaderMenuToggle => self.dispatch_command("view.settings_menu"),
-            Message::SettingsAction(action) => {
-                let prev_font_path = self.engine.config().raw.theme.font_path.clone();
-                self.engine.handle_settings_action(action);
-                self.finish_engine_step(prev_font_path)
-            }
+            Message::SettingsAction(action) => self.handle_settings_action(action),
             Message::DictEntryClick(idx) => {
                 self.engine.activate_dict_entry(idx);
                 Task::none()
@@ -432,11 +433,7 @@ impl LeafApp {
             Message::StatuslineModeClick => self.dispatch_command("picker.commands"),
             Message::StatuslineTtsClick => self.dispatch_command("tts.toggle"),
             Message::StatuslineSessionClick => self.dispatch_command("session.stats"),
-            Message::StatuslineZoomClick => {
-                let prev_font_path = self.engine.config().raw.theme.font_path.clone();
-                self.engine.handle_settings_action("zoom_cycle");
-                self.finish_engine_step(prev_font_path)
-            }
+            Message::StatuslineZoomClick => self.handle_settings_action("zoom_cycle"),
             Message::SelectionEdgeTick(pane_id) => {
                 self.engine.pointer_edge_step(pane_id);
                 self.apply_effects()
@@ -542,9 +539,7 @@ impl LeafApp {
                             leaf_core::ipc::IpcResponse::err(id, -32603, err.to_string())
                         }
                     };
-                    if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take()
-                        && tx.send(resp).is_err()
-                    {
+                    if !Self::send_ipc_reply(reply, resp) {
                         tracing::warn!(seq, "IPC screenshot reply receiver dropped");
                     }
                 }
@@ -557,9 +552,7 @@ impl LeafApp {
                         id,
                         serde_json::json!({ "ok": true, "idle": idle, "timed_out": !idle }),
                     );
-                    if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take()
-                        && tx.send(resp).is_err()
-                    {
+                    if !Self::send_ipc_reply(reply, resp) {
                         tracing::warn!(seq, "IPC wait_idle reply receiver dropped");
                     }
                 }

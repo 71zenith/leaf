@@ -935,3 +935,326 @@ fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result
     }
     res
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::highlights::{HighlightColor, HighlightEntry};
+
+    fn sample_doc(path: &Path, title: &str, page: u32) -> SavedDocState {
+        SavedDocState {
+            canonical_path: path.to_path_buf(),
+            title: title.to_owned(),
+            format: "PDF".to_owned(),
+            page,
+            norm_y: 0.42,
+            norm_x: 0.15,
+            zoom_mode: ZoomMode::Manual(1.25),
+            overrides: WindowOverrides::default(),
+            last_opened: 1_700_000_123,
+            total_pages: 100,
+            pace_samples: vec![1.5, 2.0, 2.5],
+        }
+    }
+
+    #[test]
+    fn sqlite_round_trip_all_tables_and_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        let doc_path = dir.path().join("book.pdf");
+        let other_path = dir.path().join("other.epub");
+
+        let (handle, initial) = StoreHandle::open_and_load_with_options(&db_path, true).unwrap();
+        assert!(initial.docs.is_empty());
+        assert!(initial.yank_ring.is_empty());
+        assert!(initial.bookmarks.is_empty());
+        assert!(initial.page_dwell.is_empty());
+        assert!(initial.epub_layouts.is_empty());
+        assert!(initial.workspaces.is_empty());
+        assert!(initial.session_history.is_empty());
+        assert!(initial.command_frecency.is_empty());
+        assert!(initial.highlights.is_empty());
+
+        handle.save_doc_debounced(sample_doc(&doc_path, "Book One", 7));
+        handle.update_pace_samples(doc_path.clone(), "[3.0,4.0]".to_owned());
+
+        handle.push_yank("first yank".to_owned(), Some(doc_path.clone()), 7);
+        handle.push_yank("second yank".to_owned(), None, 0);
+
+        handle.upsert_bookmark(BookmarkEntry {
+            scope_path: Some(doc_path.clone()),
+            register: 'a',
+            target_path: doc_path.clone(),
+            title: "Book One".to_owned(),
+            label: "Ch 2".to_owned(),
+            page: 12,
+            norm_y: 0.3,
+            norm_x: 0.1,
+            updated_at: 200,
+        });
+        handle.upsert_bookmark(BookmarkEntry {
+            scope_path: None,
+            register: 'A',
+            target_path: other_path.clone(),
+            title: "Other".to_owned(),
+            label: "Global".to_owned(),
+            page: 3,
+            norm_y: 0.5,
+            norm_x: 0.0,
+            updated_at: 201,
+        });
+
+        handle.record_page_dwell(doc_path.clone(), 7, 12.5, 2, 300);
+        handle.record_page_dwell(doc_path.clone(), 7, 7.5, 1, 350);
+
+        handle.save_epub_layout(CachedEpubLayout {
+            canonical_path: other_path.clone(),
+            file_len: 4096,
+            mtime_nanos: "123456789".to_owned(),
+            config_key: "480x680@14".to_owned(),
+            title: "Other EPUB".to_owned(),
+            page_count: 88,
+            toc: vec![TocEntry {
+                title: "Chapter 1".to_owned(),
+                depth: 0,
+                page_idx: 2,
+                norm_y: 0.0,
+            }],
+        });
+
+        handle.save_workspace(WorkspaceRecord {
+            name: "research".to_owned(),
+            dual: true,
+            split_ratio: 0.6,
+            active_is_secondary: true,
+            primary_path: Some(doc_path.clone()),
+            primary_page: 7,
+            secondary_path: Some(other_path.clone()),
+            secondary_page: 3,
+            updated_at: 400,
+        });
+
+        handle.record_session(SessionRecord {
+            started_at: 1000,
+            ended_at: 1600,
+            duration_sec: 600,
+            pages_read: 18,
+        });
+
+        handle.record_command_frecency("picker.files".to_owned(), 500);
+        handle.record_command_frecency("picker.files".to_owned(), 510);
+
+        handle.upsert_highlight(HighlightEntry {
+            id: 42,
+            doc_path: doc_path.clone(),
+            page: 7,
+            rects: vec![[0.1, 0.2, 0.5, 0.25]],
+            text: "highlighted line".to_owned(),
+            note: "remember this".to_owned(),
+            color: HighlightColor::Blue,
+            created_at: 600,
+        });
+
+        handle.flush_sync();
+        drop(handle);
+
+        // Reload with analytics enabled.
+        let (handle2, loaded) = StoreHandle::open_and_load_with_options(&db_path, true).unwrap();
+        let saved = loaded.docs.get(&doc_path).expect("doc_state missing");
+        assert_eq!(saved.title, "Book One");
+        assert_eq!(saved.page, 7);
+        assert_eq!(saved.total_pages, 100);
+        assert_eq!(saved.zoom_mode, ZoomMode::Manual(1.25));
+        assert!((saved.norm_y - 0.42).abs() < 1e-4);
+        assert!((saved.norm_x - 0.15).abs() < 1e-4);
+        // update_pace_samples patched the pending debounced SaveDoc before flush.
+        assert_eq!(saved.pace_samples, vec![3.0, 4.0]);
+        assert_eq!(loaded.recent_files.len(), 1);
+
+        assert_eq!(
+            loaded.yank_ring,
+            vec!["second yank".to_owned(), "first yank".to_owned()]
+        );
+
+        assert_eq!(loaded.bookmarks.len(), 2);
+        assert_eq!(loaded.bookmarks[0].register, 'A');
+        assert_eq!(loaded.bookmarks[0].scope_path, None);
+        assert_eq!(loaded.bookmarks[1].register, 'a');
+        assert_eq!(loaded.bookmarks[1].scope_path, Some(doc_path.clone()));
+
+        assert_eq!(loaded.page_dwell.len(), 1);
+        assert!((loaded.page_dwell[0].total_secs - 20.0).abs() < 1e-4);
+        assert_eq!(loaded.page_dwell[0].visits, 3);
+        assert_eq!(loaded.page_dwell[0].last_ts, 350);
+
+        let epub = loaded
+            .epub_layouts
+            .get(&other_path)
+            .expect("epub_layout_cache missing");
+        assert_eq!(epub.page_count, 88);
+        assert_eq!(epub.toc.len(), 1);
+        assert_eq!(epub.toc[0].title, "Chapter 1");
+
+        let ws = loaded
+            .workspaces
+            .get("research")
+            .expect("workspace missing");
+        assert!(ws.dual);
+        assert!((ws.split_ratio - 0.6).abs() < 1e-4);
+        assert!(ws.active_is_secondary);
+        assert_eq!(ws.primary_path.as_ref(), Some(&doc_path));
+        assert_eq!(ws.secondary_path.as_ref(), Some(&other_path));
+
+        assert_eq!(loaded.session_history.len(), 1);
+        assert_eq!(loaded.session_history[0].duration_sec, 600);
+        assert_eq!(loaded.session_history[0].pages_read, 18);
+
+        assert_eq!(loaded.command_frecency.get("picker.files"), Some(&(2, 510)));
+
+        assert_eq!(loaded.highlights.len(), 1);
+        assert_eq!(loaded.highlights[0].id, 42);
+        assert_eq!(loaded.highlights[0].color, HighlightColor::Blue);
+        assert_eq!(loaded.highlights[0].note, "remember this");
+
+        drop(handle2);
+
+        // Reload with analytics disabled: page_dwell is skipped.
+        let (_handle3, no_analytics) =
+            StoreHandle::open_and_load_with_options(&db_path, false).unwrap();
+        assert!(no_analytics.page_dwell.is_empty());
+        assert_eq!(no_analytics.docs.len(), 1);
+    }
+
+    #[test]
+    fn delete_doc_state_removes_doc_and_related_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        let target = dir.path().join("remove.pdf");
+        let keep = dir.path().join("keep.pdf");
+
+        let (handle, _) = StoreHandle::open_and_load_with_options(&db_path, true).unwrap();
+        handle.save_doc_debounced(sample_doc(&target, "Remove Me", 2));
+        handle.save_doc_debounced(sample_doc(&keep, "Keep Me", 5));
+        handle.flush_sync();
+
+        // Also queue another debounced save for target that delete_doc_state must cancel.
+        handle.save_doc_debounced(sample_doc(&target, "Stale Pending", 9));
+        handle.record_page_dwell(target.clone(), 2, 10.0, 1, 100);
+        handle.record_page_dwell(keep.clone(), 5, 10.0, 1, 100);
+        handle.upsert_bookmark(BookmarkEntry {
+            scope_path: Some(target.clone()),
+            register: 'b',
+            target_path: target.clone(),
+            title: "Remove".to_owned(),
+            label: "Local".to_owned(),
+            page: 2,
+            norm_y: 0.0,
+            norm_x: 0.0,
+            updated_at: 100,
+        });
+        handle.upsert_bookmark(BookmarkEntry {
+            scope_path: None,
+            register: 'B',
+            target_path: target.clone(),
+            title: "Remove".to_owned(),
+            label: "Global".to_owned(),
+            page: 2,
+            norm_y: 0.0,
+            norm_x: 0.0,
+            updated_at: 101,
+        });
+        handle.save_epub_layout(CachedEpubLayout {
+            canonical_path: target.clone(),
+            file_len: 100,
+            mtime_nanos: "1".to_owned(),
+            config_key: "k".to_owned(),
+            title: "Remove".to_owned(),
+            page_count: 10,
+            toc: Vec::new(),
+        });
+        handle.upsert_highlight(HighlightEntry {
+            id: 1,
+            doc_path: target.clone(),
+            page: 2,
+            rects: vec![[0.0, 0.0, 0.5, 0.5]],
+            text: "gone".to_owned(),
+            note: String::new(),
+            color: HighlightColor::Yellow,
+            created_at: 100,
+        });
+        handle.upsert_highlight(HighlightEntry {
+            id: 2,
+            doc_path: keep.clone(),
+            page: 5,
+            rects: vec![[0.0, 0.0, 0.5, 0.5]],
+            text: "stays".to_owned(),
+            note: String::new(),
+            color: HighlightColor::Green,
+            created_at: 101,
+        });
+
+        handle.delete_doc_state(target.clone());
+        handle.flush_sync();
+        drop(handle);
+
+        let (_, loaded) = StoreHandle::open_and_load_with_options(&db_path, true).unwrap();
+        assert!(!loaded.docs.contains_key(&target));
+        assert!(loaded.docs.contains_key(&keep));
+        assert_eq!(loaded.page_dwell.len(), 1);
+        assert_eq!(loaded.page_dwell[0].file_path, keep);
+        assert!(loaded.bookmarks.is_empty());
+        assert!(!loaded.epub_layouts.contains_key(&target));
+        assert_eq!(loaded.highlights.len(), 1);
+        assert_eq!(loaded.highlights[0].id, 2);
+    }
+
+    #[test]
+    fn corrupt_json_columns_fall_back_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("corrupt.db");
+        let conn = schema::open_configured_conn(&db_path).unwrap();
+        let doc_path = "/tmp/corrupt-book.pdf";
+        let epub_path = "/tmp/corrupt-book.epub";
+
+        conn.execute(
+            "INSERT INTO document_state
+                (canonical_path, title, format, page, norm_y, norm_x, zoom_json, overrides_json, last_opened, total_pages, pace_samples_json)
+             VALUES (?1, 'Corrupt', 'PDF', 1, 0.5, 0.25, '{not-json', 'broken', 100, 10, 'oops')",
+            params![doc_path],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO epub_layout_cache
+                (canonical_path, file_len, mtime_nanos, config_key, title, page_count, toc_json, updated_at)
+             VALUES (?1, 10, '1', 'cfg', 'Corrupt EPUB', 5, '[bad', 100)",
+            params![epub_path],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO highlights
+                (id, doc_path, page, rects_json, text, note, color, created_at)
+             VALUES (9, ?1, 1, 'not-an-array', 'txt', '', 'ultraviolet', 100)",
+            params![doc_path],
+        )
+        .unwrap();
+        drop(conn);
+
+        let (_handle, loaded) = StoreHandle::open_and_load_with_options(&db_path, true).unwrap();
+        let doc = loaded
+            .docs
+            .get(Path::new(doc_path))
+            .expect("corrupt doc row should still load");
+        assert_eq!(doc.zoom_mode, ZoomMode::FitWidth);
+        assert!(doc.pace_samples.is_empty());
+
+        let epub = loaded
+            .epub_layouts
+            .get(Path::new(epub_path))
+            .expect("corrupt epub cache row should still load");
+        assert!(epub.toc.is_empty());
+
+        assert_eq!(loaded.highlights.len(), 1);
+        assert!(loaded.highlights[0].rects.is_empty());
+        assert_eq!(loaded.highlights[0].color, HighlightColor::default());
+    }
+}

@@ -382,20 +382,17 @@ pub(crate) fn open_mupdf_document_with_format(
                 match PdfDocument::try_from(document.clone()) {
                     Ok(pdf_doc) => {
                         // Skip per-page FFI when the catalog has no /PageLabels dictionary (most PDFs).
-                        let has_page_labels = match pdf_doc.catalog() {
-                            Ok(cat) => match cat.get_dict("PageLabels") {
-                                Ok(Some(obj)) => !obj.is_null().unwrap_or(true),
-                                Ok(None) => false,
-                                Err(err) => {
-                                    tracing::debug!(path = %path.display(), %err, "failed to read PDF PageLabels dict");
-                                    false
-                                }
-                            },
-                            Err(err) => {
-                                tracing::debug!(path = %path.display(), %err, "failed to read PDF catalog");
-                                false
-                            }
-                        };
+                        let has_page_labels = pdf_doc
+                            .catalog()
+                            .inspect_err(|err| tracing::debug!(path = %path.display(), %err, "failed to read PDF catalog"))
+                            .ok()
+                            .and_then(|cat| {
+                                cat.get_dict("PageLabels")
+                                    .inspect_err(|err| tracing::debug!(path = %path.display(), %err, "failed to read PDF PageLabels dict"))
+                                    .ok()
+                                    .flatten()
+                            })
+                            .is_some_and(|obj| !obj.is_null().unwrap_or(true));
                         if has_page_labels {
                             // Label lookup is per-page MuPDF work, so cap the eager pass;
                             // the statusline falls back to page numbers beyond it.
@@ -452,42 +449,28 @@ pub(crate) fn open_mupdf_document_with_format(
     let on_large_stack = std::thread::current()
         .name()
         .is_some_and(|n| n.starts_with("mupdf-worker-"));
-    let toc = if format == DocFormat::Pdf && !on_large_stack {
-        let reopened: Option<Vec<TocEntry>> = std::thread::scope(|scope| {
-            match std::thread::Builder::new()
-                .stack_size(64 * 1024 * 1024)
-                .spawn_scoped(scope, || {
-                    match open_doc_with_password(path, format, epub_cfg, password, passwords) {
-                        Ok(reopened_doc) => Some(extract_toc_with_format(
-                            &reopened_doc,
-                            &page_sizes,
-                            page_count,
-                            format,
-                        )),
-                        Err(err) => {
-                            tracing::warn!(path = %path.display(), %err, "failed to reopen PDF on 64 MiB thread for TOC extraction");
-                            None
-                        }
-                    }
-                }) {
-                Ok(h) => match h.join() {
-                    Ok(res) => res,
-                    Err(_) => {
-                        tracing::warn!(path = %path.display(), "64 MiB TOC extraction thread panicked; falling back to current thread");
-                        None
-                    }
-                },
-                Err(err) => {
-                    tracing::warn!(path = %path.display(), %err, "failed to spawn 64 MiB TOC extraction thread; falling back to current thread");
+    let reopened = (format == DocFormat::Pdf && !on_large_stack)
+        .then(|| {
+            std::thread::scope(|scope| {
+                let handle = std::thread::Builder::new()
+                    .stack_size(64 * 1024 * 1024)
+                    .spawn_scoped(scope, || {
+                        open_doc_with_password(path, format, epub_cfg, password, passwords)
+                            .inspect_err(|err| tracing::warn!(path = %path.display(), %err, "failed to reopen PDF on 64 MiB thread for TOC extraction"))
+                            .ok()
+                            .map(|reopened_doc| extract_toc_with_format(&reopened_doc, &page_sizes, page_count, format))
+                    })
+                    .inspect_err(|err| tracing::warn!(path = %path.display(), %err, "failed to spawn 64 MiB TOC extraction thread; falling back to current thread"))
+                    .ok()?;
+                handle.join().ok().unwrap_or_else(|| {
+                    tracing::warn!(path = %path.display(), "64 MiB TOC extraction thread panicked; falling back to current thread");
                     None
-                }
-            }
-        });
-        reopened
-            .unwrap_or_else(|| extract_toc_with_format(&document, &page_sizes, page_count, format))
-    } else {
-        extract_toc_with_format(&document, &page_sizes, page_count, format)
-    };
+                })
+            })
+        })
+        .flatten();
+    let toc = reopened
+        .unwrap_or_else(|| extract_toc_with_format(&document, &page_sizes, page_count, format));
 
     tracing::info!(path = %path.display(), format = format.as_str(), mupdf_pages = mupdf_count, logical_pages = page_count, toc_entries = toc.len(), cbz_remapped = cbz_remap.is_some(), "opened document");
 
@@ -519,10 +502,18 @@ pub fn measure_page_size(
     }
 }
 
-/// Page size from loaded page bounds (PDF pages and fixed-layout EPUB pages alike).
-fn measure_loaded_page_size(document: &Document, page_idx: usize) -> Result<PageSizePt> {
+fn load_page_with_bounds(
+    document: &Document,
+    page_idx: usize,
+) -> Result<(mupdf::Page, mupdf::Rect)> {
     let page = document.load_page(page_idx as i32)?;
     let bounds = page.bounds()?;
+    Ok((page, bounds))
+}
+
+/// Page size from loaded page bounds (PDF pages and fixed-layout EPUB pages alike).
+fn measure_loaded_page_size(document: &Document, page_idx: usize) -> Result<PageSizePt> {
+    let (_, bounds) = load_page_with_bounds(document, page_idx)?;
     Ok(PageSizePt {
         width: bounds.width().max(1.0),
         height: bounds.height().max(1.0),
@@ -546,8 +537,7 @@ fn measure_cbz_page_size(document: &Document, mupdf_page_idx: usize) -> Result<P
         }
     }
 
-    let page = document.load_page(mupdf_page_idx as i32)?;
-    let raw_bounds = page.bounds()?;
+    let (page, raw_bounds) = load_page_with_bounds(document, mupdf_page_idx)?;
     if raw_bounds.width() <= 0.0 || raw_bounds.height() <= 0.0 {
         // Empty bounds: no trustworthy size, so stay unmeasured for lazy retry.
         return Ok(PageSizePt::default());
@@ -642,10 +632,6 @@ impl OutlineFlattener<'_> {
             );
             return;
         }
-        if self.budget == 0 {
-            tracing::warn!("outline entry count exceeded budget 10000; truncating");
-            return;
-        }
         for item in outlines {
             if self.budget == 0 {
                 tracing::warn!("outline entry count exceeded budget 10000; truncating");
@@ -659,43 +645,38 @@ impl OutlineFlattener<'_> {
                 let page_h = self
                     .page_sizes
                     .get(page_idx)
-                    .map(|s| s.height)
-                    .unwrap_or(1.0)
+                    .map_or(1.0, |s| s.height)
                     .max(1.0);
-                let needs_bounds = matches!(
-                    dest.kind,
-                    mupdf::DestinationKind::XYZ { top: Some(_), .. }
-                        | mupdf::DestinationKind::FitH { top: Some(_) }
-                        | mupdf::DestinationKind::FitBH { top: Some(_) }
-                        | mupdf::DestinationKind::FitR { .. }
-                );
-                // Subtract the target page's bounds origin like the link code; skip
-                // loading the page when there is no vertical coordinate to normalize.
-                let (origin_y, effective_height) = if self.skip_page_bounds || !needs_bounds {
-                    (0.0, page_h)
-                } else {
-                    let bounds_cached = self.bounds_cache.entry(page_idx).or_insert_with(|| {
-                        self.document
-                            .load_page(page_idx as i32)
-                            .ok()
-                            .and_then(|page| page.bounds().ok())
-                            .filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0)
-                            .map(|bounds| (bounds.y0, bounds.height()))
-                    });
-                    bounds_cached.unwrap_or((0.0, page_h))
-                };
-                let norm_y = match dest.kind {
-                    mupdf::DestinationKind::XYZ { top: Some(t), .. }
-                    | mupdf::DestinationKind::FitH { top: Some(t) }
-                    | mupdf::DestinationKind::FitBH { top: Some(t) } => {
-                        normalized_clamped(t, origin_y, effective_height)
-                    }
+                let target_y = match dest.kind {
+                    DestinationKind::XYZ { top: Some(t), .. }
+                    | DestinationKind::FitH { top: Some(t) }
+                    | DestinationKind::FitBH { top: Some(t) } => Some(t),
                     // MuPDF maps the rect's first y to `bottom` (min-Y);
                     // in page space that is the visual top edge.
-                    mupdf::DestinationKind::FitR { bottom, .. } => {
-                        normalized_clamped(bottom, origin_y, effective_height)
+                    DestinationKind::FitR { bottom, .. } => Some(bottom),
+                    _ => None,
+                };
+                // Subtract the target page's bounds origin like the link code; skip
+                // loading the page when there is no vertical coordinate to normalize.
+                let norm_y = match target_y {
+                    Some(y) => {
+                        let (origin_y, effective_height) = if self.skip_page_bounds {
+                            (0.0, page_h)
+                        } else {
+                            self.bounds_cache
+                                .entry(page_idx)
+                                .or_insert_with(|| {
+                                    load_page_with_bounds(self.document, page_idx)
+                                        .ok()
+                                        .map(|(_, b)| b)
+                                        .filter(|b| b.width() > 0.0 && b.height() > 0.0)
+                                        .map(|b| (b.y0, b.height()))
+                                })
+                                .unwrap_or((0.0, page_h))
+                        };
+                        normalized_clamped(y, origin_y, effective_height)
                     }
-                    _ => 0.0,
+                    None => 0.0,
                 };
                 if !title.is_empty() {
                     self.out.push(TocEntry {
@@ -819,8 +800,7 @@ pub(crate) fn rasterize_mupdf_page_for_format(
     }
     let w = target_w.max(1);
     let h = target_h.max(1);
-    let page = document.load_page(mupdf_page_idx as i32)?;
-    let bounds = page.bounds()?;
+    let (page, bounds) = load_page_with_bounds(document, mupdf_page_idx)?;
     if should_abort() {
         return Ok(None);
     }
@@ -885,6 +865,20 @@ pub(crate) fn rasterize_mupdf_page_for_format(
     Ok(Some(rgba))
 }
 
+fn run_page_with_cookie(
+    page: &mupdf::Page,
+    device: &Device,
+    ctm: &Matrix,
+    cookie: &Cookie,
+    run_annotations: bool,
+) -> std::result::Result<(), mupdf::Error> {
+    page.run_contents_with_cookie(device, ctm, cookie)?;
+    if run_annotations {
+        page.run_annotations_with_cookie(device, ctm, cookie)?;
+    }
+    Ok(())
+}
+
 /// Record contents and annotations through a `DisplayListDevice` with the job
 /// cookie, so the build is cancellable too (the crate's `Page::to_display_list`
 /// takes no cookie). Returns None on error or abort; a partial list is never cached.
@@ -893,28 +887,21 @@ fn build_display_list(
     cookie: &Cookie,
     run_annotations: bool,
 ) -> Option<DisplayList> {
-    let log_none = |err: mupdf::Error, msg: &str| {
-        tracing::debug!(%err, "{msg}");
-    };
     let bounds = page
         .bounds()
-        .map_err(|e| log_none(e, "build_display_list: failed to get page bounds"))
+        .inspect_err(|err| tracing::debug!(%err, "build_display_list: failed to get page bounds"))
         .ok()?;
     let mut list = DisplayList::new(bounds)
-        .map_err(|e| log_none(e, "build_display_list: failed to allocate DisplayList"))
+        .inspect_err(
+            |err| tracing::debug!(%err, "build_display_list: failed to allocate DisplayList"),
+        )
         .ok()?;
     let device = Device::from_display_list(&mut list)
-        .map_err(|e| {
-            log_none(
-                e,
-                "build_display_list: failed to create display list device",
-            )
-        })
+        .inspect_err(
+            |err| tracing::debug!(%err, "build_display_list: failed to create display list device"),
+        )
         .ok()?;
-    let mut built = page.run_contents_with_cookie(&device, &Matrix::IDENTITY, cookie);
-    if built.is_ok() && run_annotations {
-        built = page.run_annotations_with_cookie(&device, &Matrix::IDENTITY, cookie);
-    }
+    let built = run_page_with_cookie(page, &device, &Matrix::IDENTITY, cookie, run_annotations);
     drop(device);
     if let Err(err) = built {
         tracing::debug!(%err, run_annotations, "build_display_list: page run failed");
@@ -977,10 +964,7 @@ fn rasterize_with_cookie(
     if let Some(list) = list_slot.as_ref() {
         list.run_with_cookie(&device, &ctm, mupdf::Rect::INF, cookie)?;
     } else {
-        page.run_contents_with_cookie(&device, &ctm, cookie)?;
-        if run_annotations {
-            page.run_annotations_with_cookie(&device, &ctm, cookie)?;
-        }
+        run_page_with_cookie(page, &device, &ctm, cookie, run_annotations)?;
     }
     drop(device);
     Ok(pixmap)
@@ -1011,8 +995,7 @@ pub fn extract_page_links_from_doc(
     mupdf_page_idx: usize,
 ) -> Result<Vec<PageLink>> {
     let page_count = document.page_count()?.max(1) as u32;
-    let page = document.load_page(mupdf_page_idx as i32)?;
-    let bounds = page.bounds()?;
+    let (page, bounds) = load_page_with_bounds(document, mupdf_page_idx)?;
     let bounds_width = bounds.width().max(1.0);
     let bounds_height = bounds.height().max(1.0);
 
@@ -1026,58 +1009,26 @@ pub fn extract_page_links_from_doc(
 
         let target = if let Some(dest) = &link.dest {
             let target_page = (dest.loc.page_number).min(page_count.saturating_sub(1));
-            let needs_target_bounds = matches!(
-                dest.kind,
-                DestinationKind::XYZ { left: Some(_), .. }
-                    | DestinationKind::XYZ { top: Some(_), .. }
-                    | DestinationKind::FitH { top: Some(_) }
-                    | DestinationKind::FitBH { top: Some(_) }
-                    | DestinationKind::FitV { left: Some(_) }
-                    | DestinationKind::FitBV { left: Some(_) }
-                    | DestinationKind::FitR { .. }
-            );
-            let (target_x0, target_y0, target_w, target_h) = if needs_target_bounds {
+            let (raw_x, raw_y) = match dest.kind {
+                DestinationKind::XYZ { left, top, .. } => (left, top),
+                DestinationKind::FitH { top } | DestinationKind::FitBH { top } => (None, top),
+                DestinationKind::FitV { left } | DestinationKind::FitBV { left } => (left, None),
+                DestinationKind::FitR { left, bottom, .. } => (Some(left), Some(bottom)),
+                DestinationKind::Fit | DestinationKind::FitB => (None, None),
+            };
+            let (target_x0, target_y0, target_w, target_h) = if raw_x.is_some() || raw_y.is_some() {
                 *bounds_cache.entry(target_page).or_insert_with(|| {
-                    if let Ok(target_loaded) = document.load_page(target_page as i32)
-                        && let Ok(target_bounds) = target_loaded.bounds()
-                    {
-                        (
-                            target_bounds.x0,
-                            target_bounds.y0,
-                            target_bounds.width(),
-                            target_bounds.height(),
-                        )
-                    } else {
-                        (0.0, 0.0, bounds_width, bounds_height)
-                    }
+                    load_page_with_bounds(document, target_page as usize)
+                        .map(|(_, b)| (b.x0, b.y0, b.width(), b.height()))
+                        .unwrap_or((0.0, 0.0, bounds_width, bounds_height))
                 })
             } else {
                 (0.0, 0.0, bounds_width, bounds_height)
             };
-
-            let (nx, ny) = match dest.kind {
-                DestinationKind::XYZ { left, top, .. } => (
-                    left.map(|x| normalized_clamped(x, target_x0, target_w)),
-                    top.map(|y| normalized_clamped(y, target_y0, target_h)),
-                ),
-                DestinationKind::FitH { top } | DestinationKind::FitBH { top } => (
-                    None,
-                    top.map(|y| normalized_clamped(y, target_y0, target_h)),
-                ),
-                DestinationKind::FitV { left } | DestinationKind::FitBV { left } => (
-                    left.map(|x| normalized_clamped(x, target_x0, target_w)),
-                    None,
-                ),
-                DestinationKind::FitR { left, bottom, .. } => (
-                    Some(normalized_clamped(left, target_x0, target_w)),
-                    Some(normalized_clamped(bottom, target_y0, target_h)),
-                ),
-                DestinationKind::Fit | DestinationKind::FitB => (None, None),
-            };
             LinkTarget::Internal {
                 page_idx: target_page,
-                norm_x: nx,
-                norm_y: ny,
+                norm_x: raw_x.map(|x| normalized_clamped(x, target_x0, target_w)),
+                norm_y: raw_y.map(|y| normalized_clamped(y, target_y0, target_h)),
             }
         } else if !link.uri.is_empty() {
             LinkTarget::External(link.uri.clone())
@@ -1112,4 +1063,123 @@ pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resul
     let path_str = path.to_string_lossy();
     pixmap.save_as(path_str.as_ref(), ImageFormat::PNG)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    fn write_minimal_pdf(path: &Path, width: u32, height: u32) {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] >>"),
+        ];
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = vec![0usize];
+        for (idx, body) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", idx + 1).as_bytes());
+        }
+        let xref_offset = bytes.len();
+        bytes.extend_from_slice(format!("xref\n0 {}\n", objects.len() + 1).as_bytes());
+        bytes.extend_from_slice(b"0000000000 65535 f \n");
+        for &off in offsets.iter().skip(1) {
+            bytes.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8], bool)]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut zw = ZipWriter::new(file);
+        for &(name, data, stored) in entries {
+            let opts = if stored {
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)
+            } else {
+                SimpleFileOptions::default()
+            };
+            zw.start_file(name, opts).unwrap();
+            zw.write_all(data).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn detect_prefers_magic_bytes_over_extension_and_falls_back_on_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let pdf_wrong_ext = dir.path().join("doc.txt");
+        std::fs::write(&pdf_wrong_ext, b"junk\n%PDF-1.7\n").unwrap();
+        assert_eq!(DocFormat::detect(&pdf_wrong_ext).unwrap(), DocFormat::Pdf);
+
+        let epub_spec = dir.path().join("spec.bin");
+        write_zip(&epub_spec, &[("mimetype", b"application/epub+zip", true)]);
+        assert_eq!(DocFormat::detect(&epub_spec).unwrap(), DocFormat::Epub);
+
+        let epub_nonspec = dir.path().join("nonspec.bin");
+        write_zip(
+            &epub_nonspec,
+            &[("META-INF/container.xml", b"<container/>", false)],
+        );
+        assert_eq!(DocFormat::detect(&epub_nonspec).unwrap(), DocFormat::Epub);
+
+        let cbz = dir.path().join("comic.bin");
+        write_zip(&cbz, &[("001.png", b"png", false)]);
+        assert_eq!(DocFormat::detect(&cbz).unwrap(), DocFormat::Cbz);
+
+        // Missing files fall back to extension.
+        assert_eq!(
+            DocFormat::detect(&dir.path().join("missing.pdf")).unwrap(),
+            DocFormat::Pdf
+        );
+        assert_eq!(
+            DocFormat::detect(&dir.path().join("missing.epub")).unwrap(),
+            DocFormat::Epub
+        );
+        assert_eq!(
+            DocFormat::detect(&dir.path().join("missing.cbz")).unwrap(),
+            DocFormat::Cbz
+        );
+        assert!(matches!(
+            DocFormat::detect(&dir.path().join("missing.txt")),
+            Err(LeafError::UnsupportedDocument(_))
+        ));
+    }
+
+    #[test]
+    fn open_mupdf_document_errors_on_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nope.pdf");
+        let res = open_mupdf_document(&missing, &EpubConfig::default(), &PasswordStore::new());
+        assert!(matches!(res, Err(LeafError::FileNotFound(_))));
+    }
+
+    #[test]
+    fn open_minimal_pdf_reports_page_count_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("sample.pdf");
+        write_minimal_pdf(&pdf, 400, 600);
+
+        let (doc, snap) =
+            open_mupdf_document(&pdf, &EpubConfig::default(), &PasswordStore::new()).unwrap();
+        assert_eq!(snap.format, DocFormat::Pdf);
+        assert_eq!(snap.page_sizes.len(), 1);
+        assert!(snap.page_sizes[0].measured);
+        assert!((snap.page_sizes[0].width - 400.0).abs() < 1e-3);
+        assert!((snap.page_sizes[0].height - 600.0).abs() < 1e-3);
+
+        let measured = measure_page_size(&doc, DocFormat::Pdf, None, 0).unwrap();
+        assert_eq!(measured, snap.page_sizes[0]);
+    }
 }

@@ -515,3 +515,263 @@ pub fn spawn_pipe_command(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn sample_tokens() -> PipeTokens {
+        PipeTokens {
+            selection: "hello world".to_owned(),
+            page_text: "full page".to_owned(),
+            region_png: "/tmp/crop.png".to_owned(),
+            file: "/tmp/book.pdf".to_owned(),
+            page_1based: "42".to_owned(),
+        }
+    }
+
+    fn recv_event(mut rx: futures::channel::mpsc::Receiver<WorkerEvent>) -> WorkerEvent {
+        let (tx, wait_rx) = mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            if let Some(ev) = futures::executor::block_on(rx.next()) {
+                let _ = tx.send(ev);
+            }
+        });
+        wait_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("timed out waiting for PipeFinished event")
+    }
+
+    #[test]
+    fn substitute_token_replaces_only_whole_tokens() {
+        let tokens = sample_tokens();
+        assert_eq!(substitute_token("{selection}", &tokens), "hello world");
+        assert_eq!(substitute_token("{page_text}", &tokens), "full page");
+        assert_eq!(substitute_token("{region_png}", &tokens), "/tmp/crop.png");
+        assert_eq!(substitute_token("{file}", &tokens), "/tmp/book.pdf");
+        assert_eq!(substitute_token("{page}", &tokens), "42");
+
+        // Partial tokens, unknown tokens, and shell expressions pass through literally.
+        assert_eq!(
+            substitute_token("prefix-{selection}", &tokens),
+            "prefix-{selection}"
+        );
+        assert_eq!(substitute_token("{file}:1", &tokens), "{file}:1");
+        assert_eq!(substitute_token("{crop}", &tokens), "{crop}");
+        assert_eq!(substitute_token("$(echo hi)", &tokens), "$(echo hi)");
+        assert_eq!(substitute_token("$HOME", &tokens), "$HOME");
+    }
+
+    #[test]
+    fn build_pipe_argv_and_stdin_apply_whole_token_substitution() {
+        let tokens = sample_tokens();
+        let cfg = PipeConfig {
+            program: "echo".to_owned(),
+            args: vec![
+                "{selection}".to_owned(),
+                "x={file}".to_owned(),
+                "{page}".to_owned(),
+                "{crop}".to_owned(),
+            ],
+            stdin: Some("  {selection}  ".to_owned()),
+            title: None,
+            output: None,
+            region: false,
+        };
+        assert_eq!(
+            build_pipe_argv(&cfg, &tokens),
+            vec!["hello world", "x={file}", "42", "{crop}"]
+        );
+        assert_eq!(
+            build_pipe_stdin(&cfg, &tokens).as_deref(),
+            Some("hello world")
+        );
+
+        let partial_stdin = PipeConfig {
+            stdin: Some("prompt: {selection}".to_owned()),
+            ..cfg
+        };
+        assert_eq!(
+            build_pipe_stdin(&partial_stdin, &tokens).as_deref(),
+            Some("prompt: {selection}")
+        );
+    }
+
+    #[test]
+    fn spawn_pipe_command_echo_outputs_stdout_without_shell_expansion() {
+        let (tx, rx) = futures::channel::mpsc::channel(4);
+        let cfg = PipeConfig {
+            program: "echo".to_owned(),
+            args: vec![
+                "{selection}".to_owned(),
+                "$(echo nope)".to_owned(),
+                "prefix-{file}".to_owned(),
+            ],
+            stdin: None,
+            title: Some("Echo".to_owned()),
+            output: Some("toast".to_owned()),
+            region: false,
+        };
+        spawn_pipe_command(7, "echo".to_owned(), cfg, sample_tokens(), 3, None, tx);
+
+        let WorkerEvent::PipeFinished {
+            seq,
+            name,
+            title,
+            output_mode,
+            source_page,
+            stdout_text,
+            error_msg,
+            ..
+        } = recv_event(rx)
+        else {
+            panic!("expected PipeFinished");
+        };
+        assert_eq!(seq, 7);
+        assert_eq!(name, "echo");
+        assert_eq!(title, "Echo");
+        assert_eq!(output_mode, "toast");
+        assert_eq!(source_page, 3);
+        assert!(error_msg.is_none());
+        assert_eq!(
+            stdout_text.as_deref().map(str::trim),
+            Some("hello world $(echo nope) prefix-{file}")
+        );
+    }
+
+    #[test]
+    fn spawn_pipe_command_true_reports_no_output_error() {
+        let (tx, rx) = futures::channel::mpsc::channel(4);
+        let cfg = PipeConfig {
+            program: "true".to_owned(),
+            args: vec![],
+            stdin: None,
+            title: None,
+            output: None,
+            region: false,
+        };
+        spawn_pipe_command(1, "noop".to_owned(), cfg, sample_tokens(), 0, None, tx);
+
+        let WorkerEvent::PipeFinished {
+            stdout_text,
+            error_msg,
+            ..
+        } = recv_event(rx)
+        else {
+            panic!("expected PipeFinished");
+        };
+        assert!(stdout_text.is_none());
+        let msg = error_msg.expect("empty stdout should produce an error message");
+        assert!(msg.contains("no output"), "unexpected message: {msg}");
+    }
+
+    #[test]
+    fn spawn_pipe_command_false_reports_nonzero_exit() {
+        let (tx, rx) = futures::channel::mpsc::channel(4);
+        let cfg = PipeConfig {
+            program: "false".to_owned(),
+            args: vec![],
+            stdin: None,
+            title: None,
+            output: None,
+            region: false,
+        };
+        spawn_pipe_command(2, "fail".to_owned(), cfg, sample_tokens(), 0, None, tx);
+
+        let WorkerEvent::PipeFinished {
+            stdout_text,
+            error_msg,
+            ..
+        } = recv_event(rx)
+        else {
+            panic!("expected PipeFinished");
+        };
+        assert!(stdout_text.is_none());
+        let msg = error_msg.expect("non-zero exit should report error");
+        assert!(msg.starts_with("Exited with "), "unexpected message: {msg}");
+    }
+
+    #[test]
+    fn spawn_pipe_command_empty_selection_aborts_early_and_removes_crop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let crop = dir.path().join("crop.png");
+        std::fs::write(&crop, b"png").expect("write crop");
+
+        let (tx, rx) = futures::channel::mpsc::channel(4);
+        let cfg = PipeConfig {
+            program: "echo".to_owned(),
+            args: vec!["{selection}".to_owned()],
+            stdin: None,
+            title: None,
+            output: None,
+            region: false,
+        };
+        let tokens = PipeTokens {
+            selection: "   \n\t  ".to_owned(),
+            ..sample_tokens()
+        };
+        spawn_pipe_command(3, "sel".to_owned(), cfg, tokens, 1, Some(crop.clone()), tx);
+
+        let WorkerEvent::PipeFinished {
+            stdout_text,
+            error_msg,
+            ..
+        } = recv_event(rx)
+        else {
+            panic!("expected PipeFinished");
+        };
+        assert!(stdout_text.is_none());
+        let msg = error_msg.expect("empty selection should abort");
+        assert!(
+            msg.contains("Empty {selection}"),
+            "unexpected message: {msg}"
+        );
+        assert!(!crop.exists(), "temp crop should be cleaned up on abort");
+    }
+
+    #[test]
+    fn spawn_pipe_command_missing_binary_reports_not_found() {
+        let (tx, rx) = futures::channel::mpsc::channel(4);
+        let cfg = PipeConfig {
+            program: "leaf-nonexistent-pipe-binary-xyz".to_owned(),
+            args: vec![],
+            stdin: None,
+            title: None,
+            output: None,
+            region: false,
+        };
+        spawn_pipe_command(4, "missing".to_owned(), cfg, sample_tokens(), 0, None, tx);
+
+        let WorkerEvent::PipeFinished {
+            stdout_text,
+            error_msg,
+            ..
+        } = recv_event(rx)
+        else {
+            panic!("expected PipeFinished");
+        };
+        assert!(stdout_text.is_none());
+        let msg = error_msg.expect("missing binary should report error");
+        assert!(
+            msg.contains("not found in PATH"),
+            "unexpected message: {msg}"
+        );
+    }
+
+    #[test]
+    fn remove_temp_crop_removes_file_and_ignores_not_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let crop = dir.path().join("temp-crop.png");
+        std::fs::write(&crop, b"data").expect("write temp crop");
+        assert!(crop.exists());
+
+        remove_temp_crop(&crop);
+        assert!(!crop.exists());
+
+        // Calling again on the now-missing path must silently ignore NotFound.
+        remove_temp_crop(&crop);
+    }
+}

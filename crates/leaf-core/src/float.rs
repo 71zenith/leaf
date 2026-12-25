@@ -617,3 +617,73 @@ fn percent_decode_simple(s: &str) -> String {
         .decode_utf8_lossy()
         .into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    fn write_test_epub(path: &Path, entry_name: &str, body: &str) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut zw = ZipWriter::new(file);
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let deflated = SimpleFileOptions::default();
+        zw.start_file("mimetype", stored).unwrap();
+        zw.write_all(b"application/epub+zip").unwrap();
+        zw.start_file(entry_name, deflated).unwrap();
+        zw.write_all(body.as_bytes()).unwrap();
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn extract_epub_footnote_reads_anchor_container_and_collapses_whitespace() {
+        let dir = tempfile::tempdir().unwrap();
+        let epub = dir.path().join("notes.epub");
+        let xhtml = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <body>
+    <aside id="fn1">
+      <p>First   line of   the footnote.</p>
+      <p>Second line.<script>ignored()</script></p>
+    </aside>
+  </body>
+</html>"#;
+        write_test_epub(&epub, "OEBPS/notes.xhtml", xhtml);
+
+        let text = extract_epub_footnote(&epub, "notes.xhtml#fn1").expect("expected footnote text");
+        assert_eq!(text, "First line of the footnote.\nSecond line.");
+
+        // Empty file part falls back to the first XHTML entry.
+        let via_frag_only = extract_epub_footnote(&epub, "#fn1").unwrap();
+        assert_eq!(via_frag_only, text);
+    }
+
+    #[test]
+    fn extract_epub_footnote_returns_none_for_missing_fragment_malformed_xml_and_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid_epub = dir.path().join("valid.epub");
+        write_test_epub(
+            &valid_epub,
+            "OEBPS/ch1.xhtml",
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="a">Hello</p></body></html>"#,
+        );
+
+        assert!(extract_epub_footnote(&valid_epub, "ch1.xhtml").is_none());
+        assert!(extract_epub_footnote(&valid_epub, "ch1.xhtml#").is_none());
+        assert!(extract_epub_footnote(&valid_epub, "ch1.xhtml#missing").is_none());
+
+        let bad_xml_epub = dir.path().join("bad.epub");
+        write_test_epub(
+            &bad_xml_epub,
+            "OEBPS/ch1.xhtml",
+            "<html id='fn1'><p>unclosed",
+        );
+        assert!(extract_epub_footnote(&bad_xml_epub, "ch1.xhtml#fn1").is_none());
+
+        let missing = dir.path().join("does-not-exist.epub");
+        assert!(extract_epub_footnote(&missing, "ch1.xhtml#fn1").is_none());
+    }
+}

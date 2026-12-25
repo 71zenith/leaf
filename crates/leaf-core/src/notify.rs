@@ -80,3 +80,76 @@ impl ToastQueue {
         &self.items
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_with_durations_assigns_monotonic_ids_and_severity_durations() {
+        let mut q = ToastQueue::default();
+        let info = q.push_with_durations(NotifySeverity::Info, "i", "body1", 1000, 5000);
+        let ok = q.push_with_durations(NotifySeverity::Ok, "o", "body2", 1000, 5000);
+        let warn = q.push_with_durations(NotifySeverity::Warn, "w", "body3", 1000, 5000);
+        let err = q.push_with_durations(NotifySeverity::Error, "e", "body4", 1000, 5000);
+
+        assert_eq!([info.id, ok.id, warn.id, err.id], [1, 2, 3, 4]);
+        assert_eq!(info.duration_ms, 1000);
+        assert_eq!(ok.duration_ms, 1000);
+        assert_eq!(warn.duration_ms, 5000);
+        assert_eq!(err.duration_ms, 5000);
+        assert_eq!(info.title, "i");
+        assert_eq!(info.body, "body1");
+        assert_eq!(q.items().len(), 4);
+    }
+
+    #[test]
+    fn overflow_eviction_drops_oldest_past_max_items() {
+        let mut q = ToastQueue::default();
+        q.set_max_items(3);
+        for i in 0..5 {
+            q.push_with_durations(NotifySeverity::Info, format!("t{i}"), "", 100, 200);
+        }
+        let ids: Vec<u64> = q.items().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn set_max_items_prunes_existing_and_clamps_to_one() {
+        let mut q = ToastQueue::default();
+        for i in 0..4 {
+            q.push_with_durations(NotifySeverity::Info, format!("t{i}"), "", 100, 200);
+        }
+
+        q.set_max_items(2);
+        let ids: Vec<u64> = q.items().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![3, 4]);
+
+        q.set_max_items(0);
+        let ids: Vec<u64> = q.items().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![4]);
+
+        q.push_with_durations(NotifySeverity::Error, "latest", "", 100, 200);
+        let ids: Vec<u64> = q.items().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![5]);
+    }
+
+    #[test]
+    fn dismiss_removes_matching_id_and_allows_clearing_all() {
+        let mut q = ToastQueue::default();
+        let a = q.push_with_durations(NotifySeverity::Info, "a", "", 100, 200);
+        let b = q.push_with_durations(NotifySeverity::Warn, "b", "", 100, 200);
+        let c = q.push_with_durations(NotifySeverity::Error, "c", "", 100, 200);
+
+        assert!(q.dismiss(b.id));
+        assert!(!q.dismiss(b.id));
+        assert!(!q.dismiss(999));
+
+        let ids: Vec<u64> = q.items().iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![a.id, c.id]);
+
+        assert!(q.dismiss(a.id));
+        assert!(q.dismiss(c.id));
+        assert!(q.items().is_empty());
+    }
+}

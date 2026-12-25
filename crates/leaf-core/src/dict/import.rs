@@ -625,3 +625,282 @@ pub fn set_dictionary_priority(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    fn write_zip(path: &Path, files: &[(&str, Vec<u8>)]) {
+        let file = File::create(path).expect("create zip file");
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        for (name, bytes) in files {
+            writer.start_file(*name, opts).expect("start zip entry");
+            writer.write_all(bytes).expect("write zip entry");
+        }
+        writer.finish().expect("finish zip archive");
+    }
+
+    fn json_bytes(v: &Value) -> Vec<u8> {
+        serde_json::to_vec(v).expect("serialize json")
+    }
+
+    fn sample_v3_zip(path: &Path, title: &str, revision: &str) {
+        let index = json!({
+            "title": title,
+            "revision": revision,
+            "format": 3
+        });
+        let terms = json!([
+            [
+                "Run",
+                "rʌn",
+                "v",
+                "",
+                10,
+                [
+                    {
+                        "type": "structured-content",
+                        "content": [
+                            { "tag": "div", "content": "To move swiftly." },
+                            { "tag": "ul", "content": [{ "tag": "li", "content": "Sprint" }] },
+                            { "type": "image", "path": "ignored.png" }
+                        ]
+                    }
+                ],
+                1,
+                "common"
+            ],
+            ["short-row"],
+            ["   ", "", "", "", 0, ["blank"], 2, ""],
+            ["cat", "", "n", "", 5, ["A feline animal."], 3, ""]
+        ]);
+        let metas = json!([
+            ["Run", "freq", { "value": 120, "displayValue": "120" }],
+            ["cat", "pitch", { "reading": "cat", "pitches": [] }],
+            ["cat", "freq", 450]
+        ]);
+        write_zip(
+            path,
+            &[
+                ("index.json", json_bytes(&index)),
+                ("term_bank_1.json", json_bytes(&terms)),
+                ("term_meta_bank_1.json", json_bytes(&metas)),
+            ],
+        );
+    }
+
+    #[test]
+    fn normalize_expression_lowercases_trims_and_straightens_quotes() {
+        assert_eq!(normalize_expression("  “Don’t”  "), "\"don't\"");
+        assert_eq!(normalize_expression("‘HELLO’"), "'hello'");
+    }
+
+    #[test]
+    fn flatten_glossary_field_handles_strings_and_structured_json() {
+        let plain = json!(["First sense.", "Second sense."]);
+        assert_eq!(
+            flatten_glossary_field(&plain),
+            "First sense.\nSecond sense."
+        );
+
+        let structured = json!([
+            {
+                "type": "structured-content",
+                "content": [
+                    { "type": "text", "text": "Intro" },
+                    { "tag": "br" },
+                    { "tag": "br" },
+                    { "tag": "div", "content": "Body" },
+                    { "tag": "ul", "content": [
+                        { "tag": "li", "content": "One" },
+                        { "tag": "li", "content": "Two" }
+                    ]},
+                    { "tag": "img", "path": "x.png" },
+                    { "type": "image", "path": "y.png" },
+                    null,
+                    true,
+                    123
+                ]
+            }
+        ]);
+        let flat = flatten_glossary_field(&structured);
+        assert_eq!(flat, "Intro\n\nBody\n· One\n· Two");
+    }
+
+    #[test]
+    fn extract_freq_meta_variants() {
+        assert_eq!(
+            extract_freq_meta(&json!(42)),
+            Some(("42".to_owned(), Some(42)))
+        );
+        assert_eq!(
+            extract_freq_meta(&json!(42.6)),
+            Some(("42.6".to_owned(), Some(43)))
+        );
+        assert_eq!(
+            extract_freq_meta(&json!(" 15 ")),
+            Some(("15".to_owned(), Some(15)))
+        );
+        assert_eq!(extract_freq_meta(&json!("   ")), None);
+        assert_eq!(
+            extract_freq_meta(&json!({ "value": 7, "displayValue": "7th" })),
+            Some(("7th".to_owned(), Some(7)))
+        );
+        assert_eq!(
+            extract_freq_meta(&json!({ "frequency": { "value": 12 } })),
+            Some(("12".to_owned(), Some(12)))
+        );
+    }
+
+    #[test]
+    fn import_round_trip_and_dictionary_management() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("dicts.db");
+        let zip_a = dir.path().join("alpha.zip");
+        let zip_b = dir.path().join("beta.zip");
+
+        assert!(list_dictionaries(&db).expect("missing db ok").is_empty());
+        assert!(toggle_dictionary(&db, "Alpha").is_err());
+        assert!(set_dictionary_priority(&db, "Alpha", 10).is_err());
+        assert!(remove_dictionary(&db, "Alpha").is_err());
+
+        sample_v3_zip(&zip_a, "Alpha", "rev-1");
+        let summary = import_yomitan_zip(&db, &zip_a).expect("import alpha");
+        assert_eq!(
+            summary,
+            ImportedDictSummary {
+                title: "Alpha".to_owned(),
+                revision: "rev-1".to_owned(),
+                entry_count: 2,
+                meta_count: 2,
+            }
+        );
+
+        let dicts = list_dictionaries(&db).expect("list after import");
+        assert_eq!(dicts.len(), 1);
+        assert_eq!(dicts[0].title, "Alpha");
+        assert_eq!(dicts[0].priority, 100);
+        assert!(dicts[0].enabled);
+        assert_eq!(dicts[0].format, 3);
+        assert_eq!(dicts[0].entry_count, 2);
+
+        // Toggle off and verify persistence across re-import of the same title.
+        assert!(!toggle_dictionary(&db, "Alpha").expect("toggle off"));
+        set_dictionary_priority(&db, "Alpha", 10).expect("set priority");
+
+        sample_v3_zip(&zip_a, "Alpha", "rev-2");
+        let reimport = import_yomitan_zip(&db, &zip_a).expect("reimport alpha");
+        assert_eq!(reimport.revision, "rev-2");
+
+        sample_v3_zip(&zip_b, "Beta", "rev-1");
+        import_yomitan_zip(&db, &zip_b).expect("import beta");
+
+        let dicts = list_dictionaries(&db).expect("list two dicts");
+        assert_eq!(dicts.len(), 2);
+        assert_eq!(dicts[0].title, "Alpha");
+        assert_eq!(dicts[0].revision, "rev-2");
+        assert_eq!(dicts[0].priority, 10);
+        assert!(!dicts[0].enabled);
+        assert_eq!(dicts[1].title, "Beta");
+        assert_eq!(dicts[1].priority, 100);
+
+        assert!(toggle_dictionary(&db, "Alpha").expect("toggle back on"));
+        assert!(toggle_dictionary(&db, "Missing").is_err());
+        assert!(set_dictionary_priority(&db, "Missing", 5).is_err());
+        assert!(remove_dictionary(&db, "Missing").is_err());
+
+        remove_dictionary(&db, "Alpha").expect("remove alpha");
+        let remaining = list_dictionaries(&db).expect("list after remove");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].title, "Beta");
+    }
+
+    #[test]
+    fn import_rejects_missing_invalid_and_unsupported_index() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("dicts.db");
+
+        let missing_idx = dir.path().join("no_index.zip");
+        write_zip(&missing_idx, &[("term_bank_1.json", b"[]".to_vec())]);
+        let err = import_yomitan_zip(&db, &missing_idx).expect_err("missing index");
+        assert!(err.contains("missing index.json"), "unexpected err: {err}");
+
+        let bad_json = dir.path().join("bad_index.zip");
+        write_zip(&bad_json, &[("index.json", b"{not json".to_vec())]);
+        let err = import_yomitan_zip(&db, &bad_json).expect_err("bad index json");
+        assert!(err.contains("invalid index.json"), "unexpected err: {err}");
+
+        let wrong_fmt = dir.path().join("v1.zip");
+        write_zip(
+            &wrong_fmt,
+            &[(
+                "index.json",
+                json_bytes(&json!({ "title": "Old", "revision": "1", "format": 1 })),
+            )],
+        );
+        let err = import_yomitan_zip(&db, &wrong_fmt).expect_err("unsupported format");
+        assert!(
+            err.contains("unsupported Yomitan format"),
+            "unexpected err: {err}"
+        );
+
+        let empty_title = dir.path().join("empty_title.zip");
+        write_zip(
+            &empty_title,
+            &[(
+                "index.json",
+                json_bytes(&json!({ "title": "   ", "revision": "1", "format": 3 })),
+            )],
+        );
+        let err = import_yomitan_zip(&db, &empty_title).expect_err("empty title");
+        assert!(err.contains("empty title"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn empty_reimport_rolls_back_and_preserves_existing_dictionary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("dicts.db");
+        let zip = dir.path().join("dict.zip");
+
+        sample_v3_zip(&zip, "Keeper", "rev-1");
+        import_yomitan_zip(&db, &zip).expect("initial import");
+
+        // Re-import same title with zero valid rows.
+        write_zip(
+            &zip,
+            &[
+                (
+                    "index.json",
+                    json_bytes(&json!({ "title": "Keeper", "revision": "rev-2", "format": 3 })),
+                ),
+                ("term_bank_1.json", json_bytes(&json!([["bad"]]))),
+            ],
+        );
+        let err = import_yomitan_zip(&db, &zip).expect_err("empty import must fail");
+        assert!(err.contains("no term or metadata"), "unexpected err: {err}");
+
+        let dicts = list_dictionaries(&db).expect("list after rollback");
+        assert_eq!(dicts.len(), 1);
+        assert_eq!(dicts[0].title, "Keeper");
+        assert_eq!(dicts[0].revision, "rev-1");
+        assert_eq!(dicts[0].entry_count, 2);
+    }
+
+    #[test]
+    fn import_yomitan_path_empty_dir_returns_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("dicts.db");
+        let empty = dir.path().join("empty_zips");
+        std::fs::create_dir_all(&empty).expect("create empty dir");
+
+        let results = import_yomitan_path(&db, &empty);
+        assert_eq!(results.len(), 1);
+        let err = results[0].as_ref().expect_err("expected empty dir error");
+        assert!(err.contains("no .zip files found"), "unexpected err: {err}");
+    }
+}

@@ -206,3 +206,236 @@ impl InputRouter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keymap::canonical::{LogicalKey, ModifiersState, NamedKey};
+    use crate::keymap::trie::TrieNode;
+
+    fn char_key(ch: &str, is_repeat: bool) -> RawKeyInput {
+        RawKeyInput {
+            physical_code: None,
+            key: LogicalKey::Character(ch.to_owned()),
+            modifiers: ModifiersState::default(),
+            is_repeat,
+        }
+    }
+
+    fn named_key(named: NamedKey, is_repeat: bool) -> RawKeyInput {
+        RawKeyInput {
+            physical_code: None,
+            key: LogicalKey::Named(named),
+            modifiers: ModifiersState::default(),
+            is_repeat,
+        }
+    }
+
+    fn sample_trie() -> KeyTrie {
+        let mut normal = TrieNode::default();
+        normal.insert_sequence(
+            &["j"],
+            vec![CommandInvocation::new("scroll.down")],
+            "down".to_owned(),
+        );
+        normal.insert_sequence(
+            &["g", "g"],
+            vec![CommandInvocation::new("nav.top")],
+            "top".to_owned(),
+        );
+        KeyTrie {
+            normal,
+            welcome: TrieNode::default(),
+            magnify: TrieNode::default(),
+            page_map: TrieNode::default(),
+            library: TrieNode::default(),
+        }
+    }
+
+    #[test]
+    fn ime_preedit_ignores_all_keys() {
+        let trie = sample_trie();
+        let mut router = InputRouter {
+            ime_preedit_active: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            router.route_key_press(
+                &char_key("j", false),
+                OverlayTier::None,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::Ignored
+        ));
+        assert!(matches!(
+            router.route_key_press(
+                &named_key(NamedKey::Escape, false),
+                OverlayTier::None,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::Ignored
+        ));
+    }
+
+    #[test]
+    fn autorepeat_is_suppressed_for_esc_submodes_and_pending_chord() {
+        let trie = sample_trie();
+        let mut router = InputRouter::default();
+
+        assert!(matches!(
+            router.route_key_press(
+                &named_key(NamedKey::Escape, true),
+                OverlayTier::None,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::Ignored
+        ));
+        assert!(matches!(
+            router.route_key_press(
+                &char_key("a", true),
+                OverlayTier::None,
+                InputMode::LinkHints,
+                &trie
+            ),
+            RouteOutcome::Ignored
+        ));
+        assert!(matches!(
+            router.route_key_press(
+                &char_key("m", true),
+                OverlayTier::None,
+                InputMode::MarkSet,
+                &trie
+            ),
+            RouteOutcome::Ignored
+        ));
+
+        // First 'g' starts a pending chord; repeated 'g' must be ignored instead of firing 'gg'.
+        assert!(matches!(
+            router.route_key_press(
+                &char_key("g", false),
+                OverlayTier::None,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::ConsumedPending { .. }
+        ));
+        assert!(matches!(
+            router.route_key_press(
+                &char_key("g", true),
+                OverlayTier::None,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::Ignored
+        ));
+    }
+
+    #[test]
+    fn esc_routes_even_with_modal_or_float() {
+        let trie = sample_trie();
+        let mut router = InputRouter::default();
+
+        assert!(matches!(
+            router.route_key_press(
+                &named_key(NamedKey::Escape, false),
+                OverlayTier::ModalPicker,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::Esc
+        ));
+        assert!(matches!(
+            router.route_key_press(
+                &named_key(NamedKey::Escape, false),
+                OverlayTier::FocusedFloat {
+                    dismiss_on_unhandled: false,
+                },
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::Esc
+        ));
+    }
+
+    #[test]
+    fn normal_chord_forwarding_and_counts() {
+        let trie = sample_trie();
+        let mut router = InputRouter::default();
+
+        assert!(matches!(
+            router.route_key_press(
+                &char_key("3", false),
+                OverlayTier::None,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::ConsumedPending { .. }
+        ));
+        match router.route_key_press(
+            &char_key("j", false),
+            OverlayTier::None,
+            InputMode::Normal,
+            &trie,
+        ) {
+            RouteOutcome::DispatchCommands { commands, count } => {
+                assert_eq!(count, Some(3));
+                assert_eq!(commands.len(), 1);
+                assert_eq!(commands[0].name, "scroll.down");
+            }
+            other => panic!("expected DispatchCommands, got {other:?}"),
+        }
+
+        assert!(matches!(
+            router.route_key_press(
+                &char_key("g", false),
+                OverlayTier::None,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::ConsumedPending { .. }
+        ));
+        match router.route_key_press(
+            &char_key("g", false),
+            OverlayTier::None,
+            InputMode::Normal,
+            &trie,
+        ) {
+            RouteOutcome::DispatchCommands { commands, count } => {
+                assert_eq!(count, None);
+                assert_eq!(commands[0].name, "nav.top");
+            }
+            other => panic!("expected DispatchCommands, got {other:?}"),
+        }
+
+        assert!(matches!(
+            router.route_key_press(
+                &char_key("z", false),
+                OverlayTier::None,
+                InputMode::Normal,
+                &trie
+            ),
+            RouteOutcome::Unbound
+        ));
+    }
+
+    #[test]
+    fn on_unfocused_clears_preedit_and_pending_chord_state() {
+        let trie = sample_trie();
+        let mut router = InputRouter::default();
+        let _ = router.route_key_press(
+            &char_key("g", false),
+            OverlayTier::None,
+            InputMode::Normal,
+            &trie,
+        );
+        assert!(router.resolver.is_pending());
+        router.ime_preedit_active = true;
+
+        router.on_unfocused();
+        assert!(!router.ime_preedit_active);
+        assert!(!router.resolver.is_pending());
+    }
+}

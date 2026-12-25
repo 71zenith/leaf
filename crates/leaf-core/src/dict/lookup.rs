@@ -589,3 +589,287 @@ pub fn word_span_at_char(text: &str, target_char_idx: usize) -> Option<Range<usi
     let (s, e) = extract_raw_word_span(&chars, target_char_idx)?;
     Some(s..e)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict::import::{import_yomitan_zip, set_dictionary_priority, toggle_dictionary};
+    use serde_json::{Value, json};
+    use std::fs::File;
+    use std::io::Write;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    fn write_yomitan_zip(path: &Path, title: &str, terms: &Value, metas: Option<&Value>) {
+        let file = File::create(path).expect("create zip");
+        let mut writer = ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+
+        let index = json!({
+            "title": title,
+            "revision": "1",
+            "format": 3
+        });
+        writer.start_file("index.json", opts).expect("start index");
+        writer
+            .write_all(&serde_json::to_vec(&index).expect("ser index"))
+            .expect("write index");
+
+        writer
+            .start_file("term_bank_1.json", opts)
+            .expect("start term bank");
+        writer
+            .write_all(&serde_json::to_vec(terms).expect("ser terms"))
+            .expect("write terms");
+
+        if let Some(meta_val) = metas {
+            writer
+                .start_file("term_meta_bank_1.json", opts)
+                .expect("start meta bank");
+            writer
+                .write_all(&serde_json::to_vec(meta_val).expect("ser meta"))
+                .expect("write meta");
+        }
+
+        writer.finish().expect("finish zip");
+    }
+
+    #[test]
+    fn open_readonly_returns_none_for_missing_empty_and_disabled_dbs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Missing file.
+        let missing = dir.path().join("nope.db");
+        assert!(DictReader::open_readonly(&missing).is_none());
+
+        // Empty schema DB (0 rows).
+        let empty = dir.path().join("empty.db");
+        {
+            let conn = Connection::open(&empty).expect("create empty db");
+            conn.execute_batch(
+                "CREATE TABLE dictionaries (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL UNIQUE,
+                    revision TEXT NOT NULL,
+                    format INTEGER NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 100,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    entry_count INTEGER NOT NULL DEFAULT 0,
+                    imported_at INTEGER NOT NULL
+                );",
+            )
+            .expect("create schema");
+        }
+        assert!(DictReader::open_readonly(&empty).is_none());
+
+        // DB with only disabled dictionaries.
+        let disabled_db = dir.path().join("disabled.db");
+        let zip = dir.path().join("d.zip");
+        write_yomitan_zip(
+            &zip,
+            "OnlyDict",
+            &json!([["cat", "", "n", "", 0, ["feline"], 1, ""]]),
+            None,
+        );
+        import_yomitan_zip(&disabled_db, &zip).expect("import dict");
+        assert!(DictReader::open_readonly(&disabled_db).is_some());
+        toggle_dictionary(&disabled_db, "OnlyDict").expect("disable dict");
+        assert!(DictReader::open_readonly(&disabled_db).is_none());
+    }
+
+    #[test]
+    fn lookup_term_exact_normalized_deinflected_punct_and_miss() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("dicts.db");
+        let zip = dir.path().join("main.zip");
+        write_yomitan_zip(
+            &zip,
+            "Main",
+            &json!([
+                ["run", "rʌn", "v", "", 10, ["Move swiftly."], 1, ""],
+                ["cat", "", "n", "", 5, ["Feline."], 2, ""],
+                ["don't", "", "contr", "", 1, ["Do not."], 3, ""]
+            ]),
+            None,
+        );
+        import_yomitan_zip(&db, &zip).expect("import");
+        let reader = DictReader::open_readonly(&db).expect("open reader");
+
+        // Exact match.
+        let exact = reader.lookup_term("run").expect("exact run");
+        assert_eq!(exact.entries[0].expression, "run");
+        assert_eq!(exact.entries[0].reading, "rʌn");
+        assert!(exact.entries[0].inflection_reason.is_none());
+
+        // Case + curly apostrophe normalization.
+        let norm = reader.lookup_term("  DON’T  ").expect("normalized don't");
+        assert_eq!(norm.entries[0].expression, "don't");
+
+        // Outer punctuation stripped.
+        let punct = reader.lookup_term("(\"cat!\")").expect("punct cat");
+        assert_eq!(punct.entries[0].expression, "cat");
+
+        // Deinflected gerund.
+        let gerund = reader.lookup_term("running").expect("deinflected running");
+        assert_eq!(gerund.entries[0].expression, "run");
+        let reason = gerund.entries[0]
+            .inflection_reason
+            .as_deref()
+            .expect("inflection reason");
+        assert!(
+            reason.contains("gerund/-ing"),
+            "unexpected reason: {reason}"
+        );
+        assert!(reason.contains("running"), "unexpected reason: {reason}");
+
+        // Deinflected irregular past tense.
+        let past = reader.lookup_term("ran").expect("deinflected ran");
+        assert_eq!(past.entries[0].expression, "run");
+        assert!(
+            past.entries[0]
+                .inflection_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("past"))
+        );
+
+        // Empty, punctuation-only, and unknown terms.
+        assert!(reader.lookup_term("   ").is_none());
+        assert!(reader.lookup_term("...").is_none());
+        assert!(reader.lookup_term("zzzzunknown").is_none());
+    }
+
+    #[test]
+    fn lookup_scan_prefers_multi_word_phrase_and_stops_at_sentence_boundary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("dicts.db");
+        let zip = dir.path().join("phrases.zip");
+        write_yomitan_zip(
+            &zip,
+            "Phrases",
+            &json!([
+                ["turn", "", "v", "", 5, ["Rotate."], 1, ""],
+                ["turn on", "", "phr", "", 5, ["Activate."], 2, ""],
+                [
+                    "impossible",
+                    "",
+                    "adj",
+                    "",
+                    5,
+                    ["Not able to occur."],
+                    3,
+                    ""
+                ]
+            ]),
+            None,
+        );
+        import_yomitan_zip(&db, &zip).expect("import");
+        let reader = DictReader::open_readonly(&db).expect("open reader");
+
+        let phrase_res = reader
+            .lookup_scan(
+                &ScanWindow {
+                    text: "turn on the light".to_owned(),
+                    target_char_idx: 1,
+                },
+                4,
+            )
+            .expect("phrase lookup");
+        assert_eq!(phrase_res.entries[0].expression, "turn on");
+        assert_eq!(phrase_res.matched_char_ranges, vec![0..4, 5..7]);
+
+        // Sentence stop prevents crossing '.' to form "turn on".
+        let boundary_res = reader
+            .lookup_scan(
+                &ScanWindow {
+                    text: "turn. on".to_owned(),
+                    target_char_idx: 0,
+                },
+                4,
+            )
+            .expect("boundary lookup");
+        assert_eq!(boundary_res.entries.len(), 1);
+        assert_eq!(boundary_res.entries[0].expression, "turn");
+
+        // Hyphenated linebreak rejoining from both halves.
+        let hyph_text = "impos-\nsible world";
+        let first_half = reader
+            .lookup_scan(
+                &ScanWindow {
+                    text: hyph_text.to_owned(),
+                    target_char_idx: 0,
+                },
+                2,
+            )
+            .expect("hyphen first half");
+        assert_eq!(first_half.entries[0].expression, "impossible");
+
+        let second_half = reader
+            .lookup_scan(
+                &ScanWindow {
+                    text: hyph_text.to_owned(),
+                    target_char_idx: 7,
+                },
+                2,
+            )
+            .expect("hyphen second half");
+        assert_eq!(second_half.entries[0].expression, "impossible");
+    }
+
+    #[test]
+    fn dictionary_priority_ordering_and_freq_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("dicts.db");
+        let zip_low = dir.path().join("low.zip");
+        let zip_high = dir.path().join("high.zip");
+        let zip_off = dir.path().join("off.zip");
+
+        write_yomitan_zip(
+            &zip_low,
+            "LowPrio",
+            &json!([["light", "", "n", "", 1, ["Low def."], 1, ""]]),
+            Some(&json!([["light", "freq", 500]])),
+        );
+        write_yomitan_zip(
+            &zip_high,
+            "HighPrio",
+            &json!([["light", "", "n", "", 1, ["High def."], 1, ""]]),
+            Some(&json!([["light", "freq", 9000]])),
+        );
+        write_yomitan_zip(
+            &zip_off,
+            "DisabledDict",
+            &json!([["light", "", "n", "", 1, ["Hidden def."], 1, ""]]),
+            Some(&json!([["light", "freq", 1]])),
+        );
+
+        import_yomitan_zip(&db, &zip_low).expect("import low");
+        import_yomitan_zip(&db, &zip_high).expect("import high");
+        import_yomitan_zip(&db, &zip_off).expect("import off");
+
+        set_dictionary_priority(&db, "HighPrio", 10).expect("set high prio");
+        set_dictionary_priority(&db, "LowPrio", 200).expect("set low prio");
+        toggle_dictionary(&db, "DisabledDict").expect("disable third dict");
+
+        let reader = DictReader::open_readonly(&db).expect("open reader");
+        let res = reader.lookup_term("light").expect("lookup light");
+        assert_eq!(res.entries.len(), 1);
+        let entry = &res.entries[0];
+
+        let titles: Vec<&str> = entry
+            .definitions_by_dict
+            .iter()
+            .map(|d| d.dict_title.as_str())
+            .collect();
+        assert_eq!(titles, vec!["HighPrio", "LowPrio"]);
+        // Lowest numeric rank across enabled dicts wins (DisabledDict's 1 is excluded).
+        assert_eq!(entry.freq_badge.as_deref(), Some("500"));
+    }
+
+    #[test]
+    fn word_span_at_char_handles_words_and_boundaries() {
+        assert_eq!(word_span_at_char("hello world", 0), Some(0..5));
+        assert_eq!(word_span_at_char("hello world", 5), None);
+        assert_eq!(word_span_at_char("hello world", 6), Some(6..11));
+        assert_eq!(word_span_at_char("hello world", 99), None);
+    }
+}

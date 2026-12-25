@@ -358,3 +358,184 @@ pub fn deinflect_word(word_norm: &str) -> Vec<(String, &'static str)> {
 
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn has_candidate(out: &[(String, &'static str)], lemma: &str, reason: &str) -> bool {
+        out.iter().any(|(l, r)| l == lemma && *r == reason)
+    }
+
+    #[test]
+    fn irregular_table_is_sorted() {
+        for pair in IRREGULAR_FORMS.windows(2) {
+            assert!(
+                pair[0].0 <= pair[1].0,
+                "IRREGULAR_FORMS out of order: {:?} > {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+    }
+
+    #[test]
+    fn empty_and_short_words() {
+        assert!(deinflect_word("").is_empty());
+        assert!(deinflect_word("a").is_empty());
+        assert!(deinflect_word("as").is_empty());
+        assert!(deinflect_word("us").is_empty());
+
+        let is_out = deinflect_word("is");
+        assert!(has_candidate(&is_out, "be", "present"));
+    }
+
+    #[test]
+    fn possessive_and_irregular_possessive() {
+        let cat = deinflect_word("cat's");
+        assert!(has_candidate(&cat, "cat", "possessive"));
+
+        let children = deinflect_word("children's");
+        assert!(has_candidate(&children, "children", "possessive"));
+        assert!(has_candidate(&children, "child", "plural"));
+    }
+
+    #[test]
+    fn plurals_and_double_s_guard() {
+        assert!(has_candidate(&deinflect_word("cats"), "cat", "plural/-s"));
+        assert!(has_candidate(&deinflect_word("boxes"), "box", "plural/-es"));
+        assert!(has_candidate(
+            &deinflect_word("cities"),
+            "city",
+            "plural/-ies"
+        ));
+
+        let knives = deinflect_word("knives");
+        assert!(has_candidate(&knives, "knif", "plural/-ves"));
+        assert!(has_candidate(&knives, "knife", "plural/-ves"));
+
+        let glass = deinflect_word("glass");
+        assert!(!glass.iter().any(|(l, _)| l == "glas"));
+        let pass = deinflect_word("pass");
+        assert!(!pass.iter().any(|(l, _)| l == "pas"));
+    }
+
+    #[test]
+    fn past_tense_rules_and_doubled_consonant() {
+        let walked = deinflect_word("walked");
+        assert!(has_candidate(&walked, "walk", "past/-ed"));
+        assert!(has_candidate(&walked, "walke", "past/-ed"));
+
+        let stopped = deinflect_word("stopped");
+        assert!(has_candidate(&stopped, "stop", "past/-ed"));
+        assert!(has_candidate(&stopped, "stopp", "past/-ed"));
+
+        assert!(has_candidate(&deinflect_word("tried"), "try", "past/-ied"));
+        assert!(has_candidate(&deinflect_word("baked"), "bake", "past/-ed"));
+        assert!(has_candidate(&deinflect_word("hord"), "hor", "past/-d"));
+    }
+
+    #[test]
+    fn gerunds_and_doubled_consonant() {
+        let running = deinflect_word("running");
+        assert!(has_candidate(&running, "run", "gerund/-ing"));
+        assert!(has_candidate(&running, "runn", "gerund/-ing"));
+
+        assert!(has_candidate(
+            &deinflect_word("making"),
+            "make",
+            "gerund/-ing"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("dying"),
+            "die",
+            "gerund/-ying"
+        ));
+    }
+
+    #[test]
+    fn comparatives_superlatives_and_adverbs() {
+        assert!(has_candidate(
+            &deinflect_word("faster"),
+            "fast",
+            "comparative/-er"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("bigger"),
+            "big",
+            "comparative/-er"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("happier"),
+            "happy",
+            "comparative/-ier"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("fastest"),
+            "fast",
+            "superlative/-est"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("biggest"),
+            "big",
+            "superlative/-est"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("happiest"),
+            "happy",
+            "superlative/-iest"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("quickly"),
+            "quick",
+            "adverb/-ly"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("happily"),
+            "happy",
+            "adverb/-ily"
+        ));
+    }
+
+    #[test]
+    fn irregular_forms_and_deduplication() {
+        assert!(has_candidate(&deinflect_word("went"), "go", "past"));
+        assert!(has_candidate(
+            &deinflect_word("better"),
+            "good",
+            "comparative"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("best"),
+            "good",
+            "superlative"
+        ));
+        assert!(has_candidate(
+            &deinflect_word("children"),
+            "child",
+            "plural"
+        ));
+        assert!(has_candidate(&deinflect_word("mice"), "mouse", "plural"));
+
+        let leaves = deinflect_word("leaves");
+        assert_eq!(
+            leaves.iter().filter(|(l, _)| l == "leaf").count(),
+            1,
+            "duplicate lemma 'leaf' should be deduplicated"
+        );
+        assert!(has_candidate(&leaves, "leaf", "plural"));
+    }
+
+    #[test]
+    fn non_latin_cjk_words_are_unchanged() {
+        assert!(deinflect_word("東京").is_empty());
+        assert!(deinflect_word("食べる").is_empty());
+    }
+
+    #[test]
+    fn doubled_consonant_skips_vowels_and_short_stems() {
+        assert_eq!(has_doubled_trailing_consonant("aa"), None);
+        assert_eq!(has_doubled_trailing_consonant("free"), None);
+        assert_eq!(has_doubled_trailing_consonant("stopp"), Some("stop"));
+    }
+}

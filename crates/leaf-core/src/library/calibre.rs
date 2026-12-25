@@ -185,3 +185,142 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
     tracing::info!(path = %db_path.display(), books = books.len(), "loaded calibre library");
     Ok(books)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create_minimal_calibre_db(root: &Path) -> Connection {
+        let conn = Connection::open(root.join("metadata.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE books (
+                id INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                path TEXT NOT NULL,
+                series_index REAL
+            );
+            CREATE TABLE authors (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE books_authors_link (
+                id INTEGER PRIMARY KEY,
+                book INTEGER NOT NULL,
+                author INTEGER NOT NULL
+            );
+            CREATE TABLE data (
+                id INTEGER PRIMARY KEY,
+                book INTEGER NOT NULL,
+                format TEXT NOT NULL,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE series (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE books_series_link (
+                id INTEGER PRIMARY KEY,
+                book INTEGER NOT NULL,
+                series INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn missing_metadata_db_returns_empty_ok() {
+        let dir = tempfile::tempdir().unwrap();
+        let books = query_calibre_library(dir.path()).unwrap();
+        assert!(books.is_empty());
+        assert!(query_calibre_library(Path::new("")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn loads_valid_books_authors_series_and_supported_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = create_minimal_calibre_db(dir.path());
+
+        let book_dir = dir.path().join("Author One/Dune (1)");
+        std::fs::create_dir_all(&book_dir).unwrap();
+        std::fs::write(book_dir.join("Dune - Author One.epub"), b"epub").unwrap();
+        std::fs::write(book_dir.join("Dune - Author One.pdf"), b"pdf").unwrap();
+
+        conn.execute(
+            "INSERT INTO books (id, title, path, series_index) VALUES (1, 'Dune', 'Author One/Dune (1)', 1.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO authors (id, name) VALUES (10, 'Frank Herbert')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO books_authors_link (id, book, author) VALUES (1, 1, 10)",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO series (id, name) VALUES (20, 'Dune Saga')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO books_series_link (id, book, series) VALUES (1, 1, 20)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO data (id, book, format, name) VALUES
+                (1, 1, 'EPUB', 'Dune - Author One'),
+                (2, 1, 'PDF', 'Dune - Author One'),
+                (3, 1, 'MOBI', 'Dune - Author One')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let books = query_calibre_library(dir.path()).unwrap();
+        assert_eq!(books.len(), 1);
+        let book = &books[0];
+        assert_eq!(book.id, 1);
+        assert_eq!(book.title, "Dune");
+        assert_eq!(book.authors, vec!["Frank Herbert"]);
+        assert_eq!(book.series_name.as_deref(), Some("Dune Saga"));
+        assert_eq!(book.series_index, Some(1.0));
+        assert_eq!(book.formats.len(), 2);
+        assert!(book.formats.iter().any(|f| f.format == DocFormat::Epub));
+        assert!(book.formats.iter().any(|f| f.format == DocFormat::Pdf));
+    }
+
+    #[test]
+    fn skips_path_traversal_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = create_minimal_calibre_db(dir.path());
+
+        let safe_dir = dir.path().join("Author/Safe (2)");
+        std::fs::create_dir_all(&safe_dir).unwrap();
+        std::fs::write(safe_dir.join("Safe.cbz"), b"cbz").unwrap();
+
+        conn.execute(
+            "INSERT INTO books (id, title, path, series_index) VALUES
+                (1, 'Evil Path', '../escape', NULL),
+                (2, 'Evil Stem', 'Author/Safe (2)', NULL),
+                (3, 'Good Book', 'Author/Safe (2)', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO data (id, book, format, name) VALUES
+                (1, 1, 'PDF', 'evil'),
+                (2, 2, 'PDF', '../outside'),
+                (3, 3, 'CBZ', 'Safe')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let books = query_calibre_library(dir.path()).unwrap();
+        assert_eq!(books.len(), 1);
+        assert_eq!(books[0].title, "Good Book");
+        assert_eq!(books[0].formats[0].format, DocFormat::Cbz);
+    }
+}

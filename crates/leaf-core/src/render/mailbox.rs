@@ -799,3 +799,403 @@ fn abort_unwanted_cookies(state: &mut MailboxState) {
         abort_cookie_ptr(state, tile_id);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slotmap::SlotMap;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn test_buffer_id() -> BufferId {
+        thread_local! {
+            static MAP: std::cell::RefCell<SlotMap<BufferId, ()>> =
+                std::cell::RefCell::new(SlotMap::with_key());
+        }
+        MAP.with(|m| m.borrow_mut().insert(()))
+    }
+
+    fn test_pane_id() -> PaneId {
+        thread_local! {
+            static MAP: std::cell::RefCell<SlotMap<PaneId, ()>> =
+                std::cell::RefCell::new(SlotMap::with_key());
+        }
+        MAP.with(|m| m.borrow_mut().insert(()))
+    }
+
+    fn render_job(
+        pane_id: PaneId,
+        buffer_id: BufferId,
+        epoch: u64,
+        page: u32,
+        format: DocFormat,
+    ) -> RenderPageJob {
+        RenderPageJob {
+            pane_id,
+            tile_id: TileId::new(buffer_id, ReloadEpoch(epoch), page, 100),
+            path: PathBuf::from(format!("/tmp/doc-{page}.pdf")),
+            format,
+            mupdf_page_idx: page as usize,
+            target_w: 100,
+            target_h: 100,
+        }
+    }
+
+    fn measure_job(buffer_id: BufferId, epoch: u64, logical_page: usize) -> MeasurePageJob {
+        MeasurePageJob {
+            buffer_id,
+            generation: 0,
+            reload_epoch: ReloadEpoch(epoch),
+            path: PathBuf::from("/tmp/doc.pdf"),
+            format: DocFormat::Pdf,
+            logical_page,
+            mupdf_page_idx: logical_page,
+        }
+    }
+
+    fn search_job(
+        buffer_id: BufferId,
+        search_gen: u64,
+        active_search_gen: Arc<AtomicU64>,
+    ) -> SearchDocumentJob {
+        SearchDocumentJob {
+            buffer_id,
+            generation: 0,
+            reload_epoch: ReloadEpoch(1),
+            search_gen,
+            active_search_gen,
+            path: PathBuf::from("/tmp/doc.pdf"),
+            format: DocFormat::Pdf,
+            query: "leaf".to_owned(),
+            case_sensitive: false,
+            whole_word: false,
+            max_hits: 10,
+            total_pages: 5,
+            start_page: 0,
+            cbz_remap: None,
+        }
+    }
+
+    fn reload_job(buffer_id: BufferId, expected_epoch: u64) -> VerifyReloadJob {
+        VerifyReloadJob {
+            buffer_id,
+            generation: 0,
+            expected_epoch: ReloadEpoch(expected_epoch),
+            seq: 0,
+            path: PathBuf::from("/tmp/doc.pdf"),
+            format: DocFormat::Pdf,
+        }
+    }
+
+    #[test]
+    fn set_pane_requests_replaces_older_jobs_and_orders_visible_before_prefetch() {
+        let mb = RenderMailbox::new();
+        let pane = test_pane_id();
+        let buf = test_buffer_id();
+
+        mb.set_pane_requests(
+            pane,
+            vec![render_job(pane, buf, 1, 0, DocFormat::Pdf)],
+            vec![render_job(pane, buf, 1, 1, DocFormat::Pdf)],
+        );
+        mb.set_pane_requests(
+            pane,
+            vec![render_job(pane, buf, 1, 2, DocFormat::Pdf)],
+            vec![render_job(pane, buf, 1, 3, DocFormat::Pdf)],
+        );
+
+        let Some(WorkerJob::RenderPage { priority, job }) = mb.pop_blocking() else {
+            panic!("expected visible render job");
+        };
+        assert_eq!(priority, RenderPriority::Visible);
+        assert_eq!(job.tile_id.page_idx, 2);
+
+        // Re-requesting an in-flight tile must not enqueue a duplicate copy.
+        mb.set_pane_requests(
+            pane,
+            vec![render_job(pane, buf, 1, 2, DocFormat::Pdf)],
+            vec![render_job(pane, buf, 1, 3, DocFormat::Pdf)],
+        );
+
+        let Some(WorkerJob::RenderPage { priority, job }) = mb.pop_blocking() else {
+            panic!("expected prefetch render job");
+        };
+        assert_eq!(priority, RenderPriority::AdjacentPrefetch);
+        assert_eq!(job.tile_id.page_idx, 3);
+    }
+
+    #[test]
+    fn priority_ordering_dispatches_visible_before_prefetch_and_measure() {
+        let mb = RenderMailbox::new();
+        let pane = test_pane_id();
+        let buf = test_buffer_id();
+
+        mb.enqueue_measure_jobs(vec![measure_job(buf, 1, 9)]);
+        mb.set_pane_requests(
+            pane,
+            vec![render_job(pane, buf, 1, 0, DocFormat::Pdf)],
+            vec![render_job(pane, buf, 1, 1, DocFormat::Pdf)],
+        );
+
+        let Some(WorkerJob::RenderPage { priority, job }) = mb.pop_blocking() else {
+            panic!("expected visible job first");
+        };
+        assert_eq!(priority, RenderPriority::Visible);
+        assert_eq!(job.tile_id.page_idx, 0);
+
+        let Some(WorkerJob::RenderPage { priority, job }) = mb.pop_blocking() else {
+            panic!("expected prefetch job second");
+        };
+        assert_eq!(priority, RenderPriority::AdjacentPrefetch);
+        assert_eq!(job.tile_id.page_idx, 1);
+
+        let Some(WorkerJob::MeasurePage(mjob)) = mb.pop_blocking() else {
+            panic!("expected measure job last");
+        };
+        assert_eq!(mjob.logical_page, 9);
+    }
+
+    #[test]
+    fn clear_pane_drops_queued_jobs_and_marks_in_flight_stale() {
+        let mb = RenderMailbox::new();
+        let pane_a = test_pane_id();
+        let pane_b = test_pane_id();
+        let buf = test_buffer_id();
+
+        let job_a0 = render_job(pane_a, buf, 1, 0, DocFormat::Pdf);
+        let job_a1 = render_job(pane_a, buf, 1, 1, DocFormat::Pdf);
+        let job_b = render_job(pane_b, buf, 1, 5, DocFormat::Pdf);
+
+        mb.set_pane_requests(pane_b, vec![job_b.clone()], vec![]);
+        mb.set_pane_requests(pane_a, vec![job_a0.clone(), job_a1], vec![]);
+
+        let Some(WorkerJob::RenderPage { job: popped, .. }) = mb.pop_blocking() else {
+            panic!("expected pane_a job");
+        };
+        assert_eq!(popped.tile_id, job_a0.tile_id);
+        assert!(!mb.is_render_stale(&popped));
+
+        mb.clear_pane(pane_a);
+        assert!(mb.is_render_stale(&popped));
+
+        let Some(WorkerJob::RenderPage { job: next, .. }) = mb.pop_blocking() else {
+            panic!("expected pane_b job after clearing pane_a");
+        };
+        assert_eq!(next.tile_id, job_b.tile_id);
+    }
+
+    #[test]
+    fn remove_buffer_purges_all_buffer_jobs_and_tracks_removed_seq() {
+        let mb = RenderMailbox::new();
+        let pane = test_pane_id();
+        let buf_a = test_buffer_id();
+        let buf_b = test_buffer_id();
+        let active_gen = Arc::new(AtomicU64::new(1));
+
+        mb.set_pane_requests(
+            pane,
+            vec![
+                render_job(pane, buf_a, 1, 0, DocFormat::Pdf),
+                render_job(pane, buf_b, 1, 2, DocFormat::Pdf),
+            ],
+            vec![render_job(pane, buf_a, 1, 1, DocFormat::Pdf)],
+        );
+        mb.enqueue_measure_jobs(vec![measure_job(buf_a, 1, 0), measure_job(buf_b, 1, 1)]);
+        mb.enqueue_search_job(search_job(buf_a, 1, Arc::clone(&active_gen)));
+        mb.enqueue_verify_reload(reload_job(buf_a, 1));
+
+        let mut seen_seq = 0;
+        assert!(mb.removed_buffers_since(&mut seen_seq).is_empty());
+
+        mb.remove_buffer(buf_a);
+        assert_eq!(mb.removed_buffers_since(&mut seen_seq), vec![buf_a]);
+        assert!(mb.removed_buffers_since(&mut seen_seq).is_empty());
+
+        let Some(WorkerJob::RenderPage { job, .. }) = mb.pop_blocking() else {
+            panic!("expected surviving buf_b render job");
+        };
+        assert_eq!(job.tile_id.buffer_id, buf_b);
+
+        let Some(WorkerJob::MeasurePage(mjob)) = mb.pop_blocking() else {
+            panic!("expected surviving buf_b measure job");
+        };
+        assert_eq!(mjob.buffer_id, buf_b);
+    }
+
+    #[test]
+    fn enqueue_single_visible_dedupes_and_skips_in_flight() {
+        let mb = RenderMailbox::new();
+        let pane = test_pane_id();
+        let buf = test_buffer_id();
+        let job_0 = render_job(pane, buf, 1, 0, DocFormat::Pdf);
+        let job_1 = render_job(pane, buf, 1, 1, DocFormat::Pdf);
+
+        mb.enqueue_single_visible(job_0.clone());
+        mb.enqueue_single_visible(job_0.clone());
+        mb.enqueue_single_visible(job_1.clone());
+
+        let Some(WorkerJob::RenderPage { job: popped, .. }) = mb.pop_blocking() else {
+            panic!("expected job_0");
+        };
+        assert_eq!(popped.tile_id, job_0.tile_id);
+
+        // Already in-flight: must not be re-queued.
+        mb.enqueue_single_visible(job_0);
+
+        let Some(WorkerJob::RenderPage { job: next, .. }) = mb.pop_blocking() else {
+            panic!("expected job_1 (no duplicate job_0)");
+        };
+        assert_eq!(next.tile_id, job_1.tile_id);
+    }
+
+    #[test]
+    fn enqueue_measure_jobs_dedupes_within_batch_and_across_calls() {
+        let mb = RenderMailbox::new();
+        let buf = test_buffer_id();
+
+        mb.enqueue_measure_jobs(vec![]);
+        mb.enqueue_measure_jobs(vec![
+            measure_job(buf, 1, 0),
+            measure_job(buf, 1, 0),
+            measure_job(buf, 1, 1),
+        ]);
+        mb.enqueue_measure_jobs(vec![measure_job(buf, 1, 1), measure_job(buf, 1, 2)]);
+
+        let mut pages = Vec::new();
+        for _ in 0..3 {
+            let Some(WorkerJob::MeasurePage(job)) = mb.pop_blocking() else {
+                panic!("expected measure job");
+            };
+            pages.push(job.logical_page);
+        }
+        assert_eq!(pages, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn enqueue_search_job_supersedes_older_search_gen() {
+        let mb = RenderMailbox::new();
+        let buf = test_buffer_id();
+        let active_gen = Arc::new(AtomicU64::new(1));
+
+        mb.enqueue_search_job(search_job(buf, 1, Arc::clone(&active_gen)));
+        active_gen.store(2, Ordering::Relaxed);
+        mb.enqueue_search_job(search_job(buf, 2, Arc::clone(&active_gen)));
+
+        let Some(WorkerJob::SearchDocument(job)) = mb.pop_blocking() else {
+            panic!("expected search job");
+        };
+        assert_eq!(job.search_gen, 2);
+
+        // A queued job whose gen falls behind active_search_gen before pop is skipped.
+        mb.enqueue_search_job(search_job(buf, 2, Arc::clone(&active_gen)));
+        active_gen.store(3, Ordering::Relaxed);
+        mb.enqueue_measure_jobs(vec![measure_job(buf, 1, 0)]);
+
+        let Some(WorkerJob::MeasurePage(_)) = mb.pop_blocking() else {
+            panic!("stale search job should have been discarded before measure");
+        };
+    }
+
+    #[test]
+    fn finish_in_flight_cancelled_requeues_until_max_attempts() {
+        let mb = RenderMailbox::new();
+        let pane = test_pane_id();
+        let buf = test_buffer_id();
+        let job = render_job(pane, buf, 1, 0, DocFormat::Pdf);
+
+        mb.set_buffer_epoch(buf, ReloadEpoch(1));
+        mb.set_pane_requests(pane, vec![job.clone()], vec![]);
+
+        // Initial pop + 3 requeues all succeed.
+        for attempt in 0..3 {
+            let Some(WorkerJob::RenderPage { job: popped, .. }) = mb.pop_blocking() else {
+                panic!("expected job on attempt {attempt}");
+            };
+            assert_eq!(popped.tile_id, job.tile_id);
+            mb.finish_in_flight_cancelled(popped);
+        }
+
+        // 4th pop succeeds, 4th cancel hits the max-attempt cap and drops the job.
+        let Some(WorkerJob::RenderPage { job: popped, .. }) = mb.pop_blocking() else {
+            panic!("expected job on final attempt");
+        };
+        mb.finish_in_flight_cancelled(popped);
+
+        mb.enqueue_measure_jobs(vec![measure_job(buf, 1, 7)]);
+        let Some(WorkerJob::MeasurePage(mjob)) = mb.pop_blocking() else {
+            panic!("cancelled job should have been dropped after max attempts");
+        };
+        assert_eq!(mjob.logical_page, 7);
+    }
+
+    #[test]
+    fn finish_in_flight_cancelled_drops_stale_epoch_and_unwanted() {
+        let mb = RenderMailbox::new();
+        let pane = test_pane_id();
+        let buf = test_buffer_id();
+        let stale_job = render_job(pane, buf, 1, 0, DocFormat::Pdf);
+
+        mb.set_buffer_epoch(buf, ReloadEpoch(1));
+        mb.set_pane_requests(pane, vec![stale_job.clone()], vec![]);
+        let Some(WorkerJob::RenderPage { job: popped, .. }) = mb.pop_blocking() else {
+            panic!("expected stale_job");
+        };
+
+        // Epoch bump invalidates requeue even though the pane still wanted it.
+        mb.set_buffer_epoch(buf, ReloadEpoch(2));
+        assert!(mb.is_render_stale(&popped));
+        mb.finish_in_flight_cancelled(popped);
+
+        let unwanted_job = render_job(pane, buf, 2, 1, DocFormat::Pdf);
+        mb.set_pane_requests(pane, vec![unwanted_job.clone()], vec![]);
+        let Some(WorkerJob::RenderPage { job: popped, .. }) = mb.pop_blocking() else {
+            panic!("expected unwanted_job");
+        };
+        mb.clear_pane(pane);
+        mb.finish_in_flight_cancelled(popped);
+
+        mb.enqueue_measure_jobs(vec![measure_job(buf, 2, 3)]);
+        let Some(WorkerJob::MeasurePage(mjob)) = mb.pop_blocking() else {
+            panic!("neither stale-epoch nor unwanted job should requeue");
+        };
+        assert_eq!(mjob.logical_page, 3);
+    }
+
+    #[test]
+    fn shutdown_unblocks_waiters_and_ignores_new_enqueues() {
+        let mb = Arc::new(RenderMailbox::new());
+        let mb_worker = Arc::clone(&mb);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let handle = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            let res = mb_worker.pop_blocking();
+            let _ = done_tx.send(res.is_none());
+        });
+
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker started");
+        mb.shutdown();
+        assert!(mb.is_shutdown());
+
+        let returned_none = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("shutdown should unblock waiting worker");
+        assert!(returned_none);
+        handle.join().expect("worker thread joined");
+
+        let pane = test_pane_id();
+        let buf = test_buffer_id();
+        mb.set_pane_requests(
+            pane,
+            vec![render_job(pane, buf, 1, 0, DocFormat::Pdf)],
+            vec![],
+        );
+        mb.enqueue_single_visible(render_job(pane, buf, 1, 1, DocFormat::Pdf));
+        mb.enqueue_measure_jobs(vec![measure_job(buf, 1, 0)]);
+        mb.enqueue_search_job(search_job(buf, 1, Arc::new(AtomicU64::new(1))));
+        assert!(mb.pop_blocking().is_none());
+    }
+}

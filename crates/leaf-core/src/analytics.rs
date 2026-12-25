@@ -472,3 +472,341 @@ impl AnalyticsEngine {
         Some(format!("~{} left", format_duration_compact(secs)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::{BufferId, PageSizePt, ReloadEpoch, TocEntry};
+    use smallvec::smallvec;
+    use std::time::Duration;
+
+    fn page_change(
+        pane_id: PaneId,
+        path: &Path,
+        format: DocFormat,
+        pages: &[usize],
+        is_sequential: bool,
+        window_focused: bool,
+        ignored: bool,
+    ) -> PageChange {
+        PageChange {
+            pane_id,
+            file_path: path.to_path_buf(),
+            format,
+            pages: SmallVec::from_slice(pages),
+            is_sequential,
+            window_focused,
+            ignored,
+        }
+    }
+
+    fn sample_buffer(path: &Path, page_count: usize, toc: Vec<TocEntry>) -> Buffer {
+        Buffer {
+            id: BufferId::default(),
+            path: path.to_path_buf(),
+            format: DocFormat::Pdf,
+            title: "Test".to_owned(),
+            reload_epoch: ReloadEpoch::default(),
+            sizes_version: 1,
+            page_sizes: vec![PageSizePt::default(); page_count],
+            page_labels: vec![None; page_count],
+            toc,
+            cbz_remap: None,
+            chapter_ticks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn hydrate_loads_dwells_and_caps_pace_ring() {
+        let mut engine = AnalyticsEngine::default();
+        let path = PathBuf::from("/tmp/book.pdf");
+        let dwells = vec![
+            PageDwellRecord {
+                file_path: path.clone(),
+                page: 0,
+                total_secs: 12.0,
+                visits: 1,
+                last_ts: 100,
+            },
+            PageDwellRecord {
+                file_path: path.clone(),
+                page: 1,
+                total_secs: 8.5,
+                visits: 2,
+                last_ts: 110,
+            },
+        ];
+        let samples: Vec<f32> = (1..=40).map(|i| i as f32).collect();
+
+        engine.hydrate(dwells, [(path.clone(), samples)]);
+
+        assert_eq!(engine.page_dwell[&path].len(), 2);
+        assert_eq!(engine.page_dwell[&path][&0].total_secs, 12.0);
+        let ring = engine.pace_samples_for(&path);
+        assert_eq!(ring.len(), PACE_RING_CAP);
+        assert_eq!(ring[0], 11.0);
+        assert_eq!(ring[PACE_RING_CAP - 1], 40.0);
+    }
+
+    #[test]
+    fn on_input_at_accumulates_focused_and_clamps_idle_gap() {
+        let mut engine = AnalyticsEngine::default();
+        let pane = PaneId::default();
+        let path = PathBuf::from("/tmp/doc.pdf");
+        let t0 = Instant::now();
+
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &path, DocFormat::Pdf, &[0], true, true, false),
+            t0,
+            1000,
+            None,
+        );
+
+        engine.on_input_at(t0 + Duration::from_secs(10), 1010, None);
+        assert_eq!(
+            engine.active.as_ref().expect("active").accumulated_secs,
+            10.0
+        );
+
+        // Exceeds PDF idle_cap (180s): credits tail_grace (30s) and splits segment.
+        engine.on_input_at(t0 + Duration::from_secs(500), 1500, None);
+        assert_eq!(engine.page_dwell[&path][&0].total_secs, 40.0);
+        assert_eq!(engine.page_dwell[&path][&0].visits, 1);
+        let active = engine.active.as_ref().expect("still active");
+        assert_eq!(active.accumulated_secs, 0.0);
+        assert!(active.session_seen_pages.is_empty());
+    }
+
+    #[test]
+    fn on_focus_change_at_clamps_idle_and_skips_pace_sample() {
+        let mut engine = AnalyticsEngine::default();
+        let pane = PaneId::default();
+        let path = PathBuf::from("/tmp/focus.pdf");
+        let t0 = Instant::now();
+
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &path, DocFormat::Pdf, &[0], true, true, false),
+            t0,
+            1000,
+            None,
+        );
+
+        // Focus loss after 1000s clamps to PDF idle_cap (180s) and emits no pace sample.
+        engine.on_focus_change_at(false, t0 + Duration::from_secs(1000), 2000, None);
+        assert_eq!(engine.page_dwell[&path][&0].total_secs, 180.0);
+        assert!(engine.pace_samples_for(&path).is_empty());
+        assert!(!engine.active.as_ref().expect("active").focused);
+
+        // Input while unfocused does not accumulate dwell.
+        engine.on_input_at(t0 + Duration::from_secs(1100), 2100, None);
+        assert_eq!(
+            engine.active.as_ref().expect("active").accumulated_secs,
+            0.0
+        );
+
+        // Regaining focus resets timestamp so unfocused time is not charged.
+        engine.on_focus_change_at(true, t0 + Duration::from_secs(1200), 2200, None);
+        engine.on_input_at(t0 + Duration::from_secs(1205), 2205, None);
+        assert_eq!(
+            engine.active.as_ref().expect("active").accumulated_secs,
+            5.0
+        );
+    }
+
+    #[test]
+    fn page_changes_record_pace_only_for_sequential_non_idle_turns() {
+        let mut engine = AnalyticsEngine::default();
+        let pane = PaneId::default();
+        let path = PathBuf::from("/tmp/seq.pdf");
+        let t0 = Instant::now();
+
+        // Start on page 0 (sequential).
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &path, DocFormat::Pdf, &[0], true, true, false),
+            t0,
+            1000,
+            None,
+        );
+        // Sequential turn to page 1 after 12s -> records pace sample for page 0.
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &path, DocFormat::Pdf, &[1], true, true, false),
+            t0 + Duration::from_secs(12),
+            1012,
+            None,
+        );
+        assert_eq!(engine.pace_samples_for(&path), &[12.0]);
+
+        // Jump to page 5 after 15s -> records pace sample for page 1 (arrival was sequential).
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &path, DocFormat::Pdf, &[5], false, true, false),
+            t0 + Duration::from_secs(27),
+            1027,
+            None,
+        );
+        assert_eq!(engine.pace_samples_for(&path), &[12.0, 15.0]);
+
+        // Turn to page 6 after 20s -> NO pace sample for page 5 (arrival was a jump).
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &path, DocFormat::Pdf, &[6], true, true, false),
+            t0 + Duration::from_secs(47),
+            1047,
+            None,
+        );
+        assert_eq!(engine.pace_samples_for(&path), &[12.0, 15.0]);
+
+        // Idle gap > 180s on turn to dual spread -> tail_grace credited, no pace sample.
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &path, DocFormat::Pdf, &[7, 8], true, true, false),
+            t0 + Duration::from_secs(500),
+            1500,
+            None,
+        );
+        assert_eq!(engine.page_dwell[&path][&6].total_secs, 30.0);
+        assert_eq!(engine.pace_samples_for(&path), &[12.0, 15.0]);
+
+        // Flush dual spread after 20s -> splits 10s per page.
+        engine.on_page_or_buffer_change_at(
+            PageChange {
+                pane_id: pane,
+                file_path: path.clone(),
+                format: DocFormat::Pdf,
+                pages: smallvec![9],
+                is_sequential: true,
+                window_focused: true,
+                ignored: true,
+            },
+            t0 + Duration::from_secs(520),
+            1520,
+            None,
+        );
+        assert!(engine.active.is_none());
+        assert_eq!(engine.page_dwell[&path][&7].total_secs, 10.0);
+        assert_eq!(engine.page_dwell[&path][&8].total_secs, 10.0);
+    }
+
+    #[test]
+    fn flush_on_shutdown_commits_and_clears_active() {
+        let mut engine = AnalyticsEngine::default();
+        let pane = PaneId::default();
+        let path = PathBuf::from("/tmp/shutdown.pdf");
+        let t0 = Instant::now();
+
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &path, DocFormat::Pdf, &[2], true, true, false),
+            t0,
+            1000,
+            None,
+        );
+        engine.flush_on_shutdown_at(t0 + Duration::from_secs(15), 1015, None);
+
+        assert!(engine.active.is_none());
+        assert_eq!(engine.page_dwell[&path][&2].total_secs, 15.0);
+        assert!(engine.pace_samples_for(&path).is_empty());
+    }
+
+    #[test]
+    fn pace_ring_updates_and_statusline_eta() {
+        let mut engine = AnalyticsEngine::default();
+        let path = PathBuf::from("/tmp/eta.pdf");
+        let toc = vec![
+            TocEntry {
+                title: "Ch 1".to_owned(),
+                depth: 0,
+                page_idx: 0,
+                norm_y: 0.0,
+            },
+            TocEntry {
+                title: "Ch 2".to_owned(),
+                depth: 0,
+                page_idx: 10,
+                norm_y: 0.0,
+            },
+        ];
+        let buf = sample_buffer(&path, 20, toc);
+
+        // Below 5-sample confidence gate.
+        engine
+            .pace_samples
+            .insert(path.clone(), vec![10.0, 10.0, 10.0, 10.0]);
+        assert_eq!(engine.statusline_eta(&buf, 2), None);
+
+        // At 5+ samples with an extreme outlier, trimmed median stays 10s/page.
+        engine
+            .pace_samples
+            .insert(path.clone(), vec![1.0, 10.0, 10.0, 10.0, 10.0, 10.0, 999.0]);
+        // Page 2 -> next chapter at page 10 => 8 * 10s = 80s => ~1m 20s ch.
+        assert_eq!(
+            engine.statusline_eta(&buf, 2).as_deref(),
+            Some("~1m 20s ch")
+        );
+        // Page 14 -> last page index 19 => 5 * 10s = 50s => ~50s left.
+        assert_eq!(
+            engine.statusline_eta(&buf, 14).as_deref(),
+            Some("~50s left")
+        );
+        // Final page -> None.
+        assert_eq!(engine.statusline_eta(&buf, 19), None);
+    }
+
+    #[test]
+    fn covered_pages_and_remove_doc() {
+        let mut engine = AnalyticsEngine::default();
+        let a = PathBuf::from("/tmp/a.pdf");
+        let b = PathBuf::from("/tmp/b.pdf");
+        let pane = PaneId::default();
+
+        engine.hydrate(
+            vec![
+                PageDwellRecord {
+                    file_path: a.clone(),
+                    page: 0,
+                    total_secs: 2.0, // >= CBZ (1.5), < PDF/EPUB (3.0)
+                    visits: 1,
+                    last_ts: 1,
+                },
+                PageDwellRecord {
+                    file_path: a.clone(),
+                    page: 1,
+                    total_secs: 4.0, // >= all formats
+                    visits: 1,
+                    last_ts: 2,
+                },
+                PageDwellRecord {
+                    file_path: b.clone(),
+                    page: 0,
+                    total_secs: 5.0,
+                    visits: 1,
+                    last_ts: 3,
+                },
+            ],
+            [(a.clone(), vec![10.0]), (b.clone(), vec![20.0])],
+        );
+
+        let covered = engine.covered_pages_by_path();
+        assert_eq!(covered[&a], [1, 1, 2]);
+        assert_eq!(covered[&b], [1, 1, 1]);
+
+        engine.on_page_or_buffer_change_at(
+            page_change(pane, &a, DocFormat::Pdf, &[0], true, true, false),
+            Instant::now(),
+            10,
+            None,
+        );
+        engine.remove_doc(&a);
+
+        assert!(!engine.page_dwell.contains_key(&a));
+        assert!(engine.pace_samples_for(&a).is_empty());
+        assert!(engine.active.is_none());
+        assert!(engine.page_dwell.contains_key(&b));
+        assert_eq!(engine.pace_samples_for(&b), &[20.0]);
+    }
+
+    #[test]
+    fn format_duration_compact_ranges() {
+        assert_eq!(format_duration_compact(45), "45s");
+        assert_eq!(format_duration_compact(125), "2m 5s");
+        assert_eq!(format_duration_compact(720), "12m");
+        assert_eq!(format_duration_compact(3600), "1h");
+        assert_eq!(format_duration_compact(3900), "1h 5m");
+    }
+}

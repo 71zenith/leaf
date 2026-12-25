@@ -138,6 +138,8 @@ impl LeafApp {
             }
         });
 
+        let ipc_socket_path = ipc_rx_handle.is_some().then_some(ipc_socket_path).flatten();
+
         let mut app = Self {
             engine,
             gpu_sync,

@@ -292,6 +292,30 @@ pub fn snapshot_state(engine: &AppState) -> StateSnapshot {
     }
 }
 
+fn param_str<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params.get(key).and_then(Value::as_str)
+}
+
+fn req_str<'a>(req: &'a IpcRequest, key: &str) -> Result<&'a str, IpcResponse> {
+    param_str(&req.params, key)
+        .ok_or_else(|| invalid_params(&req.id, format!("missing string parameter '{key}'")))
+}
+
+fn param_f32(params: &Value, key: &str, default: f32) -> f32 {
+    params
+        .get(key)
+        .and_then(Value::as_f64)
+        .map_or(default, |v| v as f32)
+}
+
+fn param_bool(params: &Value, key: &str) -> bool {
+    params.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn invalid_params(id: &Value, message: impl Into<String>) -> IpcResponse {
+    IpcResponse::err(id.clone(), -32602, message)
+}
+
 /// Handle core-level IPC methods on `AppState`.
 /// Returns `None` for UI-only methods (`render.wait_idle`, `render.screenshot`).
 pub fn dispatch_core_rpc(
@@ -300,40 +324,34 @@ pub fn dispatch_core_rpc(
     allow_unsafe: bool,
 ) -> Option<IpcResponse> {
     tracing::trace!(method = %req.method, id = ?req.id, "IPC RPC dispatch");
+    match dispatch_core_result(engine, req, allow_unsafe) {
+        Ok(Some(v)) => Some(IpcResponse::ok(req.id.clone(), v)),
+        Ok(None) => None,
+        Err(e) => Some(e),
+    }
+}
+
+fn dispatch_core_result(
+    engine: &mut AppState,
+    req: &IpcRequest,
+    allow_unsafe: bool,
+) -> Result<Option<Value>, IpcResponse> {
     match req.method.as_str() {
-        "ping" => Some(IpcResponse::ok(
-            req.id.clone(),
-            json!({
-                "pong": true,
-                "version": env!("CARGO_PKG_VERSION"),
-                "pid": std::process::id(),
-            }),
-        )),
-        "state.snapshot" => {
-            let snap = snapshot_state(engine);
-            match serde_json::to_value(snap) {
-                Ok(v) => Some(IpcResponse::ok(req.id.clone(), v)),
-                Err(e) => Some(IpcResponse::err(req.id.clone(), -32603, e.to_string())),
-            }
-        }
+        "ping" => Ok(Some(json!({
+            "pong": true,
+            "version": env!("CARGO_PKG_VERSION"),
+            "pid": std::process::id(),
+        }))),
+        "state.snapshot" => serde_json::to_value(snapshot_state(engine))
+            .map(Some)
+            .map_err(|e| IpcResponse::err(req.id.clone(), -32603, e.to_string())),
         "command.run" => {
-            let Some(name) = req.params.get("name").and_then(Value::as_str) else {
-                return Some(IpcResponse::err(
-                    req.id.clone(),
-                    -32602,
-                    "missing string parameter 'name'",
-                ));
-            };
-            let Some(canonical) = CommandRegistry::canonical_name(name) else {
-                return Some(IpcResponse::err(
-                    req.id.clone(),
-                    -32602,
-                    format!("unknown command: {name}"),
-                ));
-            };
+            let name = req_str(req, "name")?;
+            let canonical = CommandRegistry::canonical_name(name)
+                .ok_or_else(|| invalid_params(&req.id, format!("unknown command: {name}")))?;
             if !allow_unsafe && UNSAFE_IPC_COMMANDS.contains(&canonical) {
                 tracing::warn!(command = canonical, "blocked unsafe command over IPC");
-                return Some(IpcResponse::err(
+                return Err(IpcResponse::err(
                     req.id.clone(),
                     -32001,
                     format!(
@@ -352,9 +370,7 @@ pub fn dispatch_core_rpc(
                         .collect()
                 })
                 .or_else(|| {
-                    req.params
-                        .get("arg")
-                        .and_then(Value::as_str)
+                    param_str(&req.params, "arg")
                         .filter(|s| !s.is_empty())
                         .map(|s| vec![s.to_owned()])
                 })
@@ -362,51 +378,28 @@ pub fn dispatch_core_rpc(
             tracing::debug!(command = canonical, args = ?args, "IPC executing command");
             engine.enqueue_command(CommandInvocation::new(canonical).with_args(args));
             engine.process_commands();
-            Some(IpcResponse::ok(
-                req.id.clone(),
-                json!({ "ok": true, "command": canonical }),
-            ))
+            Ok(Some(json!({ "ok": true, "command": canonical })))
         }
         "picker.query" => {
-            let Some(query) = req.params.get("query").and_then(Value::as_str) else {
-                return Some(IpcResponse::err(
-                    req.id.clone(),
-                    -32602,
-                    "missing string parameter 'query'",
-                ));
-            };
+            let query = req_str(req, "query")?;
             engine.update_picker_query(query.to_owned());
-            Some(IpcResponse::ok(req.id.clone(), json!({ "ok": true })))
+            Ok(Some(json!({ "ok": true })))
         }
         "input.keys" => {
-            let Some(keys) = req.params.get("keys").and_then(Value::as_str) else {
-                return Some(IpcResponse::err(
-                    req.id.clone(),
-                    -32602,
-                    "missing string parameter 'keys'",
-                ));
-            };
+            let keys = req_str(req, "keys")?;
             let mut dispatched = 0usize;
             for tok in keys.split_whitespace() {
-                let Some(raw) = parse_key_token(tok) else {
-                    return Some(IpcResponse::err(
-                        req.id.clone(),
-                        -32602,
-                        format!("invalid key token: {tok}"),
-                    ));
-                };
+                let raw = parse_key_token(tok)
+                    .ok_or_else(|| invalid_params(&req.id, format!("invalid key token: {tok}")))?;
                 engine.handle_key_press(&raw);
                 dispatched += 1;
             }
             tracing::debug!(keys, dispatched, "IPC dispatched key sequence");
-            Some(IpcResponse::ok(
-                req.id.clone(),
-                json!({ "ok": true, "dispatched": dispatched }),
-            ))
+            Ok(Some(json!({ "ok": true, "dispatched": dispatched })))
         }
-        "input.pointer" => Some(dispatch_pointer_rpc(engine, req)),
-        "render.wait_idle" | "render.screenshot" | "app.quit" => None,
-        other => Some(IpcResponse::err(
+        "input.pointer" => dispatch_pointer_rpc(engine, req).map(Some),
+        "render.wait_idle" | "render.screenshot" | "app.quit" => Ok(None),
+        other => Err(IpcResponse::err(
             req.id.clone(),
             -32601,
             format!("method not found: {other}"),
@@ -414,79 +407,52 @@ pub fn dispatch_core_rpc(
     }
 }
 
-fn dispatch_pointer_rpc(engine: &mut AppState, req: &IpcRequest) -> IpcResponse {
-    let Some(action) = req.params.get("action").and_then(Value::as_str) else {
-        return IpcResponse::err(req.id.clone(), -32602, "missing string parameter 'action'");
-    };
+fn dispatch_pointer_rpc(engine: &mut AppState, req: &IpcRequest) -> Result<Value, IpcResponse> {
+    let action = req_str(req, "action")?;
     let pane_id = engine.active_pane().id;
-    let x = req.params.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-    let y = req.params.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let (x, y) = (
+        param_f32(&req.params, "x", 0.0),
+        param_f32(&req.params, "y", 0.0),
+    );
     let mods = (
-        req.params
-            .get("shift")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        req.params
-            .get("ctrl")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        req.params
-            .get("alt")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        param_bool(&req.params, "shift"),
+        param_bool(&req.params, "ctrl"),
+        param_bool(&req.params, "alt"),
     );
 
     tracing::trace!(action, x, y, "IPC pointer action");
     match action {
-        "move" => {
-            engine.on_pane_pointer_moved_with_mods(pane_id, (x, y), mods);
-        }
-        "down" => {
-            engine.on_pane_pointer_down(pane_id, (x, y));
-        }
-        "up" => {
-            engine.on_pane_pointer_up_with_mods(pane_id, (x, y), mods);
-        }
-        "click" => {
-            let button = req
-                .params
-                .get("button")
-                .and_then(Value::as_str)
-                .unwrap_or("left");
-            match button {
-                "left" => {
-                    engine.on_pane_pointer_down(pane_id, (x, y));
-                    engine.on_pane_pointer_up_with_mods(pane_id, (x, y), mods);
-                }
-                "right" => engine.on_pane_right_click(pane_id, (x, y)),
-                "middle" => engine.on_pane_middle_click(pane_id, (x, y)),
-                other => {
-                    return IpcResponse::err(
-                        req.id.clone(),
-                        -32602,
-                        format!("unknown pointer button: {other}"),
-                    );
-                }
+        "move" => engine.on_pane_pointer_moved_with_mods(pane_id, (x, y), mods),
+        "down" => engine.on_pane_pointer_down(pane_id, (x, y)),
+        "up" => engine.on_pane_pointer_up_with_mods(pane_id, (x, y), mods),
+        "click" => match param_str(&req.params, "button").unwrap_or("left") {
+            "left" => {
+                engine.on_pane_pointer_down(pane_id, (x, y));
+                engine.on_pane_pointer_up_with_mods(pane_id, (x, y), mods);
             }
-        }
+            "right" => engine.on_pane_right_click(pane_id, (x, y)),
+            "middle" => engine.on_pane_middle_click(pane_id, (x, y)),
+            other => {
+                return Err(invalid_params(
+                    &req.id,
+                    format!("unknown pointer button: {other}"),
+                ));
+            }
+        },
         "drag" => {
-            let to_x = req
-                .params
-                .get("to_x")
-                .and_then(Value::as_f64)
-                .unwrap_or(x as f64) as f32;
-            let to_y = req
-                .params
-                .get("to_y")
-                .and_then(Value::as_f64)
-                .unwrap_or(y as f64) as f32;
+            let to = (
+                param_f32(&req.params, "to_x", x),
+                param_f32(&req.params, "to_y", y),
+            );
             engine.on_pane_pointer_down(pane_id, (x, y));
-            engine.on_pane_pointer_moved_with_mods(pane_id, (to_x, to_y), mods);
-            engine.on_pane_pointer_up_with_mods(pane_id, (to_x, to_y), mods);
+            engine.on_pane_pointer_moved_with_mods(pane_id, to, mods);
+            engine.on_pane_pointer_up_with_mods(pane_id, to, mods);
         }
         "wheel" => {
-            let dx = req.params.get("dx").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            let dy = req.params.get("dy").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let (dx, dy) = (
+                param_f32(&req.params, "dx", 0.0),
+                param_f32(&req.params, "dy", 0.0),
+            );
             if mods.1 {
                 let step = engine.config().raw.view.wheel_zoom_step;
                 let factor = if dy >= 0.0 { step } else { 1.0 / step };
@@ -495,19 +461,16 @@ fn dispatch_pointer_rpc(engine: &mut AppState, req: &IpcRequest) -> IpcResponse 
                 engine.handle_wheel_scroll(pane_id, dx, dy);
             }
         }
-        "leave" => {
-            engine.on_pointer_left();
-        }
+        "leave" => engine.on_pointer_left(),
         other => {
-            return IpcResponse::err(
-                req.id.clone(),
-                -32602,
+            return Err(invalid_params(
+                &req.id,
                 format!("unknown pointer action: {other}"),
-            );
+            ));
         }
     }
 
-    IpcResponse::ok(req.id.clone(), json!({ "ok": true, "action": action }))
+    Ok(json!({ "ok": true, "action": action }))
 }
 
 /// Parse a canonical chord token (`SPC`, `C-d`, `M-x`, `CR`, `ESC`, `j`, `/`) into `RawKeyInput`.
@@ -625,10 +588,14 @@ pub fn bind_ipc_listener(path: &Path) -> std::io::Result<UnixListener> {
 
 /// Remove a bound IPC socket and clean up `latest.sock` if it points to it.
 pub fn cleanup_ipc_socket(path: &Path) {
-    match std::fs::remove_file(path) {
-        Ok(()) => tracing::debug!(path = %path.display(), "removed IPC socket"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => tracing::warn!(path = %path.display(), %e, "failed to remove IPC socket"),
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_socket()
+    {
+        match std::fs::remove_file(path) {
+            Ok(()) => tracing::debug!(path = %path.display(), "removed IPC socket"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(path = %path.display(), %e, "failed to remove IPC socket"),
+        }
     }
     let latest = default_socket_path();
     if let Ok(target) = std::fs::read_link(&latest)
