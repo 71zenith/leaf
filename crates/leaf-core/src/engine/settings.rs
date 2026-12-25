@@ -114,6 +114,7 @@ impl AppState {
                 .to_owned(),
             ),
             row(Some("NAVIGATE"), "toc", "Table of contents", String::new()),
+            row(None, "page_map", "Page map", String::new()),
             row(None, "recent", "Recent files", String::new()),
             row(None, "commands", "Command palette", String::new()),
         ];
@@ -181,6 +182,7 @@ impl AppState {
                 | InputMode::MarkSet
                 | InputMode::MarkJump
                 | InputMode::Magnify
+                | InputMode::PageMap
                 | InputMode::RegionSelect
         ) {
             return;

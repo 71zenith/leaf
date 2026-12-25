@@ -232,6 +232,7 @@ pub struct AppState {
     page_map: Option<page_map::PageMapState>,
     active_pipe: Option<(String, u64)>,
     toasts: ToastQueue,
+    suppress_info_toasts: bool,
     recent_files: Vec<RecentFileEntry>,
     bookmarks: BookmarkStore,
     highlights: crate::highlights::HighlightStore,
@@ -481,6 +482,7 @@ impl AppState {
                 q.set_max_items(toast_max_items);
                 q
             },
+            suppress_info_toasts: false,
             recent_files: Vec::new(),
             bookmarks: BookmarkStore::default(),
             highlights: crate::highlights::HighlightStore::from_entries(Vec::new()),
@@ -562,6 +564,11 @@ impl AppState {
         title: impl Into<String>,
         body: impl Into<String>,
     ) {
+        if self.suppress_info_toasts
+            && matches!(severity, NotifySeverity::Info | NotifySeverity::Ok)
+        {
+            return;
+        }
         let info_ms = crate::config::constants::TOAST_DURATION_MS;
         let err_ms = crate::config::constants::TOAST_ERROR_DURATION_MS;
         let item = self

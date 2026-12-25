@@ -232,6 +232,7 @@ impl AppState {
             "tts_volume_down" => "tts.volume_down",
             "tts_volume_up" => "tts.volume_up",
             "toc" => "picker.toc",
+            "page_map" => "view.page_map",
             "commands" => "picker.commands",
             "recent" => "picker.buffers",
             _ => "",
@@ -243,8 +244,12 @@ impl AppState {
             self.float.as_ref().map(|f| &f.payload),
             Some(FloatPayload::StatsCard { .. })
         );
+        // Suppress routine Info/Ok toasts while adjusting directly inside Quick Settings.
+        let prev_suppress = self.suppress_info_toasts;
+        self.suppress_info_toasts = true;
         self.enqueue_command(CommandInvocation::new(cmd));
         self.process_commands();
+        self.suppress_info_toasts = prev_suppress;
         self.refresh_settings_menu();
         if was_stats_card && matches!(action, "session_pause" | "session_stop") {
             self.session_show_stats();
