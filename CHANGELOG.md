@@ -7,8 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ### Added
 - **Password decryption**: masked password prompt for encrypted PDFs on open (CLI, dialog, drag-and-drop, library, picker, workspaces), session-only in-memory password cache shared with the worker pool for rendering, search, and reloads, with wrong-password retry and `ESC` cancel.
+- **Remote URL open**: open `http://` and `https://` PDF/EPUB/CBZ URLs directly from the CLI, `:file.open`, or workspaces, cached atomically under `$XDG_CACHE_HOME/leaf/remote/`.
+- **TTS playback & export upgrades**: per-book resume (`tts.resume`, `SPC a g`), end-of-chapter auto-stop (`tts.toggle_chapter_stop`, `SPC a c`), sleep timer (`tts.sleep <mins>`), offline 16-bit WAV export (`tts.export [page|selection|chapter] [path]`, `SPC a w`), and live sentence/chapter/timer counters in the statusline.
+- **Keymaps picker**: searchable `picker.keymaps` (`SPC k`, `:keymaps`) listing active effective bindings across modes; confirming runs the bound command.
+- **Per-document remembered settings**: persist margin crop (`crop_margins`) alongside zoom, shader, spread, cover offset, scroll mode, direction, smooth scroll, preserve images, and TTS position across all view toggles.
+- **Library picker search & hint mode**: `/` in the Library now opens the unified `PickerSource::Library` search modal (matching title, author, series, volume, and format with live details), `f` enters link-hint mode overlaying Base16 badges on visible book cards and list rows to open them directly, added `library.clear_filter` (`:libclear`), and added a `LIBRARY` header title.
 
 ### Fixed
+- **Live session timer**: tick the UI once per second while a reading session is running (or a TTS sleep timer is armed) so the statusline countdown/stopwatch updates without requiring mouse or keyboard input.
+- **Quick Settings**: removed the redundant `Reading stats` row.
 - **Nix package**: added `sqlite` to the flake's build and runtime inputs so `nix run github:71zenith/leaf` links instead of failing with `mold: fatal: library not found: sqlite3`.
 - **Downloads**: repointed Pocket TTS and the English Yomitan dictionary at working public mirrors (the previous sources returned `401`/`404`).
 
