@@ -132,6 +132,12 @@ impl TtsBackend for PocketOnnxBackend {
     }
 }
 
+impl Drop for PocketOnnxBackend {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 type PrefetchedAudio = (String, String, PathBuf, Vec<f32>, u32);
 const PREFETCH_QUEUE_CAP: usize = 3;
 

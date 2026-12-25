@@ -26,9 +26,13 @@ pub fn write_mono_wav_16bit(path: &Path, samples: &[f32], sample_rate: u32) -> s
 fn encode_mono_wav_16bit(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     let num_channels: u16 = 1;
     let bits_per_sample: u16 = 16;
-    let byte_rate: u32 = sample_rate * num_channels as u32 * (bits_per_sample / 8) as u32;
+    let byte_rate: u32 = sample_rate
+        .saturating_mul(num_channels as u32)
+        .saturating_mul((bits_per_sample / 8) as u32);
     let block_align: u16 = num_channels * (bits_per_sample / 8);
-    let data_len: u32 = (samples.len() * 2).min(u32::MAX as usize) as u32;
+    let max_samples = (u32::MAX / 2) as usize;
+    let clamped_samples = &samples[..samples.len().min(max_samples)];
+    let data_len: u32 = (clamped_samples.len() * 2) as u32;
     let riff_len: u32 = 36u32.saturating_add(data_len);
 
     let mut out = Vec::with_capacity(44 + data_len as usize);
@@ -49,7 +53,7 @@ fn encode_mono_wav_16bit(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     // data subchunk
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
-    for &s in samples {
+    for &s in clamped_samples {
         let clamped = if s.is_finite() {
             s.clamp(-1.0, 1.0)
         } else {

@@ -48,6 +48,7 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("failed to open {}: {e}", db_path.display()))?;
+    let _ = connection.busy_timeout(std::time::Duration::from_millis(5000));
 
     let mut authors_by_book: HashMap<i64, Vec<String>> = HashMap::new();
     {

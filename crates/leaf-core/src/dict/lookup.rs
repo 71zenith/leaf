@@ -522,7 +522,12 @@ impl DictReader {
                             }
                             block.glossary_text.push_str(&r.glossary_text);
                         }
-                        if !r.def_tags.is_empty() && !block.definition_tags.contains(&r.def_tags) {
+                        if !r.def_tags.is_empty()
+                            && !block
+                                .definition_tags
+                                .split(" · ")
+                                .any(|tag| tag == r.def_tags)
+                        {
                             if !block.definition_tags.is_empty() {
                                 block.definition_tags.push_str(" · ");
                             }

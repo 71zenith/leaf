@@ -414,9 +414,10 @@ impl LoadedModel {
             return Ok((Vec::new(), self.config.sample_rate));
         }
         let tok_len = tokens.len();
-        let seconds = tok_len as f32 / self.config.tokens_per_second_estimate
-            + self.config.gen_seconds_padding;
-        let max_frames = (seconds * self.config.frame_rate).ceil().max(1.0) as usize;
+        let tps = self.config.tokens_per_second_estimate.max(0.5);
+        let fps = self.config.frame_rate.max(1.0);
+        let seconds = tok_len as f32 / tps + self.config.gen_seconds_padding.max(0.0);
+        let max_frames = (seconds * fps).ceil().clamp(1.0, 2048.0) as usize;
         let frames_after_eos = self.config.frames_after_eos.unwrap_or(2);
         let sample_rate = self.config.sample_rate;
         let std = self.config.temperature.max(0.0).sqrt();
@@ -632,10 +633,10 @@ impl LoadedModel {
             if eos_frame.is_none() && eos_logit > cfg.eos_threshold {
                 eos_frame = Some(frame);
             }
+            pcm.extend_from_slice(&extract_f32(&out, "audio")?);
             if eos_frame.is_some_and(|ef| frame >= ef + frames_after_eos) {
                 break;
             }
-            pcm.extend_from_slice(&extract_f32(&out, "audio")?);
         }
 
         Ok((pcm, sample_rate))
