@@ -739,8 +739,25 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 let max_marginalia_chars = ((marginalia_width - 4.0).max(20.0) / marginalia_advance)
                     .floor()
                     .max(4.0) as usize;
-                // Head-truncate: showing only the tail made long descriptions unreadable.
-                let m_text = super::truncate_ellipsis(&candidate.marginalia, max_marginalia_chars);
+                // Keep path filenames visible in Buffers by left-truncating the path
+                // after its format/page prefix; head-truncate normal descriptions.
+                let m_text = if picker.source == leaf_core::picker::PickerSource::Buffers
+                    && let Some((prefix, path)) = candidate.marginalia.split_once("  ")
+                {
+                    let prefix_chars = prefix.chars().count();
+                    let sep_chars = 2usize;
+                    if max_marginalia_chars > prefix_chars + sep_chars + 4 {
+                        let path_budget = max_marginalia_chars - prefix_chars - sep_chars;
+                        format!(
+                            "{prefix}  {}",
+                            super::truncate_left_ellipsis(path, path_budget)
+                        )
+                    } else {
+                        super::truncate_left_ellipsis(path, max_marginalia_chars)
+                    }
+                } else {
+                    super::truncate_ellipsis(&candidate.marginalia, max_marginalia_chars)
+                };
                 row_items = row_items.push(space::horizontal().width(Length::Fixed(gap))._boxed());
                 row_items = row_items.push(
                     container(
@@ -773,33 +790,15 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         }
     }
 
-    // 2px vertical scroll-position hairline when picker overflows.
-    let list_section: Element<'a, M> = if picker.candidates.len() > picker.visible_rows {
-        let total = picker.candidates.len() as f32;
-        let vis = picker.visible_rows.max(1) as f32;
-        let max_scroll = (total - vis).max(1.0);
-        let frac = (start_idx as f32 / max_scroll).clamp(0.0, 1.0);
-        let thumb_ratio = (vis / total).clamp(0.1, 1.0);
-        let top_gap = ((1.0 - thumb_ratio) * frac * 100.0).round() as u16;
-        let thumb_h = (thumb_ratio * 100.0).round().max(10.0) as u16;
-        let bot_gap = 100u16.saturating_sub(top_gap + thumb_h);
-        let bar = column![
-            space::vertical().height(Length::FillPortion(top_gap.max(1))),
-            container(space::horizontal().width(Length::Fixed(2.0)))
-                .width(Length::Fixed(2.0))
-                .height(Length::FillPortion(thumb_h.max(1)))
-                .style(move |_| solid_fill(marginalia_color)),
-            space::vertical().height(Length::FillPortion(bot_gap.max(1))),
-        ]
-        .width(Length::Fixed(2.0))
-        .height(Length::Fixed(visible.len() as f32 * row_h));
-        let track = container(bar)
-            .width(Length::Fixed(2.0))
-            .style(move |_| solid_fill(active_background));
-        row![list_column, track].width(Length::Fill)._boxed()
-    } else {
-        list_column._boxed()
-    };
+    let list_section: Element<'a, M> = super::with_scroll_hairline(
+        list_column._boxed(),
+        start_idx,
+        picker.visible_rows,
+        picker.candidates.len(),
+        Length::Fixed(visible.len() as f32 * row_h),
+        active_background,
+        marginalia_color,
+    );
 
     let selected_detail = picker
         .selected_candidate()

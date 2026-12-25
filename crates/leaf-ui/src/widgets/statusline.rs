@@ -129,12 +129,10 @@ pub fn statusline<'a, M: Clone + 'a>(
         let extra = item_width(eta.chars().count(), mandatory_gaps);
         if used_px + extra <= right_max_px {
             include_eta = true;
-            used_px += extra;
             mandatory_chars += eta.chars().count();
             mandatory_gaps += 1;
         }
     }
-    let _ = used_px;
 
     let mut right_row = row![].spacing(COUNTER_GAP).align_y(Vertical::Center);
     let right_chars = mandatory_chars;

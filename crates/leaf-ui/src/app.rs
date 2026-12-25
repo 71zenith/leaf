@@ -1,40 +1,37 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use futures::channel::mpsc::{Receiver, channel};
+use futures::channel::mpsc::Receiver;
 use iced::advanced::Widget as _;
 use iced::keyboard::Modifiers;
-use iced::widget::{column, container, image as iced_image, operation, row, space, stack};
+use iced::widget::{column, container, image as iced_image, row, space, stack};
 use iced::window;
 use iced::{Element, Length, Point, Size, Subscription, Task};
 
 use leaf_core::command::CommandInvocation;
-use leaf_core::config::{Config, RgbColor, XdgDirs};
+use leaf_core::config::RgbColor;
 use leaf_core::pane::{
     ComputedLayout, Pane, PaneContent, PaneId, SplitLayout, SplitSlot, compute_layout_with_metrics,
 };
 use leaf_core::render::WorkerEvent;
-use leaf_core::{AppState, EngineEffect, InputMode, NotifySeverity};
+use leaf_core::{AppState, InputMode, NotifySeverity};
 
-use crate::theme::{UiTheme, build_iced_theme, load_custom_font_bytes, to_iced_color};
-use crate::viewport::{
-    GpuSyncOp, GpuSyncQueue, PendingTextureUpload, SharedGpuSync, ViewportInteraction,
-};
+use crate::theme::{UiTheme, to_iced_color};
+use crate::viewport::{SharedGpuSync, ViewportInteraction};
 use crate::widgets::float::{FloatMessages, FloatViewport, floating_surface_card};
 use crate::widgets::header::{header_bar, pane_top_progress_strip};
 use crate::widgets::library::{LibraryAssets, library_pane_view};
 use crate::widgets::notify::notification_stack;
-use crate::widgets::picker::{PICKER_INPUT_ID, PickerFrame, PickerMessages, picker_modal};
+use crate::widgets::picker::{PickerFrame, PickerMessages, picker_modal};
 use crate::widgets::solid_fill;
 use crate::widgets::which_key::which_key_popup;
 
-use self::timers::{delayed_task, install_signal_watcher, spawn_toast_timer};
-use self::welcome::{home_username_color, random_accent_slot, resolve_username};
-
+mod boot;
 mod document_view;
+mod effects;
 mod keyboard;
 mod panes;
 mod statusline;
@@ -72,6 +69,7 @@ pub enum Message {
     OpenDialogResult(Option<PathBuf>),
     Timer(TimerKind, u64),
     SmoothScrollFrame(Instant),
+    SecondTick,
     FontLoaded(std::result::Result<(), iced::font::Error>),
     SelectionEdgeTick(leaf_core::pane::PaneId),
     HeaderMenuToggle,
@@ -128,189 +126,6 @@ pub struct LeafApp {
 }
 
 impl LeafApp {
-    fn open_initial_path(engine: &mut AppState, path: &Path, slot: SplitSlot) {
-        if let Err(err) = engine.open_path_in_slot_auto(path, slot) {
-            let label = match slot {
-                SplitSlot::Primary => "failed to open initial file",
-                SplitSlot::Secondary => "failed to open second file",
-            };
-            tracing::error!(path = %path.display(), %err, "{label}");
-            engine.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
-        }
-    }
-
-    pub fn boot(
-        xdg: XdgDirs,
-        config: Config,
-        config_error: Option<String>,
-        cli: leaf_core::cli::CliArgs,
-    ) -> (Self, Task<Message>) {
-        let (tx, rx) = channel(leaf_core::config::constants::COMPLETION_CAPACITY);
-        install_signal_watcher(tx.clone());
-        let mut engine = AppState::new(xdg, config, tx);
-        let config_source = if cli.no_config {
-            leaf_core::ConfigSource::NoConfig
-        } else if let Some(path) = cli.config_path {
-            leaf_core::ConfigSource::File(path)
-        } else {
-            leaf_core::ConfigSource::Xdg
-        };
-        engine.set_config_source(config_source);
-        let gpu_sync = Arc::new(Mutex::new(GpuSyncQueue::default()));
-
-        if let Some(err) = config_error {
-            engine.push_toast(NotifySeverity::Error, "Config error (using defaults)", err);
-        }
-
-        if let Some(first) = cli.files.first() {
-            Self::open_initial_path(&mut engine, first, SplitSlot::Primary);
-            if let Some(spec) = &cli.page {
-                let primary_id = engine.layout().active_pane(SplitSlot::Primary).id;
-                if engine.pane_has_pending_open(primary_id) {
-                    engine.set_pending_page_spec(SplitSlot::Primary, spec.clone());
-                } else if !engine.jump_to_page_spec(spec) {
-                    engine.push_toast(
-                        NotifySeverity::Warn,
-                        "Page not found",
-                        format!("Could not jump to '{spec}'"),
-                    );
-                }
-            }
-        }
-        if let Some(second) = cli.files.get(1) {
-            engine.split_active();
-            Self::open_initial_path(&mut engine, second, SplitSlot::Secondary);
-            engine.set_active_slot(SplitSlot::Primary);
-        }
-        for extra in cli.files.iter().skip(2) {
-            if let Err(err) = engine.open_background_buffer(extra) {
-                tracing::warn!(path = %extra.display(), %err, "failed to open extra CLI file");
-            }
-        }
-        if cli.files.is_empty() && !cli.library {
-            engine.restore_last_session();
-        }
-        if cli.library && cli.files.is_empty() {
-            engine.open_library_in_active_pane();
-        }
-        if cli.zen {
-            engine.set_zen_mode(true);
-        }
-
-        let mut boot_tasks = Vec::new();
-        Self::run_qa_boot_harness(&mut engine, &mut boot_tasks);
-
-        if engine.picker().is_some() {
-            boot_tasks.push(operation::focus(PICKER_INPUT_ID));
-        }
-
-        let win_w = engine.config().raw.window.width;
-        let win_h = engine.config().raw.window.height;
-        let home_accent_slot = random_accent_slot();
-        let ui_theme = Self::build_ui_theme(&engine);
-        let iced_theme = build_iced_theme(&engine.config().palette);
-        let home_user_color = home_username_color(&engine.config().palette, home_accent_slot);
-
-        let mut app = Self {
-            engine,
-            gpu_sync,
-            cover_handles: HashMap::new(),
-            last_picker_key_nav: None,
-            worker_rx_handle: WorkerStreamHandle {
-                id: 1,
-                receiver: Arc::new(Mutex::new(Some(rx))),
-            },
-            modifiers: Modifiers::empty(),
-            window_id: None,
-            window_size: Size::new(win_w, win_h),
-            cursor_pos: Point::ORIGIN,
-            username: resolve_username(),
-            home_accent_slot,
-            ui_theme,
-            iced_theme,
-            home_user_color,
-            resize_seq: 0,
-            last_anim_instant: None,
-            file_hovered: false,
-        };
-        // Flush boot-time queued effects (initial toasts) through the single delivery point.
-        let boot_flush = app.apply_effects();
-        (app, Task::batch([Task::batch(boot_tasks), boot_flush]))
-    }
-
-    /// QA-only env backdoors (`LEAF_BOOT_COMMANDS`, `LEAF_SCREENSHOT_AFTER_MS`) for
-    /// screenshot-driven visual QA; never compiled into normal builds.
-    #[cfg(feature = "qa-harness")]
-    fn apply_qa_segment(engine: &mut leaf_core::AppState, raw_cmd: &str) {
-        if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
-            engine.update_picker_query(q.to_owned());
-        } else if let Some(q) = raw_cmd.strip_prefix("search ") {
-            engine.start_search(q.to_owned());
-        } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
-            for tok in keys.split_whitespace() {
-                engine.on_visual_key(tok);
-            }
-        } else {
-            let mut parts = raw_cmd.split_whitespace();
-            if let Some(name) = parts.next() {
-                if leaf_core::command::CommandRegistry::canonical_name(name).is_none() {
-                    engine.push_toast(
-                        NotifySeverity::Warn,
-                        "Unknown boot command",
-                        name.to_owned(),
-                    );
-                } else {
-                    let args: Vec<String> = parts.map(str::to_owned).collect();
-                    engine.enqueue_command(CommandInvocation::new(name).with_args(args));
-                    engine.process_commands();
-                }
-            }
-        }
-    }
-
-    #[cfg(feature = "qa-harness")]
-    fn run_qa_boot_harness(engine: &mut leaf_core::AppState, boot_tasks: &mut Vec<Task<Message>>) {
-        if let Ok(cmds_str) = std::env::var("LEAF_BOOT_COMMANDS") {
-            // Space segments 1.5s apart: file.open is async (EPUB layout runs on the
-            // worker pool), so same-instant commands would hit the welcome pane and no-op.
-            for (idx, raw_cmd) in cmds_str
-                .split(';')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .enumerate()
-            {
-                if idx == 0 {
-                    Self::apply_qa_segment(engine, raw_cmd);
-                } else {
-                    boot_tasks.push(delayed_task(
-                        Duration::from_millis((idx as u64) * 1500),
-                        raw_cmd.to_owned(),
-                        Message::QaBootSegment,
-                    ));
-                }
-            }
-        }
-
-        if let Ok(spec) = std::env::var("LEAF_SCREENSHOT_AFTER_MS")
-            && let Some((ms_str, out_path)) = spec.split_once(':')
-            && let Ok(ms) = ms_str.parse::<u64>()
-        {
-            let path = PathBuf::from(out_path);
-            boot_tasks.push(delayed_task(
-                Duration::from_millis(ms),
-                path,
-                Message::TakeScreenshot,
-            ));
-        }
-    }
-
-    #[cfg(not(feature = "qa-harness"))]
-    fn run_qa_boot_harness(
-        _engine: &mut leaf_core::AppState,
-        _boot_tasks: &mut Vec<Task<Message>>,
-    ) {
-    }
-
     pub fn title(&self) -> String {
         let pane = self.engine.active_pane();
         if pane.is_library() {
@@ -365,12 +180,19 @@ impl LeafApp {
             handled.then_some(Message::Event(event, status))
         });
 
+        let mut subs = vec![worker_sub, events_sub];
         if self.engine.any_pane_smooth_animating() {
-            let frame_sub = window::frames().map(Message::SmoothScrollFrame);
-            Subscription::batch([worker_sub, events_sub, frame_sub])
-        } else {
-            Subscription::batch([worker_sub, events_sub])
+            subs.push(window::frames().map(Message::SmoothScrollFrame));
         }
+        if self.engine.needs_second_tick() {
+            subs.push(Subscription::run(|| {
+                futures::stream::unfold((), |()| async {
+                    timers::async_sleep(std::time::Duration::from_secs(1)).await;
+                    Some((Message::SecondTick, ()))
+                })
+            }));
+        }
+        Subscription::batch(subs)
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -516,6 +338,10 @@ impl LeafApp {
                     Task::none()
                 }
             },
+            Message::SecondTick => {
+                self.engine.tts_check_sleep_timer();
+                Task::none()
+            }
             Message::SmoothScrollFrame(now) => {
                 let dt = self
                     .last_anim_instant
@@ -672,146 +498,6 @@ impl LeafApp {
         }
     }
 
-    fn dispatch_command(&mut self, name: &str) -> Task<Message> {
-        self.engine
-            .enqueue_command(leaf_core::command::CommandInvocation::new(name));
-        self.process_engine_commands()
-    }
-
-    fn process_engine_commands(&mut self) -> Task<Message> {
-        let prev_font_path = self.engine.config().raw.theme.font_path.clone();
-        self.engine.process_commands();
-        self.finish_engine_step(prev_font_path)
-    }
-
-    fn finish_engine_step(&mut self, prev_font_path: Option<String>) -> Task<Message> {
-        self.refresh_themes();
-        self.sync_pane_viewports();
-        self.engine.stage_visible_gpu_tiles(false);
-        let mut task = self.apply_effects();
-        if self.engine.config().raw.theme.font_path != prev_font_path
-            && let Some(bytes) = self
-                .engine
-                .config()
-                .raw
-                .theme
-                .font_path
-                .as_deref()
-                .and_then(load_custom_font_bytes)
-        {
-            task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
-        }
-        self.focus_picker_if_open(task)
-    }
-
-    /// An open picker owns input focus, so every command re-focuses its input;
-    /// this also picks up a generation swap after a query rewrite.
-    fn focus_picker_if_open(&self, task: Task<Message>) -> Task<Message> {
-        if self.engine.picker().is_some() {
-            Task::batch([task, operation::focus(PICKER_INPUT_ID)])
-        } else {
-            task
-        }
-    }
-
-    fn apply_effects(&mut self) -> Task<Message> {
-        let effects = self.engine.drain_pending_effects();
-        let mut tasks = Vec::new();
-        for effect in effects {
-            match effect {
-                EngineEffect::Quit => {
-                    self.engine.shutdown_flush();
-                    tasks.push(iced::exit());
-                }
-                EngineEffect::OpenFileDialog => {
-                    tasks.push(Task::perform(
-                        async move {
-                            let (tx, rx) = futures::channel::oneshot::channel();
-                            std::thread::spawn(move || {
-                                let picked = rfd::FileDialog::new()
-                                    .add_filter("Documents & Comics", &["pdf", "epub", "cbz"])
-                                    .pick_file();
-                                let _ = tx.send(picked);
-                            });
-                            rx.await.ok().flatten()
-                        },
-                        Message::OpenDialogResult,
-                    ));
-                }
-                EngineEffect::TileEvicted(evictions) => {
-                    if !evictions.is_empty() {
-                        let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-                        sync.ops.extend(evictions.into_iter().map(GpuSyncOp::Evict));
-                    }
-                }
-                EngineEffect::ClearAllTiles => {
-                    let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-                    sync.ops.push(GpuSyncOp::ClearAll);
-                }
-                EngineEffect::UploadTile {
-                    tile_id,
-                    width,
-                    height,
-                    rgba,
-                } => {
-                    let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
-                    sync.ops.push(GpuSyncOp::Upload(PendingTextureUpload {
-                        tile_id,
-                        width,
-                        height,
-                        rgba,
-                    }));
-                }
-                EngineEffect::Toast(toast) => {
-                    tasks.push(spawn_toast_timer(&toast));
-                }
-                EngineEffect::CopyToClipboard(text) => {
-                    tasks.push(iced::clipboard::write(text).map(|_| Message::Noop));
-                }
-                EngineEffect::CopyImageToClipboard {
-                    rgba,
-                    width,
-                    height,
-                } => {
-                    let image = iced::clipboard::Image {
-                        rgba: rgba.to_vec().into(),
-                        size: iced::Size { width, height },
-                    };
-                    tasks.push(
-                        iced::clipboard::write(iced::clipboard::Content::Image(image))
-                            .map(|_| Message::Noop),
-                    );
-                }
-                EngineEffect::StartHoverGraceTimer(seq) => {
-                    tasks.push(self.spawn_hover_grace_timer(seq));
-                }
-                EngineEffect::StartWhichKeyTimer { seq, delay_ms } => {
-                    tasks.push(delayed_task(Duration::from_millis(delay_ms), seq, |s| {
-                        Message::Timer(TimerKind::WhichKey, s)
-                    }));
-                }
-                EngineEffect::ScheduleSearchDebounce { seq, delay_ms } => {
-                    tasks.push(delayed_task(Duration::from_millis(delay_ms), seq, |s| {
-                        Message::Timer(TimerKind::SearchDebounce, s)
-                    }));
-                }
-                EngineEffect::ScheduleSelectionEdgeTick { pane_id, delay_ms } => {
-                    tasks.push(delayed_task(
-                        Duration::from_millis(delay_ms),
-                        pane_id,
-                        Message::SelectionEdgeTick,
-                    ));
-                }
-                EngineEffect::ScheduleDiscordDebounce { seq, delay_secs } => {
-                    tasks.push(delayed_task(Duration::from_secs(delay_secs), seq, |s| {
-                        Message::Timer(TimerKind::DiscordDebounce, s)
-                    }));
-                }
-            }
-        }
-        Task::batch(tasks)
-    }
-
     pub fn view(&self) -> Element<'_, Message> {
         let ui = &self.ui_theme;
         let active_pane = self.engine.active_pane();
@@ -822,14 +508,13 @@ impl LeafApp {
         let mut base_column = column![].width(Length::Fill).height(Length::Fill);
 
         if self.header_visible() {
-            let lib_sub = active_pane.library().and_then(|l| l.status_filter_badge());
             let (title, chapter) = if let Some(buffer) = active_buffer {
                 (
                     Some(buffer.title.as_str()),
                     buffer.chapter_title(active_pane.active_page),
                 )
             } else if active_pane.is_library() {
-                (None, lib_sub.as_deref())
+                (Some("LIBRARY"), None)
             } else {
                 (None, None)
             };
@@ -1038,18 +723,35 @@ impl LeafApp {
                     }
                     layers
                 }
-                (PaneContent::Library(library), _, _) => vec![library_pane_view(
-                    ui,
-                    pane.id,
-                    library,
-                    pane.last_viewport,
-                    LibraryAssets {
-                        format_priority: &self.engine.config().raw.calibre.format_priority,
-                        covers: &self.cover_handles,
-                    },
-                    Message::LibraryClickItem,
-                    Message::LibraryFocusPane(pane.id),
-                )],
+                (PaneContent::Library(library), _, _) => {
+                    let lib_hints: Option<std::collections::HashMap<String, String>> = self
+                        .engine
+                        .link_hints()
+                        .as_ref()
+                        .filter(|h| h.pane_id == pane.id)
+                        .map(|h| {
+                            h.matching_items()
+                                .filter_map(|it| {
+                                    it.library_key
+                                        .as_ref()
+                                        .map(|k| (k.clone(), it.label.clone()))
+                                })
+                                .collect()
+                        });
+                    vec![library_pane_view(
+                        ui,
+                        pane.id,
+                        library,
+                        pane.last_viewport,
+                        LibraryAssets {
+                            format_priority: &self.engine.config().raw.calibre.format_priority,
+                            covers: &self.cover_handles,
+                            hints: lib_hints.as_ref(),
+                        },
+                        Message::LibraryClickItem,
+                        Message::LibraryFocusPane(pane.id),
+                    )]
+                }
                 // While an async open is in flight, show void instead of the welcome screen.
                 _ if self.engine.pane_has_pending_open(pane.id) => {
                     let void_color = to_iced_color(ui.palette.base00);

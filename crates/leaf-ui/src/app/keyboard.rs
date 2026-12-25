@@ -5,8 +5,6 @@ use iced::keyboard::{self, Modifiers};
 use iced::mouse;
 use iced::window;
 
-use leaf_core::keymap::OverlayTier;
-
 use crate::input::{physical_key_to_code, to_raw_key_input};
 
 use super::timers::delayed_task;
@@ -31,10 +29,6 @@ impl LeafApp {
             let delta = idx as isize - picker.selected as isize;
             self.engine.move_picker_selection(delta);
         }
-    }
-
-    pub(super) fn current_overlay_tier(&self) -> OverlayTier {
-        self.engine.overlay_tier()
     }
 
     /// Arm autorepeat suppression after a modal transition so held-key repeats cannot re-fire it.
@@ -75,15 +69,8 @@ impl LeafApp {
                     iced::advanced::input_method::Event::Closed => {
                         self.engine.input_router_mut().ime_preedit_active = false;
                     }
-                    iced::advanced::input_method::Event::Commit(text) => {
+                    iced::advanced::input_method::Event::Commit(_) => {
                         self.engine.input_router_mut().ime_preedit_active = false;
-                        if self.current_overlay_tier() == OverlayTier::None
-                            && self.engine.is_library_filter_editing()
-                        {
-                            for ch in text.chars().filter(|c| !c.is_control()) {
-                                self.engine.handle_library_filter_char(ch);
-                            }
-                        }
                     }
                     _ => {}
                 }

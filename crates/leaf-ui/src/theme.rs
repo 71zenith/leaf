@@ -64,7 +64,7 @@ pub fn load_custom_font_bytes(font_path: &str) -> Option<Vec<u8>> {
     match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),
         Err(err) => {
-            tracing::warn!(%err, path = %path.display(), "theme.font_path unreadable; using bundled font");
+            tracing::warn!(%err, path = %path.display(), "theme.font_path unreadable; using system monospace font");
             None
         }
     }

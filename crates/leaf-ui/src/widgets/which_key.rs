@@ -108,20 +108,8 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
     }
 
     let prefix_str = prefix.join(" ");
-    let group_hint = match prefix_str.as_str() {
-        "SPC" => Some("leader"),
-        "SPC a" => Some("TTS"),
-        "SPC e" => Some("session"),
-        "SPC f" => Some("file"),
-        "SPC h" => Some("highlights"),
-        "SPC o" => Some("OCR"),
-        "SPC s" => Some("search"),
-        "SPC t" => Some("toggles"),
-        "SPC u" => Some("UI"),
-        "SPC w" => Some("windows"),
-        _ => None,
-    };
-    let header_label = match group_hint {
+    let hint_key = prefix.last().map(String::as_str).unwrap_or("");
+    let header_label = match leaf_core::keymap::group_hint(hint_key) {
         Some(hint) => format!("{prefix_str} · {hint}"),
         None => prefix_str,
     };

@@ -123,7 +123,7 @@ impl LeafApp {
                 .engine
                 .statusline_session_and_eta(buffer, pane.active_page);
         } else if let Some(library) = pane.library() {
-            if library.filter_locked {
+            if !library.filter_query.is_empty() {
                 data.filter_label = library.status_filter_badge();
             }
             let view_label = match library.view_mode {
@@ -131,7 +131,13 @@ impl LeafApp {
                 leaf_core::config::LibraryViewMode::List => "LIST",
             };
             data.scroll_flags = vec![view_label];
-            data.physical_page_label = format!("{} books", library.total_visible_items());
+            let visible = library.total_visible_items();
+            let total = library.all_items.len();
+            data.physical_page_label = if !library.filter_query.is_empty() && visible != total {
+                format!("{visible} / {total} books")
+            } else {
+                format!("{visible} books")
+            };
         }
 
         statusline(

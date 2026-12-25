@@ -57,6 +57,67 @@ pub fn truncate_left_ellipsis(s: &str, max_chars: usize) -> String {
     out
 }
 
+/// Truncate `s` to `max_chars`, keeping a trailing numeric token (e.g. `V11.5`,
+/// `V4.5`) visible with a middle ellipsis when present.
+pub fn truncate_preserve_suffix(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    if max_chars <= 5 {
+        return truncate_ellipsis(s, max_chars);
+    }
+    if let Some((head, tail)) = s.rsplit_once(' ') {
+        let tail_len = tail.chars().count();
+        let has_digit = tail.chars().any(|c| c.is_ascii_digit());
+        if has_digit && tail_len > 0 && tail_len + 2 < max_chars {
+            let head_budget = max_chars - tail_len - 2;
+            let prefix: String = head.chars().take(head_budget).collect();
+            return format!("{prefix}… {tail}");
+        }
+    }
+    truncate_ellipsis(s, max_chars)
+}
+
+/// 2px vertical scroll-position hairline placed along the right edge of overflowing lists.
+#[allow(clippy::too_many_arguments)]
+pub fn with_scroll_hairline<'a, M: 'a>(
+    content: Element<'a, M>,
+    start: usize,
+    visible: usize,
+    total: usize,
+    height: Length,
+    track_color: Color,
+    thumb_color: Color,
+) -> Element<'a, M> {
+    if total <= visible {
+        return content;
+    }
+    let max_scroll = total.saturating_sub(visible).max(1) as f32;
+    let frac = (start as f32 / max_scroll).clamp(0.0, 1.0);
+    let thumb_ratio = (visible.max(1) as f32 / total as f32).clamp(0.1, 1.0);
+    let top_gap = ((1.0 - thumb_ratio) * frac * 100.0).round() as u16;
+    let thumb_h = (thumb_ratio * 100.0).round().max(10.0) as u16;
+    let bot_gap = 100u16.saturating_sub(top_gap + thumb_h);
+    let bar = iced::widget::column![
+        space::vertical().height(Length::FillPortion(top_gap.max(1))),
+        container(space::horizontal().width(Length::Fixed(2.0)))
+            .width(Length::Fixed(2.0))
+            .height(Length::FillPortion(thumb_h.max(1)))
+            .style(move |_| solid_fill(thumb_color)),
+        space::vertical().height(Length::FillPortion(bot_gap.max(1))),
+    ]
+    .width(Length::Fixed(2.0))
+    .height(height);
+    let track = container(bar)
+        .width(Length::Fixed(2.0))
+        .height(height)
+        .style(move |_| solid_fill(track_color));
+    iced::widget::row![content, track]
+        .width(Length::Fill)
+        .height(Length::Shrink)
+        ._boxed()
+}
+
 /// Flat solid container fill: no border, shadow, or radius (AGENTS.md).
 pub fn solid_fill(color: Color) -> container::Style {
     container::Style {
@@ -112,24 +173,43 @@ pub fn progress_bar_strip<'a, M: 'a>(
 
 struct ClipLayer<'a, M> {
     inner: Element<'a, M>,
+    offset_y: Option<f32>,
 }
 
-/// Hardware-clipped layer wrapper: in Iced 0.14 `container().clip(true)` only narrows
-/// `viewport` without a GPU scissor, so images and overflowing text can bleed out.
-pub fn clip_layer<'a, M: 'a>(inner: Element<'a, M>) -> Element<'a, M> {
-    ClipLayer { inner }._boxed()
+/// Hardware-clipped layer wrapper with vertical scroll translation for virtualized lists.
+/// In Iced 0.14 `container().clip(true)` only narrows `viewport` without a GPU scissor,
+/// so images and overflowing text can bleed out.
+pub fn clip_layer_offset<'a, M: 'a>(inner: Element<'a, M>, offset_y: f32) -> Element<'a, M> {
+    ClipLayer {
+        inner,
+        offset_y: Some(offset_y),
+    }
+    ._boxed()
 }
 
 impl<'a, M: 'a> widget::Meta for ClipLayer<'a, M> {}
 
 impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
     fn size(&self) -> Size<Length> {
-        self.inner.size()
+        if self.offset_y.is_some() {
+            Size::new(Length::Fill, Length::Fill)
+        } else {
+            self.inner.size()
+        }
     }
 
     fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
-        self.inner.layout(&mut tree.children[0], renderer, limits);
-        tree.size = tree.children[0].size;
+        if let Some(offset_y) = self.offset_y {
+            let max = limits.bounds();
+            let child_limits = layout::Limits::new(Size::ZERO, Size::new(max.width, f32::INFINITY));
+            self.inner
+                .layout(&mut tree.children[0], renderer, &child_limits);
+            tree.children[0].translation = iced::Vector::new(0.0, -offset_y);
+            tree.size = max;
+        } else {
+            self.inner.layout(&mut tree.children[0], renderer, limits);
+            tree.size = tree.children[0].size;
+        }
     }
 
     fn draw(

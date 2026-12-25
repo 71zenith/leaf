@@ -178,7 +178,7 @@ impl LeafApp {
             let resume_rule = container(crate::widgets::hairline_h(rule_color, ui.hairline()))
                 .width(Length::Fixed(rule_width))
                 ._boxed();
-            let display_title = crate::widgets::truncate_ellipsis(&title, 34);
+            let display_title = crate::widgets::truncate_ellipsis(&title, 56);
             let mut resume_row = row![
                 text("LAST")
                     .font(bold_font)

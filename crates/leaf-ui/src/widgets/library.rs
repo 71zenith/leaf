@@ -1,145 +1,9 @@
 use std::collections::HashMap;
 
-use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{self, Tree, Widget};
-use iced::advanced::{Renderer as _, Shell, renderer};
+use iced::advanced::widget::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
-use iced::mouse;
 use iced::widget::{column, container, image as iced_image, mouse_area, row, space, stack, text};
-use iced::{Background, ContentFit, Element, Event, Length, Padding, Rectangle, Size};
-
-struct VerticalOffset<'a, M> {
-    inner: Element<'a, M>,
-    offset_y: f32,
-}
-
-impl<'a, M: 'a> widget::Meta for VerticalOffset<'a, M> {}
-
-impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for VerticalOffset<'a, M> {
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fill)
-    }
-
-    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
-        let max = limits.bounds();
-        let child_limits = layout::Limits::new(Size::ZERO, Size::new(max.width, f32::INFINITY));
-        self.inner
-            .layout(&mut tree.children[0], renderer, &child_limits);
-        tree.children[0].translation = iced::Vector::new(0.0, -self.offset_y);
-        tree.size = max;
-    }
-
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut iced::Renderer,
-        theme: &iced::Theme,
-        style: &renderer::Style,
-        layout: Layout,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        let Some(clipped) = layout.bounds().intersection(viewport) else {
-            return;
-        };
-        if let Some((child_layout, _)) = layout.iter(&tree.children).next() {
-            renderer.with_layer(clipped, |renderer| {
-                self.inner.draw(
-                    &tree.children[0],
-                    renderer,
-                    theme,
-                    style,
-                    child_layout,
-                    cursor,
-                    &clipped,
-                );
-            });
-        }
-    }
-
-    fn diff(&mut self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_mut(&mut self.inner));
-    }
-
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout,
-        viewport: &Rectangle,
-        renderer: &iced::Renderer,
-        operation: &mut dyn widget::Operation,
-    ) {
-        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
-            self.inner
-                .operate(child_tree, child_layout, viewport, renderer, operation);
-        }
-    }
-
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout,
-        cursor: mouse::Cursor,
-        renderer: &iced::Renderer,
-        shell: &mut Shell<'_, M>,
-        viewport: &Rectangle,
-    ) {
-        let clipped_rect = layout.bounds().intersection(viewport);
-        let clipped_cursor = if clipped_rect.is_some_and(|r| cursor.is_over(r)) {
-            cursor
-        } else {
-            mouse::Cursor::Unavailable
-        };
-        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
-            let eff_vp = clipped_rect.unwrap_or(Rectangle::with_size(Size::ZERO));
-            self.inner.update(
-                child_tree,
-                event,
-                child_layout,
-                clipped_cursor,
-                renderer,
-                shell,
-                &eff_vp,
-            );
-        }
-    }
-
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &iced::Renderer,
-    ) -> mouse::Interaction {
-        let Some(clipped) = layout.bounds().intersection(viewport) else {
-            return mouse::Interaction::None;
-        };
-        if !cursor.is_over(clipped) {
-            return mouse::Interaction::None;
-        }
-        layout
-            .iter(&tree.children)
-            .next()
-            .map(|(child_layout, _)| {
-                self.inner.mouse_interaction(
-                    &tree.children[0],
-                    child_layout,
-                    cursor,
-                    &clipped,
-                    renderer,
-                )
-            })
-            .unwrap_or(mouse::Interaction::None)
-    }
-}
-
-impl<'a, M: 'a> From<VerticalOffset<'a, M>> for Element<'a, M> {
-    fn from(w: VerticalOffset<'a, M>) -> Self {
-        w._boxed()
-    }
-}
+use iced::{Background, ContentFit, Element, Length, Padding};
 
 use leaf_core::config::LibraryViewMode;
 use leaf_core::library::{
@@ -157,6 +21,7 @@ use crate::theme::{
 pub struct LibraryAssets<'a> {
     pub format_priority: &'a [String],
     pub covers: &'a HashMap<String, iced_image::Handle>,
+    pub hints: Option<&'a HashMap<String, String>>,
 }
 
 /// One library item as drawn in a grid card or list row.
@@ -165,6 +30,7 @@ struct ItemCard<'a> {
     section_kind: leaf_core::library::SectionKind,
     selected: bool,
     cover_handle: Option<iced_image::Handle>,
+    hint_label: Option<&'a str>,
 }
 
 /// Resolved colors and hairline width for a list row.
@@ -192,12 +58,12 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     let LibraryAssets {
         format_priority,
         covers,
+        hints,
     } = assets;
     let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
     let void_background = to_iced_color(palette.base00);
-    let surface = to_iced_color(palette.base01);
     let selected_background = to_iced_color(palette.base02);
     let divider_color = to_iced_color(palette.base03);
     let accent = to_iced_color(palette.base0d);
@@ -207,8 +73,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     let muted_foreground = to_iced_color(palette.base0f);
 
     let (pane_w, pane_h) = pane_size;
-    let filter_bar_h = if library.filter_editing { 26.0 } else { 0.0 };
-    let body_h = (pane_h - filter_bar_h).max(80.0);
+    let body_h = pane_h.max(80.0);
     let inner_w = (pane_w - SPACING_LG * 2.0).max(160.0);
     let cols = library.cols_for_width(pane_w);
     let selected_key = library.selected_key.as_deref();
@@ -316,6 +181,8 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                             let item = &library.all_items[item_idx];
                             let is_selected = selected_key == Some(item.key.as_str());
                             let cover_handle = covers.get(&item.key).cloned();
+                            let hint_label =
+                                hints.and_then(|h| h.get(&item.key).map(String::as_str));
                             cards_row = cards_row.push(grid_card(
                                 ui,
                                 pane_id,
@@ -324,6 +191,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                     section_kind: section.kind,
                                     selected: is_selected,
                                     cover_handle,
+                                    hint_label,
                                 },
                                 (card_w, cover_h),
                                 format_priority,
@@ -341,6 +209,8 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                             let item = &library.all_items[item_idx];
                             let is_selected = selected_key == Some(item.key.as_str());
                             let cover_handle = covers.get(&item.key).cloned();
+                            let hint_label =
+                                hints.and_then(|h| h.get(&item.key).map(String::as_str));
                             content = content.push(list_row(
                                 ui,
                                 pane_id,
@@ -349,6 +219,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                     section_kind: section.kind,
                                     selected: is_selected,
                                     cover_handle,
+                                    hint_label,
                                 },
                                 (inner_w, label_advance),
                                 format_priority,
@@ -378,67 +249,23 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         let offset_y = first_drawn_y
             .map(|y0| (vis_top - y0).max(0.0))
             .unwrap_or(0.0);
-        let shifted: Element<'a, M> = VerticalOffset {
-            inner: content._boxed(),
-            offset_y,
-        }
-        ._boxed();
-
-        // Hardware-clip the scrolling body to the pane area (on top of VerticalOffset's
-        // layer clip) so edge rows cannot bleed into the header or statusline.
-        super::clip_layer(
-            container(shifted)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding([0.0, SPACING_LG])
-                .clip(true)
-                ._boxed(),
-        )
+        let grid_row_w =
+            cols as f32 * library.card_width + cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP;
+        let horiz_pad = if library.view_mode == LibraryViewMode::Grid {
+            SPACING_LG + ((inner_w - grid_row_w).max(0.0) * 0.5).floor()
+        } else {
+            SPACING_LG
+        };
+        let shifted = super::clip_layer_offset(content._boxed(), offset_y);
+        container(shifted)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([0.0, horiz_pad])
+            .clip(true)
+            ._boxed()
     };
 
-    let mut root_column = column![body].width(Length::Fill).height(Length::Fill);
-
-    if library.filter_editing {
-        let match_count = format!("{} matches", library.total_visible_items());
-        let match_count_width =
-            match_count.chars().count() as f32 * ui.char_advance(ui.sizes.chrome);
-        let prompt_avail = (inner_w - match_count_width - SPACING_LG).max(40.0);
-        let max_prompt_chars = (prompt_avail / ui.char_advance(ui.sizes.picker))
-            .floor()
-            .max(8.0) as usize;
-        let raw_prompt = format!("/ {}_", library.filter_query);
-        let prompt_line = super::truncate_left_ellipsis(&raw_prompt, max_prompt_chars);
-        let bar_content = container(
-            row![
-                container(
-                    text(prompt_line)
-                        .font(font)
-                        .size(ui.sizes.picker)
-                        .color(active_foreground)
-                        .wrapping(text::Wrapping::None),
-                )
-                .width(Length::Fill)
-                .clip(true),
-                text(match_count)
-                    .font(font)
-                    .size(ui.sizes.chrome)
-                    .color(secondary_foreground)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(SPACING_SM)
-            .align_y(Vertical::Center),
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed((26.0 - hairline).max(1.0)))
-        .padding([0.0, SPACING_MD])
-        .align_y(Vertical::Center)
-        .clip(true)
-        .style(move |_| solid_fill(surface));
-        let filter_bar = column![super::hairline_h(accent, hairline), bar_content]
-            .width(Length::Fill)
-            .height(Length::Fixed(26.0));
-        root_column = root_column.push(filter_bar._boxed());
-    }
+    let root_column = column![body].width(Length::Fill).height(Length::Fill);
 
     mouse_area(
         container(root_column)
@@ -511,6 +338,7 @@ fn grid_card<'a, M: Clone + 'a>(
         section_kind,
         selected,
         cover_handle,
+        hint_label,
     } = card;
     let palette = &ui.palette;
     let hairline = ui.hairline();
@@ -575,7 +403,18 @@ fn grid_card<'a, M: Clone + 'a>(
         ._boxed()
     };
 
-    let well: Element<'a, M> = if item.progress > 0.001 {
+    let well: Element<'a, M> = if let Some(hint) = hint_label {
+        let badge_layer = container(hint_badge(ui, hint, hairline))
+            .width(Length::Fill)
+            .height(Length::Fixed(cover_h))
+            .padding(SPACING_XS)
+            .align_x(Horizontal::Left)
+            .align_y(Vertical::Top);
+        stack([cover_el, badge_layer._boxed()])
+            .width(Length::Fill)
+            .height(Length::Fixed(cover_h))
+            ._boxed()
+    } else if item.progress > 0.001 {
         let prog_strip = container(super::progress_bar_strip(
             item.progress,
             card_w - hairline * 2.0,
@@ -665,6 +504,7 @@ fn list_row<'a, M: Clone + 'a>(
         section_kind,
         selected,
         cover_handle,
+        hint_label,
     } = card;
     let RowStyle {
         selected_background,
@@ -716,8 +556,16 @@ fn list_row<'a, M: Clone + 'a>(
             ._boxed()
     };
 
-    let show_vol = inner_w >= 320.0;
-    let reserved_w = if show_vol { 230.0 } else { 145.0 };
+    let show_vol = inner_w >= 380.0;
+    let sub_adv = ui.char_advance(ui.sizes.chrome).max(1.0);
+    let vol_w = (sub_adv * 10.0).ceil().max(88.0);
+    let fmt_w = (sub_adv * 16.0).ceil().max(132.0);
+    let col_gap = SPACING_MD;
+    let reserved_w = if show_vol {
+        vol_w + fmt_w + col_gap + 64.0
+    } else {
+        fmt_w + 56.0
+    };
     let title_budget = ((inner_w - reserved_w) / label_advance).floor().max(8.0) as usize;
     let title_color = if item.is_missing() {
         muted_foreground
@@ -754,9 +602,8 @@ fn list_row<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .clip(true);
 
-    let sub_adv = ui.char_advance(ui.sizes.chrome).max(1.0);
-    let vol_chars = (76.0 / sub_adv).floor().max(5.0) as usize;
-    let fmt_chars = (86.0 / sub_adv).floor().max(6.0) as usize;
+    let vol_chars = ((vol_w - 6.0) / sub_adv).floor().max(6.0) as usize;
+    let fmt_chars = ((fmt_w - 6.0) / sub_adv).floor().max(8.0) as usize;
     let volume_text = super::truncate_ellipsis(&item.list_volume_column(section_kind), vol_chars);
     let format_progress =
         super::truncate_ellipsis(&item.list_format_progress(format_priority), fmt_chars);
@@ -766,22 +613,31 @@ fn list_row<'a, M: Clone + 'a>(
         space::horizontal().width(Length::Fixed(SPACING_SM)),
         mini_cover,
         space::horizontal().width(Length::Fixed(SPACING_MD)),
-        title_block,
     ];
-    if show_vol {
-        main_row = main_row.push(
-            container(
-                text(volume_text)
-                    .font(font)
-                    .size(ui.sizes.chrome)
-                    .color(secondary_foreground)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fixed(80.0))
-            .align_x(Horizontal::Right)
-            .clip(true)
-            ._boxed(),
+    if let Some(hint) = hint_label {
+        main_row = main_row.push(hint_badge(ui, hint, hairline)).push(
+            space::horizontal()
+                .width(Length::Fixed(SPACING_SM))
+                ._boxed(),
         );
+    }
+    main_row = main_row.push(title_block._boxed());
+    if show_vol {
+        main_row = main_row
+            .push(
+                container(
+                    text(volume_text)
+                        .font(font)
+                        .size(ui.sizes.chrome)
+                        .color(secondary_foreground)
+                        .wrapping(text::Wrapping::None),
+                )
+                .width(Length::Fixed(vol_w))
+                .align_x(Horizontal::Right)
+                .clip(true)
+                ._boxed(),
+            )
+            .push(space::horizontal().width(Length::Fixed(col_gap))._boxed());
     }
     let main_row = main_row
         .push(
@@ -796,7 +652,7 @@ fn list_row<'a, M: Clone + 'a>(
                     })
                     .wrapping(text::Wrapping::None),
             )
-            .width(Length::Fixed(90.0))
+            .width(Length::Fixed(fmt_w))
             .align_x(Horizontal::Right)
             .clip(true)
             ._boxed(),
@@ -830,6 +686,25 @@ fn list_row<'a, M: Clone + 'a>(
     ._boxed()
 }
 
+fn hint_badge<'a, M: 'a>(ui: &UiTheme, hint: &str, hairline: f32) -> Element<'a, M> {
+    let badge_bg = to_iced_color(ui.palette.base0a);
+    let badge_fg = to_iced_color(ui.palette.base00);
+    container(
+        text(hint.to_ascii_uppercase())
+            .font(ui.bold_font())
+            .size(ui.sizes.picker_marginalia())
+            .color(badge_fg)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([1.0, 5.0])
+    .style(move |_| container::Style {
+        background: Some(Background::Color(badge_bg)),
+        border: sharp_border(badge_fg, hairline),
+        ..Default::default()
+    })
+    ._boxed()
+}
+
 fn wrap_two_lines(s: &str, max_per_line: usize) -> (String, String) {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max_per_line {
@@ -851,6 +726,6 @@ fn wrap_two_lines(s: &str, max_per_line: usize) -> (String, String) {
         .collect::<String>()
         .trim_start()
         .to_owned();
-    let line2 = super::truncate_ellipsis(&rest, max_per_line);
+    let line2 = super::truncate_preserve_suffix(&rest, max_per_line);
     (line1, line2)
 }
