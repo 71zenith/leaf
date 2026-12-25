@@ -71,51 +71,17 @@ pub struct HighlightEntry {
     pub created_at: i64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct HighlightFile {
-    next_id: u64,
-    entries: Vec<HighlightEntry>,
-}
-
-/// Persistent JSON store for document highlights and short notes.
+/// In-memory highlight cache synced to SQLite `state.db` through `StoreHandle`.
 #[derive(Debug, Clone)]
 pub struct HighlightStore {
-    path: PathBuf,
     entries: Vec<HighlightEntry>,
     next_id: u64,
 }
 
 impl HighlightStore {
-    pub fn load(path: PathBuf) -> Self {
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Self {
-                path,
-                entries: Vec::new(),
-                next_id: 1,
-            };
-        };
-        let parsed = serde_json::from_str::<HighlightFile>(&raw).unwrap_or_default();
-        let next_id = parsed
-            .next_id
-            .max(parsed.entries.iter().map(|e| e.id + 1).max().unwrap_or(1));
-        Self {
-            path,
-            entries: parsed.entries,
-            next_id,
-        }
-    }
-
-    pub fn save(&self) {
-        let file = HighlightFile {
-            next_id: self.next_id,
-            entries: self.entries.clone(),
-        };
-        if let Ok(json) = serde_json::to_string_pretty(&file) {
-            if let Some(parent) = self.path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(&self.path, json);
-        }
+    pub fn from_entries(entries: Vec<HighlightEntry>) -> Self {
+        let next_id = entries.iter().map(|e| e.id + 1).max().unwrap_or(1);
+        Self { entries, next_id }
     }
 
     pub fn add(
@@ -162,18 +128,13 @@ impl HighlightStore {
             created_at,
         };
         self.entries.push(entry.clone());
-        self.save();
         entry
     }
 
     pub fn delete(&mut self, id: u64) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.id != id);
-        let removed = self.entries.len() < before;
-        if removed {
-            self.save();
-        }
-        removed
+        self.entries.len() < before
     }
 
     pub fn remove_last_on_page(&mut self, doc_path: &Path, page: u32) -> Option<HighlightEntry> {
@@ -181,9 +142,7 @@ impl HighlightStore {
             .entries
             .iter()
             .rposition(|e| e.doc_path == doc_path && e.page == page)?;
-        let entry = self.entries.remove(pos);
-        self.save();
-        Some(entry)
+        Some(self.entries.remove(pos))
     }
 
     /// Update the color of the last highlight on `page`, returning the new entry.
@@ -199,9 +158,7 @@ impl HighlightStore {
             .rposition(|e| e.doc_path == doc_path && e.page == page)?;
         let entry = &mut self.entries[pos];
         entry.color = color.unwrap_or_else(|| entry.color.next());
-        let updated = entry.clone();
-        self.save();
-        Some(updated)
+        Some(entry.clone())
     }
 
     pub fn for_doc(&self, doc_path: &Path) -> Vec<HighlightEntry> {
@@ -288,12 +245,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn add_persist_reload_delete_and_export_markdown() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let store_path = dir.path().join("highlights.json");
+    fn add_reload_delete_and_export_markdown() {
         let doc = PathBuf::from("/tmp/book.pdf");
 
-        let mut store = HighlightStore::load(store_path.clone());
+        let mut store = HighlightStore::from_entries(Vec::new());
         let h1 = store.add(
             doc.clone(),
             2,
@@ -311,7 +266,7 @@ mod tests {
             101,
         );
 
-        let reloaded = HighlightStore::load(store_path);
+        let reloaded = HighlightStore::from_entries(store.all().to_vec());
         let items = reloaded.for_doc(&doc);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].page, 0);
@@ -327,7 +282,9 @@ mod tests {
 
         assert!(store.delete(h1.id));
         assert_eq!(
-            HighlightStore::load(store.path.clone()).for_doc(&doc).len(),
+            HighlightStore::from_entries(store.all().to_vec())
+                .for_doc(&doc)
+                .len(),
             1
         );
     }

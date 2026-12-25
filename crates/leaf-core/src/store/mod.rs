@@ -84,6 +84,7 @@ pub struct InitialStoreData {
     pub workspaces: std::collections::BTreeMap<String, WorkspaceRecord>,
     pub session_history: Vec<SessionRecord>,
     pub command_frecency: HashMap<String, (u32, i64)>,
+    pub highlights: Vec<crate::highlights::HighlightEntry>,
 }
 
 enum StoreMsg {
@@ -117,6 +118,8 @@ enum StoreMsg {
         command: String,
         last_used_at: i64,
     },
+    UpsertHighlight(crate::highlights::HighlightEntry),
+    DeleteHighlight(u64),
     DeleteDocState(PathBuf),
     Flush(SyncSender<()>),
     Shutdown(SyncSender<()>),
@@ -265,6 +268,37 @@ impl StoreHandle {
                                 tracing::error!(%e, %command, "sqlite command frecency write failed");
                             }
                         }
+                        Ok(StoreMsg::UpsertHighlight(entry)) => {
+                            let rects_json =
+                                serde_json::to_string(&entry.rects).unwrap_or_else(|_| "[]".to_owned());
+                            if let Err(e) = conn.execute(
+                                "INSERT INTO highlights (id, doc_path, page, rects_json, text, note, color, created_at)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                                 ON CONFLICT(id) DO UPDATE SET
+                                    color = excluded.color,
+                                    note = excluded.note",
+                                params![
+                                    entry.id as i64,
+                                    path_param(&entry.doc_path),
+                                    entry.page as i64,
+                                    rects_json,
+                                    entry.text,
+                                    entry.note,
+                                    entry.color.label(),
+                                    entry.created_at,
+                                ],
+                            ) {
+                                tracing::error!(%e, id = entry.id, "sqlite highlight upsert failed");
+                            }
+                        }
+                        Ok(StoreMsg::DeleteHighlight(id)) => {
+                            if let Err(e) = conn.execute(
+                                "DELETE FROM highlights WHERE id = ?1",
+                                params![id as i64],
+                            ) {
+                                tracing::error!(%e, id, "sqlite highlight delete failed");
+                            }
+                        }
                         Ok(StoreMsg::DeleteDocState(file_path)) => {
                             pending_docs.remove(&file_path);
                             if let Err(e) = delete_doc_state_row(&conn, &file_path) {
@@ -383,6 +417,14 @@ impl StoreHandle {
         });
     }
 
+    pub fn upsert_highlight(&self, entry: crate::highlights::HighlightEntry) {
+        self.send_logged(StoreMsg::UpsertHighlight(entry));
+    }
+
+    pub fn delete_highlight(&self, id: u64) {
+        self.send_logged(StoreMsg::DeleteHighlight(id));
+    }
+
     pub fn delete_doc_state(&self, file_path: PathBuf) {
         self.send_logged(StoreMsg::DeleteDocState(file_path));
     }
@@ -442,30 +484,19 @@ fn path_bytes(p: &Path) -> Vec<u8> {
     std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).to_vec()
 }
 
-/// Canonical storage value: TEXT for valid UTF-8 (matches legacy rows so
-/// PK equality/upserts unify), BLOB only for genuinely non-UTF-8 names.
 fn path_param(p: &Path) -> rusqlite::types::Value {
     desired_path_value(&path_bytes(p))
 }
 
-pub(super) fn desired_path_value(bytes: &[u8]) -> rusqlite::types::Value {
+fn desired_path_value(bytes: &[u8]) -> rusqlite::types::Value {
     match std::str::from_utf8(bytes) {
         Ok(s) => rusqlite::types::Value::Text(s.to_owned()),
         Err(_) => rusqlite::types::Value::Blob(bytes.to_vec()),
     }
 }
 
-pub(super) fn storage_is_desired(v: &rusqlite::types::Value, bytes: &[u8]) -> bool {
-    match (v, std::str::from_utf8(bytes)) {
-        (rusqlite::types::Value::Text(t), Ok(s)) => t == s,
-        (rusqlite::types::Value::Blob(b), Err(_)) => b.as_slice() == bytes,
-        _ => false,
-    }
-}
-
-/// Read a path cell stored as BLOB or legacy TEXT: rusqlite's Vec<u8>
-/// conversion rejects TEXT and would truncate iterators at the first legacy row.
-pub(super) fn cell_bytes(v: &rusqlite::types::Value) -> Vec<u8> {
+/// Read a path cell stored as BLOB or TEXT.
+fn cell_bytes(v: &rusqlite::types::Value) -> Vec<u8> {
     match v {
         rusqlite::types::Value::Blob(b) => b.clone(),
         rusqlite::types::Value::Text(t) => t.clone().into_bytes(),
@@ -508,23 +539,6 @@ fn row_page(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u32> {
 /// One normalized-coordinate column clamped to `0.0..=1.0`.
 fn row_unit(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<f32> {
     Ok((row.get::<_, f64>(index)? as f32).clamp(0.0, 1.0))
-}
-
-/// Collect every row, propagating the first mapping error: migrations fail
-/// loud, while the initial load skips corrupt rows with `flatten`.
-pub(super) fn collect_query<T, F>(
-    conn: &Connection,
-    sql: &str,
-    map_row: F,
-) -> rusqlite::Result<Vec<T>>
-where
-    F: FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-{
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt
-        .query_map([], map_row)?
-        .collect::<rusqlite::Result<Vec<T>>>()?;
-    Ok(rows)
 }
 
 /// Bookmark scope cell: the document path, or empty TEXT for global marks.
@@ -749,6 +763,35 @@ fn load_initial_sync_with_options(
         }
     }
 
+    if let Ok(mut h_stmt) = conn.prepare(
+        "SELECT id, doc_path, page, rects_json, text, note, color, created_at
+         FROM highlights
+         ORDER BY id ASC",
+    ) && let Ok(h_rows) = h_stmt.query_map([], |row| {
+        let id = row.get::<_, i64>(0)?.max(0) as u64;
+        let doc_path = row_path(row, 1)?;
+        let page = row.get::<_, i64>(2)?.max(0) as u32;
+        let rects_json: String = row.get(3)?;
+        let rects: Vec<[f32; 4]> = serde_json::from_str(&rects_json).unwrap_or_default();
+        let text: String = row.get(4)?;
+        let note: String = row.get(5)?;
+        let color_str: String = row.get(6)?;
+        let color = crate::highlights::HighlightColor::parse(&color_str).unwrap_or_default();
+        let created_at: i64 = row.get(7)?;
+        Ok(crate::highlights::HighlightEntry {
+            id,
+            doc_path,
+            page,
+            rects,
+            text,
+            note,
+            color,
+            created_at,
+        })
+    }) {
+        out.highlights.extend(h_rows.flatten());
+    }
+
     Ok(out)
 }
 
@@ -783,10 +826,7 @@ fn write_workspace(conn: &Connection, ws: &WorkspaceRecord) -> rusqlite::Result<
 
 fn write_epub_layout(conn: &Connection, layout: &CachedEpubLayout) -> rusqlite::Result<()> {
     let toc_json = serde_json::to_string(&layout.toc).unwrap_or_else(|_| "[]".to_owned());
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = now_unix_secs();
     conn.execute(
         "INSERT INTO epub_layout_cache
             (canonical_path, file_len, mtime_nanos, config_key, title, page_count, toc_json, updated_at)

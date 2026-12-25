@@ -1,5 +1,6 @@
 mod bookmarks;
 mod commands;
+mod commands_set;
 mod dict;
 pub mod downloads;
 mod highlights;
@@ -322,6 +323,7 @@ impl AppState {
             workspaces,
             session_history,
             command_frecency,
+            highlights: saved_highlights,
         } = initial_data;
 
         let mut bookmarks = BookmarkStore::default();
@@ -379,6 +381,7 @@ impl AppState {
         state.workspaces = workspaces;
         state.session_history = session_history;
         state.command_frecency = command_frecency;
+        state.highlights = crate::highlights::HighlightStore::from_entries(saved_highlights);
         state.passwords = passwords;
         state
     }
@@ -441,7 +444,6 @@ impl AppState {
             });
         let link_cache_pages = crate::config::constants::LINK_CACHE_PAGES;
 
-        let highlights_path = xdg.data_dir.join("highlights.json");
         let tts_backend = crate::tts::default_tts_backend(worker_events_tx.clone());
         Self {
             xdg,
@@ -476,7 +478,7 @@ impl AppState {
             },
             recent_files: Vec::new(),
             bookmarks: BookmarkStore::default(),
-            highlights: crate::highlights::HighlightStore::load(highlights_path),
+            highlights: crate::highlights::HighlightStore::from_entries(Vec::new()),
             mru_ex_commands: Vec::new(),
             command_frecency: HashMap::new(),
             selection: None,

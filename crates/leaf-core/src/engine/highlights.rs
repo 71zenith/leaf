@@ -85,6 +85,9 @@ impl AppState {
             .highlights
             .set_color_last_on_page(&doc_path, page, explicit)
         {
+            if let Some(store) = &self.store {
+                store.upsert_highlight(updated.clone());
+            }
             self.push_toast(
                 NotifySeverity::Ok,
                 format!("Highlight color: {}", updated.color.label()),
@@ -122,7 +125,7 @@ impl AppState {
             return;
         };
         let now_unix = self.clock.unix_secs();
-        self.highlights.add_with_color(
+        let entry = self.highlights.add_with_color(
             NewHighlight {
                 doc_path,
                 page,
@@ -133,6 +136,9 @@ impl AppState {
             },
             now_unix,
         );
+        if let Some(store) = &self.store {
+            store.upsert_highlight(entry);
+        }
         self.exit_visual();
         self.selection = None;
         self.refresh_selection_or_search_flag();
@@ -163,6 +169,9 @@ impl AppState {
 
     pub fn highlight_delete(&mut self, id: u64) {
         if self.highlights.delete(id) {
+            if let Some(store) = &self.store {
+                store.delete_highlight(id);
+            }
             self.push_toast(NotifySeverity::Info, "Highlight deleted", format!("#{id}"));
         }
     }
@@ -174,6 +183,9 @@ impl AppState {
             match raw.parse::<u64>() {
                 Ok(id) => {
                     if self.highlights.delete(id) {
+                        if let Some(store) = &self.store {
+                            store.delete_highlight(id);
+                        }
                         self.push_toast(
                             NotifySeverity::Info,
                             "Highlight removed",
@@ -202,6 +214,9 @@ impl AppState {
             return;
         };
         if let Some(removed) = self.highlights.remove_last_on_page(&doc_path, page) {
+            if let Some(store) = &self.store {
+                store.delete_highlight(removed.id);
+            }
             self.push_toast(
                 NotifySeverity::Info,
                 "Highlight removed",
