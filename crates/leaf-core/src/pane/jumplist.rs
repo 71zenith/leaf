@@ -1,6 +1,6 @@
 use crate::buffer::BufferId;
 
-pub const MAX_JUMPLIST_ENTRIES: usize = 200;
+const MAX_JUMPLIST_ENTRIES: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum JumpTarget {

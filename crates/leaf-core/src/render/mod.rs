@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod events;
 pub mod mailbox;
 pub mod pool;
 pub mod requests;

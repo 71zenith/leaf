@@ -629,7 +629,7 @@ impl AppState {
             "Importing dictionary…",
             path.display().to_string(),
         );
-        std::thread::spawn(move || {
+        crate::render::pool::spawn_named("leaf-dict-import", move || {
             let results = import_yomitan_path(&db_path, &path);
             crate::render::pool::send_event(&tx, WorkerEvent::DictImportFinished { results });
         });

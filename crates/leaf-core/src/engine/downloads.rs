@@ -13,6 +13,33 @@ const DICT_EN_URL: &str =
 const DICT_JP_URL: &str =
     "https://github.com/themoeway/jmdict-yomitan/releases/latest/download/JMdict_english.zip";
 
+pub(in crate::engine) fn is_remote_url(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.starts_with("http://") || trimmed.starts_with("https://")
+}
+
+fn remote_cache_filename(url: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    let hash = hasher.finish();
+    let without_query = url.split(['?', '#']).next().unwrap_or(url);
+    let ext = without_query
+        .rsplit('/')
+        .next()
+        .and_then(|seg| seg.rsplit_once('.'))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .filter(|e| matches!(e.as_str(), "pdf" | "epub" | "cbz"))
+        .unwrap_or_else(|| "pdf".to_owned());
+    let raw_stem = without_query
+        .rsplit('/')
+        .next()
+        .and_then(|seg| seg.rsplit_once('.').map(|(s, _)| s).or(Some(seg)))
+        .unwrap_or("document");
+    let stem = crate::config::xdg::sanitize_filename_stem(raw_stem, 40);
+    format!("{stem}_{hash:016x}.{ext}")
+}
+
 fn download_url_to_file(url: &str, dest: &Path) -> std::result::Result<(), String> {
     #[expect(deprecated, reason = "ring TLS provider chosen over aws-lc-rs")]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -35,6 +62,40 @@ fn download_url_to_file(url: &str, dest: &Path) -> std::result::Result<(), Strin
 }
 
 impl AppState {
+    /// Download and open an HTTP/HTTPS document into the cache directory.
+    pub fn open_remote_url(&mut self, url: String, slot: SplitSlot) {
+        let cache_dir = self.xdg.cache_dir.join("remote");
+        if let Err(err) = std::fs::create_dir_all(&cache_dir) {
+            self.push_toast(NotifySeverity::Error, "Remote open failed", err.to_string());
+            return;
+        }
+        let dest = cache_dir.join(remote_cache_filename(&url));
+        if dest.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            if let Err(err) = self.open_path_in_slot_auto(&dest, slot) {
+                self.push_toast(NotifySeverity::Error, "Remote open failed", err.to_string());
+            }
+            return;
+        }
+        self.push_toast(
+            NotifySeverity::Info,
+            "Downloading remote document...",
+            url.clone(),
+        );
+        let tx = self.worker_events_tx.clone();
+        crate::render::pool::spawn_named("leaf-remote-open", move || {
+            let err = download_url_to_file(&url, &dest).err();
+            crate::render::pool::send_event(
+                &tx,
+                WorkerEvent::RemoteDocumentReady {
+                    url,
+                    path: dest,
+                    slot,
+                    error: err,
+                },
+            );
+        });
+    }
+
     /// Download Pocket TTS INT8 model files into `[tts] model_dir` (or
     /// `$XDG_DATA_HOME/leaf/tts`). Never runs silently at startup.
     pub fn download_tts_model(&mut self) {
@@ -54,18 +115,19 @@ impl AppState {
             "Downloading Pocket TTS...",
             format!("Target: {}", target_dir.display()),
         );
-        let mut tx = self.worker_events_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("leaf-tts-download".to_owned())
-            .spawn(move || {
-                let res = download_url_to_file(POCKET_TTS_MODEL_URL, &model_path)
-                    .and_then(|()| download_url_to_file(POCKET_TTS_ASSETS_URL, &assets_path));
-                let _ = tx.try_send(WorkerEvent::DownloadFinished {
+        let tx = self.worker_events_tx.clone();
+        crate::render::pool::spawn_named("leaf-tts-download", move || {
+            let res = download_url_to_file(POCKET_TTS_MODEL_URL, &model_path)
+                .and_then(|()| download_url_to_file(POCKET_TTS_ASSETS_URL, &assets_path));
+            crate::render::pool::send_event(
+                &tx,
+                WorkerEvent::TaskFinished {
                     label: "Pocket TTS model".to_owned(),
                     dict_zip: None,
                     error: res.err(),
-                });
-            });
+                },
+            );
+        });
     }
 
     /// Download and auto-import an open-license Yomitan v3 dictionary (`en` or `jp`).
@@ -99,17 +161,18 @@ impl AppState {
             "Will auto-import when finished",
         );
         let label_owned = label.to_owned();
-        let mut tx = self.worker_events_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("leaf-dict-download".to_owned())
-            .spawn(move || {
-                let err = download_url_to_file(url, &zip_path).err();
-                let dict_zip = if err.is_none() { Some(zip_path) } else { None };
-                let _ = tx.try_send(WorkerEvent::DownloadFinished {
+        let tx = self.worker_events_tx.clone();
+        crate::render::pool::spawn_named("leaf-dict-download", move || {
+            let err = download_url_to_file(url, &zip_path).err();
+            let dict_zip = if err.is_none() { Some(zip_path) } else { None };
+            crate::render::pool::send_event(
+                &tx,
+                WorkerEvent::TaskFinished {
                     label: label_owned,
                     dict_zip,
                     error: err,
-                });
-            });
+                },
+            );
+        });
     }
 }

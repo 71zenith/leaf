@@ -509,17 +509,13 @@ impl AppState {
             WorkerEvent::Tts(ev) => {
                 self.handle_tts_event(ev);
             }
-            WorkerEvent::DownloadFinished {
+            WorkerEvent::TaskFinished {
                 label,
                 dict_zip,
                 error,
             } => {
                 if let Some(err) = error {
-                    self.push_toast(
-                        NotifySeverity::Error,
-                        format!("{label} download failed"),
-                        err,
-                    );
+                    self.push_toast(NotifySeverity::Error, format!("{label} failed"), err);
                 } else if let Some(zip_path) = dict_zip {
                     self.push_toast(
                         NotifySeverity::Ok,
@@ -530,6 +526,24 @@ impl AppState {
                 } else {
                     self.push_toast(NotifySeverity::Ok, format!("{label} ready"), "");
                     self.refresh_settings_menu();
+                }
+            }
+            WorkerEvent::RemoteDocumentReady {
+                url,
+                path,
+                slot,
+                error,
+            } => {
+                if let Some(err) = error {
+                    self.push_toast(NotifySeverity::Error, "Remote open failed", err);
+                } else if let Err(err) = self.open_path_in_slot_auto(&path, slot) {
+                    self.push_toast(
+                        NotifySeverity::Error,
+                        format!("Failed to open {url}"),
+                        err.to_string(),
+                    );
+                } else {
+                    self.stage_visible_gpu_tiles(false);
                 }
             }
             WorkerEvent::DictImportFinished { results } => {
