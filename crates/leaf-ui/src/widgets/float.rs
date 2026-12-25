@@ -78,17 +78,9 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let inner_w = (float_w - hairline * 2.0).max(40.0);
     let body_h = (float_h - header_h - hairline * 2.0).max(40.0);
 
-    let header_hint = match &float_state.payload {
-        FloatPayload::Dictionary { .. } => Some("n/p j/k y q"),
-        FloatPayload::TextCard { .. } => Some("j/k y q"),
-        FloatPayload::SettingsMenu { .. } => Some("h/l j/k q"),
-        FloatPayload::StatsCard { .. } => Some("j/k q"),
-        FloatPayload::PdfLinkPeek { .. } => None,
-    };
     let header = super::surface_header(
         ui,
         &float_state.title(),
-        header_hint,
         header_h,
         SPACING_MD,
         None,
@@ -245,6 +237,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let card = container(card_column)
         .width(Length::Fixed(float_w))
         .height(card_h)
+        .padding(hairline)
         .clip(true)
         .style(move |_| sharp_card_style(background, border_color, hairline));
 
@@ -278,7 +271,7 @@ fn make_card_btn<'a, M: Clone + 'static>(
     let palette = &ui.palette;
     let sep_color = to_iced_color(palette.base03);
     let value_color = to_iced_color(palette.base0d);
-    let button_bg = to_iced_color(palette.base02);
+    let button_bg = ui.selection_bg();
     let selected_color = to_iced_color(palette.base06);
     let hairline = ui.hairline();
     let fg = if accent { value_color } else { selected_color };
@@ -335,8 +328,9 @@ fn float_settings_body<'a, M: Clone + 'static>(
     let make_btn = make_card_btn;
 
     // Window rows around `selected` so short panes/splits never clip the active row.
+    let est_row_h = (ui.sizes.overlay * 1.9).max(20.0);
     let max_visible_rows =
-        (((pane_size.1 - 240.0) / 26.0).floor() as usize).clamp(4, rows.len().max(4));
+        (((pane_size.1 - 240.0) / est_row_h).floor() as usize).clamp(4, rows.len().max(4));
     let win_start = if *selected < rows.len() && rows.len() > max_visible_rows {
         (*selected + 1)
             .saturating_sub(max_visible_rows)
@@ -517,26 +511,7 @@ fn float_settings_body<'a, M: Clone + 'static>(
             .width(Length::Fill)
             ._boxed(),
     );
-    col = col.push(
-        row![
-            make_section_header("TTS"),
-            container(
-                text(if tts_transport_selected {
-                    "[h/l skip]"
-                } else {
-                    ""
-                })
-                .font(font)
-                .size(ui.sizes.caption)
-                .color(section_color)
-                .wrapping(text::Wrapping::None),
-            )
-            .padding([SPACING_XS, SPACING_MD]),
-        ]
-        .align_y(Vertical::Center)
-        .width(Length::Fill)
-        ._boxed(),
-    );
+    col = col.push(make_section_header("TTS"));
     let mut tts_col = column![
         container(transport_row).style(move |_| {
             if tts_transport_selected {
@@ -741,7 +716,7 @@ fn float_dict_body<'a, M: Clone + 'static>(
         )
     };
     let muted_color = to_iced_color(palette.base04);
-    let dim_color = to_iced_color(palette.base03);
+    let dim_color = to_iced_color(palette.base04);
     let accent_color = to_iced_color(palette.base0d);
     let heading_color = to_iced_color(palette.base06);
     let body_padding_horizontal = SPACING_LG;

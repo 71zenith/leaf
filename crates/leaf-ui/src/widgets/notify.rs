@@ -32,7 +32,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
     let bold_font = theme.bold_font();
     let background = to_iced_color(palette.base01);
     let border_color = to_iced_color(palette.border_strong);
-    let title_color = to_iced_color(palette.base05);
+    let title_color = to_iced_color(palette.base06);
     let body_color = to_iced_color(palette.base04);
 
     let (horizontal, vertical, at_bottom) = match position {

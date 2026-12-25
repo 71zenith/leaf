@@ -826,6 +826,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let card = mouse_area(
         container(card_body)
             .width(Length::Fixed(card_w))
+            .padding(hairline)
             .style(move |_| sharp_card_style(background, border_color, hairline)),
     )
     .on_press(on_card_click);

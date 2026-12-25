@@ -154,27 +154,22 @@ pub fn sharp_outline_style(border: Color, width: f32) -> container::Style {
     }
 }
 
-/// Slim header bar with bold title on the left and optional muted key hint on
-/// the right, shared by floating cards and the page map overlay.
+/// Slim header bar with bold title on the left, shared by floating cards and overlays.
 pub fn surface_header<'a, M: 'a>(
     ui: &UiTheme,
     title: &str,
-    hint: Option<&str>,
     height: f32,
     pad_h: f32,
     background: Option<Color>,
     inner_w: f32,
 ) -> Element<'a, M> {
     let palette = &ui.palette;
-    let hint_reserve = hint
-        .map(|h| (h.chars().count() + 2) as f32 * ui.char_advance(ui.sizes.caption))
-        .unwrap_or(0.0);
-    let max_header_chars = ((inner_w - SPACING_MD * 2.0 - hint_reserve).max(40.0)
+    let max_header_chars = ((inner_w - SPACING_MD * 2.0).max(40.0)
         / ui.char_advance(ui.sizes.overlay))
     .floor()
     .max(8.0) as usize;
     let header_title = truncate_ellipsis(title, max_header_chars);
-    let mut header_row = row![
+    let header_row = row![
         text(header_title)
             .font(ui.bold_font())
             .size(ui.sizes.overlay)
@@ -185,16 +180,6 @@ pub fn surface_header<'a, M: 'a>(
     ]
     .align_y(Vertical::Center)
     .width(Length::Fill);
-    if let Some(h) = hint {
-        header_row = header_row.push(
-            text(h.to_owned())
-                .font(ui.font())
-                .size(ui.sizes.caption)
-                .color(to_iced_color(palette.base04))
-                .wrapping(text::Wrapping::None)
-                ._boxed(),
-        );
-    }
     let mut c = container(header_row)
         .width(Length::Fill)
         .height(Length::Fixed(height))
