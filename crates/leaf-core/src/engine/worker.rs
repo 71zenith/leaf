@@ -29,17 +29,16 @@ impl AppState {
                 }
                 // Drop rasters rendered against a stale page aspect: the same
                 // TileId would keep the distortion; 5% + 32px tolerates quantization.
+                let page_sz = self
+                    .buffers
+                    .get(tile_id.buffer_id)
+                    .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize));
                 let aspect_stale = width.min(height) >= 32
-                    && self
-                        .buffers
-                        .get(tile_id.buffer_id)
-                        .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize))
-                        .is_some_and(|sz| {
-                            let page_aspect = sz.width / sz.height.max(1.0);
-                            let tile_aspect = width as f32 / (height as f32).max(1.0);
-                            page_aspect > 0.0
-                                && (tile_aspect - page_aspect).abs() / page_aspect > 0.05
-                        });
+                    && page_sz.is_some_and(|sz| {
+                        let pa = sz.width / sz.height.max(1.0);
+                        let ta = width as f32 / (height as f32).max(1.0);
+                        pa > 0.0 && (ta - pa).abs() / pa > 0.05
+                    });
                 if aspect_stale {
                     tracing::debug!(
                         ?tile_id,
@@ -49,12 +48,7 @@ impl AppState {
                     );
                     // Suppress the failed tile only while unmeasured (PageMeasured
                     // clears it); after measurement, suppressing would strand a blank page.
-                    let unmeasured = self
-                        .buffers
-                        .get(tile_id.buffer_id)
-                        .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize))
-                        .is_some_and(|sz| !sz.measured);
-                    if unmeasured {
+                    if page_sz.is_some_and(|sz| !sz.measured) {
                         self.render_tracker
                             .record_tile_failure(tile_id, self.clock.now());
                     }
@@ -111,8 +105,7 @@ impl AppState {
                     );
                     return;
                 }
-                let mut size_changed = false;
-                let mut aspect_changed = false;
+                let (mut size_changed, mut aspect_changed) = (false, false);
                 if let Some(buffer) = self.buffers.get_mut(buffer_id)
                     && buffer_generation(buffer.id) == generation
                     && buffer.reload_epoch == reload_epoch
@@ -206,27 +199,26 @@ impl AppState {
                     if self.search.pending_jump {
                         let forward = !self.search.backward;
                         const EPS: f32 = 2e-3;
-                        let ready = if forward {
-                            done || self.search.hits.iter().any(|h| {
-                                h.page_idx > cur_p
-                                    || (h.page_idx == cur_p
-                                        && (h.norm_y > cur_y + EPS
+                        let ready = done
+                            || self.search.hits.iter().any(|h| {
+                                if forward {
+                                    h.page_idx > cur_p
+                                        || (h.page_idx == cur_p
+                                            && (h.norm_y > cur_y + EPS
+                                                || ((h.norm_y - cur_y).abs() <= EPS
+                                                    && h.norm_x > cur_x + EPS)))
+                                } else {
+                                    // Scans run `start_page..total` then `0..start_page`, so `cur_p` is scanned
+                                    // first; only jump early when `cur_p` has a hit strictly before the anchor.
+                                    h.page_idx == cur_p
+                                        && (h.norm_y < cur_y - EPS
                                             || ((h.norm_y - cur_y).abs() <= EPS
-                                                && h.norm_x > cur_x + EPS)))
-                            })
-                        } else {
-                            // Scans run `start_page..total` then `0..start_page`, so `cur_p` is scanned
-                            // first; only jump early when `cur_p` has a hit strictly before the anchor.
-                            done || self.search.hits.iter().any(|h| {
-                                h.page_idx == cur_p
-                                    && (h.norm_y < cur_y - EPS
-                                        || ((h.norm_y - cur_y).abs() <= EPS
-                                            && h.norm_x < cur_x - EPS))
-                            })
-                        };
+                                                && h.norm_x < cur_x - EPS))
+                                }
+                            });
                         if ready {
                             let wrap = self.config.raw.search.wrap;
-                            if let Some((idx, _wrapped)) = self
+                            if let Some((idx, _)) = self
                                 .search
                                 .step_relative_with_wrap(cur_p, cur_y, cur_x, forward, wrap)
                                 && let Some(hit) = self.search.hits.get(idx).cloned()
@@ -264,9 +256,7 @@ impl AppState {
                     }
                 }
             }
-            WorkerEvent::SignalQuit => {
-                tracing::debug!("worker signaled quit");
-            }
+            WorkerEvent::SignalQuit => tracing::debug!("worker signaled quit"),
             WorkerEvent::FileChangedOnDisk(path) => {
                 tracing::debug!(path = %path.display(), "file changed on disk");
                 if let Some(buffer_id) = self.buffers.find_by_canonical_path(&path)
@@ -300,10 +290,9 @@ impl AppState {
                         return;
                     }
                 }
-                let matches = self.buffers.get(buffer_id).is_some_and(|b| {
+                if !self.buffers.get(buffer_id).is_some_and(|b| {
                     buffer_generation(b.id) == generation && b.reload_epoch == expected_epoch
-                });
-                if !matches {
+                }) {
                     tracing::debug!(
                         ?buffer_id,
                         ?expected_epoch,
@@ -312,8 +301,7 @@ impl AppState {
                     );
                     return;
                 }
-                let reload_path = self.buffers.get(buffer_id).map(|b| b.path.clone());
-                if let Some(p) = reload_path {
+                if let Some(p) = self.buffers.get(buffer_id).map(|b| b.path.clone()) {
                     self.record_epub_layout_cache(&p, &snapshot);
                 }
                 let pages = snapshot.page_sizes.len();
@@ -334,11 +322,11 @@ impl AppState {
                 request_seq,
                 result,
             } => {
-                let matches = self
+                if !self
                     .pending_open_by_pane
                     .get(&pane_id)
-                    .is_some_and(|(seq, _, _)| *seq == request_seq);
-                if !matches {
+                    .is_some_and(|(seq, _, _)| *seq == request_seq)
+                {
                     tracing::debug!(?pane_id, path = %path.display(), request_seq, "dropping stale DocumentOpened event");
                     return;
                 }
@@ -368,8 +356,7 @@ impl AppState {
                             let jumped = self.jump_to_page_spec(&spec);
                             self.active_slot = prev_slot;
                             if !jumped {
-                                self.push_toast(
-                                    NotifySeverity::Warn,
+                                self.toast_warn(
                                     "Page not found",
                                     format!("Could not jump to '{spec}'"),
                                 );
@@ -387,7 +374,7 @@ impl AppState {
                     }
                     Err(OpenFailure::Other(err)) => {
                         tracing::error!(path = %path.display(), ?target_slot, %err, "async document open failed");
-                        self.push_toast(NotifySeverity::Error, "Open failed", err);
+                        self.toast_error("Open failed", err);
                     }
                 }
             }
@@ -427,34 +414,23 @@ impl AppState {
                 }
                 if let Some(err) = error_msg {
                     tracing::error!(pipe = %name, seq, %err, "pipe command failed");
-                    self.push_toast(NotifySeverity::Error, title, err);
+                    self.toast_error(title, err);
                 } else if let Some(stdout) = stdout_text {
                     tracing::debug!(pipe = %name, seq, output_mode = %output_mode, stdout_len = stdout.len(), "pipe command finished");
                     match output_mode.as_str() {
-                        "toast" => {
-                            let summary: String =
-                                stdout.lines().take(3).collect::<Vec<_>>().join(" ");
-                            self.push_toast(NotifySeverity::Ok, title, summary);
-                        }
+                        "toast" => self
+                            .toast_ok(title, stdout.lines().take(3).collect::<Vec<_>>().join(" ")),
                         "clipboard" | "replace" => {
                             self.record_yank(stdout.clone());
-                            self.push_toast(
-                                NotifySeverity::Ok,
-                                title,
-                                "Output copied to Yank Ring",
-                            );
+                            self.toast_ok(title, "Output copied to Yank Ring");
                         }
-                        "dict" => {
-                            self.lookup_text_in_dict(&stdout);
-                        }
-                        _ => {
-                            self.open_centered_text_card(
-                                title,
-                                stdout,
-                                crate::config::constants::FLOAT_PIPE_WIDTH,
-                                crate::config::constants::FLOAT_PIPE_HEIGHT,
-                            );
-                        }
+                        "dict" => self.lookup_text_in_dict(&stdout),
+                        _ => self.open_centered_text_card(
+                            title,
+                            stdout,
+                            crate::config::constants::FLOAT_PIPE_WIDTH,
+                            crate::config::constants::FLOAT_PIPE_HEIGHT,
+                        ),
                     }
                 }
             }
@@ -479,7 +455,7 @@ impl AppState {
                     tracing::warn!(?pane_id, seq, %err, "calibre library query failed");
                     // Transient query failure (locked db, flaky fs): keep the loaded books
                     // instead of wiping every Calibre section for the session.
-                    self.push_toast(NotifySeverity::Warn, "Calibre query warning", err);
+                    self.toast_warn("Calibre query warning", err);
                     for pane in self.layout.iter_mut() {
                         if let Some(lib) = pane.library_mut() {
                             lib.loading = false;
@@ -531,7 +507,7 @@ impl AppState {
                     );
                     return;
                 }
-                let _evicted = self.cover_cache.insert(
+                let _ = self.cover_cache.insert(
                     item_key,
                     CachedCover {
                         width,
@@ -557,11 +533,10 @@ impl AppState {
                     .layout
                     .pane_by_id(pane_id)
                     .and_then(|p| p.buffer_id)
-                    .and_then(|buffer_id| self.buffers.get(buffer_id))
+                    .and_then(|id| self.buffers.get(id))
                     .map(|b| b.version());
                 if current_version != Some(version) {
-                    self.push_toast(
-                        NotifySeverity::Warn,
+                    self.toast_warn(
                         "Image copy failed",
                         "Document changed since the hint was shown",
                     );
@@ -569,11 +544,7 @@ impl AppState {
                 }
                 match result {
                     Ok((rgba, width, height)) => {
-                        self.push_toast(
-                            NotifySeverity::Ok,
-                            "Image copied",
-                            "PNG image on clipboard",
-                        );
+                        self.toast_ok("Image copied", "PNG image on clipboard");
                         self.pending_effects
                             .push(EngineEffect::CopyImageToClipboard {
                                 rgba,
@@ -583,13 +554,11 @@ impl AppState {
                     }
                     Err(err) => {
                         tracing::error!(?pane_id, %err, "image copy worker failed");
-                        self.push_toast(NotifySeverity::Warn, "Image copy failed", err);
+                        self.toast_warn("Image copy failed", err);
                     }
                 }
             }
-            WorkerEvent::Tts(ev) => {
-                self.handle_tts_event(ev);
-            }
+            WorkerEvent::Tts(ev) => self.handle_tts_event(ev),
             WorkerEvent::TaskFinished {
                 label,
                 dict_zip,
@@ -597,17 +566,13 @@ impl AppState {
             } => {
                 if let Some(err) = error {
                     tracing::error!(label = %label, %err, "background task failed");
-                    self.push_toast(NotifySeverity::Error, format!("{label} failed"), err);
+                    self.toast_error(format!("{label} failed"), err);
                 } else if let Some(zip_path) = dict_zip {
                     tracing::info!(label = %label, path = %zip_path.display(), "dictionary archive downloaded; starting import");
-                    self.push_toast(
-                        NotifySeverity::Ok,
-                        format!("{label} downloaded"),
-                        "Importing dictionary...",
-                    );
+                    self.toast_ok(format!("{label} downloaded"), "Importing dictionary...");
                     self.import_dict_async(&zip_path.to_string_lossy());
                 } else {
-                    self.push_toast(NotifySeverity::Ok, format!("{label} ready"), "");
+                    self.toast_ok(format!("{label} ready"), "");
                     self.refresh_settings_menu();
                 }
             }
@@ -619,14 +584,10 @@ impl AppState {
             } => {
                 if let Some(err) = error {
                     tracing::error!(url = %url, ?slot, %err, "remote document download failed");
-                    self.push_toast(NotifySeverity::Error, "Remote open failed", err);
+                    self.toast_error("Remote open failed", err);
                 } else if let Err(err) = self.open_path_in_slot_auto(&path, slot) {
                     tracing::error!(url = %url, path = %path.display(), ?slot, %err, "failed to open downloaded remote document");
-                    self.push_toast(
-                        NotifySeverity::Error,
-                        format!("Failed to open {url}"),
-                        err.to_string(),
-                    );
+                    self.toast_error(format!("Failed to open {url}"), err.to_string());
                 } else {
                     self.stage_visible_gpu_tiles(false);
                 }
@@ -637,8 +598,7 @@ impl AppState {
                     match res {
                         Ok(summary) => {
                             tracing::info!(title = %summary.title, entries = summary.entry_count, "dictionary imported");
-                            self.push_toast(
-                                NotifySeverity::Ok,
+                            self.toast_ok(
                                 "Dictionary imported",
                                 format!(
                                     "Imported \"{}\" ({} entries)",
@@ -648,7 +608,7 @@ impl AppState {
                         }
                         Err(err) => {
                             tracing::error!(%err, "dictionary import failed");
-                            self.push_toast(NotifySeverity::Error, "Dict import failed", err);
+                            self.toast_error("Dict import failed", err);
                         }
                     }
                 }
@@ -660,11 +620,11 @@ impl AppState {
                 links,
                 images,
             } => {
-                let is_current = self
+                if !self
                     .buffers
                     .get(version.buffer_id)
-                    .is_some_and(|b| b.reload_epoch == version.epoch);
-                if !is_current {
+                    .is_some_and(|b| b.reload_epoch == version.epoch)
+                {
                     tracing::trace!(?version, page_idx, "dropping stale PageMetadataReady event");
                     return;
                 }

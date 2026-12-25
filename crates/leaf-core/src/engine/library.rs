@@ -67,7 +67,6 @@ impl AppState {
             state.loading = calibre_configured;
             state
         };
-        // Clamp restored scroll to the current pane size.
         let (viewport_w, viewport_h) = self.layout.active_pane(slot).last_viewport;
         if viewport_w > 0.0 && viewport_h > 0.0 {
             state.clamp_scroll(viewport_w, viewport_h);
@@ -224,7 +223,7 @@ impl AppState {
             Ok(()) => {}
             Err(err) => {
                 tracing::error!(path = %path.display(), ?target_slot, in_split, %err, "failed to open library item");
-                self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
+                self.toast_error("Open failed", err.to_string());
             }
         }
     }
@@ -247,8 +246,7 @@ impl AppState {
             });
         let Some(path) = target_opt else {
             tracing::warn!(key, "cannot open library item: no readable format found");
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "Cannot open item",
                 "No readable PDF/EPUB/CBZ format found for this book",
             );
@@ -278,7 +276,7 @@ impl AppState {
             } else {
                 "No readable PDF/EPUB/CBZ format found for this book"
             };
-            self.push_toast(NotifySeverity::Warn, "Cannot open item", msg);
+            self.toast_warn("Cannot open item", msg);
             return;
         };
         self.open_library_target(&path, origin_opt, in_split);
@@ -297,8 +295,7 @@ impl AppState {
         };
 
         let Some((path, title)) = local_target else {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "Calibre item protected",
                 "dd only removes non-Calibre entries from Leaf Library",
             );
@@ -330,7 +327,7 @@ impl AppState {
             self.request_visible_covers_for_pane_id(pid);
         }
         self.refresh_selection_or_search_flag();
-        self.push_toast(NotifySeverity::Ok, "Removed from Leaf Library", title);
+        self.toast_ok("Removed from Leaf Library", title);
     }
 
     /// Select a library item by key; a second click within 380ms opens it (timed

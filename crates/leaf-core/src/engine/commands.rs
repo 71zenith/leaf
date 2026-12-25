@@ -57,9 +57,7 @@ impl AppState {
         let count = inv.count;
         let repeat = count.unwrap_or(1);
         match inv.name.as_str() {
-            "app.quit" => {
-                effects.push(EngineEffect::Quit);
-            }
+            "app.quit" => effects.push(EngineEffect::Quit),
             "app.version" => {
                 // Leaf's version derives from Cargo.toml so it cannot drift;
                 // component versions stay literal (leaf-core must not depend on
@@ -75,32 +73,23 @@ impl AppState {
                     crate::config::constants::FLOAT_VERSION_HEIGHT,
                 );
             }
-            "file.open_dialog" => {
-                effects.push(EngineEffect::OpenFileDialog);
-            }
-            "file.open" => {
-                if let Some(path_str) = inv.args.first() {
+            "file.open_dialog" => effects.push(EngineEffect::OpenFileDialog),
+            "file.open" => match inv.args.first() {
+                Some(path_str) => {
                     if let Err(err) =
                         self.open_path_in_slot_auto(Path::new(path_str), self.active_slot)
                     {
                         tracing::error!(path = %path_str, %err, "file.open command failed");
-                        self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
+                        self.toast_error("Open failed", err.to_string());
                     }
-                } else {
-                    effects.push(EngineEffect::OpenFileDialog);
                 }
-            }
+                None => effects.push(EngineEffect::OpenFileDialog),
+            },
             "config.reload" => match self.reload_config() {
-                Ok(()) => {
-                    self.push_toast(
-                        NotifySeverity::Ok,
-                        "Config reloaded",
-                        "Preserved live WindowOverrides",
-                    );
-                }
+                Ok(()) => self.toast_ok("Config reloaded", "Preserved live WindowOverrides"),
                 Err(err) => {
                     tracing::error!(%err, "config.reload command failed");
-                    self.push_toast(NotifySeverity::Error, "Config reload failed", err);
+                    self.toast_error("Config reload failed", err);
                 }
             },
             "picker.commands" => self.open_picker(PickerSource::Commands { ex: false }),
@@ -112,87 +101,63 @@ impl AppState {
                 }
             }
             "picker.annotations" => self.open_picker(PickerSource::Annotations),
-            "picker.search" => {
+            "picker.search" | "picker.search_backward" => {
                 if self.require_open_doc() {
-                    self.open_picker(PickerSource::Search { backward: false });
-                }
-            }
-            "picker.search_backward" => {
-                if self.require_open_doc() {
-                    self.open_picker(PickerSource::Search { backward: true });
+                    self.open_picker(PickerSource::Search {
+                        backward: inv.name == "picker.search_backward",
+                    });
                 }
             }
             "picker.yanks" => self.open_picker(PickerSource::Yanks),
-            "picker.confirm" => {
-                let secondary = inv.args.iter().any(|arg| arg == "secondary");
-                self.commit_picker(secondary);
-            }
+            "picker.confirm" => self.commit_picker(inv.args.iter().any(|arg| arg == "secondary")),
             "picker.cancel" => self.close_picker_and_restore(),
             "picker.next" => self.move_picker_selection(repeat as isize),
             "picker.prev" => self.move_picker_selection(-(repeat as isize)),
             "picker.clear_query" => self.picker_clear_query(),
             "picker.delete_word" => self.picker_delete_word(),
-            "library.open" => {
-                self.open_library_in_active_pane();
-            }
-            "library.left" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.move_left(viewport_w, viewport_h)
-            }),
+            "library.open" => self.open_library_in_active_pane(),
+            "library.left" => self.with_active_library(|lib, vw, vh| lib.move_left(vw, vh)),
             "library.right" => {
-                if self.with_active_library_bool(|lib, viewport_w, viewport_h| {
-                    lib.move_right(viewport_w, viewport_h)
-                }) {
+                if self.with_active_library_bool(|lib, vw, vh| lib.move_right(vw, vh)) {
                     self.open_selected_library_item(false);
                 }
             }
-            "library.down" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.move_down(repeat as usize, viewport_w, viewport_h)
-            }),
-            "library.up" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.move_up(repeat as usize, viewport_w, viewport_h)
-            }),
-            "library.prev_section" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.prev_section(repeat as usize, viewport_w, viewport_h)
-            }),
-            "library.next_section" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.next_section(repeat as usize, viewport_w, viewport_h)
-            }),
-            "library.first" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.goto_first(count, viewport_w, viewport_h)
-            }),
-            "library.last" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.goto_last(count, viewport_w, viewport_h)
-            }),
-            "library.half_page_down" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.half_page_down(viewport_w, viewport_h)
-            }),
-            "library.half_page_up" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.half_page_up(viewport_w, viewport_h)
-            }),
-            "library.zoom_in" => {
-                self.config.raw.calibre.card_width =
-                    (self.config.raw.calibre.card_width + 20.0).clamp(110.0, 280.0);
-                self.push_toast(
-                    NotifySeverity::Info,
-                    "Library cover size",
-                    format!("{:.0}px", self.config.raw.calibre.card_width),
-                );
+            "library.down" => {
+                self.with_active_library(|lib, vw, vh| lib.move_down(repeat as usize, vw, vh))
             }
-            "library.zoom_out" => {
-                self.config.raw.calibre.card_width =
-                    (self.config.raw.calibre.card_width - 20.0).clamp(110.0, 280.0);
-                self.push_toast(
-                    NotifySeverity::Info,
-                    "Library cover size",
-                    format!("{:.0}px", self.config.raw.calibre.card_width),
-                );
+            "library.up" => {
+                self.with_active_library(|lib, vw, vh| lib.move_up(repeat as usize, vw, vh))
             }
-            "library.toggle_view" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.toggle_view_mode(viewport_w, viewport_h)
-            }),
-            "library.filter" | "library.search" => {
-                self.open_library_search_picker();
+            "library.prev_section" => {
+                self.with_active_library(|lib, vw, vh| lib.prev_section(repeat as usize, vw, vh))
             }
+            "library.next_section" => {
+                self.with_active_library(|lib, vw, vh| lib.next_section(repeat as usize, vw, vh))
+            }
+            "library.first" => {
+                self.with_active_library(|lib, vw, vh| lib.goto_first(count, vw, vh))
+            }
+            "library.last" => self.with_active_library(|lib, vw, vh| lib.goto_last(count, vw, vh)),
+            "library.half_page_down" => {
+                self.with_active_library(|lib, vw, vh| lib.half_page_down(vw, vh))
+            }
+            "library.half_page_up" => {
+                self.with_active_library(|lib, vw, vh| lib.half_page_up(vw, vh))
+            }
+            "library.zoom_in" | "library.zoom_out" => {
+                let delta = if inv.name == "library.zoom_in" {
+                    20.0
+                } else {
+                    -20.0
+                };
+                let w = (self.config.raw.calibre.card_width + delta).clamp(110.0, 280.0);
+                self.config.raw.calibre.card_width = w;
+                self.toast_info("Library cover size", format!("{w:.0}px"));
+            }
+            "library.toggle_view" => {
+                self.with_active_library(|lib, vw, vh| lib.toggle_view_mode(vw, vh))
+            }
+            "library.filter" | "library.search" => self.open_library_search_picker(),
             "library.clear_filter" => {
                 let pid = self.active_pane().id;
                 if let Some(lib) = self.active_pane_mut().library_mut() {
@@ -201,26 +166,18 @@ impl AppState {
                 self.refresh_selection_or_search_flag();
                 self.request_visible_covers_for_pane_id(pid);
             }
-            "library.filter_next" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.step_item(true, viewport_w, viewport_h)
-            }),
-            "library.filter_prev" => self.with_active_library(|lib, viewport_w, viewport_h| {
-                lib.step_item(false, viewport_w, viewport_h)
-            }),
-            "library.open_selected" => {
-                self.open_selected_library_item(false);
+            "library.filter_next" | "library.filter_prev" => {
+                let next = inv.name == "library.filter_next";
+                self.with_active_library(|lib, vw, vh| lib.step_item(next, vw, vh));
             }
-            "library.open_selected_split" => {
-                self.open_selected_library_item(true);
-            }
+            "library.open_selected" => self.open_selected_library_item(false),
+            "library.open_selected_split" => self.open_selected_library_item(true),
             "library.reload" => {
                 let pid = self.active_pane().id;
                 self.invalidate_covers();
                 self.reload_library_in_pane(pid);
             }
-            "library.delete_local" => {
-                self.delete_selected_local_item();
-            }
+            "library.delete_local" => self.delete_selected_local_item(),
             "link.follow" => self.enter_link_hints(false),
             "link.peek" => self.enter_link_hints(true),
             "mark.set_prompt" => {
@@ -228,62 +185,41 @@ impl AppState {
                     self.mark = Some(surface::MarkPending::Set);
                 }
             }
-            "mark.jump_prompt" => {
-                self.mark = Some(surface::MarkPending::Jump);
-            }
+            "mark.jump_prompt" => self.mark = Some(surface::MarkPending::Jump),
             "mark.set" => {
                 if !self.require_open_doc() {
                     return;
                 }
-                if let Some(reg) = inv.args.first().and_then(|s| s.chars().next()) {
-                    self.set_bookmark(reg);
-                } else {
-                    self.mark = Some(surface::MarkPending::Set);
+                match inv.args.first().and_then(|s| s.chars().next()) {
+                    Some(reg) => self.set_bookmark(reg),
+                    None => self.mark = Some(surface::MarkPending::Set),
                 }
             }
-            "mark.del" => {
-                if let Some(reg) = inv.args.first().and_then(|s| s.chars().next()) {
-                    self.delete_bookmark(reg);
-                } else {
-                    tracing::warn!("mark.del called without register argument");
-                }
-            }
-            "view.set" => {
-                self.execute_view_set(&inv.args);
-            }
+            "mark.del" => match inv.args.first().and_then(|s| s.chars().next()) {
+                Some(reg) => self.delete_bookmark(reg),
+                None => tracing::warn!("mark.del called without register argument"),
+            },
+            "view.set" => self.execute_view_set(&inv.args),
             "view.toggle_zen" => {
                 self.zen_mode = !self.zen_mode;
                 if self.zen_mode {
-                    self.push_toast(
-                        NotifySeverity::Info,
-                        "Zen mode ON",
-                        "Press SPC t z to restore chrome",
-                    );
+                    self.toast_info("Zen mode ON", "Press SPC t z to restore chrome");
                 }
             }
-            "epub.font_up" => {
-                self.config.raw.epub.font_size += 1.0;
+            "epub.font_up" | "epub.font_down" => {
+                self.config.raw.epub.font_size += if inv.name == "epub.font_up" {
+                    1.0
+                } else {
+                    -1.0
+                };
                 self.config.raw.sanitize();
                 self.reflow_open_epubs();
                 let sz = self.config.raw.epub.font_size;
-                self.push_toast(NotifySeverity::Info, "EPUB font size", format!("{sz:.1}pt"));
+                self.toast_info("EPUB font size", format!("{sz:.1}pt"));
             }
-            "epub.font_down" => {
-                self.config.raw.epub.font_size -= 1.0;
-                self.config.raw.sanitize();
-                self.reflow_open_epubs();
-                let sz = self.config.raw.epub.font_size;
-                self.push_toast(NotifySeverity::Info, "EPUB font size", format!("{sz:.1}pt"));
-            }
-            "view.toggle_crop" => {
-                self.toggle_crop_margins();
-            }
-            "view.page_map" => {
-                self.toggle_page_map();
-            }
-            "view.settings_menu" => {
-                self.toggle_settings_menu();
-            }
+            "view.toggle_crop" => self.toggle_crop_margins(),
+            "view.page_map" => self.toggle_page_map(),
+            "view.settings_menu" => self.toggle_settings_menu(),
             "view.cycle_zoom" => {
                 self.cycle_zoom_mode();
                 self.refresh_settings_menu();
@@ -299,22 +235,20 @@ impl AppState {
             }
             "view.toggle_shader" => {
                 let pane = self.active_pane_mut();
-                let next = match pane.effective_view().shader {
+                pane.overrides.shader = Some(match pane.effective_view().shader {
                     ShaderMode::None => ShaderMode::Dark,
                     ShaderMode::Dark => ShaderMode::Sepia,
                     ShaderMode::Sepia => ShaderMode::None,
-                };
-                pane.overrides.shader = Some(next);
+                });
                 self.ensure_visible_page_images(self.active_slot);
                 self.persist_pane_doc_state(self.active_slot);
             }
             "view.toggle_spread" => {
                 let pane = self.active_pane_mut();
-                let next = match pane.effective_view().spread {
+                pane.overrides.spread = Some(match pane.effective_view().spread {
                     SpreadMode::Single => SpreadMode::Dual,
                     SpreadMode::Dual => SpreadMode::Single,
-                };
-                pane.overrides.spread = Some(next);
+                });
                 self.reset_active_anchor_and_rerender(true);
                 self.persist_pane_doc_state(self.active_slot);
             }
@@ -326,43 +260,40 @@ impl AppState {
             }
             "view.toggle_scroll_mode" => {
                 let pane = self.active_pane_mut();
-                let next = match pane.effective_view().scroll_mode {
+                pane.overrides.scroll_mode = Some(match pane.effective_view().scroll_mode {
                     ScrollMode::Continuous => ScrollMode::Paged,
                     ScrollMode::Paged => ScrollMode::Continuous,
-                };
-                pane.overrides.scroll_mode = Some(next);
+                });
                 self.reset_active_anchor_and_rerender(false);
                 self.persist_pane_doc_state(self.active_slot);
             }
             "view.toggle_direction" => {
                 let pane = self.active_pane_mut();
-                let next = match pane.effective_view().direction {
+                pane.overrides.direction = Some(match pane.effective_view().direction {
                     ReadingDirection::Ltr => ReadingDirection::Rtl,
                     ReadingDirection::Rtl => ReadingDirection::Ltr,
-                };
-                pane.overrides.direction = Some(next);
+                });
                 // Pairing flips: a stored row-relative x would mirror.
                 pane.anchor.norm_x = 0.0;
                 self.schedule_renders_for_slot(self.active_slot);
                 self.persist_pane_doc_state(self.active_slot);
             }
-            "view.zoom_fit_width" => {
-                let pane = self.active_pane_mut();
-                pane.overrides.zoom_mode = Some(ZoomMode::FitWidth);
-                self.schedule_renders_for_slot(self.active_slot);
-                self.persist_pane_doc_state(self.active_slot);
-            }
-            "view.zoom_fit_page" => {
-                let pane = self.active_pane_mut();
-                pane.overrides.zoom_mode = Some(ZoomMode::FitPage);
+            "view.zoom_fit_width" | "view.zoom_fit_page" => {
+                let mode = if inv.name == "view.zoom_fit_width" {
+                    ZoomMode::FitWidth
+                } else {
+                    ZoomMode::FitPage
+                };
+                self.active_pane_mut().overrides.zoom_mode = Some(mode);
                 self.schedule_renders_for_slot(self.active_slot);
                 self.persist_pane_doc_state(self.active_slot);
             }
             "view.zoom_in" | "view.zoom_out" => {
+                let step = self.config.raw.view.zoom_step;
                 let factor = if inv.name == "view.zoom_in" {
-                    self.config.raw.view.zoom_step
+                    step
                 } else {
-                    1.0 / self.config.raw.view.zoom_step.max(1.01)
+                    1.0 / step.max(1.01)
                 };
                 for _ in 0..repeat.min(50) {
                     self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
@@ -371,12 +302,13 @@ impl AppState {
             "nav.scroll_down" | "nav.scroll_up" => {
                 let dir: isize = if inv.name == "nav.scroll_down" { 1 } else { -1 };
                 let view = self.active_pane().effective_view();
-                let step = view.scroll_step_px * repeat as f32;
                 match view.scroll_mode {
                     ScrollMode::Paged => self.turn_row(self.active_slot, dir * repeat as isize),
-                    ScrollMode::Continuous => {
-                        self.scroll_pane_by(self.active_slot, 0.0, dir as f32 * step)
-                    }
+                    ScrollMode::Continuous => self.scroll_pane_by(
+                        self.active_slot,
+                        0.0,
+                        dir as f32 * view.scroll_step_px * repeat as f32,
+                    ),
                 }
             }
             "nav.scroll_left" | "nav.scroll_right" => {
@@ -395,13 +327,14 @@ impl AppState {
                 };
                 let viewport_h = self.active_pane().last_viewport.1;
                 let view = self.active_pane().effective_view();
-                let ratio = self.config.raw.view.half_page_ratio;
                 let n = dir * repeat as isize;
                 match view.scroll_mode {
                     ScrollMode::Paged => self.turn_row(self.active_slot, n),
-                    ScrollMode::Continuous => {
-                        self.scroll_pane_by(self.active_slot, 0.0, viewport_h * ratio * n as f32)
-                    }
+                    ScrollMode::Continuous => self.scroll_pane_by(
+                        self.active_slot,
+                        0.0,
+                        viewport_h * self.config.raw.view.half_page_ratio * n as f32,
+                    ),
                 }
             }
             "nav.next_page" | "nav.prev_page" => {
@@ -410,10 +343,12 @@ impl AppState {
             }
             "nav.next_chapter" => self.step_chapter(true),
             "nav.prev_chapter" => self.step_chapter(false),
-            "nav.goto_first" => {
-                let target = count.map(|c| c.saturating_sub(1)).unwrap_or(0);
-                self.jump_to_page(self.active_slot, target, 0.0, true);
-            }
+            "nav.goto_first" => self.jump_to_page(
+                self.active_slot,
+                count.map(|c| c.saturating_sub(1)).unwrap_or(0),
+                0.0,
+                true,
+            ),
             "nav.goto_last" => {
                 if let Some(c) = count {
                     self.jump_to_page(self.active_slot, c.saturating_sub(1), 0.0, true);
@@ -421,17 +356,13 @@ impl AppState {
                     self.jump_to_page(self.active_slot, last_page_index(buffer), 0.0, true);
                 }
             }
-            "nav.goto" => {
-                if let Some(arg) = inv.args.first() {
-                    if let Ok(p) = arg.parse::<u32>() {
-                        self.jump_to_page(self.active_slot, p.saturating_sub(1), 0.0, true);
-                    } else {
-                        tracing::warn!(arg = %arg, "nav.goto invalid page number");
-                    }
-                } else {
-                    tracing::warn!("nav.goto called without page argument");
-                }
-            }
+            "nav.goto" => match inv.args.first() {
+                Some(arg) => match arg.parse::<u32>() {
+                    Ok(p) => self.jump_to_page(self.active_slot, p.saturating_sub(1), 0.0, true),
+                    Err(_) => tracing::warn!(arg = %arg, "nav.goto invalid page number"),
+                },
+                None => tracing::warn!("nav.goto called without page argument"),
+            },
             "nav.jump_back" => {
                 self.jump_back_in_active_pane();
             }
@@ -444,33 +375,25 @@ impl AppState {
                     self.step_search(forward);
                 }
             }
-            "search.clear" => {
-                self.clear_search_and_selection();
-            }
-            "selection.yank" => {
-                self.yank_selection();
-            }
-            "visual.enter" => {
+            "search.clear" => self.clear_search_and_selection(),
+            "selection.yank" => self.yank_selection(),
+            "visual.enter" | "visual.enter_line" => {
                 if self.require_open_doc() {
-                    self.enter_visual(crate::pane::visual::VisualKind::Caret);
+                    let kind = if inv.name == "visual.enter" {
+                        crate::pane::visual::VisualKind::Caret
+                    } else {
+                        crate::pane::visual::VisualKind::Line
+                    };
+                    self.enter_visual(kind);
                 }
             }
-            "visual.enter_line" => {
-                if self.require_open_doc() {
-                    self.enter_visual(crate::pane::visual::VisualKind::Line);
-                }
-            }
-            "visual.reselect" => {
-                self.reselect_visual();
-            }
+            "visual.reselect" => self.reselect_visual(),
             "mode.magnify" => {
                 if self.mode() == InputMode::Magnify || self.require_open_doc() {
                     self.toggle_magnify(inv.cursor_pane_pos);
                 }
             }
-            "magnify.exit" => {
-                self.exit_submode_to_base();
-            }
+            "magnify.exit" => self.exit_submode_to_base(),
             cmd @ ("page_map.left"
             | "page_map.right"
             | "page_map.up"
@@ -480,9 +403,7 @@ impl AppState {
             | "page_map.first"
             | "page_map.last"
             | "page_map.open"
-            | "page_map.exit") => {
-                self.execute_page_map_command(cmd, count);
-            }
+            | "page_map.exit") => self.execute_page_map_command(cmd, count),
             cmd @ ("magnify.left" | "magnify.right" | "magnify.up" | "magnify.down") => {
                 let n = self.config.raw.magnify.nudge_px;
                 let (dx, dy) = match cmd {
@@ -515,21 +436,11 @@ impl AppState {
                     self.lookup_manual_dict(&term);
                 }
             }
-            "dict.import" => {
-                self.import_dict_async(&inv.args.join(" "));
-            }
-            "dict.list" => {
-                self.open_picker(PickerSource::Dicts);
-            }
-            "dict.toggle" => {
-                self.cmd_toggle_dict(&inv.args.join(" "));
-            }
-            "dict.remove" => {
-                self.cmd_remove_dict(&inv.args.join(" "));
-            }
-            "dict.priority" => {
-                self.cmd_priority_dict(&inv.args);
-            }
+            "dict.import" => self.import_dict_async(&inv.args.join(" ")),
+            "dict.list" => self.open_picker(PickerSource::Dicts),
+            "dict.toggle" => self.cmd_toggle_dict(&inv.args.join(" ")),
+            "dict.remove" => self.cmd_remove_dict(&inv.args.join(" ")),
+            "dict.priority" => self.cmd_priority_dict(&inv.args),
             "tts.toggle" => self.tts_toggle(),
             "tts.read_selection" => self.tts_read_selection(),
             "tts.stop" => self.tts_stop(),
@@ -538,22 +449,17 @@ impl AppState {
             "tts.next_paragraph" => self.tts_step_paragraph(true),
             "tts.prev_paragraph" => self.tts_step_paragraph(false),
             "session.toggle" => {
-                let mins = inv.args.first().and_then(|s| s.parse::<u64>().ok());
-                self.session_toggle(mins);
+                self.session_toggle(inv.args.first().and_then(|s| s.parse::<u64>().ok()))
             }
             "session.pause" => self.session_pause_toggle(),
             "session.stats" => self.session_show_stats(),
             "picker.themes" => self.open_picker(PickerSource::Themes),
             "picker.keymaps" => self.open_picker(PickerSource::Keymaps),
             "discord.toggle" => {
-                self.config.raw.discord.enabled = !self.config.raw.discord.enabled;
-                let on = self.config.raw.discord.enabled;
+                let on = !self.config.raw.discord.enabled;
+                self.config.raw.discord.enabled = on;
                 self.reload_discord_worker();
-                self.push_toast(
-                    NotifySeverity::Info,
-                    "Discord presence",
-                    if on { "ON" } else { "OFF" },
-                );
+                self.toast_info("Discord presence", if on { "ON" } else { "OFF" });
             }
             "workspace.save" => self.workspace_save(&inv.args.join(" ")),
             "workspace.load" => self.workspace_load(&inv.args.join(" ")),
@@ -561,34 +467,26 @@ impl AppState {
             "picker.workspaces" => self.open_picker(PickerSource::Workspaces),
             "search.toggle_case" => {
                 use crate::config::SearchCaseMode;
-                let next = match self.config.raw.search.case_mode {
-                    SearchCaseMode::Smart => SearchCaseMode::Sensitive,
-                    SearchCaseMode::Sensitive => SearchCaseMode::Insensitive,
-                    SearchCaseMode::Insensitive => SearchCaseMode::Smart,
+                let (next, label) = match self.config.raw.search.case_mode {
+                    SearchCaseMode::Smart => (SearchCaseMode::Sensitive, "sensitive"),
+                    SearchCaseMode::Sensitive => (SearchCaseMode::Insensitive, "insensitive"),
+                    SearchCaseMode::Insensitive => (SearchCaseMode::Smart, "smart"),
                 };
                 self.config.raw.search.case_mode = next;
-                let label = match next {
-                    SearchCaseMode::Smart => "smart",
-                    SearchCaseMode::Sensitive => "sensitive",
-                    SearchCaseMode::Insensitive => "insensitive",
-                };
-                self.push_toast(NotifySeverity::Info, "Search case mode", label);
+                self.toast_info("Search case mode", label);
                 if !self.search.query.is_empty() {
-                    let q = self.search.query.clone();
-                    let back = self.search.backward;
+                    let (q, back) = (self.search.query.clone(), self.search.backward);
                     self.start_search_with_options(q, back, false);
                 }
             }
             "search.toggle_whole_word" => {
                 self.search_whole_word = !self.search_whole_word;
-                self.push_toast(
-                    NotifySeverity::Info,
+                self.toast_info(
                     "Whole-word search",
                     if self.search_whole_word { "ON" } else { "OFF" },
                 );
                 if !self.search.query.is_empty() {
-                    let q = self.search.query.clone();
-                    let back = self.search.backward;
+                    let (q, back) = (self.search.query.clone(), self.search.backward);
                     self.start_search_with_options(q, back, false);
                 }
             }
@@ -599,8 +497,7 @@ impl AppState {
                     .and_then(|raw| raw.trim().trim_end_matches('%').parse::<f32>().ok())
                     .or_else(|| (repeat > 0).then_some(repeat as f32));
                 if let Some(pct) = pct_opt
-                    && let Some(buffer_id) = self.active_pane().buffer_id
-                    && let Some(buf) = self.buffers.get(buffer_id)
+                    && let Some(buf) = self.active_buffer()
                 {
                     let max_p = buf.page_count().saturating_sub(1);
                     let target = ((pct.clamp(0.0, 100.0) / 100.0) * max_p as f32).round() as u32;
@@ -615,79 +512,53 @@ impl AppState {
                     self.ensure_visible_page_images(self.active_slot);
                 }
                 self.persist_pane_doc_state(self.active_slot);
-                self.push_toast(
-                    NotifySeverity::Info,
+                self.toast_info(
                     "Preserve images in dark/sepia",
                     if next { "ON" } else { "OFF" },
                 );
             }
             "view.toggle_header" => {
-                self.config.raw.view.show_header = !self.config.raw.view.show_header;
-                let on = self.config.raw.view.show_header;
-                self.push_toast(
-                    NotifySeverity::Info,
-                    "Header bar",
-                    if on { "ON" } else { "OFF" },
-                );
+                let on = !self.config.raw.view.show_header;
+                self.config.raw.view.show_header = on;
+                self.toast_info("Header bar", if on { "ON" } else { "OFF" });
             }
             "view.toggle_statusline" => {
-                self.config.raw.view.show_statusline = !self.config.raw.view.show_statusline;
-                let on = self.config.raw.view.show_statusline;
-                self.push_toast(
-                    NotifySeverity::Info,
-                    "Statusline",
-                    if on { "ON" } else { "OFF" },
-                );
+                let on = !self.config.raw.view.show_statusline;
+                self.config.raw.view.show_statusline = on;
+                self.toast_info("Statusline", if on { "ON" } else { "OFF" });
             }
             "view.toggle_progress_bar" => {
-                self.config.raw.view.show_progress_bar = !self.config.raw.view.show_progress_bar;
-                let on = self.config.raw.view.show_progress_bar;
-                self.push_toast(
-                    NotifySeverity::Info,
-                    "Progress bar",
-                    if on { "ON" } else { "OFF" },
-                );
+                let on = !self.config.raw.view.show_progress_bar;
+                self.config.raw.view.show_progress_bar = on;
+                self.toast_info("Progress bar", if on { "ON" } else { "OFF" });
             }
-            "file.copy_path" => {
-                if let Some(buffer_id) = self.active_pane().buffer_id
-                    && let Some(path) = self
-                        .buffers
-                        .get(buffer_id)
-                        .map(|b| b.path.to_string_lossy().into_owned())
-                {
+            "file.copy_path" => match self
+                .active_buffer()
+                .map(|b| b.path.to_string_lossy().into_owned())
+            {
+                Some(path) => {
                     effects.push(EngineEffect::CopyToClipboard(path.clone()));
-                    self.push_toast(NotifySeverity::Ok, "Path copied", path);
-                } else {
-                    self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+                    self.toast_ok("Path copied", path);
                 }
-            }
-            "file.reveal" => {
-                if let Some(buffer_id) = self.active_pane().buffer_id
-                    && let Some(dir) = self
-                        .buffers
-                        .get(buffer_id)
-                        .and_then(|b| b.path.parent())
-                        .map(|p| p.to_path_buf())
-                {
-                    if let Err(err) = open::that_detached(&dir) {
-                        tracing::error!(dir = %dir.display(), %err, "file.reveal failed to open folder");
-                        self.push_toast(
-                            NotifySeverity::Error,
-                            "Failed to open folder",
-                            err.to_string(),
-                        );
-                    } else {
+                None => self.toast_warn("No document", "Open a document first"),
+            },
+            "file.reveal" => match self
+                .active_buffer()
+                .and_then(|b| b.path.parent())
+                .map(Path::to_path_buf)
+            {
+                Some(dir) => match open::that_detached(&dir) {
+                    Ok(()) => {
                         tracing::info!(dir = %dir.display(), "opened containing folder");
-                        self.push_toast(
-                            NotifySeverity::Info,
-                            "Opening folder",
-                            dir.to_string_lossy().into_owned(),
-                        );
+                        self.toast_info("Opening folder", dir.to_string_lossy().into_owned());
                     }
-                } else {
-                    self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
-                }
-            }
+                    Err(err) => {
+                        tracing::error!(dir = %dir.display(), %err, "file.reveal failed to open folder");
+                        self.toast_error("Failed to open folder", err.to_string());
+                    }
+                },
+                None => self.toast_warn("No document", "Open a document first"),
+            },
             "tts.speed_up" => self.tts_adjust_speed(0.1),
             "tts.speed_down" => self.tts_adjust_speed(-0.1),
             "tts.volume_up" => self.tts_adjust_volume(0.1),
@@ -729,9 +600,7 @@ impl AppState {
                     self.highlight_add(inv.args.join(" "));
                 }
             }
-            "highlight.set_color" => {
-                self.highlight_set_color(inv.args.first().map(String::as_str));
-            }
+            "highlight.set_color" => self.highlight_set_color(inv.args.first().map(String::as_str)),
             "highlight.remove" => self.highlight_remove(inv.args.first().map(String::as_str)),
             "highlight.export" => {
                 self.highlight_export_markdown_filtered(inv.args.first().map(String::as_str))
@@ -760,9 +629,7 @@ impl AppState {
                 self.after_pane_switch();
                 self.schedule_all_pane_renders();
             }
-            "pane.toggle_sync_scroll" => {
-                self.toggle_sync_scroll();
-            }
+            "pane.toggle_sync_scroll" => self.toggle_sync_scroll(),
             "pane.shrink" => {
                 self.layout.adjust_ratio(-0.05);
                 self.schedule_all_pane_renders();
@@ -785,7 +652,7 @@ impl AppState {
             }
             _ => {
                 tracing::warn!(cmd = %inv.name, "unknown command dispatched");
-                self.push_toast(NotifySeverity::Error, "Unknown command", inv.name.clone());
+                self.toast_error("Unknown command", inv.name.clone());
             }
         }
     }

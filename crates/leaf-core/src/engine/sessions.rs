@@ -58,23 +58,19 @@ impl AppState {
             None => "Tracking reading time and pages".to_owned(),
         };
         tracing::info!(target_mins = ?target_mins, "reading session started");
-        self.push_toast(NotifySeverity::Ok, "Reading session started", msg);
+        self.toast_ok("Reading session started", msg);
     }
 
     pub fn session_pause_toggle(&mut self) {
         let now = self.clock.now();
         let Some(sess) = &mut self.reading_session else {
-            self.push_toast(
-                NotifySeverity::Info,
-                "No active session",
-                "Start one with :session.toggle [mins]",
-            );
+            self.toast_info("No active session", "Start one with :session.toggle [mins]");
             return;
         };
         if sess.paused_at.take().is_some() {
             sess.started_at = now;
             tracing::info!("reading session resumed");
-            self.push_toast(NotifySeverity::Ok, "Reading session resumed", "");
+            self.toast_ok("Reading session resumed", "");
         } else {
             sess.accumulated_secs = sess
                 .accumulated_secs
@@ -84,17 +80,13 @@ impl AppState {
                 elapsed_secs = sess.accumulated_secs,
                 "reading session paused"
             );
-            self.push_toast(NotifySeverity::Info, "Reading session paused", "");
+            self.toast_info("Reading session paused", "");
         }
     }
 
     pub fn session_stop(&mut self) {
         if !self.session_finish_and_persist(true) {
-            self.push_toast(
-                NotifySeverity::Info,
-                "No active session",
-                "Start one with :session.toggle [mins]",
-            );
+            self.toast_info("No active session", "Start one with :session.toggle [mins]");
         }
     }
 
@@ -126,8 +118,7 @@ impl AppState {
             }
         }
         if notify {
-            self.push_toast(
-                NotifySeverity::Ok,
+            self.toast_ok(
                 "Reading session ended",
                 format!("{mins}m {secs:02}s · {pages} pages"),
             );
@@ -157,11 +148,7 @@ impl AppState {
         }
         if just_completed {
             tracing::info!("focus reading session target reached");
-            self.push_toast(
-                NotifySeverity::Ok,
-                "Focus session complete",
-                "Target reading time reached",
-            );
+            self.toast_ok("Focus session complete", "Target reading time reached");
         }
     }
 
@@ -198,7 +185,6 @@ impl AppState {
         }
     }
 
-    /// Statusline readout combining the session timer and the pace-based ETA.
     pub fn statusline_session_and_eta(&self, buffer: &Buffer, active_page: u32) -> Option<String> {
         let mut parts = Vec::with_capacity(2);
         if let Some(sess) = self.session_status_label() {

@@ -125,6 +125,44 @@ fn resize_dyn_image_rgba(img: DynamicImage) -> (u32, u32, Arc<[u8]>) {
     (rw, rh, Arc::from(rgba.into_raw()))
 }
 
+fn load_cached_cover(
+    item_key: &str,
+    cached_path: &Path,
+    hit_msg: &str,
+    warn_msg: &str,
+) -> Option<CachedCover> {
+    if !cached_path.exists() {
+        return None;
+    }
+    match image::open(cached_path) {
+        Ok(img) => {
+            tracing::debug!(key = item_key, path = %cached_path.display(), "{hit_msg}");
+            let (width, height, rgba) = resize_dyn_image_rgba(img);
+            Some(CachedCover {
+                width,
+                height,
+                rgba,
+            })
+        }
+        Err(e) => {
+            tracing::warn!(key = item_key, path = %cached_path.display(), %e, "{warn_msg}");
+            None
+        }
+    }
+}
+
+fn save_cover_cache(covers_dir: &Path, cache_path: &Path, width: u32, height: u32, rgba: &[u8]) {
+    if let Some(rgba_img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
+        if let Err(e) = std::fs::create_dir_all(covers_dir) {
+            tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
+        }
+        let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
+        if let Err(e) = rgb.save_with_format(cache_path, ImageFormat::Jpeg) {
+            tracing::warn!(%e, "cover cache save failed");
+        }
+    }
+}
+
 pub fn load_or_generate_cover(
     item_key: &str,
     calibre_cover: Option<&Path>,
@@ -137,24 +175,15 @@ pub fn load_or_generate_cover(
     let cache_key_path = calibre_cover
         .filter(|p| p.exists())
         .or_else(|| doc_fallback.map(|(_, p)| p).filter(|p| p.exists()));
-    if let Some(key_path) = cache_key_path {
-        let cached_path = leaf_cover_cache_path(covers_dir, key_path);
-        if cached_path.exists() {
-            match image::open(&cached_path) {
-                Ok(img) => {
-                    tracing::debug!(key = item_key, path = %cached_path.display(), "cover disk cache hit");
-                    let (width, height, rgba) = resize_dyn_image_rgba(img);
-                    return Ok(Some(CachedCover {
-                        width,
-                        height,
-                        rgba,
-                    }));
-                }
-                Err(e) => {
-                    tracing::warn!(key = item_key, path = %cached_path.display(), %e, "corrupt cover cache entry; regenerating");
-                }
-            }
-        }
+    if let Some(key_path) = cache_key_path
+        && let Some(cover) = load_cached_cover(
+            item_key,
+            &leaf_cover_cache_path(covers_dir, key_path),
+            "cover disk cache hit",
+            "corrupt cover cache entry; regenerating",
+        )
+    {
+        return Ok(Some(cover));
     }
 
     if let Some(cpath) = calibre_cover
@@ -163,18 +192,13 @@ pub fn load_or_generate_cover(
         match image::open(cpath) {
             Ok(img) => {
                 let (width, height, rgba) = resize_dyn_image_rgba(img);
-                if let Some(rgba_img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
-                    if let Err(e) = std::fs::create_dir_all(covers_dir) {
-                        tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
-                    }
-                    let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
-                    if let Err(e) = rgb.save_with_format(
-                        &leaf_cover_cache_path(covers_dir, cpath),
-                        ImageFormat::Jpeg,
-                    ) {
-                        tracing::warn!(%e, "cover cache save failed");
-                    }
-                }
+                save_cover_cache(
+                    covers_dir,
+                    &leaf_cover_cache_path(covers_dir, cpath),
+                    width,
+                    height,
+                    &rgba,
+                );
                 return Ok(Some(CachedCover {
                     width,
                     height,
@@ -182,7 +206,7 @@ pub fn load_or_generate_cover(
                 }));
             }
             Err(e) => {
-                tracing::warn!(key = item_key, path = %cpath.display(), %e, "failed to load calibre cover.jpg; falling back");
+                tracing::warn!(key = item_key, path = %cpath.display(), %e, "failed to load calibre cover.jpg; falling back")
             }
         }
     }
@@ -195,21 +219,13 @@ pub fn load_or_generate_cover(
     }
 
     let cache_path = leaf_cover_cache_path(covers_dir, doc_path);
-    if cache_path.exists() {
-        match image::open(&cache_path) {
-            Ok(img) => {
-                tracing::debug!(key = item_key, path = %cache_path.display(), "cover disk cache hit (doc fallback)");
-                let (width, height, rgba) = resize_dyn_image_rgba(img);
-                return Ok(Some(CachedCover {
-                    width,
-                    height,
-                    rgba,
-                }));
-            }
-            Err(e) => {
-                tracing::warn!(key = item_key, path = %cache_path.display(), %e, "corrupt doc cover cache entry; regenerating");
-            }
-        }
+    if let Some(cover) = load_cached_cover(
+        item_key,
+        &cache_path,
+        "cover disk cache hit (doc fallback)",
+        "corrupt doc cover cache entry; regenerating",
+    ) {
+        return Ok(Some(cover));
     }
 
     // Cache miss: render page 0, honoring `.cbz` natural-sort `page_remap`.
@@ -255,25 +271,9 @@ pub fn load_or_generate_cover(
         return Ok(None);
     };
 
-    if let Some(rgba_img) = image::RgbaImage::from_raw(tw, th, rgba.to_vec()) {
-        if let Err(e) = std::fs::create_dir_all(covers_dir) {
-            tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
-        }
-        let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
-        if let Err(e) = rgb.save_with_format(&cache_path, ImageFormat::Jpeg) {
-            tracing::warn!(%e, "cover cache save failed");
-        }
-    }
+    save_cover_cache(covers_dir, &cache_path, tw, th, &rgba);
 
-    tracing::debug!(
-        key = item_key,
-        path = %doc_path.display(),
-        ?format,
-        page = mupdf_page_idx,
-        width = tw,
-        height = th,
-        "rendered document cover thumbnail"
-    );
+    tracing::debug!(key = item_key, path = %doc_path.display(), ?format, page = mupdf_page_idx, width = tw, height = th, "rendered document cover thumbnail");
     Ok(Some(CachedCover {
         width: tw,
         height: th,

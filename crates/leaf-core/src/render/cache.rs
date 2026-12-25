@@ -286,23 +286,12 @@ impl TileCache {
         }
         match best {
             Some((dist, id)) => {
-                tracing::trace!(
-                    tile = ?id,
-                    target_bucket,
-                    bucket_dist = dist,
-                    "tile cache nearest-bucket hit"
-                );
+                tracing::trace!(tile = ?id, target_bucket, bucket_dist = dist, "tile cache nearest-bucket hit");
                 self.bump_recency(&id);
                 Some(id)
             }
             None => {
-                tracing::trace!(
-                    buffer_id = ?buffer_id,
-                    reload_epoch = reload_epoch.0,
-                    page = page_idx,
-                    target_bucket,
-                    "tile cache miss for current epoch"
-                );
+                tracing::trace!(buffer_id = ?buffer_id, reload_epoch = reload_epoch.0, page = page_idx, target_bucket, "tile cache miss for current epoch");
                 None
             }
         }
@@ -335,13 +324,7 @@ impl TileCache {
             }
         }
         best.map(|(fallback_epoch, dist, id)| {
-            tracing::trace!(
-                tile = ?id,
-                requested_epoch = reload_epoch.0,
-                fallback_epoch = fallback_epoch.0,
-                bucket_dist = dist,
-                "tile cache epoch-fallback hit"
-            );
+            tracing::trace!(tile = ?id, requested_epoch = reload_epoch.0, fallback_epoch = fallback_epoch.0, bucket_dist = dist, "tile cache epoch-fallback hit");
             self.bump_recency(&id);
             id
         })
@@ -387,21 +370,10 @@ impl TileCache {
         current_epoch: Option<ReloadEpoch>,
     ) -> TileAcceptance {
         if current_epoch != Some(tile_id.reload_epoch) {
-            tracing::debug!(
-                tile = ?tile_id,
-                current_epoch = ?current_epoch.map(|e| e.0),
-                "rejected stale tile raster"
-            );
+            tracing::debug!(tile = ?tile_id, current_epoch = ?current_epoch.map(|e| e.0), "rejected stale tile raster");
             return TileAcceptance::Rejected;
         }
-        tracing::trace!(
-            tile = ?tile_id,
-            width,
-            height,
-            byte_len = rgba.len(),
-            total_bytes = self.total_bytes,
-            "accepted tile raster"
-        );
+        tracing::trace!(tile = ?tile_id, width, height, byte_len = rgba.len(), total_bytes = self.total_bytes, "accepted tile raster");
         self.insert(tile_id, width, height, rgba);
         TileAcceptance::Accepted
     }
@@ -499,13 +471,7 @@ impl TileCache {
             return;
         };
         if !victims.is_empty() {
-            tracing::trace!(
-                buffer_id = ?buffer_id,
-                page = page_idx,
-                keep_epoch = keep_epoch.0,
-                count = victims.len(),
-                "evicted older-epoch tiles for page"
-            );
+            tracing::trace!(buffer_id = ?buffer_id, page = page_idx, keep_epoch = keep_epoch.0, count = victims.len(), "evicted older-epoch tiles for page");
         }
         for victim in victims {
             self.drop_entry(victim);

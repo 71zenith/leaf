@@ -87,7 +87,6 @@ fn backfill_section_defaults(base: &mut toml::Value) {
 
 /// Internal tuning constants kept out of `defaults/config.toml`.
 pub mod constants {
-    // General timings, fallbacks, and safety caps.
     pub const RELOAD_DEBOUNCE_MS: u64 = 200;
     pub const HOVER_GRACE_MS: u64 = 250;
     pub const TOAST_DURATION_MS: u64 = 3500;
@@ -99,16 +98,13 @@ pub mod constants {
     pub const VISUAL_WALK_CAP: usize = 64;
     pub const VISUAL_PROBE_CAP: usize = 128;
 
-    // View physics and layout metrics.
     pub const EDGE_SCROLL_PX: f32 = 28.0;
     pub const EDGE_SCROLL_MS: u64 = 50;
     pub const SMOOTH_SCROLL_SPEED: f32 = 22.0;
 
-    // Search engine internals.
     pub const SEARCH_DEBOUNCE_MS: u64 = 50;
     pub const SEARCH_MAX_HITS: usize = 5000;
 
-    // Magnifier limits and jitter guard.
     pub const MAGNIFY_MIN_ZOOM: f32 = 1.5;
     pub const MAGNIFY_MAX_ZOOM: f32 = 6.0;
     pub const MAGNIFY_JITTER_PX: f32 = 8.0;
@@ -117,11 +113,9 @@ pub mod constants {
     pub const MAGNIFY_BOX_MAX_WIDTH: f32 = 720.0;
     pub const MAGNIFY_BOX_MAX_HEIGHT: f32 = 540.0;
 
-    // Picker layout.
     pub const PICKER_VISIBLE_ROWS: usize = 18;
     pub const PICKER_MAX_WIDTH: f32 = 840.0;
 
-    // Render pool and cache sizing.
     pub const TEXT_CACHE_PAGES: usize = 64;
     pub const LINK_CACHE_PAGES: usize = 128;
     pub const DISPLAY_LIST_CACHE: usize = 8;
@@ -136,25 +130,21 @@ pub mod constants {
     pub const MEASURE_MAX_PAGES: usize = 128;
     pub const MEASURE_ANCHOR_WINDOW: usize = 16;
 
-    // Mouse gesture thresholds.
     pub const CLICK_DRAG_PX: f32 = 4.0;
     pub const DOUBLE_CLICK_MS: u64 = 380;
     pub const DOUBLE_CLICK_PX: f32 = 6.0;
     pub const EDGE_STEP_RATIO: f32 = 0.12;
 
-    // Dictionary context and float bounds.
     pub const DICT_SCAN_CONTEXT_LINES: usize = 1;
     pub const DICT_FLOAT_MAX_WIDTH: f32 = 560.0;
     pub const DICT_FLOAT_MAX_HEIGHT: f32 = 360.0;
 
-    // TTS fixed-layout header/footer margin bands and synthesis tuning.
     pub const TTS_HEADER_MARGIN: f32 = 0.08;
     pub const TTS_FOOTER_MARGIN: f32 = 0.08;
     pub const TTS_PAUSE_MS: u64 = 140;
     pub const TTS_CLAUSE_SPLIT_CHARS: usize = 160;
     pub const TTS_PREFETCH_SENTENCES: usize = 3;
 
-    // Float card preferred sizes and fallback anchor rects.
     pub const FLOAT_VERSION_WIDTH: f32 = 420.0;
     pub const FLOAT_VERSION_HEIGHT: f32 = 140.0;
     pub const FLOAT_PIPE_WIDTH: f32 = 520.0;
@@ -211,34 +201,17 @@ pub struct GeneralConfig {
 
 macro_rules! impl_section_defaults {
     ($($ty:ty => $path:expr),+ $(,)?) => {
-        $(
-            impl Default for $ty {
-                fn default() -> Self {
-                    section_default($path)
-                }
-            }
-        )+
+        $(impl Default for $ty { fn default() -> Self { section_default($path) } })+
     };
 }
 
 impl_section_defaults! {
-    GeneralConfig => &["general"],
-    ViewConfig => &["view"],
-    SearchConfig => &["search"],
-    MagnifyConfig => &["magnify"],
-    PageMapConfig => &["page_map"],
-    PickerConfig => &["picker"],
-    WindowConfig => &["window"],
-    EpubConfig => &["epub"],
-    RenderConfig => &["render"],
-    MouseConfig => &["mouse"],
-    FontSizes => &["theme", "font_sizes"],
-    WelcomeConfig => &["welcome"],
-    CalibreConfig => &["calibre"],
-    DiscordConfig => &["discord"],
-    SessionConfig => &["session"],
-    DictConfig => &["dict"],
-    TtsConfig => &["tts"],
+    GeneralConfig => &["general"], ViewConfig => &["view"], SearchConfig => &["search"],
+    MagnifyConfig => &["magnify"], PageMapConfig => &["page_map"], PickerConfig => &["picker"],
+    WindowConfig => &["window"], EpubConfig => &["epub"], RenderConfig => &["render"],
+    MouseConfig => &["mouse"], FontSizes => &["theme", "font_sizes"], WelcomeConfig => &["welcome"],
+    CalibreConfig => &["calibre"], DiscordConfig => &["discord"], SessionConfig => &["session"],
+    DictConfig => &["dict"], TtsConfig => &["tts"],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,9 +352,7 @@ pub enum MouseClickAction {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MouseConfig {
-    /// Right-click action on a document pane.
     pub right_click: MouseClickAction,
-    /// Middle-click action on a document pane.
     pub middle_click: MouseClickAction,
     /// Plain (non-drag) click exits magnify mode.
     pub magnify_click_exit: bool,
@@ -521,8 +492,6 @@ pub struct SessionConfig {
     pub ignore_paths: Vec<String>,
 }
 
-/// Alias for callers still using the `[analytics]` config name.
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DictScanModifier {
@@ -655,17 +624,21 @@ pub struct WindowOverrides {
 
 impl PaneViewSettings {
     pub fn apply_overrides(self, overrides: WindowOverrides) -> Self {
-        Self {
-            scroll_mode: overrides.scroll_mode.unwrap_or(self.scroll_mode),
-            zoom_mode: overrides.zoom_mode.unwrap_or(self.zoom_mode),
-            spread: overrides.spread.unwrap_or(self.spread),
-            direction: overrides.direction.unwrap_or(self.direction),
-            spread_offset: overrides.spread_offset.unwrap_or(self.spread_offset),
-            shader: overrides.shader.unwrap_or(self.shader),
-            preserve_images: overrides.preserve_images.unwrap_or(self.preserve_images),
-            smooth_scroll: overrides.smooth_scroll.unwrap_or(self.smooth_scroll),
-            scroll_step_px: self.scroll_step_px,
+        macro_rules! or_self {
+            ($($f:ident),+ $(,)?) => {
+                Self { $($f: overrides.$f.unwrap_or(self.$f),)+ scroll_step_px: self.scroll_step_px }
+            };
         }
+        or_self!(
+            scroll_mode,
+            zoom_mode,
+            spread,
+            direction,
+            spread_offset,
+            shader,
+            preserve_images,
+            smooth_scroll
+        )
     }
 }
 
@@ -750,13 +723,8 @@ impl Config {
             }
         }
         // Explicit `[theme.palette]` entries apply verbatim over built-in and custom theme files.
-        if let (Some(user_pal), toml::Value::Table(mut merged)) =
-            (raw_user_palette, palette_val.clone())
-        {
-            for (k, v) in user_pal {
-                merged.insert(k, v);
-            }
-            palette_val = toml::Value::Table(merged);
+        if let (Some(user_pal), toml::Value::Table(merged)) = (raw_user_palette, &mut palette_val) {
+            merged.extend(user_pal);
         }
         let palette_raw: Base16ThemeRaw = palette_val.try_into()?;
         raw.theme.palette = palette_raw.clone();
@@ -814,20 +782,15 @@ impl Config {
     pub fn is_discord_private(&self, path: &Path) -> bool {
         // First matching rule that specifies the field wins (explicit false
         // whitelists against later rules and the glob set); globs apply only otherwise.
-        if let Some(v) = self.first_rule_field(path, |r| r.discord_private) {
-            return v;
-        }
-        glob_matches(&self.discord_ignore_set, path)
+        self.first_rule_field(path, |r| r.discord_private)
+            .unwrap_or_else(|| glob_matches(&self.discord_ignore_set, path))
     }
 
     pub fn is_analytics_ignored(&self, path: &Path) -> bool {
-        if !self.raw.session.enabled {
-            return true;
-        }
-        if let Some(v) = self.first_rule_field(path, |r| r.session_ignore) {
-            return v;
-        }
-        glob_matches(&self.analytics_ignore_set, path)
+        !self.raw.session.enabled
+            || self
+                .first_rule_field(path, |r| r.session_ignore)
+                .unwrap_or_else(|| glob_matches(&self.analytics_ignore_set, path))
     }
 
     pub fn view_settings_for_path(&self, path: Option<&Path>) -> PaneViewSettings {
@@ -842,32 +805,22 @@ impl Config {
             smooth_scroll: self.raw.view.smooth_scroll,
             scroll_step_px: self.raw.view.scroll_step_px,
         };
-
-        let Some(path) = path else {
-            return settings;
-        };
+        let Some(path) = path else { return settings };
         // First matching rule wins per field: a partial [[rules]] entry must not shadow later rules.
-        if let Some(v) = self.first_rule_field(path, |r| r.scroll_mode) {
-            settings.scroll_mode = v;
+        macro_rules! apply_rule {
+            ($($field:ident),+ $(,)?) => {
+                $(if let Some(v) = self.first_rule_field(path, |r| r.$field) { settings.$field = v; })+
+            };
         }
-        if let Some(v) = self.first_rule_field(path, |r| r.zoom_mode) {
-            settings.zoom_mode = v;
-        }
-        if let Some(v) = self.first_rule_field(path, |r| r.spread) {
-            settings.spread = v;
-        }
-        if let Some(v) = self.first_rule_field(path, |r| r.direction) {
-            settings.direction = v;
-        }
-        if let Some(v) = self.first_rule_field(path, |r| r.spread_offset) {
-            settings.spread_offset = v;
-        }
-        if let Some(v) = self.first_rule_field(path, |r| r.shader) {
-            settings.shader = v;
-        }
-        if let Some(v) = self.first_rule_field(path, |r| r.smooth_scroll) {
-            settings.smooth_scroll = v;
-        }
+        apply_rule!(
+            scroll_mode,
+            zoom_mode,
+            spread,
+            direction,
+            spread_offset,
+            shader,
+            smooth_scroll
+        );
         if let Some(v) = self.first_rule_field(path, |r| r.scroll_step_px) {
             settings.scroll_step_px = clamp_finite(v, settings.scroll_step_px, 1.0, 2000.0);
         }
@@ -957,18 +910,21 @@ fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
 /// Expand a leading `~` or `~/` against `$HOME`; the one tilde rule for all paths.
 pub fn expand_tilde(path: &Path) -> std::path::PathBuf {
     let s = path.to_string_lossy();
-    if let Some(rest) = s.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return Path::new(&home).join(rest);
-        }
-        tracing::warn!(path = %path.display(), "HOME unset; cannot expand tilde");
+    let rest = if let Some(r) = s.strip_prefix("~/") {
+        Some(r)
     } else if s == "~" {
-        if let Some(home) = std::env::var_os("HOME") {
-            return Path::new(&home).to_path_buf();
+        None
+    } else {
+        return path.to_path_buf();
+    };
+    match (std::env::var_os("HOME"), rest) {
+        (Some(home), Some(r)) => Path::new(&home).join(r),
+        (Some(home), None) => Path::new(&home).to_path_buf(),
+        (None, _) => {
+            tracing::warn!(path = %path.display(), "HOME unset; cannot expand tilde");
+            path.to_path_buf()
         }
-        tracing::warn!(path = %path.display(), "HOME unset; cannot expand tilde");
     }
-    path.to_path_buf()
 }
 
 fn is_unbind(val: &toml::Value) -> bool {

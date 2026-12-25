@@ -262,11 +262,7 @@ impl AppState {
                         self.refresh_selection_or_search_flag();
                     } else {
                         self.pointer_drag_origin = None;
-                        self.push_toast(
-                            NotifySeverity::Warn,
-                            "No text layer",
-                            "No text layer — use OCR pipe",
-                        );
+                        self.toast_warn("No text layer", "No text layer — use OCR pipe");
                     }
                 }
             }
@@ -436,11 +432,7 @@ impl AppState {
                 });
                 self.refresh_selection_or_search_flag();
             } else {
-                self.push_toast(
-                    NotifySeverity::Warn,
-                    "No text layer",
-                    "No text layer — use OCR pipe",
-                );
+                self.toast_warn("No text layer", "No text layer — use OCR pipe");
             }
         } else {
             let over_link = self.link_at_pane_pos(pane_id, pane_pos).is_some();
@@ -773,21 +765,17 @@ impl AppState {
             || lower.starts_with("mailto:");
         if !allowed {
             tracing::warn!(url = trimmed, "blocked disallowed external URL scheme");
-            self.push_toast(NotifySeverity::Warn, "Blocked external URL scheme", trimmed);
+            self.toast_warn("Blocked external URL scheme", trimmed);
             return;
         }
         match open::that_detached(trimmed) {
             Ok(()) => {
                 tracing::info!(url = trimmed, "opened external URL");
-                self.push_toast(NotifySeverity::Info, "Opened external link", trimmed);
+                self.toast_info("Opened external link", trimmed);
             }
             Err(err) => {
                 tracing::error!(url = trimmed, %err, "failed to open external URL");
-                self.push_toast(
-                    NotifySeverity::Error,
-                    "Failed to open link",
-                    format!("{url}: {err}"),
-                );
+                self.toast_error("Failed to open link", format!("{url}: {err}"));
             }
         }
     }

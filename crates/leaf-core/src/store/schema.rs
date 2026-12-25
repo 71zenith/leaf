@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
-/// Current SQLite schema version.
 const SCHEMA_VERSION: i64 = 4;
 
 pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
@@ -114,4 +113,55 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
         "sqlite connection configured"
     );
     Ok(conn)
+}
+
+pub(crate) fn set_busy_timeout(conn: &Connection, label: &str) {
+    if let Err(e) = conn.busy_timeout(Duration::from_millis(5000)) {
+        tracing::warn!(db = label, %e, "busy_timeout setup failed");
+    }
+}
+
+pub(crate) fn rollback_logged(conn: &Connection, label: &str) {
+    if let Err(e) = conn.execute_batch("ROLLBACK;") {
+        tracing::warn!(op = label, %e, "sqlite ROLLBACK failed");
+    }
+}
+
+/// Collect decoded SQLite rows, logging and skipping individual decode failures.
+pub(crate) fn collect_rows<T>(
+    rows: impl IntoIterator<Item = rusqlite::Result<T>>,
+    label: &str,
+) -> Vec<T> {
+    let mut out = Vec::new();
+    for row in rows {
+        match row {
+            Ok(item) => out.push(item),
+            Err(e) => tracing::warn!(table = label, %e, "failed to decode sqlite row"),
+        }
+    }
+    out
+}
+
+/// Prepare, query, and decode an optional SQLite table, logging any failure.
+pub(crate) fn load_rows_logged<T>(
+    conn: &Connection,
+    sql: &str,
+    label: &str,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Vec<T> {
+    let mut stmt = match conn.prepare(sql) {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::warn!(table = label, %e, "failed to prepare sqlite query");
+            return Vec::new();
+        }
+    };
+    let rows = match stmt.query_map([], map) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(table = label, %e, "failed to query sqlite table");
+            return Vec::new();
+        }
+    };
+    collect_rows(rows, label)
 }

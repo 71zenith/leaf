@@ -99,11 +99,11 @@ impl AppState {
         self.render_tracker.prune_buffer(closed_buffer_id);
         self.tts_stop_if_buffer(closed_buffer_id);
         self.text_cache
-            .retain(|key, _| key.version.buffer_id != closed_buffer_id);
+            .retain(|k, _| k.version.buffer_id != closed_buffer_id);
         self.image_cache
-            .retain(|key, _| key.version.buffer_id != closed_buffer_id);
+            .retain(|k, _| k.version.buffer_id != closed_buffer_id);
         self.link_cache
-            .retain(|key, _| key.version.buffer_id != closed_buffer_id);
+            .retain(|k, _| k.version.buffer_id != closed_buffer_id);
         self.main_docs
             .retain(|v, _| v.buffer_id != closed_buffer_id);
         if self
@@ -129,17 +129,12 @@ impl AppState {
         }
         if self.float.as_ref().is_some_and(|f| {
             self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(closed_buffer_id)
-                || matches!(
-                    f.payload,
-                    FloatPayload::PdfLinkPeek { buffer_id, .. } if buffer_id == closed_buffer_id
-                )
-        }) {
-            self.float = None;
-        }
+                || matches!(f.payload, FloatPayload::PdfLinkPeek { buffer_id, .. } if buffer_id == closed_buffer_id)
+        }) { self.float = None; }
         if self
             .last_dict_scan
             .as_ref()
-            .is_some_and(|(entry_buffer_id, _, _)| *entry_buffer_id == closed_buffer_id)
+            .is_some_and(|(id, _, _)| *id == closed_buffer_id)
         {
             self.last_dict_scan = None;
         }
@@ -212,47 +207,51 @@ impl AppState {
             let _ = self.ensure_page_text(buffer_id, page);
         }
         let state = if self.crop_margins { "ON" } else { "OFF" };
-        self.push_toast(NotifySeverity::Info, "Margin crop", state);
+        self.toast_info("Margin crop", state);
         self.stage_visible_gpu_tiles(false);
     }
 
     /// Normalized UV crop bounds for `page_key` when margin crop is enabled.
     pub fn page_crop_uv(&self, page_key: &crate::buffer::PageKey) -> [f32; 4] {
+        const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
         if !self.crop_margins {
-            return [0.0, 0.0, 1.0, 1.0];
+            return FULL;
         }
-        let mut x0 = f32::INFINITY;
-        let mut y0 = f32::INFINITY;
-        let mut x1 = f32::NEG_INFINITY;
-        let mut y1 = f32::NEG_INFINITY;
+        let (mut x0, mut y0, mut x1, mut y1) = (
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        );
+        let mut grow = |r: [f32; 4]| {
+            x0 = x0.min(r[0]);
+            y0 = y0.min(r[1]);
+            x1 = x1.max(r[2]);
+            y1 = y1.max(r[3]);
+        };
         if let Some(text) = self.text_cache.peek(page_key) {
             for ch in &text.chars {
                 if !ch.ch.is_whitespace() {
-                    x0 = x0.min(ch.rect_norm[0]);
-                    y0 = y0.min(ch.rect_norm[1]);
-                    x1 = x1.max(ch.rect_norm[2]);
-                    y1 = y1.max(ch.rect_norm[3]);
+                    grow(ch.rect_norm);
                 }
             }
         }
         if let Some(images) = self.image_cache.peek(page_key) {
-            for r in images.iter() {
-                x0 = x0.min(r[0]);
-                y0 = y0.min(r[1]);
-                x1 = x1.max(r[2]);
-                y1 = y1.max(r[3]);
+            for &r in images.iter() {
+                grow(r);
             }
         }
         if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
-            return [0.0, 0.0, 1.0, 1.0];
+            return FULL;
         }
-        let pad = 0.02;
-        let cx0 = (x0 - pad).clamp(0.0, 1.0);
-        let cy0 = (y0 - pad).clamp(0.0, 1.0);
-        let cx1 = (x1 + pad).clamp(0.0, 1.0);
-        let cy1 = (y1 + pad).clamp(0.0, 1.0);
+        let (cx0, cy0, cx1, cy1) = (
+            (x0 - 0.02).clamp(0.0, 1.0),
+            (y0 - 0.02).clamp(0.0, 1.0),
+            (x1 + 0.02).clamp(0.0, 1.0),
+            (y1 + 0.02).clamp(0.0, 1.0),
+        );
         if cx1 - cx0 < 0.25 || cy1 - cy0 < 0.25 {
-            [0.0, 0.0, 1.0, 1.0]
+            FULL
         } else {
             [cx0, cy0, cx1, cy1]
         }
@@ -265,7 +264,7 @@ impl AppState {
     pub fn toggle_sync_scroll(&mut self) {
         self.sync_scroll = !self.sync_scroll;
         let state = if self.sync_scroll { "ON" } else { "OFF" };
-        self.push_toast(NotifySeverity::Info, "Sync scroll", state);
+        self.toast_info("Sync scroll", state);
     }
 
     pub fn scroll_pane_by(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
@@ -381,10 +380,7 @@ impl AppState {
 
     fn turn_row_inner(&mut self, slot: SplitSlot, row_delta: isize) {
         let pane = self.layout.active_pane(slot);
-        let Some(buffer_id) = pane.buffer_id else {
-            return;
-        };
-        let Some(buffer) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffer_for_pane(pane) else {
             return;
         };
         let view = pane.effective_view();
@@ -405,9 +401,14 @@ impl AppState {
             // At the boundary turning is a no-op; jumping would snap the anchor to the row top.
             return;
         }
-        let target_page = rows[target_row].min_page();
-        let is_seq = row_delta.abs() == 1;
-        self.jump_to_page_inner(slot, target_page, 0.0, 0.0, false, is_seq);
+        self.jump_to_page_inner(
+            slot,
+            rows[target_row].min_page(),
+            0.0,
+            0.0,
+            false,
+            row_delta.abs() == 1,
+        );
         // Paged turns must persist the reading position.
         self.persist_pane_doc_state(slot);
     }
@@ -416,35 +417,20 @@ impl AppState {
     pub fn step_chapter(&mut self, forward: bool) {
         let slot = self.active_slot;
         let pane = self.layout.active_pane(slot);
-        let Some(buffer_id) = pane.buffer_id else {
-            return;
-        };
         let active_page = pane.active_page;
-        let Some(buffer) = self.buffers.get(buffer_id) else {
+        let Some(buffer) = self.buffer_for_pane(pane) else {
             return;
         };
         if buffer.toc.is_empty() {
-            self.push_toast(
-                NotifySeverity::Info,
-                "No chapters",
-                "Document has no table of contents",
-            );
+            self.toast_info("No chapters", "Document has no table of contents");
             return;
         }
         let target = if forward {
-            buffer
-                .toc
-                .iter()
-                .find(|e| e.page_idx > active_page)
-                .map(|e| (e.page_idx, e.norm_y))
+            buffer.toc.iter().find(|e| e.page_idx > active_page)
         } else {
-            buffer
-                .toc
-                .iter()
-                .rev()
-                .find(|e| e.page_idx < active_page)
-                .map(|e| (e.page_idx, e.norm_y))
-        };
+            buffer.toc.iter().rev().find(|e| e.page_idx < active_page)
+        }
+        .map(|e| (e.page_idx, e.norm_y));
         if let Some((page, norm_y)) = target {
             self.jump_to_page(slot, page, norm_y, true);
         }
@@ -794,8 +780,6 @@ impl AppState {
                 if !item_key.is_empty() {
                     let _ = state.select_by_key(&item_key, viewport_w, viewport_h);
                 }
-                // Clamp the restored scroll to the (possibly
-                // resized) pane.
                 if viewport_w > 0.0 && viewport_h > 0.0 {
                     state.clamp_scroll(viewport_w, viewport_h);
                 }

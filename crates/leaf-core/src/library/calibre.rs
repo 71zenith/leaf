@@ -52,9 +52,7 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
         tracing::warn!(path = %db_path.display(), %e, "failed to open calibre metadata.db");
         format!("failed to open {}: {e}", db_path.display())
     })?;
-    if let Err(e) = connection.busy_timeout(std::time::Duration::from_millis(5000)) {
-        tracing::warn!(path = %db_path.display(), %e, "calibre busy_timeout setup failed");
-    }
+    crate::store::schema::set_busy_timeout(&connection, "calibre");
 
     let mut authors_by_book: HashMap<i64, Vec<String>> = HashMap::new();
     {
@@ -71,11 +69,8 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|e| format!("calibre authors map failed: {e}"))?;
-        for row in rows {
-            match row {
-                Ok((book_id, name)) => authors_by_book.entry(book_id).or_default().push(name),
-                Err(e) => tracing::warn!(%e, "failed to decode calibre author row"),
-            }
+        for (book_id, name) in crate::store::schema::collect_rows(rows, "calibre.authors") {
+            authors_by_book.entry(book_id).or_default().push(name);
         }
     }
 
@@ -97,17 +92,14 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
                 ))
             })
             .map_err(|e| format!("calibre data map failed: {e}"))?;
-        for row in rows {
-            match row {
-                Ok((book_id, fmt_upper, file_stem)) => {
-                    if let Some(fmt) = parse_doc_format(&fmt_upper) {
-                        formats_by_book
-                            .entry(book_id)
-                            .or_default()
-                            .push((fmt, file_stem));
-                    }
-                }
-                Err(e) => tracing::warn!(%e, "failed to decode calibre data row"),
+        for (book_id, fmt_upper, file_stem) in
+            crate::store::schema::collect_rows(rows, "calibre.data")
+        {
+            if let Some(fmt) = parse_doc_format(&fmt_upper) {
+                formats_by_book
+                    .entry(book_id)
+                    .or_default()
+                    .push((fmt, file_stem));
             }
         }
     }
@@ -156,8 +148,7 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
                     tracing::warn!(book_id = id, stem = %stem, "skipping calibre format with unsafe file stem");
                     continue;
                 }
-                let ext = fmt.as_str().to_ascii_lowercase();
-                let fpath = book_dir.join(format!("{stem}.{ext}"));
+                let fpath = book_dir.join(format!("{stem}.{}", fmt.as_str().to_ascii_lowercase()));
                 let resolved = std::fs::canonicalize(&fpath).unwrap_or(fpath);
                 if !resolved.starts_with(&canon_root) {
                     tracing::warn!(book_id = id, path = %resolved.display(), "skipping calibre format outside library root");
@@ -191,10 +182,6 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
         }
     }
 
-    tracing::info!(
-        path = %db_path.display(),
-        books = books.len(),
-        "loaded calibre library"
-    );
+    tracing::info!(path = %db_path.display(), books = books.len(), "loaded calibre library");
     Ok(books)
 }

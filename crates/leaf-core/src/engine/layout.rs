@@ -25,7 +25,6 @@ impl AppState {
         ))
     }
 
-    /// The computed layout for the active pane.
     pub fn try_active_layout(&self) -> Option<Arc<ComputedLayout>> {
         self.try_layout_for(self.active_slot)
     }

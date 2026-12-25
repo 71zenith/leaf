@@ -75,11 +75,7 @@ impl AppState {
     pub fn tts_toggle_chapter_stop(&mut self) {
         self.tts.stop_at_chapter_end = !self.tts.stop_at_chapter_end;
         let on = self.tts.stop_at_chapter_end;
-        self.push_toast(
-            NotifySeverity::Info,
-            "TTS end-of-chapter stop",
-            if on { "ON" } else { "OFF" },
-        );
+        self.toast_info("TTS end-of-chapter stop", if on { "ON" } else { "OFF" });
     }
 
     /// Set a sleep timer in minutes (`0` clears the timer).
@@ -87,18 +83,14 @@ impl AppState {
         if minutes == 0 {
             tracing::info!("TTS sleep timer cleared");
             self.tts.sleep_deadline = None;
-            self.push_toast(NotifySeverity::Info, "TTS sleep timer", "Cleared");
+            self.toast_info("TTS sleep timer", "Cleared");
             return;
         }
         let deadline =
             self.clock.now() + std::time::Duration::from_secs(minutes.saturating_mul(60));
         self.tts.sleep_deadline = Some(deadline);
         tracing::info!(minutes, "TTS sleep timer armed");
-        self.push_toast(
-            NotifySeverity::Info,
-            "TTS sleep timer",
-            format!("Stopping in {minutes}m"),
-        );
+        self.toast_info("TTS sleep timer", format!("Stopping in {minutes}m"));
     }
 
     /// Stop TTS if the sleep timer deadline has elapsed.
@@ -112,7 +104,7 @@ impl AppState {
             tracing::info!("TTS sleep timer elapsed; stopping playback");
             self.tts.sleep_deadline = None;
             self.tts_stop();
-            self.push_toast(NotifySeverity::Info, "TTS sleep timer", "Playback stopped");
+            self.toast_info("TTS sleep timer", "Playback stopped");
             return true;
         }
         false
@@ -121,11 +113,7 @@ impl AppState {
     fn require_tts_enabled(&mut self) -> bool {
         if !self.config.raw.tts.enabled {
             tracing::debug!("TTS action ignored: TTS disabled in config");
-            self.push_toast(
-                NotifySeverity::Warn,
-                "TTS disabled",
-                "Set [tts] enabled = true in config.toml",
-            );
+            self.toast_warn("TTS disabled", "Set [tts] enabled = true in config.toml");
             return false;
         }
         true
@@ -138,24 +126,16 @@ impl AppState {
             return;
         }
         let Some(buffer_id) = self.active_pane().buffer_id else {
-            self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+            self.toast_warn("No document", "Open a document first");
             return;
         };
         let Some((saved_page, saved_idx)) = self.active_pane().overrides.tts_pos else {
-            self.push_toast(
-                NotifySeverity::Info,
-                "No saved TTS position",
-                "Start reading with SPC a a first",
-            );
+            self.toast_info("No saved TTS position", "Start reading with SPC a a first");
             return;
         };
         let sentences = self.load_tts_sentences(buffer_id, saved_page);
         if sentences.is_empty() {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "No text layer",
-                "Saved page has no speakable text",
-            );
+            self.toast_warn("No text layer", "Saved page has no speakable text");
             return;
         }
         let idx = (saved_idx as usize).min(sentences.len() - 1);
@@ -171,15 +151,14 @@ impl AppState {
     /// to a mono 16-bit WAV file on a background thread.
     pub fn tts_export_audio(&mut self, scope: &str, out_path: Option<PathBuf>) {
         let Some(buffer_id) = self.active_pane().buffer_id else {
-            self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+            self.toast_warn("No document", "Open a document first");
             return;
         };
         let scope_norm = scope.trim().to_ascii_lowercase();
         let (sentences, scope_label) = match scope_norm.as_str() {
             "selection" | "sel" => {
                 let Some(sel) = self.active_selection() else {
-                    self.push_toast(
-                        NotifySeverity::Warn,
+                    self.toast_warn(
                         "No selection",
                         "Select text first to export selection audio",
                     );
@@ -217,8 +196,7 @@ impl AppState {
             }
         };
         if sentences.is_empty() {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "Nothing to export",
                 "No speakable text found for export scope",
             );
@@ -241,16 +219,8 @@ impl AppState {
         let speed = self.config.raw.tts.speed;
         let model_dir = self.tts_model_dir();
         let count = sentences.len();
-        tracing::info!(
-            scope = scope_label,
-            sentences = count,
-            dest = %dest.display(),
-            voice = %voice,
-            speed,
-            "starting TTS audio export"
-        );
-        self.push_toast(
-            NotifySeverity::Info,
+        tracing::info!(scope = scope_label, sentences = count, dest = %dest.display(), voice = %voice, speed, "starting TTS audio export");
+        self.toast_info(
             "Exporting TTS audio...",
             format!("{count} sentences → {}", dest.display()),
         );
@@ -283,8 +253,10 @@ impl AppState {
         let Some(text) = self.text_cache.peek(page_key) else {
             return Vec::new();
         };
-        let start = sentence.char_range.start.min(text.chars.len());
-        let end = sentence.char_range.end.min(text.chars.len());
+        let (start, end) = (
+            sentence.char_range.start.min(text.chars.len()),
+            sentence.char_range.end.min(text.chars.len()),
+        );
         if start >= end {
             return Vec::new();
         }
@@ -348,16 +320,7 @@ impl AppState {
             .set_pause_ms(crate::config::constants::TTS_PAUSE_MS);
         self.tts_backend
             .set_prefetch_cap(crate::config::constants::TTS_PREFETCH_SENTENCES);
-        tracing::info!(
-            ?buffer_id,
-            page = sentence.page_idx + 1,
-            sentence_idx = self.tts.sentence_idx,
-            seq,
-            voice = %voice,
-            speed,
-            text_len = sentence.text.len(),
-            "starting TTS sentence playback"
-        );
+        tracing::info!(?buffer_id, page = sentence.page_idx + 1, sentence_idx = self.tts.sentence_idx, seq, voice = %voice, speed, text_len = sentence.text.len(), "starting TTS sentence playback");
         self.tts_backend.start_sentence(
             seq,
             sentence.text,
@@ -366,8 +329,7 @@ impl AppState {
             model_dir.clone(),
         );
         // Pre-synthesize lookahead sentences so playback doesn't stall on large ones.
-        let prefetch_count = crate::config::constants::TTS_PREFETCH_SENTENCES;
-        for lookahead in 1..=prefetch_count {
+        for lookahead in 1..=crate::config::constants::TTS_PREFETCH_SENTENCES {
             if let Some(next) = self.tts.sentences.get(self.tts.sentence_idx + lookahead) {
                 self.tts_backend.prefetch_sentence(
                     next.text.clone(),
@@ -397,7 +359,7 @@ impl AppState {
             }
             TtsPlaybackState::Stopped => {
                 let Some(buffer_id) = self.active_pane().buffer_id else {
-                    self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+                    self.toast_warn("No document", "Open a document first");
                     return;
                 };
                 let (page_idx, start_char) = if let Some(v) = &self.visual
@@ -414,11 +376,7 @@ impl AppState {
                 };
                 let sentences = self.load_tts_sentences(buffer_id, page_idx);
                 if sentences.is_empty() {
-                    self.push_toast(
-                        NotifySeverity::Warn,
-                        "No text layer",
-                        "Current page has no speakable text",
-                    );
+                    self.toast_warn("No text layer", "Current page has no speakable text");
                     return;
                 }
                 let saved_idx = if start_char.is_none() {
@@ -456,11 +414,7 @@ impl AppState {
             ..
         }) = self.active_selection()
         else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "No selection",
-                "Select text first to read it aloud",
-            );
+            self.toast_warn("No selection", "Select text first to read it aloud");
             return;
         };
         let sentences = crate::tts::chunk_plain_text(page_idx, &selected);
@@ -627,11 +581,7 @@ impl AppState {
                     && next_page as u32 >= ch_page
                 {
                     self.tts_stop();
-                    self.push_toast(
-                        NotifySeverity::Info,
-                        "TTS stopped",
-                        "Reached end of chapter",
-                    );
+                    self.toast_info("TTS stopped", "Reached end of chapter");
                     return;
                 }
                 let sents = self.load_tts_sentences(buffer_id, next_page as u32);
@@ -673,7 +623,7 @@ impl AppState {
         let next = ((self.config.raw.tts.speed + delta) * 10.0).round() / 10.0;
         let clamped = next.clamp(0.5, 2.0);
         self.config.raw.tts.speed = clamped;
-        self.push_toast(NotifySeverity::Info, "TTS speed", format!("{clamped:.1}x"));
+        self.toast_info("TTS speed", format!("{clamped:.1}x"));
         if self.tts.playback == TtsPlaybackState::Playing {
             self.tts_start_current();
         }
@@ -684,8 +634,7 @@ impl AppState {
         let clamped = next.clamp(0.0, 2.0);
         self.config.raw.tts.volume = clamped;
         self.tts_backend.set_volume(clamped);
-        self.push_toast(
-            NotifySeverity::Info,
+        self.toast_info(
             "TTS volume",
             format!("{}%", (clamped * 100.0).round() as u32),
         );
@@ -693,7 +642,7 @@ impl AppState {
 
     pub(super) fn tts_set_voice(&mut self, voice: String) {
         self.config.raw.tts.voice = voice.clone();
-        self.push_toast(NotifySeverity::Info, "TTS voice", voice);
+        self.toast_info("TTS voice", voice);
         if self.tts.playback == TtsPlaybackState::Playing {
             self.tts_start_current();
         }
@@ -739,7 +688,7 @@ impl AppState {
                 if seq == self.tts.seq {
                     tracing::error!(seq, error = %message, "TTS playback error");
                     self.tts_stop();
-                    self.push_toast(NotifySeverity::Error, "TTS failed", message);
+                    self.toast_error("TTS failed", message);
                 } else {
                     tracing::debug!(seq, current_seq = self.tts.seq, error = %message, "dropping stale TTS Error event");
                 }

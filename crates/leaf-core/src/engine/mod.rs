@@ -187,7 +187,6 @@ fn last_page_index(buffer: &Buffer) -> u32 {
     buffer.page_count().saturating_sub(1) as u32
 }
 
-/// `page` clamped to `buffer`'s last page.
 fn clamp_page(page: u32, buffer: &Buffer) -> u32 {
     page.min(last_page_index(buffer))
 }
@@ -598,6 +597,35 @@ impl AppState {
         self.pending_effects.push(EngineEffect::Toast(item));
     }
 
+    pub(in crate::engine) fn toast_info(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) {
+        self.push_toast(NotifySeverity::Info, title, body);
+    }
+    pub(in crate::engine) fn toast_ok(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) {
+        self.push_toast(NotifySeverity::Ok, title, body);
+    }
+    pub(in crate::engine) fn toast_warn(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) {
+        self.push_toast(NotifySeverity::Warn, title, body);
+    }
+    pub(in crate::engine) fn toast_error(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) {
+        self.push_toast(NotifySeverity::Error, title, body);
+    }
+
     pub fn active_pane(&self) -> &Pane {
         self.layout.active_pane(self.active_slot)
     }
@@ -783,8 +811,7 @@ impl AppState {
         }
         if !restart_fields.is_empty() {
             tracing::warn!(fields = ?restart_fields, "config reload requires restart for fields");
-            self.push_toast(
-                NotifySeverity::Info,
+            self.toast_info(
                 "Restart required",
                 format!("Restart needed for: {}", restart_fields.join(", ")),
             );
@@ -931,11 +958,7 @@ impl AppState {
         if self.active_pane().buffer_id.is_some() {
             true
         } else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "No document open",
-                "Open a document first",
-            );
+            self.toast_warn("No document open", "Open a document first");
             false
         }
     }
@@ -1010,7 +1033,6 @@ impl AppState {
             .unwrap_or(0)
     }
 
-    /// Dismiss any open float card (UI seam; tier rules live in core).
     pub fn close_float(&mut self) {
         self.float = None;
     }
@@ -1021,7 +1043,6 @@ impl AppState {
         self.active_slot = slot;
     }
 
-    /// Clear the hovered-link peek state (UI seam).
     pub fn clear_hovered_link(&mut self) {
         self.hovered_link = None;
     }
@@ -1034,14 +1055,9 @@ impl AppState {
         self.sync_discord_immediate();
     }
 
-    /// FIFO command queue access (length/emptiness for UI diagnostics and tests).
     pub fn command_queue(&self) -> &CommandQueue {
         &self.command_queue
     }
-
-    // ---- Field accessors -------------------------------------------------
-    // AppState fields are private: UI and integration tests use these accessors
-    // instead of reaching into the struct (engine internals use the fields).
 
     pub fn config(&self) -> &Config {
         &self.config

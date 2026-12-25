@@ -4,7 +4,7 @@ use iced::advanced::{Renderer as _, Shell, renderer};
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
 use iced::widget::{container, row, space, text};
-use iced::{Background, Color, Element, Event, Length, Rectangle, Size};
+use iced::{Background, Color, Element, Event, Font, Length, Rectangle, Size};
 
 use crate::theme::{SPACING_MD, SPACING_XS, UiTheme, sharp_border, to_iced_color};
 
@@ -16,7 +16,6 @@ pub mod picker;
 pub mod statusline;
 pub mod which_key;
 
-/// Truncate `s` on the right to at most `max_chars`, appending `…`.
 pub fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -38,7 +37,6 @@ pub fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
     out
 }
 
-/// Truncate `s` on the left to at most `max_chars`, prepending `…`.
 pub fn truncate_left_ellipsis(s: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
@@ -127,6 +125,44 @@ pub fn solid_fill(color: Color) -> container::Style {
     }
 }
 
+pub fn maybe_solid_fill(active: bool, color: Color) -> container::Style {
+    if active {
+        solid_fill(color)
+    } else {
+        container::Style::default()
+    }
+}
+
+pub fn label<'a, M: 'a>(
+    content: impl Into<String>,
+    font: Font,
+    size: f32,
+    color: Color,
+) -> Element<'a, M> {
+    text(content.into())
+        .font(font)
+        .size(size)
+        .color(color)
+        .wrapping(text::Wrapping::None)
+        ._boxed()
+}
+
+pub fn h_gap<'a, M: 'a>(w: f32) -> Element<'a, M> {
+    space::horizontal().width(Length::Fixed(w))._boxed()
+}
+
+pub fn v_gap<'a, M: 'a>(h: f32) -> Element<'a, M> {
+    space::vertical().height(Length::Fixed(h))._boxed()
+}
+
+pub fn h_fill<'a, M: 'a>() -> Element<'a, M> {
+    space::horizontal().width(Length::Fill)._boxed()
+}
+
+pub fn v_fill<'a, M: 'a>() -> Element<'a, M> {
+    space::vertical().height(Length::Fill)._boxed()
+}
+
 /// Clamp a scroll offset into `0..total` for a viewport of `visible` rows,
 /// returning `(start, end)` indices.
 #[inline]
@@ -137,7 +173,6 @@ pub fn scroll_window(scroll: usize, visible: usize, total: usize) -> (usize, usi
     (start, end)
 }
 
-/// Flat card fill with a sharp (0px-radius) border.
 pub fn sharp_card_style(background: Color, border: Color, width: f32) -> container::Style {
     container::Style {
         background: Some(Background::Color(background)),
@@ -146,7 +181,6 @@ pub fn sharp_card_style(background: Color, border: Color, width: f32) -> contain
     }
 }
 
-/// Transparent container with a sharp (0px-radius) border.
 pub fn sharp_outline_style(border: Color, width: f32) -> container::Style {
     container::Style {
         border: sharp_border(border, width),
@@ -154,7 +188,6 @@ pub fn sharp_outline_style(border: Color, width: f32) -> container::Style {
     }
 }
 
-/// Slim header bar with bold title on the left, shared by floating cards and overlays.
 pub fn surface_header<'a, M: 'a>(
     ui: &UiTheme,
     title: &str,
@@ -170,13 +203,13 @@ pub fn surface_header<'a, M: 'a>(
     .max(8.0) as usize;
     let header_title = truncate_ellipsis(title, max_header_chars);
     let header_row = row![
-        text(header_title)
-            .font(ui.bold_font())
-            .size(ui.sizes.overlay)
-            .color(to_iced_color(palette.base06))
-            .wrapping(text::Wrapping::None)
-            ._boxed(),
-        space::horizontal().width(Length::Fill)._boxed(),
+        label(
+            header_title,
+            ui.bold_font(),
+            ui.sizes.overlay,
+            to_iced_color(palette.base06),
+        ),
+        h_fill(),
     ]
     .align_y(Vertical::Center)
     .width(Length::Fill);
@@ -193,26 +226,18 @@ pub fn surface_header<'a, M: 'a>(
     c._boxed()
 }
 
-/// Compact bold caption section label with horizontal padding.
 pub fn section_label<'a, M: 'a>(
     ui: &UiTheme,
     title: &'static str,
     color: Color,
     pad_h: f32,
 ) -> Element<'a, M> {
-    container(
-        text(title)
-            .font(ui.bold_font())
-            .size(ui.sizes.caption)
-            .color(color)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([SPACING_XS, pad_h])
-    .width(Length::Fill)
-    ._boxed()
+    container(label(title, ui.bold_font(), ui.sizes.caption, color))
+        .padding([SPACING_XS, pad_h])
+        .width(Length::Fill)
+        ._boxed()
 }
 
-/// Crisp physical `1px` horizontal hairline rule.
 pub fn hairline_h<'a, M: 'a>(color: Color, hairline: f32) -> Element<'a, M> {
     container(space::horizontal().height(Length::Fixed(hairline)))
         .width(Length::Fill)
@@ -246,21 +271,14 @@ pub fn link_hint_badge<'a, M: 'a>(
     };
     let mut label_row = row![].align_y(Vertical::Center);
     if !typed_part.is_empty() {
-        label_row = label_row.push(
-            text(typed_part.to_owned())
-                .font(ui.font())
-                .size(size)
-                .color(typed_color)
-                .wrapping(text::Wrapping::None),
-        );
+        label_row = label_row.push(self::label(typed_part, ui.font(), size, typed_color));
     }
-    label_row = label_row.push(
-        text(remaining_part.to_owned())
-            .font(ui.bold_font())
-            .size(size)
-            .color(border_color)
-            .wrapping(text::Wrapping::None),
-    );
+    label_row = label_row.push(self::label(
+        remaining_part,
+        ui.bold_font(),
+        size,
+        border_color,
+    ));
     container(label_row)
         .height(Length::Fixed(badge_height))
         .padding([0.0, SPACING_XS])

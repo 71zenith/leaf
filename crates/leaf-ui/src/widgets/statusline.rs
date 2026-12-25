@@ -1,22 +1,13 @@
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{column, container, mouse_area, row, text};
-use iced::{Color, Element, Font, Length};
+use iced::widget::{column, container, mouse_area, row};
+use iced::{Element, Length};
 
-use super::solid_fill;
+use super::{label, solid_fill};
 use crate::theme::{SPACING_MD, SPACING_SM, UiTheme, to_iced_color};
 
 /// Gap between right-cluster counters; width math must match row spacing or the budget drifts.
 const COUNTER_GAP: f32 = SPACING_MD;
-
-fn status_text<'a, M: 'a>(content: String, font: Font, size: f32, color: Color) -> Element<'a, M> {
-    text(content)
-        .font(font)
-        .size(size)
-        .color(color)
-        .wrapping(text::Wrapping::None)
-        ._boxed()
-}
 
 #[derive(Debug, Clone)]
 pub struct StatuslineData<'a> {
@@ -96,43 +87,23 @@ pub fn statusline<'a, M: Clone + 'a>(
         + (mandatory_gaps.saturating_sub(1) as f32) * COUNTER_GAP;
 
     // Prioritize search counter (M/N) before TTS, then ETA on narrow panes.
-    let mut include_counter = false;
-    if let Some(counter) = &data.search_counter
-        && !counter.is_empty()
-    {
-        let extra = item_width(counter.chars().count(), mandatory_gaps);
-        if used_px + extra <= right_max_px {
-            include_counter = true;
-            used_px += extra;
-            mandatory_chars += counter.chars().count();
-            mandatory_gaps += 1;
+    let mut try_fit = |opt: Option<&String>| -> bool {
+        if let Some(s) = opt
+            && !s.is_empty()
+        {
+            let extra = item_width(s.chars().count(), mandatory_gaps);
+            if used_px + extra <= right_max_px {
+                used_px += extra;
+                mandatory_chars += s.chars().count();
+                mandatory_gaps += 1;
+                return true;
+            }
         }
-    }
-
-    let mut include_tts = false;
-    if let Some(tts) = &data.tts_label
-        && !tts.is_empty()
-    {
-        let extra = item_width(tts.chars().count(), mandatory_gaps);
-        if used_px + extra <= right_max_px {
-            include_tts = true;
-            used_px += extra;
-            mandatory_chars += tts.chars().count();
-            mandatory_gaps += 1;
-        }
-    }
-
-    let mut include_eta = false;
-    if let Some(eta) = &data.eta_label
-        && !eta.is_empty()
-    {
-        let extra = item_width(eta.chars().count(), mandatory_gaps);
-        if used_px + extra <= right_max_px {
-            include_eta = true;
-            mandatory_chars += eta.chars().count();
-            mandatory_gaps += 1;
-        }
-    }
+        false
+    };
+    let include_counter = try_fit(data.search_counter.as_ref());
+    let include_tts = try_fit(data.tts_label.as_ref());
+    let include_eta = try_fit(data.eta_label.as_ref());
 
     let mut right_row = row![].spacing(COUNTER_GAP).align_y(Vertical::Center);
     let right_chars = mandatory_chars;
@@ -144,15 +115,14 @@ pub fn statusline<'a, M: Clone + 'a>(
             *first = false;
             r
         } else {
-            r.push(status_text("·".to_owned(), font, size, sep_color))
+            r.push(label("·", font, size, sep_color))
         }
     };
     let mut is_first_right = true;
     if let Some(pending) = &data.pending_keys
         && !pending.is_empty()
     {
-        right_row = push_sep(right_row, &mut is_first_right);
-        right_row = right_row.push(status_text(
+        right_row = push_sep(right_row, &mut is_first_right).push(label(
             pending.clone(),
             font,
             size,
@@ -160,8 +130,7 @@ pub fn statusline<'a, M: Clone + 'a>(
         ));
     }
     if include_counter && let Some(counter) = &data.search_counter {
-        right_row = push_sep(right_row, &mut is_first_right);
-        right_row = right_row.push(status_text(
+        right_row = push_sep(right_row, &mut is_first_right).push(label(
             counter.clone(),
             font,
             size,
@@ -169,9 +138,8 @@ pub fn statusline<'a, M: Clone + 'a>(
         ));
     }
     if include_tts && let Some(tts) = &data.tts_label {
-        right_row = push_sep(right_row, &mut is_first_right);
-        right_row = right_row.push(
-            mouse_area(status_text(
+        right_row = push_sep(right_row, &mut is_first_right).push(
+            mouse_area(label(
                 tts.clone(),
                 font,
                 size,
@@ -184,14 +152,13 @@ pub fn statusline<'a, M: Clone + 'a>(
     }
 
     if include_eta && let Some(eta) = &data.eta_label {
-        right_row = push_sep(right_row, &mut is_first_right);
-        let eta_color = if eta.contains("PAUSED") {
-            to_iced_color(palette.base0a)
+        let eta_color = to_iced_color(if eta.contains("PAUSED") {
+            palette.base0a
         } else {
-            to_iced_color(palette.base04)
-        };
-        right_row = right_row.push(
-            mouse_area(status_text(eta.clone(), font, size, eta_color))
+            palette.base04
+        });
+        right_row = push_sep(right_row, &mut is_first_right).push(
+            mouse_area(label(eta.clone(), font, size, eta_color))
                 .interaction(iced::mouse::Interaction::Pointer)
                 .on_press(on_session_click.clone())
                 ._boxed(),
@@ -199,9 +166,8 @@ pub fn statusline<'a, M: Clone + 'a>(
     }
 
     if !data.zoom_label.is_empty() {
-        right_row = push_sep(right_row, &mut is_first_right);
-        right_row = right_row.push(
-            mouse_area(status_text(
+        right_row = push_sep(right_row, &mut is_first_right).push(
+            mouse_area(label(
                 data.zoom_label.clone(),
                 font,
                 size,
@@ -214,16 +180,10 @@ pub fn statusline<'a, M: Clone + 'a>(
     }
 
     if !page_text.is_empty() {
-        right_row = push_sep(right_row, &mut is_first_right);
-        right_row = right_row.push(
-            container(status_text(
-                page_text,
-                font,
-                size,
-                to_iced_color(palette.base05),
-            ))
-            .align_x(Horizontal::Right)
-            ._boxed(),
+        right_row = push_sep(right_row, &mut is_first_right).push(
+            container(label(page_text, font, size, to_iced_color(palette.base05)))
+                .align_x(Horizontal::Right)
+                ._boxed(),
         );
     }
 
@@ -234,12 +194,10 @@ pub fn statusline<'a, M: Clone + 'a>(
 
     // Pack the left section inside the remaining budget, dropping secondary flags and
     // hovered links so right-side numeric metrics never overflow.
-    let mut left_row = row![].spacing(SPACING_MD).align_y(Vertical::Center);
-
-    let mode_chars = data.mode_label.chars().count();
-    rem_chars = rem_chars.saturating_sub(mode_chars + 2);
-    left_row = left_row.push(
-        mouse_area(status_text(
+    let mut left_items: Vec<Element<'a, M>> = Vec::new();
+    rem_chars = rem_chars.saturating_sub(data.mode_label.chars().count() + 2);
+    left_items.push(
+        mouse_area(label(
             data.mode_label.clone(),
             bold_font,
             size,
@@ -250,91 +208,48 @@ pub fn statusline<'a, M: Clone + 'a>(
         ._boxed(),
     );
 
-    if let Some(filter) = &data.filter_label
-        && !filter.is_empty()
-        && rem_chars >= filter.chars().count()
-    {
-        rem_chars = rem_chars.saturating_sub(filter.chars().count() + 2);
-        left_row = left_row.push(status_text(
-            filter.clone(),
-            font,
-            size,
-            to_iced_color(palette.base0d),
-        ));
-    }
-
-    if let Some(pipe_label) = &data.pipe_label
-        && rem_chars >= pipe_label.chars().count()
-    {
-        rem_chars = rem_chars.saturating_sub(pipe_label.chars().count() + 2);
-        left_row = left_row.push(status_text(
-            pipe_label.clone(),
-            font,
-            size,
-            to_iced_color(palette.base0a),
-        ));
-    }
-
-    if data.selection_active && rem_chars >= 3 {
-        rem_chars = rem_chars.saturating_sub(5);
-        left_row = left_row.push(status_text(
-            "SEL".to_owned(),
-            font,
-            size,
-            to_iced_color(palette.base0d),
-        ));
-    }
-
-    if let Some(format_label) = data.format_label
-        && rem_chars >= format_label.chars().count() + 2
-    {
-        rem_chars = rem_chars.saturating_sub(format_label.chars().count() + 2);
-        left_row = left_row.push(status_text(
-            format_label.to_owned(),
-            font,
-            size,
-            to_iced_color(palette.base04),
-        ));
-    }
-
-    if !data.scroll_flags.is_empty() {
-        let joined = data.scroll_flags.join(" ");
-        let flag_chars = joined.chars().count();
-        if rem_chars >= flag_chars + 2 {
-            rem_chars = rem_chars.saturating_sub(flag_chars + 2);
-            left_row = left_row.push(status_text(
-                joined,
-                font,
-                size,
-                to_iced_color(palette.base04),
-            ));
+    let mut push_left = |s: &str, color: iced::Color, extra_need: usize| {
+        if !s.is_empty() && rem_chars >= s.chars().count() + extra_need {
+            rem_chars = rem_chars.saturating_sub(s.chars().count() + 2);
+            left_items.push(label(s, font, size, color));
         }
+    };
+    if let Some(filter) = &data.filter_label {
+        push_left(filter, to_iced_color(palette.base0d), 0);
     }
-
-    if let Some(shader_label) = data.shader_label
-        && rem_chars >= shader_label.chars().count() + 2
-    {
-        rem_chars = rem_chars.saturating_sub(shader_label.chars().count() + 2);
-        left_row = left_row.push(status_text(
-            shader_label.to_owned(),
-            font,
-            size,
+    if let Some(pipe_label) = &data.pipe_label {
+        push_left(pipe_label, to_iced_color(palette.base0a), 0);
+    }
+    if data.selection_active {
+        push_left("SEL", to_iced_color(palette.base0d), 0);
+    }
+    if let Some(format_label) = data.format_label {
+        push_left(format_label, to_iced_color(palette.base04), 2);
+    }
+    if !data.scroll_flags.is_empty() {
+        push_left(
+            &data.scroll_flags.join(" "),
             to_iced_color(palette.base04),
-        ));
+            2,
+        );
     }
-
+    if let Some(shader_label) = data.shader_label {
+        push_left(shader_label, to_iced_color(palette.base04), 2);
+    }
     if let Some(uri) = &data.hovered_link
         && !uri.is_empty()
         && rem_chars >= 8
     {
-        let link_str = super::truncate_ellipsis(uri, rem_chars);
-        left_row = left_row.push(status_text(
-            link_str,
+        left_items.push(label(
+            super::truncate_ellipsis(uri, rem_chars),
             font,
             size,
             to_iced_color(palette.base0d),
         ));
     }
+    let left_row = row(left_items)
+        .spacing(SPACING_MD)
+        .align_y(Vertical::Center);
 
     let top_rule = super::hairline_h(border_color, hairline);
 

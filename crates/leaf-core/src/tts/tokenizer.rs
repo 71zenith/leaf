@@ -9,7 +9,6 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("invalid base64 input: {e}"))
 }
 
-/// Convert an IEEE-754 binary16 (half-precision float) bit pattern to `f32`.
 pub fn f16_to_f32(bits: u16) -> f32 {
     half::f16::from_bits(bits).to_f32()
 }

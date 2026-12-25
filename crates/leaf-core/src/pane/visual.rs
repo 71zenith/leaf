@@ -44,7 +44,6 @@ pub struct VisualPos {
     pub idx: usize,
 }
 
-/// Visual-mode state held by the engine while active.
 #[derive(Debug, Clone)]
 pub struct VisualState {
     pub buffer_id: crate::buffer::BufferId,
@@ -105,9 +104,13 @@ fn line_key(text: &PageTextData, pos: usize) -> (u32, u32) {
     (c.block_idx, c.line_idx)
 }
 
+fn same_line(text: &PageTextData, a: usize, b: usize) -> bool {
+    line_key(text, a) == line_key(text, b)
+}
+
 /// True when `pos` is the last character of its line (zathura: `'\n'` or n/a).
 fn is_line_end(text: &PageTextData, pos: usize) -> bool {
-    pos + 1 >= text.chars.len() || line_key(text, pos + 1) != line_key(text, pos)
+    pos + 1 >= text.chars.len() || !same_line(text, pos + 1, pos)
 }
 
 /// Character classes as in vim: 0 blank, 1 punctuation, 2 word character.
@@ -123,17 +126,47 @@ pub(crate) fn char_class(text: &PageTextData, pos: usize, big: bool) -> i32 {
 }
 
 fn line_start(text: &PageTextData, mut pos: usize) -> usize {
-    while pos > 0 && line_key(text, pos - 1) == line_key(text, pos) {
+    while pos > 0 && same_line(text, pos - 1, pos) {
         pos -= 1;
     }
     pos
 }
 
 fn line_last(text: &PageTextData, mut pos: usize) -> usize {
-    while pos + 1 < text.chars.len() && line_key(text, pos + 1) == line_key(text, pos) {
+    while pos + 1 < text.chars.len() && same_line(text, pos + 1, pos) {
         pos += 1;
     }
     pos
+}
+
+fn skip_blank_fwd(text: &PageTextData, mut idx: usize, big: bool) -> usize {
+    let n = text.chars.len();
+    while idx < n && char_class(text, idx, big) == 0 {
+        idx += 1;
+    }
+    idx
+}
+
+fn skip_blank_bwd(text: &PageTextData, mut idx: usize, big: bool) -> usize {
+    while idx > 0 && char_class(text, idx, big) == 0 {
+        idx -= 1;
+    }
+    idx
+}
+
+fn run_end_on_line(text: &PageTextData, mut idx: usize, kind: i32, big: bool) -> usize {
+    let n = text.chars.len();
+    while idx + 1 < n && same_line(text, idx + 1, idx) && char_class(text, idx + 1, big) == kind {
+        idx += 1;
+    }
+    idx
+}
+
+fn run_start_on_line(text: &PageTextData, mut idx: usize, kind: i32, big: bool) -> usize {
+    while idx > 0 && same_line(text, idx - 1, idx) && char_class(text, idx - 1, big) == kind {
+        idx -= 1;
+    }
+    idx
 }
 
 fn line_first_nonblank(text: &PageTextData, pos: usize) -> usize {
@@ -192,59 +225,35 @@ fn line_vertical(text: &PageTextData, pos: usize, down: bool, curswant: f32) -> 
 }
 
 fn word_forward(text: &PageTextData, pos: usize, big: bool) -> usize {
-    let n = text.chars.len();
     let kind = char_class(text, pos, big);
-    let mut idx = pos;
-    if kind != 0 {
-        // A line boundary acts as zathura's newline blank separator.
-        while idx < n
-            && line_key(text, idx) == line_key(text, pos)
-            && char_class(text, idx, big) == kind
-        {
-            idx += 1;
-        }
+    // A line boundary acts as zathura's newline blank separator.
+    let idx = if kind != 0 {
+        run_end_on_line(text, pos, kind, big) + 1
+    } else {
+        pos
+    };
+    let idx = skip_blank_fwd(text, idx, big);
+    if idx < text.chars.len() {
+        idx
+    } else {
+        text_last(text)
     }
-    while idx < n && char_class(text, idx, big) == 0 {
-        idx += 1;
-    }
-    if idx < n { idx } else { text_last(text) }
 }
 
 fn word_end(text: &PageTextData, pos: usize, big: bool) -> usize {
-    let n = text.chars.len();
-    let mut idx = pos + 1;
-    while idx < n && char_class(text, idx, big) == 0 {
-        idx += 1;
-    }
-    if idx >= n {
+    let idx = skip_blank_fwd(text, pos + 1, big);
+    if idx >= text.chars.len() {
         return text_last(text);
     }
-    let kind = char_class(text, idx, big);
-    while idx + 1 < n
-        && line_key(text, idx + 1) == line_key(text, idx)
-        && char_class(text, idx + 1, big) == kind
-    {
-        idx += 1;
-    }
-    idx
+    run_end_on_line(text, idx, char_class(text, idx, big), big)
 }
 
 fn word_backward(text: &PageTextData, pos: usize, big: bool) -> usize {
     if pos == 0 {
         return 0;
     }
-    let mut idx = pos - 1;
-    while idx > 0 && char_class(text, idx, big) == 0 {
-        idx -= 1;
-    }
-    let kind = char_class(text, idx, big);
-    while idx > 0
-        && line_key(text, idx - 1) == line_key(text, idx)
-        && char_class(text, idx - 1, big) == kind
-    {
-        idx -= 1;
-    }
-    idx
+    let idx = skip_blank_bwd(text, pos - 1, big);
+    run_start_on_line(text, idx, char_class(text, idx, big), big)
 }
 
 /// Apply one caret motion on a page. `curswant` carries the remembered
@@ -276,7 +285,7 @@ pub fn visual_motion(
     *curswant = -1.0;
     match motion {
         VisualMotion::Left => {
-            if pos > 0 && line_key(text, pos - 1) == line_key(text, pos) {
+            if pos > 0 && same_line(text, pos - 1, pos) {
                 pos - 1
             } else {
                 pos
@@ -369,7 +378,7 @@ pub fn visual_find(
     let mut found = 0u32;
     if forward {
         let mut idx = pos + 1 + skip;
-        while idx < text.chars.len() && line_key(text, idx) == line_key(text, pos) {
+        while idx < text.chars.len() && same_line(text, idx, pos) {
             if text.chars[idx].ch == c {
                 found += 1;
                 if found == want {
@@ -381,7 +390,7 @@ pub fn visual_find(
     } else if pos > skip {
         let mut idx = pos - 1 - skip;
         loop {
-            if line_key(text, idx) != line_key(text, pos) {
+            if !same_line(text, idx, pos) {
                 break;
             }
             if text.chars[idx].ch == c {
@@ -397,10 +406,6 @@ pub fn visual_find(
         }
     }
     pos
-}
-
-fn same_word(text: &PageTextData, pos: usize, kind: i32, big: bool) -> bool {
-    char_class(text, pos, big) == kind
 }
 
 /// Vim `iw`/`aw`/`iW`/`aW` text object around `pos`.
@@ -421,64 +426,35 @@ pub fn visual_word_object(
         );
         return (pos, pos);
     }
-    let key = line_key(text, pos);
     let kind = char_class(text, pos, big);
-    let in_line = |idx: usize| line_key(text, idx) == key;
-    let mut lo = pos;
-    let mut hi = pos;
-    while lo > 0 && in_line(lo - 1) && same_word(text, lo - 1, kind, big) {
-        lo -= 1;
-    }
-    while hi + 1 < text.chars.len() && in_line(hi + 1) && same_word(text, hi + 1, kind, big) {
-        hi += 1;
-    }
+    let in_line = |idx: usize| idx < text.chars.len() && same_line(text, idx, pos);
+    let mut lo = run_start_on_line(text, pos, kind, big);
+    let mut hi = run_end_on_line(text, pos, kind, big);
     // Count N (2iw): extend forward over N-1 more words on this line.
     for _ in 1..count.max(1) {
-        if hi + 1 >= text.chars.len() || !in_line(hi + 1) {
+        if !in_line(hi + 1) {
             break;
         }
         let mut n = hi + 1;
         if char_class(text, n, big) == 0 {
-            while n + 1 < text.chars.len() && in_line(n + 1) && char_class(text, n + 1, big) == 0 {
-                n += 1;
-            }
-            hi = n;
-            if hi + 1 >= text.chars.len() || !in_line(hi + 1) {
+            hi = run_end_on_line(text, n, 0, big);
+            if !in_line(hi + 1) {
                 break;
             }
             n = hi + 1;
         }
-        let next_kind = char_class(text, n, big);
-        while n + 1 < text.chars.len() && in_line(n + 1) && same_word(text, n + 1, next_kind, big) {
-            n += 1;
-        }
-        hi = n;
+        hi = run_end_on_line(text, n, char_class(text, n, big), big);
     }
     if around {
         if kind == 0 {
-            if hi + 1 < text.chars.len() && in_line(hi + 1) {
+            if in_line(hi + 1) {
                 hi += 1;
-                let next = char_class(text, hi, big);
-                while hi + 1 < text.chars.len()
-                    && in_line(hi + 1)
-                    && same_word(text, hi + 1, next, big)
-                {
-                    hi += 1;
-                }
+                hi = run_end_on_line(text, hi, char_class(text, hi, big), big);
             }
-        } else {
-            let mut end = hi;
-            while end + 1 < text.chars.len() && in_line(end + 1) && same_word(text, end + 1, 0, big)
-            {
-                end += 1;
-            }
-            if end != hi {
-                hi = end;
-            } else {
-                while lo > 0 && in_line(lo - 1) && same_word(text, lo - 1, 0, big) {
-                    lo -= 1;
-                }
-            }
+        } else if in_line(hi + 1) && char_class(text, hi + 1, big) == 0 {
+            hi = run_end_on_line(text, hi + 1, 0, big);
+        } else if lo > 0 && same_line(text, lo - 1, pos) && char_class(text, lo - 1, big) == 0 {
+            lo = run_start_on_line(text, lo - 1, 0, big);
         }
     }
     (lo, hi)
@@ -552,7 +528,6 @@ pub fn visual_page_entry(
         tracing::trace!(motion = ?motion, "visual_page_entry early return: empty page text");
         return None;
     }
-    let n = text.chars.len();
     match motion {
         VisualMotion::Down => Some(line_closest(text, 0, curswant)),
         VisualMotion::Up => Some(line_closest(
@@ -568,41 +543,30 @@ pub fn visual_page_entry(
                 motion,
                 VisualMotion::BigWordForward | VisualMotion::BigWordEnd
             );
-            let mut idx = 0;
-            while idx < n && char_class(text, idx, big) == 0 {
-                idx += 1;
-            }
-            if idx >= n {
+            let idx = skip_blank_fwd(text, 0, big);
+            if idx >= text.chars.len() {
                 return None;
             }
-            if matches!(motion, VisualMotion::WordEnd | VisualMotion::BigWordEnd) {
-                let kind = char_class(text, idx, big);
-                while idx + 1 < n
-                    && line_key(text, idx + 1) == line_key(text, idx)
-                    && char_class(text, idx + 1, big) == kind
-                {
-                    idx += 1;
-                }
-            }
-            Some(idx)
+            Some(
+                if matches!(motion, VisualMotion::WordEnd | VisualMotion::BigWordEnd) {
+                    run_end_on_line(text, idx, char_class(text, idx, big), big)
+                } else {
+                    idx
+                },
+            )
         }
         VisualMotion::WordBackward | VisualMotion::BigWordBackward => {
             let big = motion == VisualMotion::BigWordBackward;
-            let mut idx = n - 1;
-            while idx > 0 && char_class(text, idx, big) == 0 {
-                idx -= 1;
-            }
+            let idx = skip_blank_bwd(text, text_last(text), big);
             if char_class(text, idx, big) == 0 {
                 return None;
             }
-            let kind = char_class(text, idx, big);
-            while idx > 0
-                && line_key(text, idx - 1) == line_key(text, idx)
-                && char_class(text, idx - 1, big) == kind
-            {
-                idx -= 1;
-            }
-            Some(idx)
+            Some(run_start_on_line(
+                text,
+                idx,
+                char_class(text, idx, big),
+                big,
+            ))
         }
         _ => None,
     }
@@ -662,6 +626,16 @@ pub fn visual_caret_rect(text: &PageTextData, pos: usize) -> [f32; 4] {
     [x1, y1, x1 + width, y1 + height]
 }
 
+fn axis_dist(val: f32, lo: f32, hi: f32) -> f32 {
+    if val < lo {
+        lo - val
+    } else if val > hi {
+        val - hi
+    } else {
+        0.0
+    }
+}
+
 /// Closest character to a normalized page point: closest line first,
 /// then closest character on it.
 pub fn visual_index_at(text: &PageTextData, nx: f32, ny: f32) -> usize {
@@ -691,20 +665,8 @@ pub fn visual_index_at(text: &PageTextData, nx: f32, ny: f32) -> usize {
             }
         }
         if x1 <= x2 {
-            let dy = if ny < y1 {
-                y1 - ny
-            } else if ny > y2 {
-                ny - y2
-            } else {
-                0.0
-            };
-            let dx = if nx < x1 {
-                x1 - nx
-            } else if nx > x2 {
-                nx - x2
-            } else {
-                0.0
-            };
+            let dy = axis_dist(ny, y1, y2);
+            let dx = axis_dist(nx, x1, x2);
             if dy < best_dy || (dy == best_dy && dx < best_dx) {
                 best_line_start = start;
                 best_dy = dy;
@@ -725,13 +687,7 @@ fn nearest_on_line(text: &PageTextData, start: usize, nx: f32) -> usize {
             continue;
         }
         let r = text.chars[idx].rect_norm;
-        let dx = if nx < r[0] {
-            r[0] - nx
-        } else if nx > r[2] {
-            nx - r[2]
-        } else {
-            0.0
-        };
+        let dx = axis_dist(nx, r[0], r[2]);
         if dx < best_dx {
             best = idx;
             best_dx = dx;

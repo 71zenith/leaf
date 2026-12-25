@@ -74,19 +74,16 @@ impl DocFormat {
                     }
                     // Non-spec EPUBs skip the leading mimetype: distinguish from CBZ by container.xml.
                     use std::io::{BufReader, Seek, SeekFrom};
-                    let is_epub = match f.seek(SeekFrom::Start(0)) {
-                        Ok(_) => match zip::ZipArchive::new(BufReader::new(f)) {
-                            Ok(mut a) => a.by_name("META-INF/container.xml").is_ok(),
-                            Err(err) => {
-                                tracing::debug!(path = %path.display(), %err, "zip open failed during format sniff; assuming CBZ");
-                                false
-                            }
-                        },
-                        Err(err) => {
-                            tracing::debug!(path = %path.display(), %err, "seek failed during format sniff; assuming CBZ");
-                            false
-                        }
-                    };
+                    let is_epub = f
+                        .seek(SeekFrom::Start(0))
+                        .map_err(|err| tracing::debug!(path = %path.display(), %err, "seek failed during format sniff; assuming CBZ"))
+                        .ok()
+                        .and_then(|_| {
+                            zip::ZipArchive::new(BufReader::new(f))
+                                .map_err(|err| tracing::debug!(path = %path.display(), %err, "zip open failed during format sniff; assuming CBZ"))
+                                .ok()
+                        })
+                        .is_some_and(|mut a| a.by_name("META-INF/container.xml").is_ok());
                     let detected = if is_epub {
                         DocFormat::Epub
                     } else {
@@ -209,12 +206,7 @@ pub(crate) fn open_doc_with_password(
     passwords: &PasswordStore,
 ) -> Result<Document> {
     init_mupdf_font_loader();
-    tracing::debug!(
-        path = %path.display(),
-        format = format.as_str(),
-        has_explicit_password = password.is_some(),
-        "opening MuPDF document"
-    );
+    tracing::debug!(path = %path.display(), format = format.as_str(), has_explicit_password = password.is_some(), "opening MuPDF document");
     if format == DocFormat::Epub {
         let _epub_font_scope = EpubFontScope::enter();
         let css = epub_cfg.build_user_css();
@@ -232,13 +224,7 @@ pub(crate) fn open_doc_with_password(
         let width = epub_cfg.page_width.max(100.0);
         let height = epub_cfg.page_height.max(100.0);
         document.layout(width, height, epub_cfg.font_size)?;
-        tracing::debug!(
-            path = %path.display(),
-            width,
-            height,
-            font_size = epub_cfg.font_size,
-            "laid out EPUB document"
-        );
+        tracing::debug!(path = %path.display(), width, height, font_size = epub_cfg.font_size, "laid out EPUB document");
         Ok(document)
     } else {
         authenticate_document(Document::open(path)?, path, password, passwords)
@@ -503,15 +489,7 @@ pub(crate) fn open_mupdf_document_with_format(
         extract_toc_with_format(&document, &page_sizes, page_count, format)
     };
 
-    tracing::info!(
-        path = %path.display(),
-        format = format.as_str(),
-        mupdf_pages = mupdf_count,
-        logical_pages = page_count,
-        toc_entries = toc.len(),
-        cbz_remapped = cbz_remap.is_some(),
-        "opened document"
-    );
+    tracing::info!(path = %path.display(), format = format.as_str(), mupdf_pages = mupdf_count, logical_pages = page_count, toc_entries = toc.len(), cbz_remapped = cbz_remap.is_some(), "opened document");
 
     Ok((
         document,
@@ -795,7 +773,6 @@ pub fn rasterize_mupdf_page(
     )
 }
 
-/// What to rasterize and at which size.
 #[derive(Clone, Copy)]
 pub(crate) struct RasterRequest {
     pub mupdf_page_idx: usize,
@@ -916,27 +893,24 @@ fn build_display_list(
     cookie: &Cookie,
     run_annotations: bool,
 ) -> Option<DisplayList> {
-    let bounds = match page.bounds() {
-        Ok(b) => b,
-        Err(err) => {
-            tracing::debug!(%err, "build_display_list: failed to get page bounds");
-            return None;
-        }
+    let log_none = |err: mupdf::Error, msg: &str| {
+        tracing::debug!(%err, "{msg}");
     };
-    let mut list = match DisplayList::new(bounds) {
-        Ok(l) => l,
-        Err(err) => {
-            tracing::debug!(%err, "build_display_list: failed to allocate DisplayList");
-            return None;
-        }
-    };
-    let device = match Device::from_display_list(&mut list) {
-        Ok(d) => d,
-        Err(err) => {
-            tracing::debug!(%err, "build_display_list: failed to create display list device");
-            return None;
-        }
-    };
+    let bounds = page
+        .bounds()
+        .map_err(|e| log_none(e, "build_display_list: failed to get page bounds"))
+        .ok()?;
+    let mut list = DisplayList::new(bounds)
+        .map_err(|e| log_none(e, "build_display_list: failed to allocate DisplayList"))
+        .ok()?;
+    let device = Device::from_display_list(&mut list)
+        .map_err(|e| {
+            log_none(
+                e,
+                "build_display_list: failed to create display list device",
+            )
+        })
+        .ok()?;
     let mut built = page.run_contents_with_cookie(&device, &Matrix::IDENTITY, cookie);
     if built.is_ok() && run_annotations {
         built = page.run_annotations_with_cookie(&device, &Matrix::IDENTITY, cookie);
@@ -1031,7 +1005,6 @@ pub struct PageLink {
     pub uri: String,
 }
 
-/// Extract normalized links from an already opened `mupdf::Document`.
 pub fn extract_page_links_from_doc(
     document: &Document,
     logical_page: u32,
@@ -1122,7 +1095,6 @@ pub fn extract_page_links_from_doc(
     Ok(out)
 }
 
-/// Save raw RGBA8 pixel buffer as a PNG file using MuPDF's safe Pixmap encoder.
 pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     let colorspace = Colorspace::device_rgb();
     let mut pixmap = Pixmap::new_with_w_h(&colorspace, width as i32, height as i32, true)?;

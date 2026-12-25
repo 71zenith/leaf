@@ -18,7 +18,7 @@ nix develop   # or `direnv allow`
    nix develop --command bash scripts/check.sh
    nix develop --command bash scripts/release.sh   # clean + check + release build
    ```
-4. For UI-visible changes, attach a screenshot captured with the `qa-harness` feature (`LEAF_BOOT_COMMANDS` / `LEAF_SCREENSHOT_AFTER_MS`).
+4. For UI-visible changes, attach a screenshot captured via `just e2e` or `--ipc` `render.screenshot`.
 
 ## Comments
 

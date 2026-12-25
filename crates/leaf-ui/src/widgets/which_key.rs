@@ -1,11 +1,11 @@
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{column, container, row, space, text};
+use iced::widget::{column, container, row};
 use iced::{Element, Length};
 
 use leaf_core::keymap::WhichKeyEntry;
 
-use super::sharp_card_style;
+use super::{label, sharp_card_style, v_fill, v_gap};
 use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, to_iced_color};
 
 pub fn which_key_popup<'a, M: Clone + 'a>(
@@ -46,7 +46,6 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         .ceil()
         .max(150.0);
 
-    // Allow `which-key` to use wider screen space cleanly rather than clipping items.
     let max_card_w = (window_width - 24.0).max(0.0);
     let inner_avail = (max_card_w - SPACING_LG * 2.0).max(160.0);
     let col_w = raw_col_w.min(inner_avail);
@@ -85,19 +84,9 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
             };
             let label_text = super::truncate_ellipsis(&entry.label, max_label_fit_chars);
             let item_row = row![
-                container(
-                    text(entry.key.clone())
-                        .font(bold_font)
-                        .size(size)
-                        .color(key_color)
-                        .wrapping(text::Wrapping::None)
-                )
-                .width(Length::Fixed(key_col_w)),
-                text(label_text)
-                    .font(font)
-                    .size(size)
-                    .color(label_color)
-                    .wrapping(text::Wrapping::None),
+                container(label(entry.key.clone(), bold_font, size, key_color))
+                    .width(Length::Fixed(key_col_w)),
+                label(label_text, font, size, label_color),
             ]
             .width(Length::Fixed(col_w))
             .spacing(SPACING_SM)
@@ -113,11 +102,7 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
         Some(hint) => format!("{prefix_str} · {hint}"),
         None => prefix_str,
     };
-    let prefix_header = text(header_label)
-        .font(bold_font)
-        .size(size)
-        .color(prefix_color)
-        .wrapping(text::Wrapping::None);
+    let prefix_header = label(header_label, bold_font, size, prefix_color);
 
     let cols_total_w = num_cols as f32 * col_w + (num_cols.saturating_sub(1) as f32) * SPACING_MD;
     let divider_color = to_iced_color(palette.base03);
@@ -133,9 +118,9 @@ pub fn which_key_popup<'a, M: Clone + 'a>(
 
     container(
         column![
-            space::vertical().height(Length::Fill),
+            v_fill(),
             card,
-            space::vertical().height(Length::Fixed(theme.statusline_height() + SPACING_MD)),
+            v_gap(theme.statusline_height() + SPACING_MD),
         ]
         .width(Length::Fill)
         .height(Length::Fill)

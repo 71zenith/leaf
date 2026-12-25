@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{column, container, mouse_area, row, text};
+use iced::widget::{column, container, mouse_area, row};
 use iced::{Element, Length};
 
 use leaf_core::config::{RgbColor, ThemePalette};
@@ -10,7 +10,7 @@ use leaf_core::pane::PaneId;
 
 use crate::theme::{SPACING_LG, SPACING_SM, UiTheme, to_iced_color};
 use crate::viewport::ViewportInteraction;
-use crate::widgets::solid_fill;
+use crate::widgets::{label, solid_fill};
 
 use super::{LeafApp, Message};
 
@@ -95,31 +95,23 @@ impl LeafApp {
         let welcome_config = &self.engine.config().raw.welcome;
         let mut greeting = row![].align_y(Vertical::Center);
         if !welcome_config.message.trim().is_empty() {
-            greeting = greeting.push(
-                text(format!("{}, ", welcome_config.message.trim()))
-                    .font(font)
-                    .size(greeting_size)
-                    .color(foreground)
-                    .wrapping(text::Wrapping::None),
-            );
+            greeting = greeting.push(label(
+                format!("{}, ", welcome_config.message.trim()),
+                font,
+                greeting_size,
+                foreground,
+            ));
         }
         if welcome_config.show_username {
-            greeting = greeting.push(
-                text(self.username.clone())
-                    .font(bold_font)
-                    .size(greeting_size)
-                    .color(username_color)
-                    .wrapping(text::Wrapping::None),
-            );
+            greeting = greeting.push(label(
+                self.username.clone(),
+                bold_font,
+                greeting_size,
+                username_color,
+            ));
         }
         if welcome_config.message.trim().is_empty() && !welcome_config.show_username {
-            greeting = greeting.push(
-                text("welcome")
-                    .font(font)
-                    .size(greeting_size)
-                    .color(foreground)
-                    .wrapping(text::Wrapping::None),
-            );
+            greeting = greeting.push(label("welcome", font, greeting_size, foreground));
         }
 
         let rule_width = (greeting_size * 10.5).round().max(220.0);
@@ -131,19 +123,9 @@ impl LeafApp {
                         action: Option<leaf_core::command::CommandInvocation>|
          -> Element<'a, Message> {
             let r = row![
-                container(
-                    text(key.to_owned())
-                        .font(bold_font)
-                        .size(hint_size)
-                        .color(key_color)
-                        .wrapping(text::Wrapping::None)
-                )
-                .width(Length::Fixed((ui.char_advance(hint_size) * 9.0).ceil())),
-                text(description.to_owned())
-                    .font(font)
-                    .size(hint_size)
-                    .color(muted)
-                    .wrapping(text::Wrapping::None),
+                container(label(key, bold_font, hint_size, key_color))
+                    .width(Length::Fixed((ui.char_advance(hint_size) * 9.0).ceil())),
+                label(description, font, hint_size, muted),
             ]
             .spacing(SPACING_SM)
             .align_y(Vertical::Center);
@@ -173,37 +155,24 @@ impl LeafApp {
             .spacing(SPACING_LG)
             .align_x(Horizontal::Center);
 
-        // Single-row "last read" resume link.
         if let Some((path, title, pct)) = self.engine.last_read_book() {
             let resume_rule = container(crate::widgets::hairline_h(rule_color, ui.hairline()))
                 .width(Length::Fixed(rule_width))
                 ._boxed();
             let display_title = crate::widgets::truncate_ellipsis(&title, 56);
             let mut resume_row = row![
-                text("LAST")
-                    .font(bold_font)
-                    .size(ui.sizes.caption)
-                    .color(muted)
-                    .wrapping(text::Wrapping::None)
-                    ._boxed(),
-                text(display_title)
-                    .font(font)
-                    .size(hint_size)
-                    .color(foreground)
-                    .wrapping(text::Wrapping::None)
-                    ._boxed(),
+                label("LAST", bold_font, ui.sizes.caption, muted),
+                label(display_title, font, hint_size, foreground),
             ]
             .spacing(SPACING_SM)
             .align_y(Vertical::Center);
             if let Some(p) = pct {
-                resume_row = resume_row.push(
-                    text(format!("{p}%"))
-                        .font(bold_font)
-                        .size(ui.sizes.caption)
-                        .color(key_color)
-                        .wrapping(text::Wrapping::None)
-                        ._boxed(),
-                );
+                resume_row = resume_row.push(label(
+                    format!("{p}%"),
+                    bold_font,
+                    ui.sizes.caption,
+                    key_color,
+                ));
             }
             let resume_btn = mouse_area(container(resume_row).padding([4.0, SPACING_SM]))
                 .interaction(iced::mouse::Interaction::Pointer)

@@ -118,11 +118,7 @@ impl AppState {
             }
         }
         let Some((nx1, ny1)) = resolved else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Region select",
-                "Drag must start and end on the same page",
-            );
+            self.toast_warn("Region select", "Drag must start and end on the same page");
             return;
         };
 
@@ -158,16 +154,12 @@ impl AppState {
                 if let Some(pipe_name) = target_pipe {
                     self.launch_pipe(&pipe_name, Some(crop_path));
                 } else {
-                    self.push_toast(
-                        NotifySeverity::Ok,
-                        "Region captured",
-                        crop_path.display().to_string(),
-                    );
+                    self.toast_ok("Region captured", crop_path.display().to_string());
                 }
             }
             Err(err) => {
                 tracing::error!(path = %path.display(), page = page_idx + 1, %err, "rasterize_page_region_png failed");
-                self.push_toast(NotifySeverity::Error, "Region crop failed", err.to_string());
+                self.toast_error("Region crop failed", err.to_string());
             }
         }
     }

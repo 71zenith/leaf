@@ -24,7 +24,6 @@ use crate::render::{
 use crate::search::{SearchHit, normalize_search_query_with_case};
 use crate::text::{PageTextData, extract_page_text_from_doc};
 
-/// Display-list cache key: one buffer revision + MuPDF page index.
 type DisplayListKey = (BufferVersion, usize);
 
 type WorkerDocCache = HashMap<BufferVersion, WorkerDoc>;
@@ -155,7 +154,6 @@ fn epub_config_snapshot(epub_config: &Arc<RwLock<EpubConfig>>) -> EpubConfig {
         .clone()
 }
 
-/// Per-thread dependencies shared by every job handler.
 #[derive(Clone, Copy)]
 struct WorkerEnv<'a> {
     mailbox: &'a RenderMailbox,
@@ -164,7 +162,6 @@ struct WorkerEnv<'a> {
     passwords: &'a PasswordStore,
 }
 
-/// Per-worker resource limits from `[render]` config.
 #[derive(Debug, Clone, Copy)]
 pub struct WorkerLimits {
     pub doc_cache: usize,
@@ -419,46 +416,23 @@ fn worker_loop(
                                     && let Some(entry) = doc_cache.get(&version)
                                 {
                                     let (text, links) = if need_epub_meta {
-                                        let text = match extract_page_text_from_doc(
-                                            &entry.document,
-                                            job.mupdf_page_idx,
-                                        ) {
-                                            Ok(t) => Some(t),
-                                            Err(err) => {
-                                                tracing::debug!(page = tile_id.page_idx, %err, "worker EPUB text extraction failed");
-                                                None
-                                            }
-                                        };
-                                        let links = match extract_page_links_from_doc(
-                                            &entry.document,
-                                            tile_id.page_idx,
-                                            job.mupdf_page_idx,
-                                        ) {
-                                            Ok(l) => Some(l),
-                                            Err(err) => {
-                                                tracing::debug!(page = tile_id.page_idx, %err, "worker EPUB link extraction failed");
-                                                None
-                                            }
-                                        };
+                                        let text = extract_page_text_from_doc(&entry.document, job.mupdf_page_idx)
+                                            .map_err(|err| tracing::debug!(page = tile_id.page_idx, %err, "worker EPUB text extraction failed"))
+                                            .ok();
+                                        let links = extract_page_links_from_doc(&entry.document, tile_id.page_idx, job.mupdf_page_idx)
+                                            .map_err(|err| tracing::debug!(page = tile_id.page_idx, %err, "worker EPUB link extraction failed"))
+                                            .ok();
                                         (text, links)
                                     } else {
                                         (None, None)
                                     };
-                                    let images = if need_images {
-                                        match crate::text::extract_page_images_from_doc(
-                                            &entry.document,
-                                            job.mupdf_page_idx,
-                                            crate::config::constants::MIN_HINT_IMAGE_PT,
-                                        ) {
-                                            Ok(imgs) => Some(imgs),
-                                            Err(err) => {
-                                                tracing::debug!(page = tile_id.page_idx, %err, "worker image rect extraction failed");
-                                                None
-                                            }
-                                        }
-                                    } else {
-                                        None
-                                    };
+                                    let images = need_images
+                                        .then(|| {
+                                            crate::text::extract_page_images_from_doc(&entry.document, job.mupdf_page_idx, crate::config::constants::MIN_HINT_IMAGE_PT)
+                                                .map_err(|err| tracing::debug!(page = tile_id.page_idx, %err, "worker image rect extraction failed"))
+                                                .ok()
+                                        })
+                                        .flatten();
                                     if text.is_some() || links.is_some() || images.is_some() {
                                         send_event(
                                             &tx,
@@ -479,13 +453,7 @@ fn worker_loop(
                             mailbox.finish_in_flight_cancelled(job);
                         }
                         Err(err) => {
-                            tracing::warn!(
-                                worker = worker_idx,
-                                tile = ?tile_id,
-                                pane_id = ?job.pane_id,
-                                error = %err,
-                                "page render failed"
-                            );
+                            tracing::warn!(worker = worker_idx, tile = ?tile_id, pane_id = ?job.pane_id, error = %err, "page render failed");
                             mailbox.finish_in_flight(&tile_id);
                             send_event(
                                 &tx,
@@ -668,9 +636,7 @@ fn worker_loop(
                         },
                     );
                 }
-                PanicCtx::Verify { buffer_id, seq, .. } => {
-                    mailbox.finish_reload(buffer_id, seq);
-                }
+                PanicCtx::Verify { buffer_id, seq } => mailbox.finish_reload(buffer_id, seq),
                 PanicCtx::Search {
                     buffer_id,
                     search_gen,
@@ -808,12 +774,7 @@ fn handle_search_job(
     ) {
         Ok(entry) => entry,
         Err(err) => {
-            tracing::warn!(
-                buffer_id = ?job.buffer_id,
-                path = %job.path.display(),
-                error = %err,
-                "search job failed to open document"
-            );
+            tracing::warn!(buffer_id = ?job.buffer_id, path = %job.path.display(), error = %err, "search job failed to open document");
             send_progress(0, Vec::new(), true);
             return;
         }
@@ -851,13 +812,7 @@ fn handle_search_job(
         }
         // Cap checked on textless/failed pages too, so a capped search stops early.
         if total_hits_sent + batch_hits.len() >= max_hits {
-            tracing::debug!(
-                buffer_id = ?job.buffer_id,
-                search_gen = job.search_gen,
-                max_hits,
-                scanned = step_idx,
-                "search job hit cap reached"
-            );
+            tracing::debug!(buffer_id = ?job.buffer_id, search_gen = job.search_gen, max_hits, scanned = step_idx, "search job hit cap reached");
             send_progress(step_idx as u32, batch_hits, true);
             return;
         }
@@ -1043,42 +998,30 @@ fn handle_open_document(
     )
     .entered();
     let epub_config = epub_config_snapshot(epub_config);
-    let result =
-        match open_mupdf_document_with_format(&job.path, job.format, &epub_config, None, passwords)
-        {
-            Ok((document, snapshot)) => {
-                tracing::debug!(
-                    pane_id = ?job.pane_id,
-                    path = %job.path.display(),
-                    format = snapshot.format.as_str(),
-                    pages = snapshot.page_sizes.len(),
-                    "async open document succeeded"
-                );
-                make_room_for_preopened(preopened_docs, &job.path);
-                insert_preopened(preopened_docs, &job.path, epub_config, document);
-                Ok(snapshot)
-            }
-            Err(
-                crate::error::LeafError::PasswordRequired
-                | crate::error::LeafError::IncorrectPassword,
-            ) => {
-                tracing::info!(
-                    pane_id = ?job.pane_id,
-                    path = %job.path.display(),
-                    "async open document requires password"
-                );
-                Err(OpenFailure::PasswordRequired)
-            }
-            Err(err) => {
-                tracing::warn!(
-                    pane_id = ?job.pane_id,
-                    path = %job.path.display(),
-                    %err,
-                    "async open document failed"
-                );
-                Err(OpenFailure::Other(err.to_string()))
-            }
-        };
+    let result = match open_mupdf_document_with_format(
+        &job.path,
+        job.format,
+        &epub_config,
+        None,
+        passwords,
+    ) {
+        Ok((document, snapshot)) => {
+            tracing::debug!(pane_id = ?job.pane_id, path = %job.path.display(), format = snapshot.format.as_str(), pages = snapshot.page_sizes.len(), "async open document succeeded");
+            make_room_for_preopened(preopened_docs, &job.path);
+            insert_preopened(preopened_docs, &job.path, epub_config, document);
+            Ok(snapshot)
+        }
+        Err(
+            crate::error::LeafError::PasswordRequired | crate::error::LeafError::IncorrectPassword,
+        ) => {
+            tracing::info!(pane_id = ?job.pane_id, path = %job.path.display(), "async open document requires password");
+            Err(OpenFailure::PasswordRequired)
+        }
+        Err(err) => {
+            tracing::warn!(pane_id = ?job.pane_id, path = %job.path.display(), %err, "async open document failed");
+            Err(OpenFailure::Other(err.to_string()))
+        }
+    };
     send_event(
         tx,
         WorkerEvent::DocumentOpened {
@@ -1228,7 +1171,6 @@ fn make_room_for_preopened(preopened_docs: &mut PreopenedDocs, path: &Path) {
     }
 }
 
-/// Identifies the worker-side document a job needs.
 struct WorkerDocTarget<'p> {
     key: BufferVersion,
     path: &'p Path,

@@ -129,6 +129,146 @@ pub struct ViewportPipeline {
     page_staging: Vec<u8>,
 }
 
+fn create_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    size: usize,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn layout_entry(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+    ty: wgpu::BindingType,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    }
+}
+
+fn uniform_entry(binding: u32, min_size: Option<u64>) -> wgpu::BindGroupLayoutEntry {
+    layout_entry(
+        binding,
+        wgpu::ShaderStages::VERTEX_FRAGMENT,
+        wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: min_size.is_some(),
+            min_binding_size: min_size.and_then(std::num::NonZeroU64::new),
+        },
+    )
+}
+
+fn upload_tile_rgba(queue: &wgpu::Queue, texture: &wgpu::Texture, rgba: &[u8], w: u32, h: u32) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(w * 4),
+            rows_per_image: Some(h),
+        },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+fn upload_staged(
+    queue: &wgpu::Queue,
+    buf: &wgpu::Buffer,
+    bytes: &[u8],
+    start: usize,
+    reallocated: bool,
+) {
+    if reallocated {
+        queue.write_buffer(buf, 0, bytes);
+    } else if bytes.len() > start {
+        queue.write_buffer(buf, start as u64, &bytes[start..]);
+    }
+}
+
+fn clamped_scissor(bounds: &Rectangle, target_w: u32, target_h: u32, scale: f32) -> [u32; 4] {
+    let clamp = |v: f32, max: u32| (v.floor() as i64).clamp(0, max as i64) as u32;
+    let (sx0, sy0) = (
+        clamp(bounds.x * scale, target_w),
+        clamp(bounds.y * scale, target_h),
+    );
+    // Floor both edges: a ceiled far edge can paint 1px past the pane at fractional scale.
+    let sx1 = clamp((bounds.x + bounds.width) * scale, target_w);
+    let sy1 = clamp((bounds.y + bounds.height) * scale, target_h);
+    [sx0, sy0, sx1.saturating_sub(sx0), sy1.saturating_sub(sy0)]
+}
+
+fn draw_solids(pass: &mut wgpu::RenderPass<'_>, pipeline: &ViewportPipeline, range: Range<u32>) {
+    if !range.is_empty() {
+        pass.set_pipeline(&pipeline.solid_pipeline);
+        pass.set_bind_group(0, &pipeline.group0_bind_group, &[0]);
+        pass.set_vertex_buffer(0, pipeline.solid_instance_buffer.slice(..));
+        pass.draw(0..6, range);
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
+fn make_render_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    vs_entry: &str,
+    fs_entry: &str,
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: layouts,
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vs_entry),
+            buffers,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs_entry),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Pipeline for ViewportPipeline {
     fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let target_is_srgb = u32::from(format.is_srgb());
@@ -146,140 +286,76 @@ impl Pipeline for ViewportPipeline {
             ..Default::default()
         });
 
-        let globals_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("leaf.viewport.globals"),
-            size: std::mem::size_of::<GlobalsUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let globals_buffer = create_buffer(
+            device,
+            "leaf.viewport.globals",
+            std::mem::size_of::<GlobalsUniform>(),
+            wgpu::BufferUsages::UNIFORM,
+        );
 
         let uniform_align = device.limits().min_uniform_buffer_offset_alignment.max(1) as usize;
         let page_uniform_stride =
             std::mem::size_of::<PageUniform>().div_ceil(uniform_align) * uniform_align;
         let initial_page_cap = 32usize;
-        let page_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("leaf.viewport.page_uniforms"),
-            size: (initial_page_cap * page_uniform_stride) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let page_uniform_buffer = create_buffer(
+            device,
+            "leaf.viewport.page_uniforms",
+            initial_page_cap * page_uniform_stride,
+            wgpu::BufferUsages::UNIFORM,
+        );
 
         let group0_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("leaf.viewport.group0_layout"),
             entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: std::num::NonZeroU64::new(
-                            std::mem::size_of::<PageUniform>() as u64,
-                        ),
-                    },
-                    count: None,
-                },
+                uniform_entry(0, None),
+                layout_entry(
+                    1,
+                    wgpu::ShaderStages::FRAGMENT,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                uniform_entry(2, Some(std::mem::size_of::<PageUniform>() as u64)),
             ],
         });
 
         let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("leaf.viewport.tex_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
+            entries: &[layout_entry(
+                0,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
-                count: None,
-            }],
+            )],
         });
 
-        let page_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("leaf.viewport.page_pipeline_layout"),
-            bind_group_layouts: &[Some(&group0_layout), Some(&tex_layout)],
-            immediate_size: 0,
-        });
-
-        let solid_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("leaf.viewport.solid_pipeline_layout"),
-                bind_group_layouts: &[Some(&group0_layout)],
-                immediate_size: 0,
-            });
-
-        let page_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("leaf.viewport.page_pipeline"),
-            layout: Some(&page_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("page_vs"),
-                buffers: &[],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("page_fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let solid_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("leaf.viewport.solid_pipeline"),
-            layout: Some(&solid_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("solid_vs"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<SolidInstance>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &SOLID_INSTANCE_ATTRS,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("solid_fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let page_pipeline = make_render_pipeline(
+            device,
+            "leaf.viewport.page_pipeline",
+            &shader,
+            format,
+            &[Some(&group0_layout), Some(&tex_layout)],
+            "page_vs",
+            "page_fs",
+            &[],
+            None,
+        );
+        let solid_pipeline = make_render_pipeline(
+            device,
+            "leaf.viewport.solid_pipeline",
+            &shader,
+            format,
+            &[Some(&group0_layout)],
+            "solid_vs",
+            "solid_fs",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<SolidInstance>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &SOLID_INSTANCE_ATTRS,
+            })],
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
 
         let group0_bind_group = Self::build_group0_bind_group(
             device,
@@ -290,12 +366,12 @@ impl Pipeline for ViewportPipeline {
         );
 
         let initial_cap = 128usize;
-        let solid_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("leaf.viewport.solid_instances"),
-            size: (initial_cap * std::mem::size_of::<SolidInstance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let solid_instance_buffer = create_buffer(
+            device,
+            "leaf.viewport.solid_instances",
+            initial_cap * std::mem::size_of::<SolidInstance>(),
+            wgpu::BufferUsages::VERTEX,
+        );
 
         tracing::info!(
             ?format,
@@ -503,20 +579,12 @@ impl Primitive for ViewportPrimitive {
                         pool_count = pipeline.texture_pool_count,
                         "GPU tile upload (recycled from pool)"
                     );
-                    queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &tile.texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
+                    upload_tile_rgba(
+                        queue,
+                        &tile.texture,
                         &upload.rgba,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(upload.width * 4),
-                            rows_per_image: Some(upload.height),
-                        },
-                        size,
+                        upload.width,
+                        upload.height,
                     );
                     tile
                 }
@@ -537,21 +605,7 @@ impl Primitive for ViewportPrimitive {
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                     });
-                    queue.write_texture(
-                        wgpu::TexelCopyTextureInfo {
-                            texture: &texture,
-                            mip_level: 0,
-                            origin: wgpu::Origin3d::ZERO,
-                            aspect: wgpu::TextureAspect::All,
-                        },
-                        &upload.rgba,
-                        wgpu::TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(upload.width * 4),
-                            rows_per_image: Some(upload.height),
-                        },
-                        size,
-                    );
+                    upload_tile_rgba(queue, &texture, &upload.rgba, upload.width, upload.height);
                     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("leaf.page_tex_bg"),
@@ -573,25 +627,12 @@ impl Primitive for ViewportPrimitive {
             pipeline.textures.insert(upload.tile_id, gpu_tile);
         }
 
-        // 2. Clamp scissor strictly to (0, 0, target_w, target_h).
         let target_w = viewport.physical_width();
         let target_h = viewport.physical_height();
         let scale = viewport.scale_factor();
+        let scissor = clamped_scissor(bounds, target_w, target_h, scale);
 
-        let phys_x0 = (bounds.x * scale).floor() as i64;
-        let phys_y0 = (bounds.y * scale).floor() as i64;
-        // Floor both edges: a ceiled far edge can paint 1px past the pane at fractional scale.
-        let phys_x1 = ((bounds.x + bounds.width) * scale).floor() as i64;
-        let phys_y1 = ((bounds.y + bounds.height) * scale).floor() as i64;
-
-        let sx0 = phys_x0.clamp(0, target_w as i64) as u32;
-        let sy0 = phys_y0.clamp(0, target_h as i64) as u32;
-        let sx1 = phys_x1.clamp(0, target_w as i64) as u32;
-        let sy1 = phys_y1.clamp(0, target_h as i64) as u32;
-        let sw = sx1.saturating_sub(sx0);
-        let sh = sy1.saturating_sub(sy0);
-
-        if target_w == 0 || target_h == 0 || sw == 0 || sh == 0 {
+        if target_w == 0 || target_h == 0 || scissor[2] == 0 || scissor[3] == 0 {
             let mut prep = pipeline.prepared.lock().expect("prepared lock");
             prep.insert(
                 self.primitive_id,
@@ -663,7 +704,6 @@ impl Primitive for ViewportPrimitive {
                 continue;
             }
 
-            // Placeholder paper quad while tile rasterizes on worker pool.
             let paper = match page.shader_mode {
                 ShaderMode::None => [1.0, 1.0, 1.0, 1.0],
                 ShaderMode::Dark => self.dark_paper.to_array(),
@@ -674,7 +714,6 @@ impl Primitive for ViewportPrimitive {
         let before_end = pipeline.solid_staging.len() as u32;
 
         let after_start = before_end;
-        // Crisp 1px physical outer perimeter frames around single/spread rows.
         for frame in &self.frame_rects {
             push_perimeter_frame(
                 pipeline,
@@ -699,12 +738,13 @@ impl Primitive for ViewportPrimitive {
             let mut reallocated = false;
             if needed_pages > pipeline.page_uniform_cap {
                 pipeline.page_uniform_cap = needed_pages.next_power_of_two();
-                pipeline.page_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("leaf.viewport.page_uniforms"),
-                    size: (pipeline.page_uniform_cap * pipeline.page_uniform_stride) as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
+                let bytes = pipeline.page_uniform_cap * pipeline.page_uniform_stride;
+                pipeline.page_uniform_buffer = create_buffer(
+                    device,
+                    "leaf.viewport.page_uniforms",
+                    bytes,
+                    wgpu::BufferUsages::UNIFORM,
+                );
                 pipeline.group0_bind_group = ViewportPipeline::build_group0_bind_group(
                     device,
                     &pipeline.group0_layout,
@@ -714,53 +754,45 @@ impl Primitive for ViewportPrimitive {
                 );
                 tracing::debug!(
                     new_cap = pipeline.page_uniform_cap,
-                    bytes = pipeline.page_uniform_cap * pipeline.page_uniform_stride,
+                    bytes,
                     "reallocated page uniform buffer"
                 );
                 reallocated = true;
             }
-            if reallocated {
-                queue.write_buffer(&pipeline.page_uniform_buffer, 0, &pipeline.page_staging);
-            } else if pipeline.page_staging.len() > page_staging_start {
-                queue.write_buffer(
-                    &pipeline.page_uniform_buffer,
-                    page_staging_start as u64,
-                    &pipeline.page_staging[page_staging_start..],
-                );
-            }
+            upload_staged(
+                queue,
+                &pipeline.page_uniform_buffer,
+                &pipeline.page_staging,
+                page_staging_start,
+                reallocated,
+            );
         }
 
         let mut solid_reallocated = false;
         if pipeline.solid_staging.len() > pipeline.solid_instance_cap {
             pipeline.solid_instance_cap = pipeline.solid_staging.len().next_power_of_two();
-            pipeline.solid_instance_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("leaf.viewport.solid_instances"),
-                size: (pipeline.solid_instance_cap * std::mem::size_of::<SolidInstance>()) as u64,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            let bytes = pipeline.solid_instance_cap * std::mem::size_of::<SolidInstance>();
+            pipeline.solid_instance_buffer = create_buffer(
+                device,
+                "leaf.viewport.solid_instances",
+                bytes,
+                wgpu::BufferUsages::VERTEX,
+            );
             tracing::debug!(
                 new_cap = pipeline.solid_instance_cap,
-                bytes = pipeline.solid_instance_cap * std::mem::size_of::<SolidInstance>(),
+                bytes,
                 "reallocated solid instance buffer"
             );
             solid_reallocated = true;
         }
         if !pipeline.solid_staging.is_empty() {
-            if solid_reallocated {
-                queue.write_buffer(
-                    &pipeline.solid_instance_buffer,
-                    0,
-                    bytemuck::cast_slice(&pipeline.solid_staging),
-                );
-            } else if pipeline.solid_staging.len() > solid_staging_start {
-                let offset = (solid_staging_start * std::mem::size_of::<SolidInstance>()) as u64;
-                queue.write_buffer(
-                    &pipeline.solid_instance_buffer,
-                    offset,
-                    bytemuck::cast_slice(&pipeline.solid_staging[solid_staging_start..]),
-                );
-            }
+            upload_staged(
+                queue,
+                &pipeline.solid_instance_buffer,
+                bytemuck::cast_slice(&pipeline.solid_staging),
+                solid_staging_start * std::mem::size_of::<SolidInstance>(),
+                solid_reallocated,
+            );
         }
 
         let mut prep = pipeline.prepared.lock().expect("prepared lock");
@@ -770,7 +802,7 @@ impl Primitive for ViewportPrimitive {
                 skip: false,
                 target_w,
                 target_h,
-                scissor: [sx0, sy0, sw, sh],
+                scissor,
                 before_range: before_start..before_end,
                 pages,
                 after_range: after_start..after_end,
@@ -802,12 +834,7 @@ impl Primitive for ViewportPrimitive {
             prep.scissor[3],
         );
 
-        if !prep.before_range.is_empty() {
-            render_pass.set_pipeline(&pipeline.solid_pipeline);
-            render_pass.set_bind_group(0, &pipeline.group0_bind_group, &[0]);
-            render_pass.set_vertex_buffer(0, pipeline.solid_instance_buffer.slice(..));
-            render_pass.draw(0..6, prep.before_range);
-        }
+        draw_solids(render_pass, pipeline, prep.before_range);
 
         if !prep.pages.is_empty() {
             render_pass.set_pipeline(&pipeline.page_pipeline);
@@ -825,12 +852,7 @@ impl Primitive for ViewportPrimitive {
             }
         }
 
-        if !prep.after_range.is_empty() {
-            render_pass.set_pipeline(&pipeline.solid_pipeline);
-            render_pass.set_bind_group(0, &pipeline.group0_bind_group, &[0]);
-            render_pass.set_vertex_buffer(0, pipeline.solid_instance_buffer.slice(..));
-            render_pass.draw(0..6, prep.after_range);
-        }
+        draw_solids(render_pass, pipeline, prep.after_range);
 
         true
     }

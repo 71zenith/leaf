@@ -46,28 +46,29 @@ impl DocumentWatcher {
         let (tx, rx) = mpsc::channel::<WatcherMsg>();
         let fs_tx = tx.clone();
 
+        let send_fs = move |msg: WatcherMsg, label: &str| {
+            if let Err(err) = fs_tx.send(msg) {
+                tracing::debug!(%err, "{label}");
+            }
+        };
         let mut watcher: RecommendedWatcher =
             match notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
                 Ok(event) if !event.paths.is_empty() => match &event.kind {
                     // Metadata-only changes (touch/chmod) must not cycle
                     // the whole reload pipeline.
                     EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {}
-                    EventKind::Remove(_) => {
-                        if let Err(err) = fs_tx.send(WatcherMsg::FsRemove(event.paths)) {
-                            tracing::debug!(%err, "watcher callback failed to send FsRemove");
-                        }
-                    }
-                    EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any => {
-                        if let Err(err) = fs_tx.send(WatcherMsg::FsEvent(event.paths)) {
-                            tracing::debug!(%err, "watcher callback failed to send FsEvent");
-                        }
-                    }
+                    EventKind::Remove(_) => send_fs(
+                        WatcherMsg::FsRemove(event.paths),
+                        "watcher callback failed to send FsRemove",
+                    ),
+                    EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any => send_fs(
+                        WatcherMsg::FsEvent(event.paths),
+                        "watcher callback failed to send FsEvent",
+                    ),
                     _ => {}
                 },
                 Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(%err, "file watcher notify error");
-                }
+                Err(err) => tracing::warn!(%err, "file watcher notify error"),
             }) {
                 Ok(w) => w,
                 Err(err) => {
@@ -134,9 +135,7 @@ impl DocumentWatcher {
                                 *count = count.saturating_sub(1);
                                 if *count == 0 {
                                     dir_counts.remove(parent);
-                                    if let Err(err) = watcher.unwatch(parent) {
-                                        tracing::debug!(dir = %parent.display(), %err, "failed to unwatch parent directory");
-                                    }
+                                    if let Err(err) = watcher.unwatch(parent) { tracing::debug!(dir = %parent.display(), %err, "failed to unwatch parent directory"); }
                                 }
                             }
                         }
@@ -149,15 +148,11 @@ impl DocumentWatcher {
                                 let mut rewatch_failed = false;
                                 match dir_counts.entry(path.clone()) {
                                     Entry::Occupied(mut e) => {
-                                        if let Err(err) = watcher.unwatch(e.key()) {
-                                            tracing::debug!(dir = %e.key().display(), %err, "failed to unwatch removed directory");
-                                        }
+                                        if let Err(err) = watcher.unwatch(e.key()) { tracing::debug!(dir = %e.key().display(), %err, "failed to unwatch removed directory"); }
                                         if n == 0 {
                                             e.remove();
                                         } else {
-                                            if let Err(err) = watcher
-                                                .watch(e.key(), RecursiveMode::NonRecursive)
-                                            {
+                                            if let Err(err) = watcher.watch(e.key(), RecursiveMode::NonRecursive) {
                                                 tracing::warn!(dir = %e.key().display(), %err, "rewatch after directory removal failed; scheduling backoff");
                                                 rewatch_failed = true;
                                             }

@@ -293,18 +293,25 @@ impl DictReader {
         if !db_path.exists() {
             return None;
         }
-        let connection = match Connection::open_with_flags(
+        let connection = Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        ) {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!(path = %db_path.display(), %e, "failed to open dicts.db read-only");
-                return None;
-            }
-        };
-        if let Err(e) = connection.busy_timeout(std::time::Duration::from_millis(5000)) {
-            tracing::warn!(path = %db_path.display(), %e, "dicts.db busy_timeout setup failed");
+        )
+        .map_err(
+            |e| tracing::warn!(path = %db_path.display(), %e, "failed to open dicts.db read-only"),
+        )
+        .ok()?;
+        crate::store::schema::set_busy_timeout(&connection, "dicts.db");
+        let has_enabled: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM dictionaries WHERE enabled = 1 LIMIT 1)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        if !has_enabled {
+            tracing::debug!(path = %db_path.display(), "dicts.db has no enabled dictionaries");
+            return None;
         }
         Some(Self { connection })
     }
@@ -348,7 +355,6 @@ impl DictReader {
             return None;
         }
 
-        // Keep the strongest candidate per normalized expression.
         let mut best_cand: HashMap<String, &CandidateQuery> = HashMap::new();
         for c in candidates {
             best_cand
@@ -370,13 +376,11 @@ impl DictReader {
              JOIN dictionaries d ON t.dict_id = d.id
              WHERE d.enabled = 1 AND t.expression_norm IN ({placeholders})"
         );
-        let mut statement = match self.connection.prepare(&sql) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!(%e, "dicts.db term lookup prepare failed");
-                return None;
-            }
-        };
+        let mut statement = self
+            .connection
+            .prepare(&sql)
+            .map_err(|e| tracing::warn!(%e, "dicts.db term lookup prepare failed"))
+            .ok()?;
         let params = rusqlite::params_from_iter(unique_norms.iter());
         #[derive(Clone)]
         struct RawRow {
@@ -393,41 +397,23 @@ impl DictReader {
         }
 
         let mut matched_rows: Vec<RawRow> = Vec::new();
-        let iter = match statement.query_map(params, |row| {
-            let dict_title: String = row.get(0)?;
-            let priority: i64 = row.get(1)?;
-            let expression: String = row.get(2)?;
-            let expr_norm: String = row.get(3)?;
-            let reading: String = row.get(4)?;
-            let def_tags: String = row.get(5)?;
-            let score: i64 = row.get(6)?;
-            let glossary_text: String = row.get(7)?;
-            Ok((
-                dict_title,
-                priority,
-                expression,
-                expr_norm,
-                reading,
-                def_tags,
-                score,
-                glossary_text,
-            ))
-        }) {
-            Ok(iter) => iter,
-            Err(e) => {
-                tracing::warn!(%e, "dicts.db term lookup query failed");
-                return None;
-            }
-        };
+        let iter = statement
+            .query_map(params, |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
+                ))
+            })
+            .map_err(|e| tracing::warn!(%e, "dicts.db term lookup query failed"))
+            .ok()?;
 
-        for row in iter {
-            let item = match row {
-                Ok(item) => item,
-                Err(e) => {
-                    tracing::warn!(%e, "dicts.db term row decode failed");
-                    continue;
-                }
-            };
+        for item in crate::store::schema::collect_rows(iter, "dicts.terms") {
             let Some(cand) = best_cand.get(&item.3) else {
                 continue;
             };
@@ -449,7 +435,6 @@ impl DictReader {
             return None;
         }
 
-        // Fetch frequency metadata strictly for matched headwords.
         let mut matched_norms: Vec<String> = Vec::new();
         let mut seen_norm: HashSet<&str> = HashSet::new();
         for r in &matched_rows {
@@ -477,14 +462,9 @@ impl DictReader {
                         ))
                     }) {
                         Ok(frows) => {
-                            for row in frows {
-                                let (expression_norm, display_value, rank) = match row {
-                                    Ok(v) => v,
-                                    Err(e) => {
-                                        tracing::warn!(%e, "dicts.db term_meta row decode failed");
-                                        continue;
-                                    }
-                                };
+                            for (expression_norm, display_value, rank) in
+                                crate::store::schema::collect_rows(frows, "dicts.term_meta")
+                            {
                                 freq_map
                                     .entry(expression_norm)
                                     .and_modify(|prev| {
@@ -516,7 +496,6 @@ impl DictReader {
                 .then_with(|| b.score.cmp(&a.score))
         });
 
-        // Group by headword in rank order, capping the number of groups.
         let mut order: Vec<String> = Vec::new();
         let mut by_norm: HashMap<String, Vec<RawRow>> = HashMap::new();
         for r in matched_rows {
@@ -546,7 +525,6 @@ impl DictReader {
                 .get(&norm_key)
                 .map(|(_, display_value)| display_value.clone());
 
-            // Merge each dictionary's blocks, keyed by priority then title.
             let mut defs_by_dict: BTreeMap<(i64, String), DictDefinitionBlock> = BTreeMap::new();
             for r in rows {
                 let dkey = (r.priority, r.dict_title.clone());

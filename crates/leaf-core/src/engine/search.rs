@@ -191,8 +191,7 @@ impl AppState {
                 .step_relative_with_wrap(cur_p, cur_y, cur_x, effective_forward, wrap)
         else {
             if !self.search.hits.is_empty() {
-                self.push_toast(
-                    NotifySeverity::Info,
+                self.toast_info(
                     "Search",
                     if effective_forward {
                         "No further matches below"
@@ -207,8 +206,7 @@ impl AppState {
             self.jump_to_page_xy(self.active_slot, hit.page_idx, hit.norm_x, hit.norm_y, true);
         }
         if wrapped {
-            self.push_toast(
-                NotifySeverity::Info,
+            self.toast_info(
                 "Search wrapped",
                 if effective_forward {
                     "Wrapped around to first match"

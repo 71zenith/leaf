@@ -11,7 +11,7 @@ use leaf_core::float::{
 use leaf_core::pane::ShaderMode;
 use leaf_core::render::TileId;
 
-use super::{sharp_card_style, solid_fill};
+use super::{h_fill, label, maybe_solid_fill, sharp_card_style, solid_fill};
 use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, to_iced_color};
 use crate::viewport::{
     DrawPageQuad, DrawSolidRect, SharedGpuSync, ViewportInteraction, ViewportProgram,
@@ -28,7 +28,6 @@ pub struct FloatViewport {
     pub modifiers: Modifiers,
 }
 
-/// Messages the floating card emits.
 pub struct FloatMessages<M> {
     pub on_viewport: fn(ViewportInteraction) -> M,
     pub on_enter: M,
@@ -275,17 +274,11 @@ fn make_card_btn<'a, M: Clone + 'static>(
     let selected_color = to_iced_color(palette.base06);
     let hairline = ui.hairline();
     let fg = if accent { value_color } else { selected_color };
-    let btn_container = container(
-        text(lbl)
-            .font(ui.bold_font())
-            .size(ui.sizes.caption)
-            .color(fg)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([SPACING_XS, SPACING_SM])
-    .align_x(Horizontal::Center)
-    .width(if fill { Length::Fill } else { Length::Shrink })
-    .style(move |_| sharp_card_style(button_bg, sep_color, hairline));
+    let btn_container = container(label(lbl, ui.bold_font(), ui.sizes.caption, fg))
+        .padding([SPACING_XS, SPACING_SM])
+        .align_x(Horizontal::Center)
+        .width(if fill { Length::Fill } else { Length::Shrink })
+        .style(move |_| sharp_card_style(button_bg, sep_color, hairline));
     mouse_area(btn_container)
         .on_press(on_settings(action))
         ._boxed()
@@ -303,13 +296,10 @@ fn float_settings_body<'a, M: Clone + 'static>(
     let palette = &ui.palette;
     let font = ui.font();
     let bold_font = ui.bold_font();
-    let pane_size = (0.0, pane_h);
-    let selected = &selected;
-    let make_card_btn = |lbl: String, action: &'static str, accent: bool, fill: bool| {
+    let make_btn = |lbl: String, action: &'static str, accent: bool, fill: bool| {
         make_card_btn(ui, lbl, action, accent, fill, on_settings)
     };
     let label_color = to_iced_color(palette.base04);
-    let section_color = to_iced_color(palette.base04);
     let value_color = to_iced_color(palette.base0d);
     let divider_color = to_iced_color(palette.base03);
     let button_bg = ui.selection_bg();
@@ -318,21 +308,12 @@ fn float_settings_body<'a, M: Clone + 'static>(
     let hairline = ui.hairline();
     let mut col = column![].spacing(1.0).width(Length::Fill);
 
-    let make_divider = || {
-        container(super::hairline_h(divider_color, hairline))
-            .width(Length::Fill)
-            ._boxed()
-    };
-    let make_section_header =
-        |title: &'static str| super::section_label(ui, title, section_color, SPACING_MD);
-    let make_btn = make_card_btn;
-
     // Window rows around `selected` so short panes/splits never clip the active row.
     let est_row_h = (ui.sizes.overlay * 1.9).max(20.0);
     let max_visible_rows =
-        (((pane_size.1 - 240.0) / est_row_h).floor() as usize).clamp(4, rows.len().max(4));
-    let win_start = if *selected < rows.len() && rows.len() > max_visible_rows {
-        (*selected + 1)
+        (((pane_h - 240.0) / est_row_h).floor() as usize).clamp(4, rows.len().max(4));
+    let win_start = if selected < rows.len() && rows.len() > max_visible_rows {
+        (selected + 1)
             .saturating_sub(max_visible_rows)
             .min(rows.len().saturating_sub(max_visible_rows))
     } else {
@@ -344,38 +325,26 @@ fn float_settings_body<'a, M: Clone + 'static>(
         if let Some(sec) = item.section {
             if row_idx > 0 {
                 col = col.push(
-                    container(make_divider())
+                    container(super::hairline_h(divider_color, hairline))
                         .padding([SPACING_XS, 0.0])
                         .width(Length::Fill)
                         ._boxed(),
                 );
             }
-            col = col.push(make_section_header(sec));
+            col = col.push(super::section_label(ui, sec, label_color, SPACING_MD));
         }
-        let action = item.action;
-        let is_selected = row_idx == *selected;
+        let is_selected = row_idx == selected;
         let row_label_color = if is_selected {
             selected_color
         } else {
             label_color
         };
         let r = row![
-            container(
-                text(item.label)
-                    .font(font)
-                    .size(ui.sizes.overlay)
-                    .color(row_label_color)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .clip(true)
-            ._boxed(),
-            text(item.value.clone())
-                .font(bold_font)
-                .size(ui.sizes.overlay)
-                .color(value_color)
-                .wrapping(text::Wrapping::None)
+            container(label(item.label, font, ui.sizes.overlay, row_label_color))
+                .width(Length::Fill)
+                .clip(true)
                 ._boxed(),
+            label(item.value.clone(), bold_font, ui.sizes.overlay, value_color),
         ]
         .spacing(SPACING_MD)
         .align_y(Vertical::Center)
@@ -386,26 +355,18 @@ fn float_settings_body<'a, M: Clone + 'static>(
                     .padding([SPACING_XS, SPACING_MD])
                     .width(Length::Fill)
                     .clip(true)
-                    .style(move |_| {
-                        if is_selected {
-                            solid_fill(button_bg)
-                        } else {
-                            container::Style::default()
-                        }
-                    }),
+                    .style(move |_| maybe_solid_fill(is_selected, button_bg)),
             )
-            .on_press(on_settings(action))
+            .on_press(on_settings(item.action))
             ._boxed(),
         );
     }
 
-    // Dedicated compact TTS control block with transport buttons + speed & volume bars.
     let ratio = ((tts.speed - 0.5) / 1.5).clamp(0.0, 1.0);
     let vol_ratio = (tts.volume / 2.0).clamp(0.0, 1.0);
-    let tts_transport_selected = *selected == rows.len();
-    let tts_speed_selected = *selected == rows.len() + 1;
-    let tts_volume_selected = *selected == rows.len() + 2;
-    // Clickable flat progress bars for TTS speed (0.5..=2.0) and volume (0.0..=2.0).
+    let tts_transport_selected = selected == rows.len();
+    let tts_speed_selected = selected == rows.len() + 1;
+    let tts_volume_selected = selected == rows.len() + 2;
     let make_click_bar = |frac: f32, is_speed: bool| -> Element<'a, M> {
         const SEGS: usize = 16;
         let mut bar = row![]
@@ -506,34 +467,17 @@ fn float_settings_body<'a, M: Clone + 'static>(
     );
 
     col = col.push(
-        container(make_divider())
+        container(super::hairline_h(divider_color, hairline))
             .padding([SPACING_XS, 0.0])
             .width(Length::Fill)
             ._boxed(),
     );
-    col = col.push(make_section_header("TTS"));
+    col = col.push(super::section_label(ui, "TTS", label_color, SPACING_MD));
     let mut tts_col = column![
-        container(transport_row).style(move |_| {
-            if tts_transport_selected {
-                solid_fill(button_bg)
-            } else {
-                container::Style::default()
-            }
-        }),
-        container(speed_row).style(move |_| {
-            if tts_speed_selected {
-                solid_fill(button_bg)
-            } else {
-                container::Style::default()
-            }
-        }),
-        container(volume_row).style(move |_| {
-            if tts_volume_selected {
-                solid_fill(button_bg)
-            } else {
-                container::Style::default()
-            }
-        }),
+        container(transport_row)
+            .style(move |_| maybe_solid_fill(tts_transport_selected, button_bg)),
+        container(speed_row).style(move |_| maybe_solid_fill(tts_speed_selected, button_bg)),
+        container(volume_row).style(move |_| maybe_solid_fill(tts_volume_selected, button_bg)),
     ]
     .spacing(SPACING_XS);
     if !tts.model_ready {
@@ -565,33 +509,12 @@ fn float_stats_body<'a, M: Clone + 'static>(
     let palette = &ui.palette;
     let font = ui.font();
     let bold_font = ui.bold_font();
-    let scroll_line = &scroll_line;
-    let session_active = &session_active;
-    let session_paused = &session_paused;
-    let make_card_btn = |lbl: String, action: &'static str, accent: bool, fill: bool| {
-        make_card_btn(ui, lbl, action, accent, fill, on_settings)
-    };
-    let with_scroll_hairline = |content: Element<'a, M>,
-                                scroll_line: usize,
-                                visible: usize,
-                                total: usize|
-     -> Element<'a, M> {
-        super::with_scroll_hairline(
-            content,
-            scroll_line,
-            visible,
-            total,
-            Length::Fill,
-            to_iced_color(palette.base02),
-            to_iced_color(palette.base04),
-        )
-    };
     let label_color = to_iced_color(palette.base04);
     let value_color = to_iced_color(palette.base0d);
     let divider_color = to_iced_color(palette.base03);
     let hairline = ui.hairline();
     let make_btn = |lbl: &'static str, action: &'static str, accent: bool| {
-        make_card_btn(lbl.to_owned(), action, accent, true)
+        make_card_btn(ui, lbl.to_owned(), action, accent, true, on_settings)
     };
 
     let mut flat_lines: Vec<(bool, Option<&str>, &str, &str)> = Vec::new();
@@ -602,36 +525,21 @@ fn float_stats_body<'a, M: Clone + 'static>(
         }
     }
     const VISIBLE: usize = 12;
-    let (start, end) = super::scroll_window(*scroll_line, VISIBLE, flat_lines.len());
+    let (start, end) = super::scroll_window(scroll_line, VISIBLE, flat_lines.len());
 
     let mut col = column![].spacing(SPACING_XS).width(Length::Fill);
     for (div_before, header_opt, k, v) in &flat_lines[start..end] {
         if *div_before {
-            col = col.push(
-                container(super::hairline_h(divider_color, hairline))
-                    .width(Length::Fill)
-                    ._boxed(),
-            );
+            col = col.push(super::hairline_h(divider_color, hairline));
         }
         if let Some(title) = header_opt {
             col = col.push(super::section_label(ui, title, label_color, SPACING_MD));
         } else {
             let r = row![
-                container(
-                    text((*k).to_owned())
-                        .font(font)
-                        .size(ui.sizes.overlay)
-                        .color(label_color)
-                        .wrapping(text::Wrapping::None),
-                )
-                .width(Length::Fill)
-                ._boxed(),
-                text((*v).to_owned())
-                    .font(bold_font)
-                    .size(ui.sizes.overlay)
-                    .color(value_color)
-                    .wrapping(text::Wrapping::None)
+                container(label(*k, font, ui.sizes.overlay, label_color))
+                    .width(Length::Fill)
                     ._boxed(),
+                label(*v, bold_font, ui.sizes.overlay, value_color),
             ]
             .spacing(SPACING_MD)
             .align_y(Vertical::Center)
@@ -645,25 +553,23 @@ fn float_stats_body<'a, M: Clone + 'static>(
         }
     }
     col = col.push(super::hairline_h(divider_color, hairline));
-    let actions = if *session_active {
+    let actions = if session_active {
         row![
             make_btn(
-                if *session_paused { "RESUME" } else { "PAUSE" },
+                if session_paused { "RESUME" } else { "PAUSE" },
                 "session_pause",
-                true,
+                true
             ),
             make_btn("STOP", "session_stop", false),
         ]
-        .spacing(SPACING_XS)
-        .width(Length::Fill)
     } else {
         row![
             make_btn("START 25m", "session_start_25", true),
             make_btn("START 50m", "session_start_50", false),
         ]
-        .spacing(SPACING_XS)
-        .width(Length::Fill)
-    };
+    }
+    .spacing(SPACING_XS)
+    .width(Length::Fill);
     col = col.push(
         container(actions)
             .padding([SPACING_XS, SPACING_MD])
@@ -671,7 +577,15 @@ fn float_stats_body<'a, M: Clone + 'static>(
             ._boxed(),
     );
     let card = container(col).padding([SPACING_SM, 0.0])._boxed();
-    with_scroll_hairline(card, *scroll_line, VISIBLE, flat_lines.len())
+    super::with_scroll_hairline(
+        card,
+        scroll_line,
+        VISIBLE,
+        flat_lines.len(),
+        Length::Fill,
+        to_iced_color(palette.base02),
+        to_iced_color(palette.base04),
+    )
 }
 
 fn float_dict_body<'a, M: Clone + 'static>(
@@ -688,44 +602,27 @@ fn float_dict_body<'a, M: Clone + 'static>(
     let hairline = ui.hairline();
     let sep_color = to_iced_color(palette.base03);
     let body_color = to_iced_color(palette.base05);
-    let scroll_line = &scroll_line;
-    let active_entry = &active_entry;
-    let with_scroll_hairline = |content: Element<'a, M>,
-                                scroll_line: usize,
-                                visible: usize,
-                                total: usize|
-     -> Element<'a, M> {
-        super::with_scroll_hairline(
-            content,
-            scroll_line,
-            visible,
-            total,
-            Length::Fill,
-            to_iced_color(palette.base02),
-            to_iced_color(palette.base04),
-        )
-    };
     let muted_color = to_iced_color(palette.base04);
     let accent_color = to_iced_color(palette.base0d);
     let heading_color = to_iced_color(palette.base06);
-    let body_padding_horizontal = SPACING_LG;
-    let body_padding_vertical = SPACING_MD;
-    let content_w = (inner_w - body_padding_horizontal * 2.0).max(40.0);
+    let content_w = (inner_w - SPACING_LG * 2.0).max(40.0);
     let wrap_cols = (content_w / ui.char_advance(ui.sizes.overlay))
         .floor()
         .max(20.0) as usize;
 
     let (lines, _starts) = build_dict_render_lines(result, wrap_cols);
-    let (start, end) = super::scroll_window(*scroll_line, FLOAT_VISIBLE_DICT_LINES, lines.len());
+    let (start, end) = super::scroll_window(scroll_line, FLOAT_VISIBLE_DICT_LINES, lines.len());
 
     let mut list_column = column![].spacing(SPACING_XS).width(Length::Fill);
     for line in &lines[start..end] {
         match line {
             DictRenderLine::Divider => {
-                let divider = container(super::hairline_h(sep_color, hairline))
-                    .padding([SPACING_XS, 0.0])
-                    .width(Length::Fill);
-                list_column = list_column.push(divider._boxed());
+                list_column = list_column.push(
+                    container(super::hairline_h(sep_color, hairline))
+                        .padding([SPACING_XS, 0.0])
+                        .width(Length::Fill)
+                        ._boxed(),
+                );
             }
             DictRenderLine::EntryHeader {
                 entry_idx,
@@ -733,8 +630,7 @@ fn float_dict_body<'a, M: Clone + 'static>(
                 reading,
                 freq_badge,
             } => {
-                let is_active = *entry_idx == *active_entry;
-                let expr_color = if is_active {
+                let expr_color = if *entry_idx == active_entry {
                     accent_color
                 } else {
                     heading_color
@@ -750,7 +646,7 @@ fn float_dict_body<'a, M: Clone + 'static>(
                     })
                     .unwrap_or_default();
                 let reserved_freq = if freq_str.is_empty() {
-                    0usize
+                    0
                 } else {
                     freq_str.chars().count() + 2
                 };
@@ -768,36 +664,15 @@ fn float_dict_body<'a, M: Clone + 'static>(
                     String::new()
                 };
 
-                let mut hrow = row![
-                    text(expr_trunc)
-                        .font(bold_font)
-                        .size(ui.sizes.chrome)
-                        .color(expr_color)
-                        .wrapping(text::Wrapping::None)
-                        ._boxed(),
-                ]
-                .align_y(Vertical::Center)
-                .width(Length::Fill);
+                let mut hrow = row![label(expr_trunc, bold_font, ui.sizes.chrome, expr_color)]
+                    .align_y(Vertical::Center)
+                    .width(Length::Fill);
                 if !reading_trunc.is_empty() {
-                    hrow = hrow.push(
-                        text(reading_trunc)
-                            .font(font)
-                            .size(ui.sizes.overlay)
-                            .color(muted_color)
-                            .wrapping(text::Wrapping::None)
-                            ._boxed(),
-                    );
+                    hrow = hrow.push(label(reading_trunc, font, ui.sizes.overlay, muted_color));
                 }
-                hrow = hrow.push(space::horizontal().width(Length::Fill)._boxed());
+                hrow = hrow.push(h_fill());
                 if !freq_str.is_empty() {
-                    hrow = hrow.push(
-                        text(freq_str)
-                            .font(font)
-                            .size(ui.sizes.chrome)
-                            .color(muted_color)
-                            .wrapping(text::Wrapping::None)
-                            ._boxed(),
-                    );
+                    hrow = hrow.push(label(freq_str, font, ui.sizes.chrome, muted_color));
                 }
                 list_column = list_column.push(
                     mouse_area(container(hrow).width(Length::Fill).clip(true))
@@ -806,45 +681,38 @@ fn float_dict_body<'a, M: Clone + 'static>(
                 );
             }
             DictRenderLine::Inflection(reason) => {
-                let inf = super::truncate_ellipsis(reason, wrap_cols);
                 list_column = list_column.push(
-                    container(
-                        text(inf)
-                            .font(font)
-                            .size(ui.sizes.chrome)
-                            .color(muted_color)
-                            .wrapping(text::Wrapping::None),
-                    )
+                    container(label(
+                        super::truncate_ellipsis(reason, wrap_cols),
+                        font,
+                        ui.sizes.chrome,
+                        muted_color,
+                    ))
                     .width(Length::Fill)
                     .clip(true)
                     ._boxed(),
                 );
             }
             DictRenderLine::DictHeader { title, tags } => {
-                let tag_chars = tags.chars().count();
-                let max_title = wrap_cols.saturating_sub(tag_chars + 2).max(8);
-                let t_trunc = super::truncate_ellipsis(title, max_title);
+                let max_title = wrap_cols.saturating_sub(tags.chars().count() + 2).max(8);
                 let mut drow = row![
-                    text(t_trunc)
-                        .font(bold_font)
-                        .size(ui.sizes.caption)
-                        .color(muted_color)
-                        .wrapping(text::Wrapping::None)
-                        ._boxed(),
-                    space::horizontal().width(Length::Fill)._boxed(),
+                    label(
+                        super::truncate_ellipsis(title, max_title),
+                        bold_font,
+                        ui.sizes.caption,
+                        muted_color,
+                    ),
+                    h_fill(),
                 ]
                 .align_y(Vertical::Center)
                 .width(Length::Fill);
                 if !tags.is_empty() {
-                    let tags_trunc = super::truncate_ellipsis(tags, wrap_cols / 2);
-                    drow = drow.push(
-                        text(tags_trunc)
-                            .font(font)
-                            .size(ui.sizes.caption)
-                            .color(muted_color)
-                            .wrapping(text::Wrapping::None)
-                            ._boxed(),
-                    );
+                    drow = drow.push(label(
+                        super::truncate_ellipsis(tags, wrap_cols / 2),
+                        font,
+                        ui.sizes.caption,
+                        muted_color,
+                    ));
                 }
                 list_column = list_column.push(
                     container(drow)
@@ -856,13 +724,12 @@ fn float_dict_body<'a, M: Clone + 'static>(
             }
             DictRenderLine::Gloss(gloss_line) => {
                 list_column = list_column.push(
-                    container(
-                        text(gloss_line.clone())
-                            .font(font)
-                            .size(ui.sizes.overlay)
-                            .color(body_color)
-                            .wrapping(text::Wrapping::None),
-                    )
+                    container(label(
+                        gloss_line.clone(),
+                        font,
+                        ui.sizes.overlay,
+                        body_color,
+                    ))
                     .width(Length::Fill)
                     .clip(true)
                     ._boxed(),
@@ -875,7 +742,15 @@ fn float_dict_body<'a, M: Clone + 'static>(
         .width(Length::Fill)
         .height(Length::Shrink)
         .clip(true)
-        .padding([body_padding_vertical, body_padding_horizontal])
+        .padding([SPACING_MD, SPACING_LG])
         ._boxed();
-    with_scroll_hairline(content, *scroll_line, FLOAT_VISIBLE_DICT_LINES, lines.len())
+    super::with_scroll_hairline(
+        content,
+        scroll_line,
+        FLOAT_VISIBLE_DICT_LINES,
+        lines.len(),
+        Length::Fill,
+        to_iced_color(palette.base02),
+        to_iced_color(palette.base04),
+    )
 }

@@ -236,7 +236,6 @@ pub fn rasterize_page_region_png(
     save_crop_png(&crop_rgba, crop_w, crop_h)
 }
 
-/// Save already-rasterized RGBA as a PNG in the private temp dir.
 fn save_crop_png(rgba: &[u8], width: u32, height: u32) -> Result<PathBuf> {
     let dir = pid_temp_dir();
     ensure_private_temp_dir(&dir)?;
@@ -293,7 +292,6 @@ fn remove_temp_crop(crop: &Path) {
     }
 }
 
-/// Spawn one capped reader thread for a child output stream.
 fn spawn_capped_reader<R: std::io::Read + Send + 'static>(
     stream: Option<R>,
     thread_name: &str,
@@ -378,14 +376,7 @@ pub fn spawn_pipe_command(
                 cmd.stdin(Stdio::null());
             }
 
-            tracing::info!(
-                seq,
-                name = %name,
-                program = %program,
-                argc = argv.len(),
-                has_stdin = stdin_payload.is_some(),
-                "spawning pipe command"
-            );
+            tracing::info!(seq, name = %name, program = %program, argc = argv.len(), has_stdin = stdin_payload.is_some(), "spawning pipe command");
             let res = match cmd.spawn() {
                 Ok(mut child) => {
                     let mut writer_failed = false;
@@ -407,12 +398,8 @@ pub fn spawn_pipe_command(
                         }
                     }
                     if writer_failed {
-                        if let Err(e) = child.kill() {
-                            tracing::warn!(seq, name = %name, %e, "failed to kill pipe child after stdin writer failure");
-                        }
-                        if let Err(e) = child.wait() {
-                            tracing::warn!(seq, name = %name, %e, "failed to wait on pipe child after stdin writer failure");
-                        }
+                        if let Err(e) = child.kill() { tracing::warn!(seq, name = %name, %e, "failed to kill pipe child after stdin writer failure"); }
+                        if let Err(e) = child.wait() { tracing::warn!(seq, name = %name, %e, "failed to wait on pipe child after stdin writer failure"); }
                         (None, Some("failed to start stdin writer thread".to_owned()))
                     } else {
                         // Capped readers plus a deadline: a runaway pipe can
@@ -446,28 +433,16 @@ pub fn spawn_pipe_command(
                             err_thread.map(join_reader_bounded).unwrap_or_default();
                         if timed_out {
                             tracing::warn!(seq, name = %name, timeout_secs = PIPE_TIMEOUT_SECS, "pipe command timed out; killed");
-                            (
-                                None,
-                                Some(format!(
-                                    "Pipe '{name}' timed out after {PIPE_TIMEOUT_SECS}s"
-                                )),
-                            )
+                            (None, Some(format!("Pipe '{name}' timed out after {PIPE_TIMEOUT_SECS}s")))
                         } else {
                             match status {
                                 Ok(status) if status.success() => {
                                     let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
                                     if stdout_trunc {
                                         tracing::warn!(seq, name = %name, "pipe command stdout truncated");
-                                        (
-                                            None,
-                                            Some(format!(
-                                                "Pipe '{name}' output exceeded {} MiB cap",
-                                                PIPE_MAX_OUTPUT_BYTES / (1024 * 1024)
-                                            )),
-                                        )
+                                        (None, Some(format!("Pipe '{name}' output exceeded {} MiB cap", PIPE_MAX_OUTPUT_BYTES / (1024 * 1024))))
                                     } else if stdout.trim().is_empty() {
-                                        // Empty stdout becomes a toast, not a
-                                        // blank float or clipboard yank.
+                                        // Empty stdout becomes a toast, not a blank float or clipboard yank.
                                         tracing::debug!(seq, name = %name, "pipe command produced no output");
                                         (None, Some(format!("Pipe '{name}' produced no output")))
                                     } else {
@@ -478,20 +453,8 @@ pub fn spawn_pipe_command(
                                 Ok(status) => {
                                     let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
                                     tracing::warn!(seq, name = %name, %status, stderr_trunc, "pipe command exited non-zero");
-                                    let suffix = if stderr_trunc {
-                                        " (stderr truncated)"
-                                    } else {
-                                        ""
-                                    };
-                                    (
-                                        None,
-                                        Some(format!(
-                                            "Exited with {}: {}{}",
-                                            status,
-                                            stderr.trim(),
-                                            suffix
-                                        )),
-                                    )
+                                    let suffix = if stderr_trunc { " (stderr truncated)" } else { "" };
+                                    (None, Some(format!("Exited with {status}: {}{suffix}", stderr.trim())))
                                 }
                                 Err(e) => {
                                     tracing::warn!(seq, name = %name, %e, "pipe command wait failed");

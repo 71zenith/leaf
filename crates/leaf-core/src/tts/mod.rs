@@ -7,7 +7,6 @@ mod pocket_model;
 #[cfg(feature = "tts")]
 pub mod pocket_onnx;
 
-/// Process-wide ONNX Runtime environment for Pocket TTS.
 #[cfg(feature = "tts")]
 pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment, String> {
     static ENV: std::sync::OnceLock<Result<ort::environment::Environment, String>> =
@@ -115,7 +114,6 @@ impl TtsBackend for StubTtsBackend {
     fn stop(&self) {}
 }
 
-/// Build the platform default TTS backend.
 pub fn default_tts_backend(
     #[cfg_attr(not(feature = "tts"), allow(unused_variables))] tx: Sender<
         crate::render::WorkerEvent,
@@ -220,7 +218,6 @@ impl TtsBackend for RecordingTtsBackend {
     }
 }
 
-/// Options controlling which lines are excluded from TTS sentence chunking.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TtsFilterOptions {
     pub skip_headers_footers: bool,

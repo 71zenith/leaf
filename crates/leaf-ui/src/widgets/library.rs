@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use iced::advanced::widget::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{column, container, image as iced_image, mouse_area, row, space, stack, text};
-use iced::{Background, ContentFit, Element, Length, Padding};
+use iced::{ContentFit, Element, Length, Padding};
 
 use leaf_core::config::LibraryViewMode;
 use leaf_core::library::{
@@ -12,23 +12,22 @@ use leaf_core::library::{
 };
 use leaf_core::pane::PaneId;
 
-use super::{sharp_card_style, sharp_outline_style, solid_fill};
+use super::{
+    h_gap, label, maybe_solid_fill, sharp_card_style, sharp_outline_style, solid_fill, v_gap,
+};
 use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, to_iced_color};
 
-/// Active link-hint overlay state for a library pane.
 pub struct LibraryHints<'a> {
     pub typed: &'a str,
     pub labels: &'a HashMap<String, String>,
 }
 
-/// Config-derived lookups shared by every library item.
 pub struct LibraryAssets<'a> {
     pub format_priority: &'a [String],
     pub covers: &'a HashMap<String, iced_image::Handle>,
     pub hints: Option<LibraryHints<'a>>,
 }
 
-/// One library item as drawn in a grid card or list row.
 struct ItemCard<'a> {
     item: &'a LibraryItem,
     section_kind: leaf_core::library::SectionKind,
@@ -38,7 +37,6 @@ struct ItemCard<'a> {
     hint: Option<(&'a str, &'a str)>,
 }
 
-/// Resolved colors and hairline width for a list row.
 #[derive(Clone, Copy)]
 struct RowStyle {
     selected_background: iced::Color,
@@ -122,6 +120,23 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         let mut first_drawn_y: Option<f32> = None;
 
         let label_advance = ui.char_advance(ui.sizes.picker);
+        let fitted_w = ((inner_w - cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP)
+            / cols.max(1) as f32)
+            .floor()
+            .clamp(library.card_width, library.card_width * 1.18);
+        let make_card = |item_idx: usize, section: &LibrarySection| {
+            let item = &library.all_items[item_idx];
+            ItemCard {
+                item,
+                section_kind: section.kind,
+                show_vol_badge: section.items.len() > 1,
+                selected: selected_key == Some(item.key.as_str()),
+                cover_handle: covers.get(&item.key).cloned(),
+                hint: hints
+                    .as_ref()
+                    .and_then(|h| h.labels.get(&item.key).map(|l| (l.as_str(), h.typed))),
+            }
+        };
 
         for section in &library.visible_sections {
             if section.items.is_empty() {
@@ -139,8 +154,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     first_drawn_y = Some(header_top);
                     let gap = (header_top - vis_top).max(0.0);
                     if gap > 0.5 {
-                        content =
-                            content.push(space::vertical().height(Length::Fixed(gap))._boxed());
+                        content = content.push(v_gap(gap));
                     }
                 }
                 content = content.push(section_header(
@@ -153,8 +167,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     hairline,
                 ));
                 if library.view_mode == LibraryViewMode::Grid {
-                    content =
-                        content.push(space::vertical().height(Length::Fixed(SPACING_SM))._boxed());
+                    content = content.push(v_gap(SPACING_SM));
                 }
             }
 
@@ -174,86 +187,47 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                     first_drawn_y = Some(row_top);
                     let gap = (row_top - vis_top).max(0.0);
                     if gap > 0.5 {
-                        content =
-                            content.push(space::vertical().height(Length::Fixed(gap))._boxed());
+                        content = content.push(v_gap(gap));
                     }
                 }
 
                 match library.view_mode {
                     LibraryViewMode::Grid => {
-                        let fitted_w = ((inner_w
-                            - cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP)
-                            / cols.max(1) as f32)
-                            .floor()
-                            .clamp(library.card_width, library.card_width * 1.18);
-                        let card_w = fitted_w;
                         let cover_h = library.card_cover_height();
-                        let show_vol_badge = section.items.len() > 1;
                         let mut cards_row = row![].spacing(LIBRARY_CARD_GAP);
                         for &item_idx in chunk {
-                            let item = &library.all_items[item_idx];
-                            let is_selected = selected_key == Some(item.key.as_str());
-                            let cover_handle = covers.get(&item.key).cloned();
-                            let hint = hints.as_ref().and_then(|h| {
-                                h.labels
-                                    .get(&item.key)
-                                    .map(|label| (label.as_str(), h.typed))
-                            });
                             cards_row = cards_row.push(grid_card(
                                 ui,
                                 pane_id,
-                                ItemCard {
-                                    item,
-                                    section_kind: section.kind,
-                                    show_vol_badge,
-                                    selected: is_selected,
-                                    cover_handle,
-                                    hint,
-                                },
-                                (card_w, cover_h),
+                                make_card(item_idx, section),
+                                (fitted_w, cover_h),
                                 format_priority,
                                 on_click_item,
                             ));
                         }
-                        content = content.push(cards_row._boxed()).push(
-                            space::vertical()
-                                .height(Length::Fixed(LIBRARY_CARD_GAP))
-                                ._boxed(),
-                        );
+                        content = content
+                            .push(cards_row._boxed())
+                            .push(v_gap(LIBRARY_CARD_GAP));
                     }
                     LibraryViewMode::List => {
+                        let row_style = RowStyle {
+                            selected_background,
+                            accent,
+                            divider_color,
+                            primary_foreground,
+                            active_foreground,
+                            secondary_foreground,
+                            muted_foreground,
+                            hairline,
+                        };
                         for &item_idx in chunk {
-                            let item = &library.all_items[item_idx];
-                            let is_selected = selected_key == Some(item.key.as_str());
-                            let cover_handle = covers.get(&item.key).cloned();
-                            let hint = hints.as_ref().and_then(|h| {
-                                h.labels
-                                    .get(&item.key)
-                                    .map(|label| (label.as_str(), h.typed))
-                            });
                             content = content.push(list_row(
                                 ui,
                                 pane_id,
-                                ItemCard {
-                                    item,
-                                    section_kind: section.kind,
-                                    show_vol_badge: section.items.len() > 1,
-                                    selected: is_selected,
-                                    cover_handle,
-                                    hint,
-                                },
+                                make_card(item_idx, section),
                                 (inner_w, label_advance),
                                 format_priority,
-                                RowStyle {
-                                    selected_background,
-                                    accent,
-                                    divider_color,
-                                    primary_foreground,
-                                    active_foreground,
-                                    secondary_foreground,
-                                    muted_foreground,
-                                    hairline,
-                                },
+                                row_style,
                                 on_click_item,
                             ));
                         }
@@ -262,21 +236,14 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
             }
             y_cursor += SPACING_MD;
             if first_drawn_y.is_some() && y_cursor < vis_bot {
-                content =
-                    content.push(space::vertical().height(Length::Fixed(SPACING_MD))._boxed());
+                content = content.push(v_gap(SPACING_MD));
             }
         }
 
         let offset_y = first_drawn_y
             .map(|y0| (vis_top - y0).max(0.0))
             .unwrap_or(0.0);
-        let grid_row_w = {
-            let fitted_w = ((inner_w - cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP)
-                / cols.max(1) as f32)
-                .floor()
-                .clamp(library.card_width, library.card_width * 1.18);
-            cols as f32 * fitted_w + cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP
-        };
+        let grid_row_w = cols as f32 * fitted_w + cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP;
         let horiz_pad = if library.view_mode == LibraryViewMode::Grid {
             SPACING_LG + ((inner_w - grid_row_w).max(0.0) * 0.5).floor()
         } else {
@@ -323,20 +290,20 @@ fn section_header<'a, M: 'a>(
     let section_title = super::truncate_ellipsis(&section.name.to_uppercase(), max_section_chars);
 
     let header_row = row![
-        container(
-            text(section_title)
-                .font(bold_font)
-                .size(ui.sizes.chrome)
-                .color(primary_foreground)
-                .wrapping(text::Wrapping::None),
-        )
+        container(label(
+            section_title,
+            bold_font,
+            ui.sizes.chrome,
+            primary_foreground
+        ))
         .width(Length::Fill)
         .clip(true),
-        text(section_count_label)
-            .font(font)
-            .size(ui.sizes.chrome)
-            .color(secondary_foreground)
-            .wrapping(text::Wrapping::None),
+        label(
+            section_count_label,
+            font,
+            ui.sizes.chrome,
+            secondary_foreground
+        ),
     ]
     .spacing(SPACING_SM)
     .width(Length::Fill)
@@ -416,13 +383,12 @@ fn grid_card<'a, M: Clone + 'a>(
         .style(move |_| solid_fill(well_background))
         ._boxed()
     } else {
-        container(
-            text(item.primary_format_str(format_priority))
-                .font(font)
-                .size(ui.sizes.chrome)
-                .color(to_iced_color(palette.base0f))
-                .wrapping(text::Wrapping::None),
-        )
+        container(label(
+            item.primary_format_str(format_priority),
+            font,
+            ui.sizes.chrome,
+            to_iced_color(palette.base0f),
+        ))
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(SPACING_XS)
@@ -500,21 +466,9 @@ fn grid_card<'a, M: Clone + 'a>(
 
     let meta = container(
         column![
-            text(line1)
-                .font(font)
-                .size(title_sz)
-                .color(title_color)
-                .wrapping(text::Wrapping::None),
-            text(line2)
-                .font(font)
-                .size(title_sz)
-                .color(title_color)
-                .wrapping(text::Wrapping::None),
-            text(sub)
-                .font(font)
-                .size(sub_sz)
-                .color(sub_color)
-                .wrapping(text::Wrapping::None),
+            label(line1, font, title_sz, title_color),
+            label(line2, font, title_sz, title_color),
+            label(sub, font, sub_sz, sub_color),
         ]
         .spacing(1.0),
     )
@@ -651,19 +605,18 @@ fn list_row<'a, M: Clone + 'a>(
 
     let title_block = container(
         column![
-            text(super::truncate_ellipsis(item.title(), title_budget))
-                .font(font)
-                .size(ui.sizes.picker)
-                .color(title_color)
-                .wrapping(text::Wrapping::None),
-            text(super::truncate_ellipsis(
-                &item.authors_display(),
-                title_budget + 4
-            ))
-            .font(font)
-            .size(ui.sizes.chrome)
-            .color(auth_color)
-            .wrapping(text::Wrapping::None),
+            label(
+                super::truncate_ellipsis(item.title(), title_budget),
+                font,
+                ui.sizes.picker,
+                title_color,
+            ),
+            label(
+                super::truncate_ellipsis(&item.authors_display(), title_budget + 4),
+                font,
+                ui.sizes.chrome,
+                auth_color,
+            ),
         ]
         .width(Length::Fill)
         .spacing(1.0),
@@ -702,11 +655,7 @@ fn list_row<'a, M: Clone + 'a>(
     if let Some((label, typed)) = hint {
         main_row = main_row
             .push(super::link_hint_badge(ui, label, typed, false))
-            .push(
-                space::horizontal()
-                    .width(Length::Fixed(SPACING_SM))
-                    ._boxed(),
-            );
+            .push(h_gap(SPACING_SM));
     }
     main_row = main_row.push(title_block._boxed());
     if show_vol && show_vol_badge && !volume_text.is_empty() {
@@ -723,7 +672,7 @@ fn list_row<'a, M: Clone + 'a>(
                 .align_x(Horizontal::Right)
                 ._boxed(),
             )
-            .push(space::horizontal().width(Length::Fixed(col_gap))._boxed());
+            .push(h_gap(col_gap));
     }
     let main_row = main_row
         .push(
@@ -740,15 +689,9 @@ fn list_row<'a, M: Clone + 'a>(
                         badge_bg,
                         badge_border,
                     ),
-                    container(
-                        text(progress_text)
-                            .font(font)
-                            .size(ui.sizes.chrome)
-                            .color(progress_color)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .width(Length::Fixed((sub_adv * 4.5).ceil().max(38.0)))
-                    .align_x(Horizontal::Right),
+                    container(label(progress_text, font, ui.sizes.chrome, progress_color))
+                        .width(Length::Fixed((sub_adv * 4.5).ceil().max(38.0)))
+                        .align_x(Horizontal::Right),
                 ]
                 .spacing(SPACING_SM)
                 .align_y(Vertical::Center),
@@ -757,11 +700,7 @@ fn list_row<'a, M: Clone + 'a>(
             .align_x(Horizontal::Right)
             ._boxed(),
         )
-        .push(
-            space::horizontal()
-                .width(Length::Fixed(SPACING_SM))
-                ._boxed(),
-        )
+        .push(h_gap(SPACING_SM))
         .width(Length::Fill)
         .height(Length::Fixed(LIBRARY_LIST_ROW_H - hairline))
         .align_y(Vertical::Center);
@@ -770,10 +709,7 @@ fn list_row<'a, M: Clone + 'a>(
         .width(Length::Fill)
         .height(Length::Fixed(LIBRARY_LIST_ROW_H - hairline))
         .clip(true)
-        .style(move |_| container::Style {
-            background: selected.then_some(Background::Color(selected_background)),
-            ..Default::default()
-        });
+        .style(move |_| maybe_solid_fill(selected, selected_background));
 
     let divider = super::hairline_h(divider_color, hairline);
 
@@ -788,22 +724,16 @@ fn list_row<'a, M: Clone + 'a>(
 
 fn meta_badge<'a, M: 'a>(
     ui: &UiTheme,
-    label: &str,
+    text_str: &str,
     fg: iced::Color,
     bg: iced::Color,
     border: iced::Color,
 ) -> Element<'a, M> {
     let hairline = ui.hairline();
-    container(
-        text(label.to_owned())
-            .font(ui.font())
-            .size(ui.sizes.caption)
-            .color(fg)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([1.0, 5.0])
-    .style(move |_| sharp_card_style(bg, border, hairline))
-    ._boxed()
+    container(label(text_str, ui.font(), ui.sizes.caption, fg))
+        .padding([1.0, 5.0])
+        .style(move |_| sharp_card_style(bg, border, hairline))
+        ._boxed()
 }
 
 fn wrap_two_lines(s: &str, max_per_line: usize) -> (String, String) {
@@ -811,7 +741,6 @@ fn wrap_two_lines(s: &str, max_per_line: usize) -> (String, String) {
     if chars.len() <= max_per_line {
         return (s.to_owned(), String::new());
     }
-    // Prefer breaking at whitespace within first line budget.
     let break_pos = chars[..max_per_line]
         .iter()
         .rposition(|c| c.is_whitespace())

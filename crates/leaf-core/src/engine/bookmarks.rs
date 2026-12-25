@@ -20,8 +20,7 @@ impl AppState {
 
     pub fn set_bookmark(&mut self, reg: char) {
         if !is_valid_mark_register(reg) {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "Invalid mark",
                 "Use a-z (local) or A-Z / 0-9 (global bookmark)",
             );
@@ -73,17 +72,12 @@ impl AppState {
             "Global bookmark"
         };
         tracing::debug!(register = %reg, page = page + 1, kind, "bookmark set");
-        self.push_toast(
-            NotifySeverity::Ok,
-            format!("{kind} '{reg}' set"),
-            format!("p.{}", page + 1),
-        );
+        self.toast_ok(format!("{kind} '{reg}' set"), format!("p.{}", page + 1));
     }
 
     pub(super) fn jump_bookmark(&mut self, reg: char) {
         if !is_valid_mark_register(reg) {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "Invalid mark",
                 "Use a-z (local) or A-Z / 0-9 (global bookmark)",
             );
@@ -95,8 +89,7 @@ impl AppState {
             .get_for_doc(active_path.as_deref(), reg)
             .cloned()
         else {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 format!("Mark '{reg}' not set"),
                 "Press m <key> to save a bookmark",
             );
@@ -149,11 +142,7 @@ impl AppState {
             Ok(None) => {}
             Err(err) => {
                 tracing::error!(path = %entry.target_path.display(), register = %entry.register, %err, "failed to open bookmark target");
-                self.push_toast(
-                    NotifySeverity::Error,
-                    "Bookmark open failed",
-                    err.to_string(),
-                );
+                self.toast_error("Bookmark open failed", err.to_string());
             }
         }
     }
@@ -184,10 +173,10 @@ impl AppState {
         };
         if removed.is_some() {
             tracing::debug!(register = %reg, "bookmark deleted");
-            self.push_toast(NotifySeverity::Ok, format!("Deleted mark '{reg}'"), "");
+            self.toast_ok(format!("Deleted mark '{reg}'"), "");
         } else {
             tracing::debug!(register = %reg, "bookmark delete requested for unset mark");
-            self.push_toast(NotifySeverity::Warn, format!("Mark '{reg}' not set"), "");
+            self.toast_warn(format!("Mark '{reg}' not set"), "");
         }
     }
 }

@@ -145,7 +145,7 @@ fn continuous_narrow_anchor_row_keeps_pan_and_centres_on_total_width() {
     );
     // narrow row centred on total width basis: (800-200)/2.
     assert_eq!(layout.rows[1].doc_x, 300.0);
-    // narrow anchor row still pans (was snapped to 0).
+    // Narrow anchor row still pans.
     assert_eq!(layout.scroll_x, 300.0);
 
     // Total width within viewport: no pan at all.

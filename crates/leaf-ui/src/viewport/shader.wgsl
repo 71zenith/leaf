@@ -131,7 +131,6 @@ fn page_vs(@builtin(vertex_index) vid: u32) -> VsOut {
 @fragment
 fn page_fs(in: VsOut) -> @location(0) vec4<f32> {
     let texel = textureSample(page_tex, page_sampler, in.uv);
-    // Un-premultiply safely when alpha < 1.0.
     var rgb = texel.rgb;
     if texel.a > 1e-4 && texel.a < 0.999 {
         rgb = clamp(rgb / texel.a, vec3<f32>(0.0), vec3<f32>(1.0));

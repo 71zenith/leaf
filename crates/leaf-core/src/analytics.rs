@@ -279,7 +279,6 @@ impl AnalyticsEngine {
             prev.last_input_at = now;
         }
 
-        // Carry seen pages within the same book, unless the gap exceeded idle_cap.
         let mut carried_seen: Option<HashSet<u32>> = None;
         if let Some(prev) = &self.active {
             let policy = FormatDwellPolicy::for_format(prev.format);

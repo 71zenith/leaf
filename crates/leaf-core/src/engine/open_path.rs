@@ -60,7 +60,7 @@ impl AppState {
                 tracing::error!(path = %raw_path.display(), ?target_slot, %err, "failed to open dropped file");
                 self.set_active_slot(prev_slot);
                 self.after_pane_switch();
-                self.push_toast(NotifySeverity::Error, "Drop failed", err.to_string());
+                self.toast_error("Drop failed", err.to_string());
             }
         }
     }
@@ -450,15 +450,7 @@ impl AppState {
         }
 
         if let Some(buffer) = self.buffers.get(buffer_id) {
-            tracing::info!(
-                path = %canonical.display(),
-                ?buffer_id,
-                ?slot,
-                page = recorded_page + 1,
-                total_pages = buffer.page_count(),
-                format = buffer.format.as_str(),
-                "attached buffer to pane"
-            );
+            tracing::info!(path = %canonical.display(), ?buffer_id, ?slot, page = recorded_page + 1, total_pages = buffer.page_count(), format = buffer.format.as_str(), "attached buffer to pane");
             if let Some(w) = &self.watcher {
                 w.watch(&buffer.path);
             }

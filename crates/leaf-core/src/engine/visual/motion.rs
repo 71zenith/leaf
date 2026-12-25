@@ -63,12 +63,7 @@ impl AppState {
                 return false;
             }
         }
-        tracing::warn!(
-            buffer_id = ?visual_state.buffer_id,
-            cap = crate::config::constants::VISUAL_WALK_CAP,
-            ?motion,
-            "visual cross-page walk hit cap without finding text"
-        );
+        tracing::warn!(buffer_id = ?visual_state.buffer_id, cap = crate::config::constants::VISUAL_WALK_CAP, ?motion, "visual cross-page walk hit cap without finding text");
         false
     }
 
@@ -202,8 +197,6 @@ impl AppState {
         if yank && let Some(v) = &mut self.visual {
             v.yank_pending = false;
         }
-        // Resolve to the nearest text-bearing page at/after the
-        // target (blank pages have no entry position to land on).
         let buffer_id = visual_state.buffer_id;
         // Probe for the nearest text-bearing page, bounded so an image-only
         // CBZ cannot extract every page just to find nothing.
@@ -296,7 +289,6 @@ impl AppState {
             }
         }
         let total = total.max(1);
-        // Fraction of the page-row visible in the viewport.
         let fraction = self
             .try_active_layout()
             .map(|layout| {

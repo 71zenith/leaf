@@ -6,7 +6,7 @@ use iced::advanced::widget::{self, Tree, Widget};
 use iced::alignment::{Horizontal, Vertical};
 use iced::keyboard::{self, Key, key::Named};
 use iced::mouse;
-use iced::widget::{column, container, mouse_area, rich_text, row, space, span, text, text_input};
+use iced::widget::{column, container, mouse_area, rich_text, row, span, text, text_input};
 use iced::{Background, Element, Event, Length, Rectangle, Size};
 
 use std::collections::BTreeMap;
@@ -15,7 +15,7 @@ use leaf_core::command::CommandInvocation;
 use leaf_core::config::BindingValue;
 use leaf_core::picker::{PickerCandidate, PickerEdit, PickerState};
 
-use super::{sharp_card_style, solid_fill};
+use super::{h_fill, h_gap, label, sharp_card_style, solid_fill, v_fill, v_gap};
 use crate::theme::{SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color};
 
 /// Stable TextInput id used only as the focus/IME shell; `PickerState` owns the query and cursor.
@@ -261,7 +261,7 @@ impl<'a, M> InterceptedInput<'a, M> {
         let text_x = bounds.x + SPACING_XS;
         let text_y = bounds.y + SPACING_XS;
         let clip = bounds.intersection(viewport).unwrap_or(bounds);
-        let mk_text = |content: String, width: f32| iced::advanced::text::Text {
+        let mk_spec = |content: String, width: f32| iced::advanced::text::Text {
             content,
             bounds: Size {
                 width,
@@ -340,7 +340,7 @@ impl<'a, M> InterceptedInput<'a, M> {
         if self.query.is_empty() && state.preedit.is_empty() {
             draw_block_cursor(renderer, text_x, measure_cell(None));
             renderer.fill_text(
-                mk_text(self.placeholder.clone(), f32::INFINITY),
+                mk_spec(self.placeholder.clone(), f32::INFINITY),
                 iced::Point::new(text_x, text_y),
                 self.placeholder_color,
                 clip,
@@ -377,7 +377,7 @@ impl<'a, M> InterceptedInput<'a, M> {
             format!("{before}{display_preedit}{after}")
         };
         renderer.fill_text(
-            mk_text(full_text, f32::INFINITY),
+            mk_spec(full_text, f32::INFINITY),
             iced::Point::new(origin_x, text_y),
             self.text_color,
             clip,
@@ -388,7 +388,7 @@ impl<'a, M> InterceptedInput<'a, M> {
             && let Some(ch) = current_ch
         {
             renderer.fill_text(
-                mk_text(ch.to_string(), f32::INFINITY),
+                mk_spec(ch.to_string(), f32::INFINITY),
                 iced::Point::new(cursor_x, text_y),
                 iced::Color::from_rgb(0.05, 0.05, 0.05),
                 clip,
@@ -403,15 +403,11 @@ impl<'a, M: 'a> From<InterceptedInput<'a, M>> for Element<'a, M> {
     }
 }
 
-fn picker_command(name: &'static str) -> CommandInvocation {
-    CommandInvocation::new(name)
-}
-
 fn picker_confirm(secondary: bool) -> CommandInvocation {
     if secondary {
-        picker_command("picker.confirm").with_args(vec!["secondary".to_owned()])
+        CommandInvocation::new("picker.confirm").with_args(vec!["secondary".to_owned()])
     } else {
-        picker_command("picker.confirm")
+        CommandInvocation::new("picker.confirm")
     }
 }
 
@@ -441,13 +437,13 @@ pub fn match_picker_command(
         && let Some(action) = picker_action_name(bindings, &token)
     {
         return match action.as_str() {
-            "cancel" => Some(picker_command("picker.cancel")),
+            "cancel" => Some(CommandInvocation::new("picker.cancel")),
             "confirm" => Some(picker_confirm(false)),
             "confirm-split" => Some(picker_confirm(true)),
-            "next" | "tab" => Some(picker_command("picker.next")),
-            "prev" => Some(picker_command("picker.prev")),
-            "clear-line" => Some(picker_command("picker.clear_query")),
-            "delete-word" => Some(picker_command("picker.delete_word")),
+            "next" | "tab" => Some(CommandInvocation::new("picker.next")),
+            "prev" => Some(CommandInvocation::new("picker.prev")),
+            "clear-line" => Some(CommandInvocation::new("picker.clear_query")),
+            "delete-word" => Some(CommandInvocation::new("picker.delete_word")),
             other => {
                 tracing::warn!(token = %token, action = %other, "unknown picker binding action");
                 None
@@ -459,23 +455,21 @@ pub fn match_picker_command(
         return None;
     }
     match key {
-        Key::Named(Named::Escape) => Some(picker_command("picker.cancel")),
+        Key::Named(Named::Escape) => Some(CommandInvocation::new("picker.cancel")),
         Key::Named(Named::Enter) => Some(picker_confirm(modifiers.shift() || modifiers.control())),
-        Key::Named(Named::Tab) => {
-            if modifiers.shift() {
-                Some(picker_command("picker.prev"))
-            } else {
-                Some(picker_command("picker.next"))
-            }
-        }
-        Key::Named(Named::ArrowUp) => Some(picker_command("picker.prev")),
-        Key::Named(Named::ArrowDown) => Some(picker_command("picker.next")),
+        Key::Named(Named::Tab) => Some(CommandInvocation::new(if modifiers.shift() {
+            "picker.prev"
+        } else {
+            "picker.next"
+        })),
+        Key::Named(Named::ArrowUp) => Some(CommandInvocation::new("picker.prev")),
+        Key::Named(Named::ArrowDown) => Some(CommandInvocation::new("picker.next")),
         Key::Named(Named::Space) if modifiers.control() => Some(picker_confirm(true)),
         Key::Character(s) if modifiers.control() => match s.to_ascii_lowercase().as_str() {
-            "n" | "j" => Some(picker_command("picker.next")),
-            "p" | "k" => Some(picker_command("picker.prev")),
-            "u" => Some(picker_command("picker.clear_query")),
-            "w" => Some(picker_command("picker.delete_word")),
+            "n" | "j" => Some(CommandInvocation::new("picker.next")),
+            "p" | "k" => Some(CommandInvocation::new("picker.prev")),
+            "u" => Some(CommandInvocation::new("picker.clear_query")),
+            "w" => Some(CommandInvocation::new("picker.delete_word")),
             " " => Some(picker_confirm(true)),
             _ => None,
         },
@@ -483,7 +477,6 @@ pub fn match_picker_command(
     }
 }
 
-/// Window-dependent presentation inputs for the picker card.
 pub struct PickerFrame {
     pub max_card_width: f32,
     pub window_width: f32,
@@ -491,7 +484,6 @@ pub struct PickerFrame {
     pub search_badge: Option<String>,
 }
 
-/// Messages the picker card emits.
 pub struct PickerMessages<M> {
     pub on_edit: fn(PickerEdit, Option<u32>) -> M,
     pub on_noop: fn(String) -> M,
@@ -540,7 +532,6 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let label_color = to_iced_color(palette.base05);
     let match_color = to_iced_color(palette.base0d);
     let marginalia_color = to_iced_color(palette.base04);
-    let meta_color = to_iced_color(palette.base04);
 
     let count_str = if !picker.query.trim().is_empty() && !picker.raw_items.is_empty() {
         format!("{} / {}", picker.candidates.len(), picker.raw_items.len())
@@ -556,24 +547,24 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         count_str
     };
     let mut header_row = row![
-        text(picker.source.title())
-            .font(bold_font)
-            .size(theme.sizes.picker_marginalia())
-            .color(meta_color)
-            .wrapping(text::Wrapping::None),
-        space::horizontal().width(Length::Fill),
+        label(
+            picker.source.title(),
+            bold_font,
+            theme.sizes.picker_marginalia(),
+            marginalia_color,
+        ),
+        h_fill(),
     ]
     .padding([SPACING_SM, SPACING_MD])
     .align_y(Vertical::Center);
     if !candidate_count_label.is_empty() {
         header_row = header_row.push(
-            container(
-                text(candidate_count_label)
-                    .font(font)
-                    .size(theme.sizes.picker_marginalia())
-                    .color(marginalia_color)
-                    .wrapping(text::Wrapping::None),
-            )
+            container(label(
+                candidate_count_label,
+                font,
+                theme.sizes.picker_marginalia(),
+                marginalia_color,
+            ))
             .align_x(Horizontal::Right)
             ._boxed(),
         );
@@ -625,14 +616,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .padding([SPACING_XS, SPACING_MD])
     .align_y(Vertical::Center);
     if let Some(badge) = search_badge {
-        prompt_row = prompt_row.push(
-            text(badge)
-                .font(font)
-                .size(theme.sizes.caption)
-                .color(marginalia_color)
-                .wrapping(text::Wrapping::None)
-                ._boxed(),
-        );
+        prompt_row = prompt_row.push(label(badge, font, theme.sizes.caption, marginalia_color));
     }
 
     let prompt_divider = super::hairline_h(divider_color, hairline);
@@ -642,13 +626,12 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 
     if visible.is_empty() && !is_password {
         list_column = list_column.push(
-            container(
-                text(picker.source.empty_text(!picker.query.is_empty()))
-                    .font(font)
-                    .size(theme.sizes.picker)
-                    .color(marginalia_color)
-                    .wrapping(text::Wrapping::None),
-            )
+            container(label(
+                picker.source.empty_text(!picker.query.is_empty()),
+                font,
+                theme.sizes.picker,
+                marginalia_color,
+            ))
             .width(Length::Fill)
             .height(Length::Fixed(row_h))
             .padding([0.0, SPACING_MD])
@@ -722,23 +705,11 @@ pub fn picker_modal<'a, M: Clone + 'a>(
 
             let mut row_items = row![].align_y(Vertical::Center);
             if show_frec_dot {
-                row_items = row_items.push(
-                    text("• ")
-                        .font(bold_font)
-                        .size(theme.sizes.picker)
-                        .color(match_color)
-                        .wrapping(text::Wrapping::None)
-                        ._boxed(),
-                );
+                row_items = row_items.push(label("• ", bold_font, theme.sizes.picker, match_color));
             }
             row_items = row_items.push(primary_box._boxed());
 
             if !candidate.marginalia.is_empty() {
-                let m_color = if is_selected {
-                    meta_color
-                } else {
-                    marginalia_color
-                };
                 let max_marginalia_chars = ((marginalia_width - 4.0).max(20.0) / marginalia_advance)
                     .floor()
                     .max(4.0) as usize;
@@ -761,15 +732,13 @@ pub fn picker_modal<'a, M: Clone + 'a>(
                 } else {
                     super::truncate_ellipsis(&candidate.marginalia, max_marginalia_chars)
                 };
-                row_items = row_items.push(space::horizontal().width(Length::Fixed(gap))._boxed());
-                row_items = row_items.push(
-                    container(
-                        text(m_text)
-                            .font(font)
-                            .size(theme.sizes.picker_marginalia())
-                            .color(m_color)
-                            .wrapping(text::Wrapping::None),
-                    )
+                row_items = row_items.push(h_gap(gap)).push(
+                    container(label(
+                        m_text,
+                        font,
+                        theme.sizes.picker_marginalia(),
+                        marginalia_color,
+                    ))
                     .width(Length::Fixed(marginalia_width))
                     .align_x(Horizontal::Right)
                     .align_y(Vertical::Center)
@@ -811,17 +780,11 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         column![header_row._boxed(), prompt_row._boxed()].width(Length::Fixed(card_w));
     if let Some(detail) = selected_detail {
         card_items = card_items.push(
-            container(
-                text(detail.to_owned())
-                    .font(font)
-                    .size(theme.sizes.caption)
-                    .color(marginalia_color)
-                    .wrapping(text::Wrapping::None),
-            )
-            .width(Length::Fill)
-            .padding([0.0, SPACING_MD])
-            .clip(true)
-            ._boxed(),
+            container(label(detail, font, theme.sizes.caption, marginalia_color))
+                .width(Length::Fill)
+                .padding([0.0, SPACING_MD])
+                .clip(true)
+                ._boxed(),
         );
     }
     let card_body = card_items.push(prompt_divider._boxed()).push(list_section);
@@ -835,14 +798,10 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     .on_press(on_card_click);
 
     let modal_shell = container(
-        column![
-            space::vertical().height(Length::Fixed(theme.header_height() + 30.0)),
-            card,
-            space::vertical().height(Length::Fill),
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Horizontal::Center),
+        column![v_gap(theme.header_height() + 30.0), card, v_fill()]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Horizontal::Center),
     )
     .width(Length::Fill)
     .height(Length::Fill);
@@ -873,12 +832,7 @@ fn render_highlighted_label<'a, M: 'a>(
 
     if candidate.match_indices.is_empty() && ns_end == 0 {
         let s = super::truncate_ellipsis(&candidate.primary, max_chars);
-        return text(s)
-            .font(font)
-            .size(font_size)
-            .color(base_color)
-            .wrapping(text::Wrapping::None)
-            ._boxed();
+        return label(s, font, font_size, base_color);
     }
 
     let truncated = super::truncate_ellipsis(&candidate.primary, max_chars);
@@ -894,6 +848,11 @@ fn render_highlighted_label<'a, M: 'a>(
     let mut m_pos = 0usize;
     let matches = &candidate.match_indices;
 
+    let span_style = |kind: u8| match kind {
+        1 => (hit_color, bold_font),
+        2 => (ns_color, font),
+        _ => (base_color, font),
+    };
     for (idx, ch) in truncated.chars().enumerate() {
         while m_pos < matches.len() && (matches[m_pos] as usize) < idx {
             m_pos += 1;
@@ -907,22 +866,14 @@ fn render_highlighted_label<'a, M: 'a>(
             0
         };
         if idx > 0 && kind != cur_kind && !current_text.is_empty() {
-            let (color, f) = match cur_kind {
-                1 => (hit_color, bold_font),
-                2 => (ns_color, font),
-                _ => (base_color, font),
-            };
+            let (color, f) = span_style(cur_kind);
             spans.push(span(std::mem::take(&mut current_text)).color(color).font(f));
         }
         cur_kind = kind;
         current_text.push(ch);
     }
     if !current_text.is_empty() {
-        let (color, f) = match cur_kind {
-            1 => (hit_color, bold_font),
-            2 => (ns_color, font),
-            _ => (base_color, font),
-        };
+        let (color, f) = span_style(cur_kind);
         spans.push(span(current_text).color(color).font(f));
     }
 

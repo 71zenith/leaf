@@ -393,8 +393,7 @@ impl AppState {
         if let Some(store) = &self.store {
             store.upsert_bookmark(entry);
         }
-        self.push_toast(
-            NotifySeverity::Info,
+        self.toast_info(
             format!("Mark '{register}' set"),
             format!("p.{}", v.cursor.page + 1),
         );
@@ -418,8 +417,7 @@ impl AppState {
         };
         let Some(entry) = entry else {
             tracing::debug!(register = %register, "visual_jump_mark skipped: mark not set in document");
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 format!("Mark '{register}' not set"),
                 "No mark in current document",
             );
@@ -520,7 +518,6 @@ impl AppState {
             } else {
                 None
             };
-            // Pages intersecting the viewport, for text preloading below.
             let visible_pages = layout.visible_page_indices();
             (layout.active_page, anchor, visible_pages)
         };

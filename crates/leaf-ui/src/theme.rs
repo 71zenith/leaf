@@ -21,11 +21,7 @@ pub fn intern_font_family(name: &str) -> &'static str {
         return existing;
     }
     if guard.len() >= 64 {
-        tracing::warn!(
-            family = %trimmed,
-            cap = 64,
-            "font family interner cap reached; falling back to default"
-        );
+        tracing::warn!(family = %trimmed, cap = 64, "font family interner cap reached; falling back to default");
         return DEFAULT_FONT_FAMILY;
     }
     let leaked: &'static str = Box::leak(trimmed.to_owned().into_boxed_str());
@@ -96,11 +92,7 @@ pub fn resolve_system_monospace() -> Option<SystemMonoFont> {
     {
         font_bytes.push(bold);
     }
-    tracing::debug!(
-        family = %family,
-        faces = font_bytes.len(),
-        "resolved system monospace font"
-    );
+    tracing::debug!(family = %family, faces = font_bytes.len(), "resolved system monospace font");
     Some(SystemMonoFont { family, font_bytes })
 }
 

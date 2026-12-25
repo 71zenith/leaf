@@ -174,9 +174,7 @@ impl DiscordWorker {
                     tracing::warn!(%e, "discord worker shutdown ack failed or timed out");
                 }
             }
-            Err(_) => {
-                tracing::debug!("discord worker already stopped before shutdown");
-            }
+            Err(_) => tracing::debug!("discord worker already stopped before shutdown"),
         }
         if let Some(h) = self.handle.take()
             && h.is_finished()

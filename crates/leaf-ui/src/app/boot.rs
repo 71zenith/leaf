@@ -103,7 +103,6 @@ impl LeafApp {
         }
 
         let mut boot_tasks = Vec::new();
-        Self::run_qa_boot_harness(&mut engine, &mut boot_tasks);
 
         if engine.picker().is_some() {
             boot_tasks.push(operation::focus(PICKER_INPUT_ID));
@@ -167,7 +166,6 @@ impl LeafApp {
             last_anim_instant: None,
             file_hovered: false,
         };
-        // Flush boot-time queued effects (initial toasts) through the single delivery point.
         let boot_flush = app.apply_effects();
         tracing::info!(
             win_w,
@@ -176,87 +174,5 @@ impl LeafApp {
             "LeafApp::boot complete"
         );
         (app, Task::batch([Task::batch(boot_tasks), boot_flush]))
-    }
-
-    /// QA-only env backdoors (`LEAF_BOOT_COMMANDS`, `LEAF_SCREENSHOT_AFTER_MS`) for
-    /// screenshot-driven visual QA; never compiled into normal builds.
-    #[cfg(feature = "qa-harness")]
-    pub(super) fn apply_qa_segment(engine: &mut leaf_core::AppState, raw_cmd: &str) {
-        use leaf_core::command::CommandInvocation;
-        tracing::debug!(raw_cmd, "applying QA boot segment");
-        if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
-            engine.update_picker_query(q.to_owned());
-        } else if let Some(q) = raw_cmd.strip_prefix("search ") {
-            engine.start_search(q.to_owned());
-        } else if let Some(keys) = raw_cmd.strip_prefix("visual.keys ") {
-            for tok in keys.split_whitespace() {
-                engine.on_visual_key(tok);
-            }
-        } else {
-            let mut parts = raw_cmd.split_whitespace();
-            if let Some(name) = parts.next() {
-                if leaf_core::command::CommandRegistry::canonical_name(name).is_none() {
-                    tracing::warn!(name, "unknown QA boot command");
-                    engine.push_toast(
-                        NotifySeverity::Warn,
-                        "Unknown boot command",
-                        name.to_owned(),
-                    );
-                } else {
-                    let args: Vec<String> = parts.map(str::to_owned).collect();
-                    engine.enqueue_command(CommandInvocation::new(name).with_args(args));
-                    engine.process_commands();
-                }
-            }
-        }
-    }
-
-    #[cfg(feature = "qa-harness")]
-    fn run_qa_boot_harness(engine: &mut leaf_core::AppState, boot_tasks: &mut Vec<Task<Message>>) {
-        use super::timers::delayed_task;
-        use std::path::PathBuf;
-        use std::time::Duration;
-        if let Ok(cmds_str) = std::env::var("LEAF_BOOT_COMMANDS") {
-            // Space segments 1.5s apart: file.open is async (EPUB layout runs on the
-            // worker pool), so same-instant commands would hit the welcome pane and no-op.
-            for (idx, raw_cmd) in cmds_str
-                .split(';')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .enumerate()
-            {
-                if idx == 0 {
-                    Self::apply_qa_segment(engine, raw_cmd);
-                } else {
-                    let delay_ms = (idx as u64) * 1500;
-                    tracing::debug!(idx, delay_ms, raw_cmd, "scheduled QA boot segment");
-                    boot_tasks.push(delayed_task(
-                        Duration::from_millis(delay_ms),
-                        raw_cmd.to_owned(),
-                        Message::QaBootSegment,
-                    ));
-                }
-            }
-        }
-
-        if let Ok(spec) = std::env::var("LEAF_SCREENSHOT_AFTER_MS")
-            && let Some((ms_str, out_path)) = spec.split_once(':')
-            && let Ok(ms) = ms_str.parse::<u64>()
-        {
-            let path = PathBuf::from(out_path);
-            tracing::debug!(ms, path = %path.display(), "scheduled QA screenshot");
-            boot_tasks.push(delayed_task(
-                Duration::from_millis(ms),
-                path,
-                Message::TakeScreenshot,
-            ));
-        }
-    }
-
-    #[cfg(not(feature = "qa-harness"))]
-    fn run_qa_boot_harness(
-        _engine: &mut leaf_core::AppState,
-        _boot_tasks: &mut Vec<Task<Message>>,
-    ) {
     }
 }

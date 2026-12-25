@@ -15,14 +15,7 @@ impl AppState {
             );
             return;
         };
-        tracing::info!(
-            ?buffer_id,
-            ?new_epoch,
-            old_page_count,
-            new_page_count = buffer.page_count(),
-            path = %buffer.path.display(),
-            "finishing buffer reload"
-        );
+        tracing::info!(?buffer_id, ?new_epoch, old_page_count, new_page_count = buffer.page_count(), path = %buffer.path.display(), "finishing buffer reload");
         let page_count = buffer.page_count().max(1);
         let last_page = last_page_index(buffer);
         let generation = buffer_generation(buffer.id);
@@ -192,7 +185,7 @@ impl AppState {
                 }
                 Err(err) => {
                     tracing::error!(?buffer_id, path = %path.display(), %err, "EPUB reflow failed");
-                    self.push_toast(NotifySeverity::Error, "EPUB reflow failed", err.to_string());
+                    self.toast_error("EPUB reflow failed", err.to_string());
                 }
             }
         }

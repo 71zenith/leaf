@@ -51,7 +51,6 @@ impl AppState {
             self.peek_link(pane_id, &link, anchor, FloatTier::Hover);
             return true;
         }
-        // Image under the cursor: peek it like a link target.
         if let Some(slot) = self.slot_for_pane_id(pane_id)
             && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
             && let Some(images) = self.ensure_page_images(page_key.version.buffer_id, page_key.page)
@@ -130,7 +129,7 @@ impl AppState {
                 self.open_link_peek_float(pane_id, link, anchor_pane_rect, tier);
             }
             LinkTarget::External(url) => {
-                self.push_toast(NotifySeverity::Info, "External link URL", url.clone());
+                self.toast_info("External link URL", url.clone());
             }
         }
     }
@@ -357,11 +356,7 @@ impl AppState {
             let mut effects = Vec::new();
             let yank_chars = self.yank_to_clipboard(txt, &mut effects);
             self.pending_effects.extend(effects);
-            self.push_toast(
-                NotifySeverity::Ok,
-                "Yanked float text",
-                format!("{yank_chars} chars"),
-            );
+            self.toast_ok("Yanked float text", format!("{yank_chars} chars"));
         }
     }
 

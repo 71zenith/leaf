@@ -187,7 +187,6 @@ impl JumpList {
         self.entries.get(self.cursor).cloned()
     }
 
-    /// `C-i`: Jump forward.
     pub fn jump_forward(&mut self) -> Option<JumpTarget> {
         if self.entries.is_empty() || self.cursor + 1 >= self.entries.len() {
             return None;

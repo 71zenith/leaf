@@ -30,6 +30,29 @@ impl Default for LayoutMetrics {
     }
 }
 
+fn zoom_key(zoom_mode: ZoomMode) -> (u8, u32) {
+    match zoom_mode {
+        ZoomMode::FitWidth => (0, 0),
+        ZoomMode::FitPage => (1, 0),
+        ZoomMode::Manual(s) => (2, s.to_bits()),
+    }
+}
+
+fn cache_get<K: Eq + std::hash::Hash + Clone, V: Clone>(
+    cache: &'static std::thread::LocalKey<RefCell<LruCache<K, V>>>,
+    key: &K,
+) -> Option<V> {
+    cache.with(|c| c.borrow_mut().get(key).cloned())
+}
+
+fn cache_insert<K: Eq + std::hash::Hash + Clone, V>(
+    cache: &'static std::thread::LocalKey<RefCell<LruCache<K, V>>>,
+    key: K,
+    val: V,
+) {
+    cache.with(|c| c.borrow_mut().insert(key, val));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SpreadRowsCacheKey {
     buffer_id: BufferId,
@@ -42,26 +65,12 @@ struct SpreadRowsCacheKey {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct LayoutCacheKey {
-    buffer_id: BufferId,
-    sizes_version: u64,
-    page_count: usize,
+    geom: ContinuousGeomKey,
     scroll_mode: ScrollMode,
-    zoom_tag: u8,
-    zoom_bits: u32,
-    spread: SpreadMode,
-    direction: ReadingDirection,
-    spread_offset: bool,
     anchor_page: u32,
     norm_x_bits: u32,
     norm_y_bits: u32,
     just_jumped: bool,
-    vw_bits: u32,
-    vh_bits: u32,
-    page_gap_bits: u32,
-    pane_pad_bits: u32,
-    overscroll_bits: u32,
-    min_zoom_bits: u32,
-    max_zoom_bits: u32,
 }
 
 impl LayoutCacheKey {
@@ -74,32 +83,13 @@ impl LayoutCacheKey {
         viewport_h: f32,
         metrics: LayoutMetrics,
     ) -> Self {
-        let (zoom_tag, zoom_bits) = match view.zoom_mode {
-            ZoomMode::FitWidth => (0, 0),
-            ZoomMode::FitPage => (1, 0),
-            ZoomMode::Manual(s) => (2, s.to_bits()),
-        };
         Self {
-            buffer_id: buffer.id,
-            sizes_version: buffer.sizes_version,
-            page_count: buffer.page_sizes.len(),
+            geom: ContinuousGeomKey::new(buffer, view, viewport_w, viewport_h, metrics),
             scroll_mode: view.scroll_mode,
-            zoom_tag,
-            zoom_bits,
-            spread: view.spread,
-            direction: view.direction,
-            spread_offset: view.spread_offset,
             anchor_page: anchor.anchor_page,
             norm_x_bits: anchor.norm_x.to_bits(),
             norm_y_bits: anchor.norm_y.to_bits(),
             just_jumped,
-            vw_bits: viewport_w.to_bits(),
-            vh_bits: viewport_h.to_bits(),
-            page_gap_bits: metrics.page_gap_px.to_bits(),
-            pane_pad_bits: metrics.pane_padding_px.to_bits(),
-            overscroll_bits: metrics.overscroll_ratio.to_bits(),
-            min_zoom_bits: metrics.min_zoom.to_bits(),
-            max_zoom_bits: metrics.max_zoom.to_bits(),
         }
     }
 }
@@ -121,6 +111,35 @@ struct ContinuousGeomKey {
     overscroll_bits: u32,
     min_zoom_bits: u32,
     max_zoom_bits: u32,
+}
+
+impl ContinuousGeomKey {
+    fn new(
+        buffer: &Buffer,
+        view: &PaneViewSettings,
+        viewport_w: f32,
+        viewport_h: f32,
+        metrics: LayoutMetrics,
+    ) -> Self {
+        let (zoom_tag, zoom_bits) = zoom_key(view.zoom_mode);
+        Self {
+            buffer_id: buffer.id,
+            sizes_version: buffer.sizes_version,
+            page_count: buffer.page_sizes.len(),
+            zoom_tag,
+            zoom_bits,
+            spread: view.spread,
+            direction: view.direction,
+            spread_offset: view.spread_offset,
+            vw_bits: viewport_w.to_bits(),
+            vh_bits: viewport_h.to_bits(),
+            page_gap_bits: metrics.page_gap_px.to_bits(),
+            pane_pad_bits: metrics.pane_padding_px.to_bits(),
+            overscroll_bits: metrics.overscroll_ratio.to_bits(),
+            min_zoom_bits: metrics.min_zoom.to_bits(),
+            max_zoom_bits: metrics.max_zoom.to_bits(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -157,7 +176,7 @@ pub fn build_spread_rows_cached(
         spread_offset,
         direction,
     };
-    if let Some(hit) = SPREAD_ROWS_CACHE.with(|c| c.borrow_mut().get(&key).cloned()) {
+    if let Some(hit) = cache_get(&SPREAD_ROWS_CACHE, &key) {
         tracing::trace!(
             buffer_id = ?buffer_id,
             sizes_version,
@@ -178,7 +197,7 @@ pub fn build_spread_rows_cached(
         spread_offset,
         direction,
     ));
-    SPREAD_ROWS_CACHE.with(|c| c.borrow_mut().insert(key, Arc::clone(&rows)));
+    cache_insert(&SPREAD_ROWS_CACHE, key, Arc::clone(&rows));
     rows
 }
 
@@ -320,6 +339,35 @@ pub struct PositionedRow {
     pub pages: Vec<PositionedPage>,
 }
 
+impl PositionedRow {
+    fn min_page(&self) -> u32 {
+        self.pages.iter().map(|p| p.page_idx).min().unwrap_or(0)
+    }
+}
+
+fn position_row(row: &SpreadRow, row_x: f32, row_y: f32, scale: f32) -> PositionedRow {
+    let pages = row
+        .slots
+        .iter()
+        .map(|slot| PositionedPage {
+            page_idx: slot.page_idx,
+            row_idx: row.row_idx,
+            doc_x: row_x + slot.x_pt * scale,
+            doc_y: row_y + slot.y_pt * scale,
+            width_px: slot.size_pt.width * scale,
+            height_px: slot.size_pt.height * scale,
+        })
+        .collect();
+    PositionedRow {
+        row_idx: row.row_idx,
+        doc_x: row_x,
+        doc_y: row_y,
+        width_px: row.width_pt * scale,
+        height_px: row.height_pt * scale,
+        pages,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ComputedLayout {
     pub scale: f32,
@@ -422,7 +470,6 @@ fn pick_active_page(
     best.page_idx
 }
 
-/// Maximum `(scroll_x, scroll_y)` for the given content/viewport extents.
 fn scroll_limits(
     total_width_px: f32,
     total_height_px: f32,
@@ -437,7 +484,6 @@ fn scroll_limits(
 }
 
 impl ComputedLayout {
-    /// Maximum scroll offsets for this layout.
     pub fn scroll_limits(&self) -> (f32, f32) {
         scroll_limits(
             self.total_width_px,
@@ -475,9 +521,7 @@ impl ComputedLayout {
 
     /// Locate a positioned page by index in O(log N) (rows are ordered by min page).
     pub fn find_page(&self, page_idx: u32) -> Option<&PositionedPage> {
-        let idx = self
-            .rows
-            .partition_point(|r| r.pages.iter().map(|p| p.page_idx).min().unwrap_or(0) <= page_idx);
+        let idx = self.rows.partition_point(|r| r.min_page() <= page_idx);
         let row = self.rows.get(idx.checked_sub(1)?)?;
         row.pages.iter().find(|p| p.page_idx == page_idx)
     }
@@ -514,7 +558,7 @@ pub fn compute_layout_with_metrics(
         viewport_h,
         metrics,
     );
-    if let Some(hit) = LAYOUT_CACHE.with(|c| c.borrow_mut().get(&key).cloned()) {
+    if let Some(hit) = cache_get(&LAYOUT_CACHE, &key) {
         tracing::trace!(
             buffer_id = ?buffer.id,
             sizes_version = buffer.sizes_version,
@@ -540,7 +584,7 @@ pub fn compute_layout_with_metrics(
         metrics,
     );
     let arc = Arc::new(computed);
-    LAYOUT_CACHE.with(|c| c.borrow_mut().insert(key, Arc::clone(&arc)));
+    cache_insert(&LAYOUT_CACHE, key, Arc::clone(&arc));
     arc
 }
 
@@ -595,33 +639,9 @@ fn compute_layout_uncached(
         ScrollMode::Continuous => {
             // In continuous mode, FitWidth and Manual produce identical geometry
             // regardless of scroll anchor; reuse cached positioned rows across scroll frames.
-            let anchor_independent = matches!(zoom_mode, ZoomMode::FitWidth | ZoomMode::Manual(_));
-            let geom_key = anchor_independent.then(|| {
-                let (zoom_tag, zoom_bits) = match zoom_mode {
-                    ZoomMode::FitWidth => (0, 0),
-                    ZoomMode::FitPage => (1, 0),
-                    ZoomMode::Manual(s) => (2, s.to_bits()),
-                };
-                ContinuousGeomKey {
-                    buffer_id: buffer.id,
-                    sizes_version: buffer.sizes_version,
-                    page_count: buffer.page_sizes.len(),
-                    zoom_tag,
-                    zoom_bits,
-                    spread,
-                    direction,
-                    spread_offset,
-                    vw_bits: viewport_w.to_bits(),
-                    vh_bits: viewport_h.to_bits(),
-                    page_gap_bits: metrics.page_gap_px.to_bits(),
-                    pane_pad_bits: metrics.pane_padding_px.to_bits(),
-                    overscroll_bits: metrics.overscroll_ratio.to_bits(),
-                    min_zoom_bits: metrics.min_zoom.to_bits(),
-                    max_zoom_bits: metrics.max_zoom.to_bits(),
-                }
-            });
-            let cached_geom = geom_key
-                .and_then(|k| CONTINUOUS_GEOM_CACHE.with(|c| c.borrow_mut().get(&k).cloned()));
+            let geom_key = matches!(zoom_mode, ZoomMode::FitWidth | ZoomMode::Manual(_))
+                .then(|| ContinuousGeomKey::new(buffer, view, viewport_w, viewport_h, metrics));
+            let cached_geom = geom_key.and_then(|k| cache_get(&CONTINUOUS_GEOM_CACHE, &k));
             let geom = if let Some(hit) = cached_geom {
                 tracing::trace!(
                     buffer_id = ?buffer.id,
@@ -660,32 +680,10 @@ fn compute_layout_uncached(
                 let mut cursor_y = CONTINUOUS_TOP_PAD_PX;
                 let mut built_rows = Vec::with_capacity(rows.len());
                 for row in rows.iter() {
-                    let row_width = row.width_pt * scale;
-                    let row_height = row.height_pt * scale;
-                    let row_x = (basis - row_width) * 0.5;
-                    let pages = row
-                        .slots
-                        .iter()
-                        .map(|slot| PositionedPage {
-                            page_idx: slot.page_idx,
-                            row_idx: row.row_idx,
-                            doc_x: row_x + slot.x_pt * scale,
-                            doc_y: cursor_y + slot.y_pt * scale,
-                            width_px: slot.size_pt.width * scale,
-                            height_px: slot.size_pt.height * scale,
-                        })
-                        .collect();
-
-                    built_rows.push(PositionedRow {
-                        row_idx: row.row_idx,
-                        doc_x: row_x,
-                        doc_y: cursor_y,
-                        width_px: row_width,
-                        height_px: row_height,
-                        pages,
-                    });
-
-                    cursor_y += row_height + metrics.page_gap_px;
+                    let row_x = (basis - row.width_pt * scale) * 0.5;
+                    let built = position_row(row, row_x, cursor_y, scale);
+                    cursor_y += built.height_px + metrics.page_gap_px;
+                    built_rows.push(built);
                 }
                 let total_height_px =
                     (cursor_y - metrics.page_gap_px + CONTINUOUS_TOP_PAD_PX).max(1.0);
@@ -698,7 +696,7 @@ fn compute_layout_uncached(
                     overscroll_px,
                 });
                 if let Some(k) = geom_key {
-                    CONTINUOUS_GEOM_CACHE.with(|c| c.borrow_mut().insert(k, Arc::clone(&arc)));
+                    cache_insert(&CONTINUOUS_GEOM_CACHE, k, Arc::clone(&arc));
                 }
                 arc
             };
@@ -723,51 +721,18 @@ fn compute_layout_uncached(
             let row = &rows[anchor_row_idx];
             let row_width = row.width_pt * scale;
             let row_height = row.height_pt * scale;
-            let total_width_px = row_width.max(viewport_w);
-            let total_height_px = row_height.max(viewport_h);
-
-            let row_x = if row_width < viewport_w {
-                (viewport_w - row_width) * 0.5
-            } else {
-                0.0
-            };
-            let row_y = if row_height < viewport_h {
-                (viewport_h - row_height) * 0.5
-            } else {
-                0.0
-            };
-
-            let pages = row
-                .slots
-                .iter()
-                .map(|slot| PositionedPage {
-                    page_idx: slot.page_idx,
-                    row_idx: row.row_idx,
-                    doc_x: row_x + slot.x_pt * scale,
-                    doc_y: row_y + slot.y_pt * scale,
-                    width_px: slot.size_pt.width * scale,
-                    height_px: slot.size_pt.height * scale,
-                })
-                .collect();
-
+            let row_x = ((viewport_w - row_width) * 0.5).max(0.0);
+            let row_y = ((viewport_h - row_height) * 0.5).max(0.0);
             (
                 scale,
-                Arc::new(vec![PositionedRow {
-                    row_idx: row.row_idx,
-                    doc_x: row_x,
-                    doc_y: row_y,
-                    width_px: row_width,
-                    height_px: row_height,
-                    pages,
-                }]),
-                total_width_px,
-                total_height_px,
+                Arc::new(vec![position_row(row, row_x, row_y, scale)]),
+                row_width.max(viewport_w),
+                row_height.max(viewport_h),
                 0.0,
             )
         }
     };
 
-    // Reconstruct scroll_x / scroll_y from anchor.
     let anchor_row_pos = match scroll_mode {
         ScrollMode::Continuous => &positioned_rows[anchor_row_idx],
         ScrollMode::Paged => &positioned_rows[0],
@@ -803,7 +768,6 @@ fn compute_layout_uncached(
     };
     let scroll_x = raw_scroll_x.clamp(0.0, max_scroll_x);
 
-    // Determine active_row & active_page by largest visible vertical slice.
     let (active_row, active_page) = if scroll_mode == ScrollMode::Paged {
         let page = pick_active_page(
             &anchor_row_pos.pages,
@@ -886,10 +850,8 @@ pub fn anchor_from_scroll(
     let norm_x = normalized_clamped(scroll_x, row.doc_x, row.width_px);
 
     // Lowest page index in the row, for deterministic spread anchoring.
-    let anchor_page = row.pages.iter().map(|p| p.page_idx).min().unwrap_or(0);
-
     ScrollAnchor {
-        anchor_page,
+        anchor_page: row.min_page(),
         norm_y,
         norm_x,
     }
@@ -938,12 +900,7 @@ pub fn zoom_around_cursor_with_metrics(
     let rel_rx = (doc_cursor_x - target_row_pos.doc_x) / target_row_pos.width_px.max(1.0);
     let rel_ry = (doc_cursor_y - target_row_pos.doc_y) / target_row_pos.height_px.max(1.0);
     let target_row_idx = target_row_pos.row_idx;
-    let target_page = target_row_pos
-        .pages
-        .iter()
-        .map(|p| p.page_idx)
-        .min()
-        .unwrap_or(0);
+    let target_page = target_row_pos.min_page();
 
     let new_zoom = ZoomMode::Manual(clamped_scale);
     let mut new_view = *old_view;
@@ -976,13 +933,7 @@ pub fn zoom_around_cursor_with_metrics(
     let unclamped_sx = new_row.doc_x + rel_rx * new_row.width_px - cursor_x;
     let unclamped_sy = new_row.doc_y + rel_ry * new_row.height_px - cursor_y;
 
-    let (max_sx, max_sy) = scroll_limits(
-        new_layout.total_width_px,
-        new_layout.total_height_px,
-        new_layout.overscroll_px,
-        viewport_w.max(1.0),
-        viewport_h.max(1.0),
-    );
+    let (max_sx, max_sy) = new_layout.scroll_limits();
 
     let final_sx = unclamped_sx.clamp(0.0, max_sx);
     let final_sy = unclamped_sy.clamp(0.0, max_sy);

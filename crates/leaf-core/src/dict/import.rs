@@ -192,9 +192,7 @@ fn extract_freq_meta(data: &Value) -> Option<(String, Option<i64>)> {
 }
 
 fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), String> {
-    if let Err(e) = connection.busy_timeout(std::time::Duration::from_millis(5000)) {
-        tracing::warn!(%e, "dicts.db busy_timeout setup failed");
-    }
+    crate::store::schema::set_busy_timeout(connection, "dicts.db");
     connection
         .execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -242,10 +240,9 @@ fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), Strin
 /// Decompression caps so a zip bomb cannot OOM the import thread.
 const MAX_INDEX_BYTES: u64 = 2_000_000;
 const MAX_BANK_BYTES: u64 = 512_000_000;
-const MAX_TOTAL_BANK_BYTES: u64 = 1_000_000_000;
-const MAX_IMPORTED_ROWS: usize = 2_000_000;
+const MAX_TOTAL_BANK_BYTES: u64 = 8_000_000_000;
+const MAX_IMPORTED_ROWS: usize = 5_000_000;
 
-/// Read one zip entry up to `cap` bytes, failing when it exceeds it.
 fn read_capped_entry<R: Read>(
     entry: R,
     cap: u64,
@@ -262,7 +259,6 @@ fn read_capped_entry<R: Read>(
     Ok(bytes)
 }
 
-/// Reads one bank JSON, charging its bytes against the cumulative cap.
 fn read_bank_json(
     archive: &mut ZipArchive<File>,
     bank_name: &str,
@@ -279,7 +275,6 @@ fn read_bank_json(
     serde_json::from_slice(&bytes).map_err(|e| format!("invalid JSON in {bank_name}: {e}"))
 }
 
-/// Open `dicts.db` for writing with the schema ensured.
 fn open_writable_dicts(db_path: &Path) -> std::result::Result<Connection, String> {
     let connection =
         Connection::open(db_path).map_err(|e| format!("failed opening dicts.db: {e}"))?;
@@ -346,14 +341,7 @@ pub fn import_yomitan_zip(
     term_bank_names.sort_by(|a, b| natord::compare(a, b));
     meta_bank_names.sort_by(|a, b| natord::compare(a, b));
 
-    tracing::info!(
-        zip = %zip_path.display(),
-        title = %title,
-        revision = %index.revision,
-        term_banks = term_bank_names.len(),
-        meta_banks = meta_bank_names.len(),
-        "starting Yomitan dictionary import"
-    );
+    tracing::info!(zip = %zip_path.display(), title = %title, revision = %index.revision, term_banks = term_bank_names.len(), meta_banks = meta_bank_names.len(), "starting Yomitan dictionary import");
 
     let mut connection = open_writable_dicts(db_path)?;
 
@@ -488,11 +476,7 @@ pub fn import_yomitan_zip(
 
     if entry_count == 0 && meta_count == 0 {
         // Fail so the transaction rolls back, keeping any same-title dictionary intact.
-        tracing::warn!(
-            title = %title,
-            zip = %zip_path.display(),
-            "rolling back empty Yomitan dictionary import"
-        );
+        tracing::warn!(title = %title, zip = %zip_path.display(), "rolling back empty Yomitan dictionary import");
         return Err(format!(
             "no term or metadata entries imported from \"{title}\" (no matching banks or all rows malformed)"
         ));
@@ -510,13 +494,7 @@ pub fn import_yomitan_zip(
         format!("dicts.db commit failed: {e}")
     })?;
 
-    tracing::info!(
-        title = %title,
-        revision = %index.revision,
-        entry_count,
-        meta_count,
-        "committed Yomitan dictionary import"
-    );
+    tracing::info!(title = %title, revision = %index.revision, entry_count, meta_count, "committed Yomitan dictionary import");
 
     Ok(ImportedDictSummary {
         title,
@@ -569,16 +547,8 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("failed opening dicts.db: {e}"))?;
-    if let Err(e) = connection.busy_timeout(std::time::Duration::from_millis(5000)) {
-        tracing::warn!(path = %db_path.display(), %e, "dicts.db busy_timeout setup failed");
-    }
-    let mut statement = connection
-        .prepare(
-            "SELECT id, title, revision, format, priority, enabled, entry_count
-             FROM dictionaries
-             ORDER BY priority ASC, id ASC",
-        )
-        .map_err(|e| format!("query dictionaries failed: {e}"))?;
+    crate::store::schema::set_busy_timeout(&connection, "dicts.db");
+    let mut statement = connection.prepare("SELECT id, title, revision, format, priority, enabled, entry_count FROM dictionaries ORDER BY priority ASC, id ASC").map_err(|e| format!("query dictionaries failed: {e}"))?;
     let rows = statement
         .query_map([], |row| {
             Ok(DictMetadata {
@@ -592,16 +562,7 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
             })
         })
         .map_err(|e| format!("map dictionaries failed: {e}"))?;
-    let mut out = Vec::new();
-    for row in rows {
-        match row {
-            Ok(meta) => out.push(meta),
-            Err(e) => {
-                tracing::warn!(path = %db_path.display(), %e, "failed to decode dictionary row")
-            }
-        }
-    }
-    Ok(out)
+    Ok(crate::store::schema::collect_rows(rows, "dictionaries"))
 }
 
 pub fn toggle_dictionary(db_path: &Path, title: &str) -> std::result::Result<bool, String> {

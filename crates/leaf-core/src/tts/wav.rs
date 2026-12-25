@@ -60,7 +60,6 @@ fn encode_mono_wav_16bit(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(&riff_len.to_le_bytes());
     out.extend_from_slice(b"WAVE");
 
-    // fmt subchunk
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes()); // PCM format
@@ -70,7 +69,6 @@ fn encode_mono_wav_16bit(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     out.extend_from_slice(&block_align.to_le_bytes());
     out.extend_from_slice(&bits_per_sample.to_le_bytes());
 
-    // data subchunk
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     for &s in clamped_samples {

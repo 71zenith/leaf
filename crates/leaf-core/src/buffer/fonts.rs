@@ -49,13 +49,7 @@ impl FontEntry {
         match Font::from_bytes_with_index(&self.family, self.font_index, &self.data) {
             Ok(font) => Some(font),
             Err(err) => {
-                tracing::warn!(
-                    family = %self.family,
-                    font_index = self.font_index,
-                    byte_len = self.data.len(),
-                    %err,
-                    "failed to instantiate MuPDF font from bytes"
-                );
+                tracing::warn!(family = %self.family, font_index = self.font_index, byte_len = self.data.len(), %err, "failed to instantiate MuPDF font from bytes");
                 None
             }
         }
@@ -111,12 +105,7 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
             *total_bytes += entry.data.len();
             map.insert(key, entry.clone());
         } else {
-            tracing::trace!(
-                family = %entry.family,
-                total_bytes = *total_bytes,
-                entry_bytes = entry.data.len(),
-                "font dedupe cache at byte limit; not retaining"
-            );
+            tracing::trace!(family = %entry.family, total_bytes = *total_bytes, entry_bytes = entry.data.len(), "font dedupe cache at byte limit; not retaining");
         }
         return Some(entry);
     }
@@ -185,15 +174,7 @@ fn load_named_entry_with(
         && let Some(font) = entry.font()
         && ((hints.bold && !font.is_bold()) || (hints.italic && !font.is_italic()))
     {
-        tracing::debug!(
-            requested = name,
-            matched_family = %entry.family,
-            want_bold = hints.bold,
-            got_bold = font.is_bold(),
-            want_italic = hints.italic,
-            got_italic = font.is_italic(),
-            "dropping substituted font because exact metrics were required"
-        );
+        tracing::debug!(requested = name, matched_family = %entry.family, want_bold = hints.bold, got_bold = font.is_bold(), want_italic = hints.italic, got_italic = font.is_italic(), "dropping substituted font because exact metrics were required");
         return None;
     }
     Some(entry)
@@ -205,8 +186,7 @@ fn script_sample(script: u32) -> Option<char> {
     Some(match script {
         // COMMON covers digits/punctuation/symbols; a Latin sample resolves to a broad
         // face (DejaVu-class) that covers most symbols books contain.
-        0 => 'a',
-        1 => 'a',
+        0 | 1 => 'a',
         2 => '\u{03b1}',
         3 => '\u{0430}',
         4 => '\u{0561}',
@@ -401,32 +381,17 @@ fn entry_with_glyph_using(
         (token_pos, serif_rank)
     });
 
-    let found = if allow_large {
-        // CJK faces are giant collections, so size guards only burn ~1s of
-        // fontconfig matching: go straight to ranked collections; coverage still decides.
-        ranked
-            .iter()
-            .find_map(|family| covers(family, u64::MAX))
-            .or_else(|| {
-                families
-                    .iter()
-                    .take(MAX_UNRANKED_PROBES)
-                    .filter_map(|f| covers(f, u64::MAX))
-                    .next()
-            })
-    } else {
-        // Small faces first for non-CJK scripts.
-        ranked
-            .iter()
-            .find_map(|family| covers(family, SMALL))
-            .or_else(|| {
-                families
-                    .iter()
-                    .take(MAX_UNRANKED_PROBES)
-                    .filter_map(|f| covers(f, SMALL))
-                    .next()
-            })
-    };
+    // CJK faces are giant collections, so size guards only burn ~1s of matching.
+    let max_size = if allow_large { u64::MAX } else { SMALL };
+    let found = ranked
+        .iter()
+        .find_map(|family| covers(family, max_size))
+        .or_else(|| {
+            families
+                .iter()
+                .take(MAX_UNRANKED_PROBES)
+                .find_map(|f| covers(f, max_size))
+        });
     if found.is_none() {
         tracing::debug!(
             codepoint = format_args!("U+{:04X}", sample as u32),

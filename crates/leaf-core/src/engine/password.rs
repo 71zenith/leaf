@@ -37,7 +37,7 @@ impl AppState {
             tracing::error!(path = %req.path.display(), %err, "password unlock format detect failed");
             self.password_request = None;
             self.close_picker_and_restore();
-            self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
+            self.toast_error("Open failed", err.to_string());
             return;
         }
         match crate::buffer::open_mupdf_document_with_password(
@@ -62,21 +62,13 @@ impl AppState {
                     let jumped = self.jump_to_page_spec(&spec);
                     self.active_slot = prev_slot;
                     if !jumped {
-                        self.push_toast(
-                            NotifySeverity::Warn,
-                            "Page not found",
-                            format!("Could not jump to '{spec}'"),
-                        );
+                        self.toast_warn("Page not found", format!("Could not jump to '{spec}'"));
                     }
                 }
             }
             Err(LeafError::IncorrectPassword) => {
                 tracing::warn!(path = %req.path.display(), "incorrect password submitted for document");
-                self.push_toast(
-                    NotifySeverity::Error,
-                    "Incorrect password",
-                    "Try again or press ESC",
-                );
+                self.toast_error("Incorrect password", "Try again or press ESC");
                 self.update_picker_query(String::new());
                 if let Some(picker) = &mut self.picker {
                     picker.header_note = Some("Incorrect password".to_owned());
@@ -86,7 +78,7 @@ impl AppState {
                 tracing::error!(path = %req.path.display(), %err, "failed to open encrypted document");
                 self.password_request = None;
                 self.close_picker_and_restore();
-                self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
+                self.toast_error("Open failed", err.to_string());
             }
         }
     }

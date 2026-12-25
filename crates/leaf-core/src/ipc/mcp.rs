@@ -86,14 +86,14 @@ pub fn handle_mcp_message(client: &IpcClient, msg: &Value) -> Option<Value> {
     }
 }
 
+fn tool_err(id: Value, text: String) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": { "isError": true, "content": [{ "type": "text", "text": text }] } })
+}
+
 fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
         tracing::warn!("MCP tools/call missing tool name");
-        return json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": -32602, "message": "missing tool name" }
-        });
+        return json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": "missing tool name" } });
     };
     let args = params
         .get("arguments")
@@ -112,14 +112,7 @@ fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
         "leaf_quit" => "app.quit",
         _ => {
             tracing::warn!(tool = name, "MCP unknown tool");
-            return json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "isError": true,
-                    "content": [{ "type": "text", "text": format!("unknown tool: {name}") }]
-                }
-            });
+            return tool_err(id, format!("unknown tool: {name}"));
         }
     };
 
@@ -128,20 +121,8 @@ fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
     match client.call(rpc_method, args) {
         Ok(resp) => {
             if let Some(err) = resp.error {
-                tracing::warn!(
-                    tool = name,
-                    code = err.code,
-                    message = %err.message,
-                    "MCP IPC error response"
-                );
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": {
-                        "isError": true,
-                        "content": [{ "type": "text", "text": format!("IPC error {}: {}", err.code, err.message) }]
-                    }
-                })
+                tracing::warn!(tool = name, code = err.code, message = %err.message, "MCP IPC error response");
+                tool_err(id, format!("IPC error {}: {}", err.code, err.message))
             } else {
                 let result_val = resp.result.unwrap_or(Value::Null);
                 let text =
@@ -151,35 +132,16 @@ fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
                     && let Some(path) = result_val.get("path").and_then(Value::as_str)
                 {
                     match std::fs::read(path) {
-                        Ok(bytes) => {
-                            content.push(json!({
-                                "type": "image",
-                                "data": super::encode_base64(&bytes),
-                                "mimeType": "image/png"
-                            }));
-                        }
-                        Err(e) => {
-                            tracing::warn!(path, %e, "MCP screenshot read failed");
-                        }
+                        Ok(bytes) => content.push(json!({ "type": "image", "data": super::encode_base64(&bytes), "mimeType": "image/png" })),
+                        Err(e) => tracing::warn!(path, %e, "MCP screenshot read failed"),
                     }
                 }
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "result": { "content": content }
-                })
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "content": content } })
             }
         }
         Err(err) => {
             tracing::warn!(tool = name, %err, "MCP failed to reach leaf IPC socket");
-            json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "result": {
-                    "isError": true,
-                    "content": [{ "type": "text", "text": format!("failed to reach leaf IPC socket: {err}") }]
-                }
-            })
+            tool_err(id, format!("failed to reach leaf IPC socket: {err}"))
         }
     }
 }
@@ -309,7 +271,6 @@ mod tests {
         assert!(tools.iter().any(|t| t["name"] == "leaf_screenshot"));
         assert!(tools.iter().any(|t| t["name"] == "leaf_run_command"));
 
-        // Notifications must return None.
         assert!(
             handle_mcp_message(
                 &client,
@@ -349,7 +310,6 @@ mod tests {
 
         let client = IpcClient::new(sock);
 
-        // 1. MCP leaf_ping
         let ping = handle_mcp_message(
             &client,
             &json!({
@@ -364,7 +324,6 @@ mod tests {
         let ping_text = ping["result"]["content"][0]["text"].as_str().expect("text");
         assert!(ping_text.contains("\"pong\": true"));
 
-        // 2. MCP leaf_run_command (open command palette)
         let cmd = handle_mcp_message(
             &client,
             &json!({
@@ -377,7 +336,6 @@ mod tests {
         .expect("cmd");
         assert!(cmd["result"]["isError"].is_null());
 
-        // 3. MCP leaf_get_state verifies picker is open
         let state = handle_mcp_message(
             &client,
             &json!({

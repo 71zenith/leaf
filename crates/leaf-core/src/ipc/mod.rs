@@ -185,7 +185,6 @@ fn buffer_snapshot(engine: &AppState, pane: &crate::pane::Pane) -> Option<Buffer
     })
 }
 
-/// Capture a deterministic JSON-serializable snapshot of the engine state.
 pub fn snapshot_state(engine: &AppState) -> StateSnapshot {
     let surfaces = engine.surfaces();
     let mode = format!("{:?}", engine.mode());
@@ -342,18 +341,24 @@ pub fn dispatch_core_rpc(
                     ),
                 ));
             }
-            let mut args: Vec<String> = Vec::new();
-            if let Some(arr) = req.params.get("args").and_then(Value::as_array) {
-                for v in arr {
-                    if let Some(s) = v.as_str() {
-                        args.push(s.to_owned());
-                    }
-                }
-            } else if let Some(arg) = req.params.get("arg").and_then(Value::as_str)
-                && !arg.is_empty()
-            {
-                args.push(arg.to_owned());
-            }
+            let args: Vec<String> = req
+                .params
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .or_else(|| {
+                    req.params
+                        .get("arg")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| vec![s.to_owned()])
+                })
+                .unwrap_or_default();
             tracing::debug!(command = canonical, args = ?args, "IPC executing command");
             engine.enqueue_command(CommandInvocation::new(canonical).with_args(args));
             engine.process_commands();

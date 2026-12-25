@@ -20,11 +20,7 @@ impl IpcEnvelope {
         if let Some(tx) = self.reply.lock().expect("ipc reply lock poisoned").take()
             && tx.send(response).is_err()
         {
-            tracing::warn!(
-                id = %self.request.id,
-                method = %self.request.method,
-                "IPC reply receiver dropped"
-            );
+            tracing::warn!(id = %self.request.id, method = %self.request.method, "IPC reply receiver dropped");
         }
     }
 }
@@ -107,15 +103,8 @@ pub fn spawn_ipc_server(socket_path: PathBuf) -> std::io::Result<IpcStreamHandle
                                         match reply_rx.recv_timeout(Duration::from_secs(15)) {
                                             Ok(r) => r,
                                             Err(_) => {
-                                                tracing::warn!(
-                                                    %id,
-                                                    "IPC request timed out waiting for UI"
-                                                );
-                                                IpcResponse::err(
-                                                    id,
-                                                    -32603,
-                                                    "IPC request timed out waiting for UI",
-                                                )
+                                                tracing::warn!(%id, "IPC request timed out waiting for UI");
+                                                IpcResponse::err(id, -32603, "IPC request timed out waiting for UI")
                                             }
                                         }
                                     }
@@ -192,17 +181,10 @@ impl super::LeafApp {
     }
 
     pub(super) fn handle_ipc_request(&mut self, env: IpcEnvelope) -> iced::Task<super::Message> {
-        let _span = tracing::debug_span!(
-            "ipc.request",
-            method = %env.request.method,
-            id = %env.request.id
-        )
-        .entered();
-        tracing::debug!(
-            id = %env.request.id,
-            method = %env.request.method,
-            "handling IPC request"
-        );
+        let _span =
+            tracing::debug_span!("ipc.request", method = %env.request.method, id = %env.request.id)
+                .entered();
+        tracing::debug!(id = %env.request.id, method = %env.request.method, "handling IPC request");
         if let Some(mut resp) =
             leaf_core::ipc::dispatch_core_rpc(&mut self.engine, &env.request, self.ipc_allow_unsafe)
         {

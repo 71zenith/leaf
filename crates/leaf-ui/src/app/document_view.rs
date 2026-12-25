@@ -16,6 +16,30 @@ use crate::widgets::link_hint_badge;
 use super::{LeafApp, Message};
 
 impl LeafApp {
+    fn trace_tile(
+        ctx: &str,
+        buffer: &Buffer,
+        page: u32,
+        want_bucket: u16,
+        tile_id: Option<leaf_core::render::TileId>,
+    ) {
+        let want_epoch = buffer.reload_epoch;
+        match tile_id {
+            None => tracing::trace!(
+                buffer_id = ?buffer.id, page, epoch = ?want_epoch, zoom_bucket = want_bucket,
+                "{ctx} tile miss"
+            ),
+            Some(tid) if tid.reload_epoch != want_epoch || tid.zoom_bucket != want_bucket => {
+                tracing::trace!(
+                    buffer_id = ?buffer.id, page, want_epoch = ?want_epoch, want_bucket,
+                    got_epoch = ?tid.reload_epoch, got_bucket = tid.zoom_bucket,
+                    "{ctx} tile fallback"
+                );
+            }
+            Some(_) => {}
+        }
+    }
+
     pub(super) fn view_link_hint_badges<'a>(
         &self,
         ui: &UiTheme,
@@ -132,135 +156,75 @@ impl LeafApp {
                     .best_available_with_epoch_fallback_cached(
                         buffer.id, epoch, p.page_idx, bucket,
                     );
-                match tile_id {
-                    None => {
-                        tracing::trace!(
-                            buffer_id = ?buffer.id,
-                            page = p.page_idx,
-                            epoch = ?epoch,
-                            zoom_bucket = bucket,
-                            "document tile miss"
-                        );
-                    }
-                    Some(tid) if tid.reload_epoch != epoch || tid.zoom_bucket != bucket => {
-                        tracing::trace!(
-                            buffer_id = ?buffer.id,
-                            page = p.page_idx,
-                            want_epoch = ?epoch,
-                            want_bucket = bucket,
-                            got_epoch = ?tid.reload_epoch,
-                            got_bucket = tid.zoom_bucket,
-                            "document tile fallback"
-                        );
-                    }
-                    Some(_) => {}
-                }
+                Self::trace_tile("document", buffer, p.page_idx, bucket, tile_id);
                 let page_x = p.doc_x - display_scroll_x;
                 let page_y = p.doc_y - display_scroll_y;
+                let page_rect = Rectangle {
+                    x: page_x,
+                    y: page_y,
+                    width: p.width_px,
+                    height: p.height_px,
+                };
+                let norm_rect = |r: [f32; 4], min_dim: f32| Rectangle {
+                    x: page_x + r[0] * p.width_px,
+                    y: page_y + r[1] * p.height_px,
+                    width: ((r[2] - r[0]) * p.width_px).max(min_dim),
+                    height: ((r[3] - r[1]) * p.height_px).max(min_dim),
+                };
+                let rgba = |c: leaf_core::config::RgbColor, a: f32| [c.r, c.g, c.b, a];
                 let page_key = buffer.page_key(p.page_idx);
                 let crop_uv = self.engine.page_crop_uv(&page_key);
                 pages.push(DrawPageQuad {
                     tile_id,
-                    rect: Rectangle {
-                        x: page_x,
-                        y: page_y,
-                        width: p.width_px,
-                        height: p.height_px,
-                    },
+                    rect: page_rect,
                     uv_rect: crop_uv,
                     shader_mode: view.shader,
                 });
 
-                // Preserve embedded images under Dark/Sepia when `preserve_images` is set.
                 pages.extend(self.preserved_image_quads(
                     tile_id,
                     buffer.format,
                     &page_key,
                     &view,
                     crop_uv,
-                    Rectangle {
-                        x: page_x,
-                        y: page_y,
-                        width: p.width_px,
-                        height: p.height_px,
-                    },
+                    page_rect,
                 ));
 
-                // Hovered link visual highlight (`base0D` tint + crisp 1px border).
                 if is_focused
                     && let Some((hovered_pane_id, hovered_link)) = &self.engine.hovered_link()
                     && *hovered_pane_id == pane.id
                     && hovered_link.source_page == p.page_idx
                 {
-                    let r = hovered_link.rect_norm;
                     overlay_rects.push(DrawSolidRect {
-                        rect: Rectangle {
-                            x: page_x + r[0] * p.width_px,
-                            y: page_y + r[1] * p.height_px,
-                            width: ((r[2] - r[0]) * p.width_px).max(4.0),
-                            height: ((r[3] - r[1]) * p.height_px).max(4.0),
-                        },
-                        color: [selection_rgb.r, selection_rgb.g, selection_rgb.b, 0.20],
-                        border_color: Some([
-                            selection_rgb.r,
-                            selection_rgb.g,
-                            selection_rgb.b,
-                            0.88,
-                        ]),
+                        rect: norm_rect(hovered_link.rect_norm, 4.0),
+                        color: rgba(selection_rgb, 0.20),
+                        border_color: Some(rgba(selection_rgb, 0.88)),
                     });
                 }
 
-                // Matching on-canvas link hint outlines (`base0A`).
                 if is_focused
                     && self.engine.mode() == InputMode::LinkHints
                     && let Some(hints) = &self.engine.link_hints()
                     && hints.pane_id == pane.id
                 {
                     for item in hints.matching_items() {
-                        if item.link.source_page != p.page_idx {
-                            continue;
+                        if item.link.source_page == p.page_idx {
+                            overlay_rects.push(DrawSolidRect {
+                                rect: norm_rect(item.link.rect_norm, 4.0),
+                                color: rgba(active_hit_rgb, 0.14),
+                                border_color: Some(rgba(active_hit_rgb, 0.90)),
+                            });
                         }
-                        let r = item.link.rect_norm;
-                        overlay_rects.push(DrawSolidRect {
-                            rect: Rectangle {
-                                x: page_x + r[0] * p.width_px,
-                                y: page_y + r[1] * p.height_px,
-                                width: ((r[2] - r[0]) * p.width_px).max(4.0),
-                                height: ((r[3] - r[1]) * p.height_px).max(4.0),
-                            },
-                            color: [active_hit_rgb.r, active_hit_rgb.g, active_hit_rgb.b, 0.14],
-                            border_color: Some([
-                                active_hit_rgb.r,
-                                active_hit_rgb.g,
-                                active_hit_rgb.b,
-                                0.90,
-                            ]),
-                        });
                     }
                 }
 
-                for r in self
-                    .engine
-                    .tts_highlight_rects(&buffer.page_key(p.page_idx))
-                {
+                let sel_color = rgba(selection_rgb, if is_dark { 0.18 } else { 0.24 });
+                let sel_border = is_dark.then(|| rgba(selection_rgb, 0.85));
+                for r in self.engine.tts_highlight_rects(&page_key) {
                     overlay_rects.push(DrawSolidRect {
-                        rect: Rectangle {
-                            x: page_x + r[0] * p.width_px,
-                            y: page_y + r[1] * p.height_px,
-                            width: (r[2] - r[0]) * p.width_px,
-                            height: (r[3] - r[1]) * p.height_px,
-                        },
-                        color: [
-                            selection_rgb.r,
-                            selection_rgb.g,
-                            selection_rgb.b,
-                            if is_dark { 0.18 } else { 0.24 },
-                        ],
-                        border_color: if is_dark {
-                            Some([selection_rgb.r, selection_rgb.g, selection_rgb.b, 0.85])
-                        } else {
-                            None
-                        },
+                        rect: norm_rect(r, 0.0),
+                        color: sel_color,
+                        border_color: sel_border,
                     });
                 }
 
@@ -276,95 +240,53 @@ impl LeafApp {
                         leaf_core::highlights::HighlightColor::Purple => ui.palette.base0e,
                     };
                     overlay_rects.push(DrawSolidRect {
-                        rect: Rectangle {
-                            x: page_x + r[0] * p.width_px,
-                            y: page_y + r[1] * p.height_px,
-                            width: (r[2] - r[0]) * p.width_px,
-                            height: (r[3] - r[1]) * p.height_px,
-                        },
-                        color: [hl_rgb.r, hl_rgb.g, hl_rgb.b, 0.26],
+                        rect: norm_rect(r, 0.0),
+                        color: rgba(hl_rgb, 0.26),
                         border_color: None,
                     });
                 }
 
-                for r in self
-                    .engine
-                    .selection_line_rects(&buffer.page_key(p.page_idx))
-                {
+                for r in self.engine.selection_line_rects(&page_key) {
                     overlay_rects.push(DrawSolidRect {
-                        rect: Rectangle {
-                            x: page_x + r[0] * p.width_px,
-                            y: page_y + r[1] * p.height_px,
-                            width: (r[2] - r[0]) * p.width_px,
-                            height: (r[3] - r[1]) * p.height_px,
-                        },
-                        color: [
-                            selection_rgb.r,
-                            selection_rgb.g,
-                            selection_rgb.b,
-                            if is_dark { 0.18 } else { 0.24 },
-                        ],
-                        border_color: if is_dark {
-                            Some([selection_rgb.r, selection_rgb.g, selection_rgb.b, 0.85])
-                        } else {
-                            None
-                        },
+                        rect: norm_rect(r, 0.0),
+                        color: sel_color,
+                        border_color: sel_border,
                     });
                 }
 
-                {
-                    let (visual_rects, visual_caret) =
-                        self.engine.visual_page_rects(buffer.id, p.page_idx);
-                    for r in visual_rects {
-                        overlay_rects.push(DrawSolidRect {
-                            rect: Rectangle {
-                                x: page_x + r[0] * p.width_px,
-                                y: page_y + r[1] * p.height_px,
-                                width: (r[2] - r[0]) * p.width_px,
-                                height: (r[3] - r[1]) * p.height_px,
-                            },
-                            color: [selection_rgb.r, selection_rgb.g, selection_rgb.b, 0.32],
-                            border_color: None,
-                        });
-                    }
-                    if let Some(r) = visual_caret {
-                        overlay_rects.push(DrawSolidRect {
-                            rect: Rectangle {
-                                x: page_x + r[0] * p.width_px,
-                                y: page_y + r[1] * p.height_px,
-                                width: (r[2] - r[0]) * p.width_px,
-                                height: (r[3] - r[1]) * p.height_px,
-                            },
-                            color: [selection_rgb.r, selection_rgb.g, selection_rgb.b, 0.0],
-                            border_color: Some([
-                                selection_rgb.r,
-                                selection_rgb.g,
-                                selection_rgb.b,
-                                0.95,
-                            ]),
-                        });
-                    }
+                let (visual_rects, visual_caret) =
+                    self.engine.visual_page_rects(buffer.id, p.page_idx);
+                for r in visual_rects {
+                    overlay_rects.push(DrawSolidRect {
+                        rect: norm_rect(r, 0.0),
+                        color: rgba(selection_rgb, 0.32),
+                        border_color: None,
+                    });
+                }
+                if let Some(r) = visual_caret {
+                    overlay_rects.push(DrawSolidRect {
+                        rect: norm_rect(r, 0.0),
+                        color: rgba(selection_rgb, 0.0),
+                        border_color: Some(rgba(selection_rgb, 0.95)),
+                    });
                 }
 
-                // Dictionary match underline (`2px` base0D).
                 for r in self
                     .engine
                     .dict_underline_rects_for_page(pane.id, p.page_idx)
                 {
-                    let underline_height = 2.0_f32;
                     overlay_rects.push(DrawSolidRect {
                         rect: Rectangle {
                             x: page_x + r[0] * p.width_px,
-                            y: (page_y + r[3] * p.height_px - underline_height).max(page_y),
+                            y: (page_y + r[3] * p.height_px - 2.0).max(page_y),
                             width: ((r[2] - r[0]) * p.width_px).max(2.0),
-                            height: underline_height,
+                            height: 2.0,
                         },
-                        color: [selection_rgb.r, selection_rgb.g, selection_rgb.b, 0.95],
+                        color: rgba(selection_rgb, 0.95),
                         border_color: None,
                     });
                 }
 
-                // Post-shader search hit overlays (`base0A` active / `base0D` passive).
                 if show_search_for_pane && !self.engine.search().hits.is_empty() {
                     let start = self
                         .engine
@@ -381,29 +303,22 @@ impl LeafApp {
                         } else {
                             selection_rgb
                         };
-                        let alpha = if is_dark {
-                            if is_active_hit { 0.22 } else { 0.14 }
-                        } else if is_active_hit {
-                            0.36
-                        } else {
-                            0.22
+                        let alpha = match (is_dark, is_active_hit) {
+                            (true, true) => 0.22,
+                            (true, false) => 0.14,
+                            (false, true) => 0.36,
+                            (false, false) => 0.22,
                         };
-                        let border_color = if is_dark {
-                            Some([c.r, c.g, c.b, if is_active_hit { 0.95 } else { 0.72 }])
-                        } else if is_active_hit {
-                            Some([c.r, c.g, c.b, 0.90])
-                        } else {
-                            None
+                        let border_color = match (is_dark, is_active_hit) {
+                            (true, true) => Some(rgba(c, 0.95)),
+                            (true, false) => Some(rgba(c, 0.72)),
+                            (false, true) => Some(rgba(c, 0.90)),
+                            (false, false) => None,
                         };
                         for r in &hit.line_rects {
                             overlay_rects.push(DrawSolidRect {
-                                rect: Rectangle {
-                                    x: page_x + r[0] * p.width_px,
-                                    y: page_y + r[1] * p.height_px,
-                                    width: (r[2] - r[0]) * p.width_px,
-                                    height: (r[3] - r[1]) * p.height_px,
-                                },
-                                color: [c.r, c.g, c.b, alpha],
+                                rect: norm_rect(*r, 0.0),
+                                color: rgba(c, alpha),
                                 border_color,
                             });
                         }
@@ -412,7 +327,6 @@ impl LeafApp {
             }
         }
 
-        // `RegionSelect` dimmed canvas overlay + rubber-band rectangle.
         let is_region_select = is_focused && self.engine.mode() == InputMode::RegionSelect;
         if is_region_select {
             overlay_rects.push(DrawSolidRect {
@@ -583,42 +497,24 @@ impl LeafApp {
                 target_page.page_idx,
                 magnify_bucket,
             );
-        match tile_id {
-            None => {
-                tracing::trace!(
-                    buffer_id = ?buffer.id,
-                    page = target_page.page_idx,
-                    epoch = ?buffer.reload_epoch,
-                    zoom_bucket = magnify_bucket,
-                    "magnify lens tile miss"
-                );
-            }
-            Some(tid)
-                if tid.reload_epoch != buffer.reload_epoch || tid.zoom_bucket != magnify_bucket =>
-            {
-                tracing::trace!(
-                    buffer_id = ?buffer.id,
-                    page = target_page.page_idx,
-                    want_epoch = ?buffer.reload_epoch,
-                    want_bucket = magnify_bucket,
-                    got_epoch = ?tid.reload_epoch,
-                    got_bucket = tid.zoom_bucket,
-                    "magnify lens tile fallback"
-                );
-            }
-            Some(_) => {}
-        }
-
+        Self::trace_tile(
+            "magnify lens",
+            buffer,
+            target_page.page_idx,
+            magnify_bucket,
+            tile_id,
+        );
+        let draw_rect = Rectangle {
+            x: draw_x,
+            y: draw_y,
+            width: zoomed_width,
+            height: zoomed_height,
+        };
         let page_key = buffer.page_key(target_page.page_idx);
         let crop_uv = self.engine.page_crop_uv(&page_key);
         let mut pages = vec![DrawPageQuad {
             tile_id,
-            rect: Rectangle {
-                x: draw_x,
-                y: draw_y,
-                width: zoomed_width,
-                height: zoomed_height,
-            },
+            rect: draw_rect,
             uv_rect: crop_uv,
             shader_mode: view.shader,
         }];
@@ -628,12 +524,7 @@ impl LeafApp {
             &page_key,
             &view,
             crop_uv,
-            Rectangle {
-                x: draw_x,
-                y: draw_y,
-                width: zoomed_width,
-                height: zoomed_height,
-            },
+            draw_rect,
         ));
 
         let mut program = ViewportProgram::from_palette(
@@ -648,12 +539,7 @@ impl LeafApp {
         program.wheel_zoom_step = self.engine.config().raw.view.wheel_zoom_step;
         program.pages = pages;
         program.frame_rects = vec![DrawSolidRect {
-            rect: Rectangle {
-                x: draw_x,
-                y: draw_y,
-                width: zoomed_width,
-                height: zoomed_height,
-            },
+            rect: draw_rect,
             color: ui.palette.page_frame.to_array(),
             border_color: None,
         }];

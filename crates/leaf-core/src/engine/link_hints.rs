@@ -9,11 +9,7 @@ impl AppState {
         if let Some(lib) = self.active_pane().library() {
             let keys = lib.visible_item_keys(viewport_w, viewport_h);
             if keys.is_empty() {
-                self.push_toast(
-                    NotifySeverity::Info,
-                    "No visible books",
-                    "No library items on screen to hint",
-                );
+                self.toast_info("No visible books", "No library items on screen to hint");
                 return;
             }
             let labels =
@@ -53,11 +49,7 @@ impl AppState {
             return;
         }
         let Some(buffer_id) = buffer_id else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "No open buffer",
-                "Open a document to follow links",
-            );
+            self.toast_warn("No open buffer", "Open a document to follow links");
             return;
         };
 
@@ -123,8 +115,7 @@ impl AppState {
         }
 
         if candidates.is_empty() {
-            self.push_toast(
-                NotifySeverity::Info,
+            self.toast_info(
                 "No visible links or images",
                 "No hyperlinks or images found on visible pages",
             );
@@ -218,8 +209,7 @@ impl AppState {
                 return;
             };
             if buffer.version() != version {
-                self.push_toast(
-                    NotifySeverity::Warn,
+                self.toast_warn(
                     "Image copy failed",
                     "Document changed since the hint was shown",
                 );
@@ -259,8 +249,7 @@ impl AppState {
                 });
             if let Err(err) = spawn_result {
                 tracing::error!(?pane_id, page = page + 1, %err, "failed to spawn image copy thread");
-                self.push_toast(
-                    NotifySeverity::Warn,
+                self.toast_warn(
                     "Image copy failed",
                     "Could not start the image rasterizer thread",
                 );

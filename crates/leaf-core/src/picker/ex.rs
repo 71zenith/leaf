@@ -193,7 +193,6 @@ fn resolve_ex_page_jump(token: &str, buffer: Option<&Buffer>) -> Option<PickerCa
         }
     }
 
-    // Fall back to a 1-based physical page number.
     if let Ok(page) = token.parse::<usize>()
         && page >= 1
         && page <= total

@@ -24,11 +24,11 @@ nix develop --command bash scripts/release.sh          # clean + check + optimiz
 
 Always build in release mode (`--release`) after making changes and clean stale build artifacts (`cargo clean` or `scripts/release.sh`) to keep `target/` minimal. The release profile uses high optimization (`opt-level = 3`, `lto = "thin"`, `panic = "abort"`, `strip = "symbols"`).
 
-Completion bar: `check: OK` after the final edit. For UI-visible changes, also run a screenshot smoke via `LEAF_BOOT_COMMANDS` / `LEAF_SCREENSHOT_AFTER_MS` (behind the `qa-harness` feature). Update `CHANGELOG.md` for user-visible releases.
+Completion bar: `check: OK` after the final edit. For UI-visible changes, also run `just e2e` (which captures a screenshot via `--ipc` `render.screenshot`). Update `CHANGELOG.md` for user-visible releases.
 
 ## UI direction
 
-- **Geometry & palette:** 0px border radius and physical 1px straight hairlines everywhere; flat `base01` cards with no gradients, drop shadows, glassmorphism, colored mode pills, or footer chrome. Swap-friendly Base16 monochrome (`defaults/themes/base16_mono.toml`): chrome `base00`/`base01`, hairlines `base03`, secondary text `base04`, primary `base05`, emphasis `base06`. Ration accents: `base0D` (active pane/progress, links, groups, fuzzy hits), `base0B`, `base0A`, `base08` (also app icon).
+- **Geometry & palette:** 0px border radius and physical 1px straight hairlines everywhere; flat `base01` cards with no gradients, drop shadows, glassmorphism, colored mode pills, or footer chrome. Swap-friendly Base16 monochrome (`defaults/themes/Dark.toml`): chrome `base00`/`base01`, hairlines `base03`, secondary text `base04`, primary `base05`, emphasis `base06`. Ration accents: `base0D` (active pane/progress, links, groups, fuzzy hits), `base0B`, `base0A`, `base08` (also app icon).
 - **Typography & layout:** uses the system default monospace font (`theme.font_family = ""` → `Family::Monospace`, no bundled font binaries; optional override via `theme.font_family` or `theme.font_path`; sizes in `[theme.font_sizes]`). Spacing scale `4/6/10/14px`, slim header and statusline, compact picker rows, thin progress strip under the header with chapter ticks.
 - **Statusline:** plain uppercase mode token on the left; right-aligned numeric counters (search `M/N`, pending count, zoom, page numbers) that never truncate. Hovered links fill the left side and truncate first.
 - **Overlays:** tiered input — passive hints/notifications/peeks, exclusive modal pickers, scoped focus floats. Pickers truncate annotations at the end so the head stays visible.

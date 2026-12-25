@@ -1,6 +1,6 @@
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{column, container, mouse_area, row, shader, text};
+use iced::widget::{column, container, mouse_area, row, shader};
 use iced::{Element, Length, Rectangle};
 
 use leaf_core::buffer::Buffer;
@@ -10,7 +10,7 @@ use leaf_core::render::TileId;
 
 use crate::theme::{UiTheme, to_iced_color};
 use crate::viewport::{DrawPageQuad, DrawSolidRect, ViewportProgram};
-use crate::widgets::{sharp_card_style, solid_fill};
+use crate::widgets::{label, sharp_card_style, solid_fill};
 
 use super::{LeafApp, Message};
 
@@ -86,10 +86,8 @@ impl LeafApp {
                 let cached_id = self.engine.best_available_tile_id(&req_id);
                 if cached_id.is_none() {
                     tracing::trace!(
-                        buffer_id = ?map.buffer_id,
-                        page = page_idx,
-                        epoch = ?buffer.reload_epoch,
-                        zoom_bucket = PAGE_MAP_ZOOM_BUCKET,
+                        buffer_id = ?map.buffer_id, page = page_idx,
+                        epoch = ?buffer.reload_epoch, zoom_bucket = PAGE_MAP_ZOOM_BUCKET,
                         "page map thumbnail tile miss"
                     );
                 }
@@ -101,7 +99,6 @@ impl LeafApp {
                     self.modifiers,
                     Message::Viewport,
                 );
-                // Fit page inside (thumb_w, thumb_h) preserving its true aspect ratio.
                 let page_sz = buffer.page_sizes[page_idx as usize];
                 let page_aspect = (page_sz.width / page_sz.height.max(1.0)).clamp(0.25, 4.0);
                 let cell_aspect = (thumb_w / thumb_h.max(1.0)).max(0.01);
@@ -150,13 +147,12 @@ impl LeafApp {
                 } else {
                     card_bg
                 };
-                let footer = container(
-                    text(format!("{}", page_idx + 1))
-                        .font(if is_selected { bold_font } else { font })
-                        .size(ui.sizes.caption)
-                        .color(label_color)
-                        .wrapping(text::Wrapping::None),
-                )
+                let footer = container(label(
+                    format!("{}", page_idx + 1),
+                    if is_selected { bold_font } else { font },
+                    ui.sizes.caption,
+                    label_color,
+                ))
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .align_x(Horizontal::Center)

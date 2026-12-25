@@ -345,7 +345,6 @@ impl KeyResolver {
     }
 
     pub fn feed(&mut self, token: &str, trie: &KeyTrie, mode: InputMode) -> KeyResolution {
-        // Numeric count prefix before entering a chord.
         if self.pending_tokens.is_empty()
             && token.len() == 1
             && let Some(ch) = token.chars().next()

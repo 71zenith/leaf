@@ -68,7 +68,6 @@ impl AppState {
         if out.is_empty() {
             return 0;
         }
-        // Record with the active pane's buffer (selection's buffer).
         self.yank_to_clipboard(out, effects)
     }
 
@@ -82,7 +81,6 @@ impl AppState {
                 .as_ref()
                 .is_some_and(|v| v.kind == VisualKind::Line);
         if linewise {
-            // Expand to whole lines (zathura visual_yank_selection(lines=true)).
             let Some(v) = self.visual.as_ref() else {
                 return;
             };
@@ -101,11 +99,7 @@ impl AppState {
         let yank_chars = self.visual_copy_range(first, last, false, effects);
         if yank_chars > 0 {
             tracing::debug!(yank_chars, linewise, "yanked visual selection");
-            self.push_toast(
-                NotifySeverity::Ok,
-                "Yanked selection",
-                format!("{yank_chars} chars"),
-            );
+            self.toast_ok("Yanked selection", format!("{yank_chars} chars"));
         }
         self.exit_visual();
     }

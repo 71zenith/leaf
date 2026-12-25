@@ -4,10 +4,10 @@ use iced::advanced::widget::{Meta, Tree, Widget};
 use iced::advanced::{Renderer as _, renderer};
 use iced::alignment::{Alignment, Horizontal, Vertical};
 use iced::mouse;
-use iced::widget::{column, container, mouse_area, row, space, text};
+use iced::widget::{column, container, mouse_area, row, space};
 use iced::{Border, Color, Element, Length, Rectangle, Shadow, Size};
 
-use super::solid_fill;
+use super::{h_fill, h_gap, label, solid_fill};
 use crate::theme::{SPACING_LG, SPACING_MD, SPACING_XS, UiTheme, to_iced_color};
 
 pub fn header_bar<'a, M: Clone + 'a>(
@@ -34,16 +34,14 @@ pub fn header_bar<'a, M: Clone + 'a>(
     let mut bar = row![].align_y(Vertical::Center);
     if let Some(title) = title {
         let title_str = super::truncate_ellipsis(title, max_title_chars);
-        bar = bar.push(
-            text(title_str)
-                .font(font)
-                .size(theme.sizes.chrome)
-                .color(to_iced_color(palette.base05))
-                .wrapping(text::Wrapping::None)
-                ._boxed(),
-        );
+        bar = bar.push(label(
+            title_str,
+            font,
+            theme.sizes.chrome,
+            to_iced_color(palette.base05),
+        ));
     }
-    bar = bar.push(space::horizontal().width(Length::Fill)._boxed());
+    bar = bar.push(h_fill());
 
     // Squared 3px dots render in any font and fit the header height, where text
     // glyphs would clip at the container edge.
@@ -80,23 +78,17 @@ pub fn header_bar<'a, M: Clone + 'a>(
             .max(10.0) as usize;
         let ch_str = super::truncate_ellipsis(ch, max_ch_chars);
         bar = bar.push(
-            mouse_area(
-                text(ch_str)
-                    .font(font)
-                    .size(theme.sizes.chrome)
-                    .color(to_iced_color(palette.base04))
-                    .wrapping(text::Wrapping::None),
-            )
+            mouse_area(label(
+                ch_str,
+                font,
+                theme.sizes.chrome,
+                to_iced_color(palette.base04),
+            ))
             .on_press(on_chapter.clone())
             ._boxed(),
         );
     }
-    bar = bar.push(
-        space::horizontal()
-            .width(Length::Fixed(SPACING_LG))
-            ._boxed(),
-    );
-    bar = bar.push(menu_button);
+    bar = bar.push(h_gap(SPACING_LG)).push(menu_button);
 
     let background = to_iced_color(palette.base01);
     container(bar)

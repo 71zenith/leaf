@@ -101,12 +101,6 @@ pub enum Message {
     IpcRequest(ipc_server::IpcEnvelope),
     IpcScreenshotCaptured(u64, window::Screenshot),
     IpcWaitIdleReady(u64),
-    #[cfg(feature = "qa-harness")]
-    TakeScreenshot(PathBuf),
-    #[cfg(feature = "qa-harness")]
-    ScreenshotCaptured(PathBuf, window::Screenshot),
-    #[cfg(feature = "qa-harness")]
-    QaBootSegment(String),
 }
 
 pub struct LeafApp {
@@ -420,7 +414,6 @@ impl LeafApp {
                 self.apply_effects()
             }
             Message::PickerHoverRow(idx) => {
-                // Hover drives the same path as keyboard (live preview).
                 self.move_picker_selection_to(idx, true);
                 self.engine.stage_visible_gpu_tiles(false);
                 self.apply_effects()
@@ -475,7 +468,6 @@ impl LeafApp {
                     return Task::none();
                 }
                 self.engine.edit_picker_query(edit);
-                // Drain a possible ScheduleSearchDebounce effect so the timer task spawns.
                 self.apply_effects()
             }
             Message::PickerIgnoreInput(pasted) => {
@@ -525,11 +517,7 @@ impl LeafApp {
                     if let Some(parent) = out_path.parent()
                         && let Err(err) = std::fs::create_dir_all(parent)
                     {
-                        tracing::warn!(
-                            parent = %parent.display(),
-                            %err,
-                            "failed to create IPC screenshot parent directory"
-                        );
+                        tracing::warn!(parent = %parent.display(), %err, "failed to create IPC screenshot parent directory");
                     }
                     let resp = match leaf_core::buffer::save_rgba_png(
                         &out_path,
@@ -538,12 +526,7 @@ impl LeafApp {
                         &shot.rgba,
                     ) {
                         Ok(()) => {
-                            tracing::info!(
-                                path = %out_path.display(),
-                                width = shot.size.width,
-                                height = shot.size.height,
-                                "IPC screenshot saved"
-                            );
+                            tracing::info!(path = %out_path.display(), width = shot.size.width, height = shot.size.height, "IPC screenshot saved");
                             leaf_core::ipc::IpcResponse::ok(
                                 id,
                                 serde_json::json!({
@@ -581,51 +564,6 @@ impl LeafApp {
                     }
                 }
                 Task::none()
-            }
-            #[cfg(feature = "qa-harness")]
-            Message::TakeScreenshot(out_path) => {
-                if let Some(wid) = self.window_id {
-                    return window::screenshot(wid)
-                        .map(move |shot| Message::ScreenshotCaptured(out_path.clone(), shot));
-                }
-                self.engine.shutdown_flush();
-                iced::exit()
-            }
-            #[cfg(feature = "qa-harness")]
-            Message::QaBootSegment(segment) => {
-                Self::apply_qa_segment(&mut self.engine, &segment);
-                let task = self.apply_effects();
-                self.focus_picker_if_open(task)
-            }
-            #[cfg(feature = "qa-harness")]
-            Message::ScreenshotCaptured(out_path, shot) => {
-                if let Some(parent) = out_path.parent()
-                    && let Err(err) = std::fs::create_dir_all(parent)
-                {
-                    tracing::warn!(
-                        parent = %parent.display(),
-                        %err,
-                        "failed to create QA screenshot parent directory"
-                    );
-                }
-                match leaf_core::buffer::save_rgba_png(
-                    &out_path,
-                    shot.size.width,
-                    shot.size.height,
-                    &shot.rgba,
-                ) {
-                    Ok(()) => tracing::info!(
-                        path = %out_path.display(),
-                        width = shot.size.width,
-                        height = shot.size.height,
-                        "QA screenshot saved"
-                    ),
-                    Err(err) => {
-                        tracing::error!(path = %out_path.display(), %err, "failed to save screenshot");
-                    }
-                }
-                self.engine.shutdown_flush();
-                iced::exit()
             }
         }
     }
@@ -680,14 +618,12 @@ impl LeafApp {
 
         let mut layers: Vec<Element<'_, Message>> = vec![base_column._boxed()];
 
-        // Tier 1: Passive `which-key` (never shown when modal picker is open).
         if self.engine.picker().is_none()
             && let Some((prefix, entries)) = self.engine.input_router().resolver.active_which_key()
         {
             layers.push(which_key_popup(ui, prefix, entries, self.window_size.width));
         }
 
-        // Tier 2: Exclusive Modal Unified Picker.
         if let Some(picker) = &self.engine.picker() {
             let search_badge = matches!(
                 picker.source,
@@ -716,7 +652,6 @@ impl LeafApp {
             ));
         }
 
-        // Tier 1: Left-Strip Notifications ([general] toast_position).
         if !self.engine.toasts().items().is_empty() {
             layers.push(notification_stack(
                 ui,
@@ -726,7 +661,6 @@ impl LeafApp {
             ));
         }
 
-        // Light translucent drag-and-drop overlay with crisp base0d border.
         if self.file_hovered {
             let accent = to_iced_color(ui.palette.base0d);
             let wash = iced::Color::from_rgba(1.0, 1.0, 1.0, 0.14);

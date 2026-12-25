@@ -1,47 +1,54 @@
 use super::{ConfigFile, clamp_finite};
 
+fn clamp_f32(dst: &mut f32, default: f32, lo: f32, hi: f32, key: &str) {
+    let orig = *dst;
+    let next = clamp_finite(orig, default, lo, hi);
+    if next != orig {
+        tracing::warn!(
+            key,
+            original = orig,
+            clamped = next,
+            "config value out of range or non-finite; clamped"
+        );
+    }
+    *dst = next;
+}
+
+fn reset_if_empty(dst: &mut String, default: &str, key: &str, msg: &str) {
+    let trimmed = dst.trim();
+    if trimmed.is_empty() {
+        tracing::warn!(key, fallback = %default, "{msg}");
+        *dst = default.to_owned();
+    } else if trimmed.len() != dst.len() {
+        *dst = trimmed.to_owned();
+    }
+}
+
 impl ConfigFile {
     /// Clamp non-finite or extreme numeric fields at load so typos cannot poison layout or timers.
     pub fn sanitize(&mut self) {
         // Non-finite fallbacks come from the embedded defaults, never literals here.
         let defaults = ConfigFile::default();
         macro_rules! clamp {
-            ($sec:ident . $field:ident, $lo:expr, $hi:expr) => {{
-                let orig = self.$sec.$field;
-                let next = clamp_finite(orig, defaults.$sec.$field, $lo, $hi);
-                if next != orig {
-                    tracing::warn!(
-                        key = concat!(stringify!($sec), ".", stringify!($field)),
-                        original = orig,
-                        clamped = next,
-                        "config value out of range or non-finite; clamped"
-                    );
-                }
-                self.$sec.$field = next;
-            }};
+            ($sec:ident . $field:ident, $lo:expr, $hi:expr) => {
+                clamp_f32(
+                    &mut self.$sec.$field,
+                    defaults.$sec.$field,
+                    $lo,
+                    $hi,
+                    concat!(stringify!($sec), ".", stringify!($field)),
+                );
+            };
         }
         macro_rules! clamp_font {
             ($($field:ident),+ $(,)?) => {
-                $(
-                    {
-                        let orig = self.theme.font_sizes.$field;
-                        let next = clamp_finite(
-                            orig,
-                            defaults.theme.font_sizes.$field,
-                            6.0,
-                            64.0,
-                        );
-                        if next != orig {
-                            tracing::warn!(
-                                key = concat!("theme.font_sizes.", stringify!($field)),
-                                original = orig,
-                                clamped = next,
-                                "config value out of range or non-finite; clamped"
-                            );
-                        }
-                        self.theme.font_sizes.$field = next;
-                    }
-                )+
+                $(clamp_f32(
+                    &mut self.theme.font_sizes.$field,
+                    defaults.theme.font_sizes.$field,
+                    6.0,
+                    64.0,
+                    concat!("theme.font_sizes.", stringify!($field)),
+                );)+
             };
         }
         macro_rules! clamp_int {
@@ -60,16 +67,7 @@ impl ConfigFile {
             }};
         }
 
-        let orig_wk = self.general.which_key_delay_ms;
-        self.general.which_key_delay_ms = orig_wk.min(10_000);
-        if self.general.which_key_delay_ms != orig_wk {
-            tracing::warn!(
-                key = "general.which_key_delay_ms",
-                original = orig_wk,
-                clamped = self.general.which_key_delay_ms,
-                "config value out of range; clamped"
-            );
-        }
+        clamp_int!(general.which_key_delay_ms, 0, 10_000);
         if self.general.hint_chars.trim().chars().count() < 4 {
             tracing::warn!(
                 key = "general.hint_chars",
@@ -110,41 +108,26 @@ impl ConfigFile {
         clamp!(epub.font_size, 4.0, 128.0);
 
         clamp_int!(render.worker_threads, 1, 4);
-        let orig_pf = self.render.prefetch_pages;
-        self.render.prefetch_pages = orig_pf.min(64);
-        if self.render.prefetch_pages != orig_pf {
-            tracing::warn!(
-                key = "render.prefetch_pages",
-                original = orig_pf,
-                clamped = self.render.prefetch_pages,
-                "config value out of range; clamped"
-            );
-        }
+        clamp_int!(render.prefetch_pages, 0, 64);
         clamp_int!(render.vram_budget_mb, 32, 8192);
         clamp_int!(render.ram_budget_mb, 32, 8192);
 
         clamp!(calibre.card_width, 110.0, 280.0);
         clamp_int!(discord.debounce_secs, 1, 300);
         clamp_int!(dict.max_phrase_words, 1, 8);
-        self.dict.ocr_pipe = self.dict.ocr_pipe.trim().to_owned();
-        if self.dict.ocr_pipe.is_empty() {
-            tracing::warn!(
-                key = "dict.ocr_pipe",
-                fallback = %defaults.dict.ocr_pipe,
-                "empty ocr_pipe; resetting to default"
-            );
-            self.dict.ocr_pipe = defaults.dict.ocr_pipe.clone();
-        }
+        reset_if_empty(
+            &mut self.dict.ocr_pipe,
+            &defaults.dict.ocr_pipe,
+            "dict.ocr_pipe",
+            "empty ocr_pipe; resetting to default",
+        );
 
-        self.tts.voice = self.tts.voice.trim().to_owned();
-        if self.tts.voice.is_empty() {
-            tracing::warn!(
-                key = "tts.voice",
-                fallback = %defaults.tts.voice,
-                "empty tts.voice; resetting to default"
-            );
-            self.tts.voice = defaults.tts.voice.clone();
-        }
+        reset_if_empty(
+            &mut self.tts.voice,
+            &defaults.tts.voice,
+            "tts.voice",
+            "empty tts.voice; resetting to default",
+        );
         clamp!(tts.speed, 0.5, 2.0);
         clamp!(tts.volume, 0.0, 2.0);
         clamp_int!(tts.default_sleep_minutes, 1, 480);

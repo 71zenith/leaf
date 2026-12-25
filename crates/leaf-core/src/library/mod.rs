@@ -114,8 +114,7 @@ impl LibraryItem {
 
     pub fn title(&self) -> &str {
         match &self.kind {
-            LibraryItemKind::Calibre { title, .. } => title,
-            LibraryItemKind::Local { title, .. } => title,
+            LibraryItemKind::Calibre { title, .. } | LibraryItemKind::Local { title, .. } => title,
         }
     }
 
@@ -218,44 +217,34 @@ impl LibraryItem {
     }
 
     pub fn grid_subtitle(&self, section: SectionKind, priority: &[String]) -> String {
-        match (&self.kind, section) {
-            (
-                LibraryItemKind::Calibre {
-                    series_index,
-                    authors,
-                    ..
-                },
-                SectionKind::NamedSeries,
-            ) => {
-                if let Some(idx) = series_index {
-                    Self::format_vol_number(*idx)
-                } else if !authors.is_empty() {
-                    authors.join(", ")
-                } else {
-                    self.primary_format_str(priority).to_owned()
+        match &self.kind {
+            LibraryItemKind::Calibre {
+                series_index,
+                authors,
+                ..
+            } => {
+                if section == SectionKind::NamedSeries
+                    && let Some(idx) = series_index
+                {
+                    return Self::format_vol_number(*idx);
                 }
-            }
-            (LibraryItemKind::Calibre { authors, .. }, _) => {
                 if !authors.is_empty() {
                     authors.join(", ")
                 } else {
                     self.primary_format_str(priority).to_owned()
                 }
             }
-            (
-                LibraryItemKind::Local {
-                    format,
-                    missing_on_disk,
-                    ..
-                },
-                _,
-            ) => {
-                if *missing_on_disk {
-                    format!("{} · [MISSING]", format.as_str())
-                } else {
-                    let pct = (self.progress * 100.0).round() as u32;
-                    format!("{} · {pct}%", format.as_str())
-                }
+            LibraryItemKind::Local {
+                format,
+                missing_on_disk,
+                ..
+            } if *missing_on_disk => format!("{} · [MISSING]", format.as_str()),
+            LibraryItemKind::Local { format, .. } => {
+                format!(
+                    "{} · {}%",
+                    format.as_str(),
+                    (self.progress * 100.0).round() as u32
+                )
             }
         }
     }
@@ -413,49 +402,71 @@ impl LibraryState {
         }
     }
 
+    fn row_height(&self) -> f32 {
+        match self.view_mode {
+            LibraryViewMode::Grid => self.grid_card_height() + LIBRARY_CARD_GAP,
+            LibraryViewMode::List => LIBRARY_LIST_ROW_H,
+        }
+    }
+
+    fn max_scroll(&self, pane_w: f32, eff_h: f32) -> f32 {
+        (self.total_content_height(pane_w) - eff_h).max(0.0)
+    }
+
+    fn visible_flat_items(&self) -> Vec<usize> {
+        self.visible_sections
+            .iter()
+            .flat_map(|s| s.items.iter().copied())
+            .collect()
+    }
+
+    fn sync_preferred_column(&mut self, cols: usize) {
+        if let Some(c) = self.selected_coords(cols) {
+            self.preferred_column = c.col_in_section;
+        }
+    }
+
+    fn select_with_col(&mut self, item_idx: usize, col: usize, pane_w: f32, pane_h: f32) {
+        self.select_item_index(item_idx);
+        self.preferred_column = col;
+        self.ensure_cursor_visible(pane_w, pane_h);
+    }
+
+    fn select_sync_col(&mut self, item_idx: usize, cols: usize, pane_w: f32, pane_h: f32) {
+        self.select_item_index(item_idx);
+        self.sync_preferred_column(cols);
+        self.ensure_cursor_visible(pane_w, pane_h);
+    }
+
     pub fn apply_filter(&mut self) {
         let q = self.filter_query.trim();
         if q.is_empty() {
             self.visible_sections = self.all_sections.clone();
         } else {
             let filter = ParsedLibraryFilter::parse(q);
-            let terms: Vec<String> = filter
-                .free_text
-                .split_whitespace()
-                .map(str::to_lowercase)
+            let terms = filter.free_text_terms();
+            let matched: HashSet<usize> = self
+                .all_items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| filter.matches_item(item, &terms))
+                .map(|(idx, _)| idx)
                 .collect();
-            let mut matched_set: HashSet<usize> = HashSet::new();
-            for (idx, item) in self.all_items.iter().enumerate() {
-                if !filter.matches_structured(item) {
-                    continue;
-                }
-                if !terms.is_empty() {
-                    let hay = item.search_haystack.to_lowercase();
-                    if !terms.iter().all(|t| hay.contains(t.as_str())) {
-                        continue;
-                    }
-                }
-                matched_set.insert(idx);
-            }
             self.visible_sections = self
                 .all_sections
                 .iter()
-                .filter_map(|section| {
-                    let filtered: Vec<usize> = section
+                .filter_map(|s| {
+                    let items: Vec<usize> = s
                         .items
                         .iter()
                         .copied()
-                        .filter(|idx| matched_set.contains(idx))
+                        .filter(|idx| matched.contains(idx))
                         .collect();
-                    if filtered.is_empty() {
-                        None
-                    } else {
-                        Some(LibrarySection {
-                            name: section.name.clone(),
-                            kind: section.kind,
-                            items: filtered,
-                        })
-                    }
+                    (!items.is_empty()).then(|| LibrarySection {
+                        name: s.name.clone(),
+                        kind: s.kind,
+                        items,
+                    })
                 })
                 .collect();
         }
@@ -531,10 +542,7 @@ impl LibraryState {
 
         let mut out = Vec::new();
         let mut y = 8.0_f32;
-        let row_h = match self.view_mode {
-            LibraryViewMode::Grid => self.grid_card_height() + LIBRARY_CARD_GAP,
-            LibraryViewMode::List => LIBRARY_LIST_ROW_H,
-        };
+        let row_h = self.row_height();
 
         for section in &self.visible_sections {
             if section.items.is_empty() {
@@ -616,17 +624,16 @@ impl LibraryState {
 
     /// Clamp scroll into range without moving toward cursor (restore at new pane size).
     pub fn clamp_scroll(&mut self, pane_w: f32, pane_h: f32) {
-        let eff_h = pane_h.max(40.0);
-        let max_scroll = (self.total_content_height(pane_w) - eff_h).max(0.0);
-        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        self.scroll_y = self
+            .scroll_y
+            .clamp(0.0, self.max_scroll(pane_w, pane_h.max(40.0)));
     }
 
     pub fn ensure_cursor_visible(&mut self, pane_w: f32, pane_h: f32) {
         let eff_h = pane_h.max(40.0);
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
-        let total_h = self.total_content_height(pane_w);
-        let max_scroll = (total_h - eff_h).max(0.0);
+        let max_scroll = self.max_scroll(pane_w, eff_h);
         if let Some(sel_idx) = self.selected_coords(cols).map(|c| c.item_idx)
             && let Some(row) = rows.iter().find(|r| r.items.contains(&sel_idx))
         {
@@ -653,20 +660,15 @@ impl LibraryState {
             return;
         };
         if self.view_mode == LibraryViewMode::List {
-            if let Some(first_idx) = self.visible_sections[c.section_idx].items.first().copied() {
-                self.select_item_index(first_idx);
-                self.preferred_column = 0;
-                self.ensure_cursor_visible(pane_w, pane_h);
+            if let Some(&first_idx) = self.visible_sections[c.section_idx].items.first() {
+                self.select_with_col(first_idx, 0, pane_w, pane_h);
             }
             return;
         }
         if c.col_in_section > 0 {
-            let section = &self.visible_sections[c.section_idx];
             let target_pos = c.row_in_section * cols + (c.col_in_section - 1);
-            if let Some(&idx) = section.items.get(target_pos) {
-                self.select_item_index(idx);
-                self.preferred_column = c.col_in_section - 1;
-                self.ensure_cursor_visible(pane_w, pane_h);
+            if let Some(&idx) = self.visible_sections[c.section_idx].items.get(target_pos) {
+                self.select_with_col(idx, c.col_in_section - 1, pane_w, pane_h);
             }
         }
     }
@@ -680,21 +682,17 @@ impl LibraryState {
         let Some(c) = self.selected_coords(cols) else {
             return false;
         };
-        let section = &self.visible_sections[c.section_idx];
-        let next_column = c.col_in_section + 1;
-        if next_column < cols {
-            let target_pos = c.row_in_section * cols + next_column;
-            if let Some(&idx) = section.items.get(target_pos) {
-                self.select_item_index(idx);
-                self.preferred_column = next_column;
-                self.ensure_cursor_visible(pane_w, pane_h);
+        let next_col = c.col_in_section + 1;
+        if next_col < cols {
+            let target_pos = c.row_in_section * cols + next_col;
+            if let Some(&idx) = self.visible_sections[c.section_idx].items.get(target_pos) {
+                self.select_with_col(idx, next_col, pane_w, pane_h);
             }
         }
         false
     }
 
-    /// `j`: down one row, preserving `preferred_column` across ragged series boundaries.
-    pub fn move_down(&mut self, count: usize, pane_w: f32, pane_h: f32) {
+    fn move_row(&mut self, count: usize, down: bool, pane_w: f32, pane_h: f32) {
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
         if rows.is_empty() {
@@ -707,111 +705,77 @@ impl LibraryState {
             }
             return;
         };
-        let Some(cur_flat_row) = rows.iter().position(|r| r.items.contains(&c.item_idx)) else {
+        let Some(cur_row) = rows.iter().position(|r| r.items.contains(&c.item_idx)) else {
             return;
         };
-        let target_flat_row = (cur_flat_row + count.max(1)).min(rows.len() - 1);
-        let target_row = &rows[target_flat_row];
-        if target_row.items.is_empty() {
-            return;
+        let step = count.max(1);
+        let target_idx = if down {
+            (cur_row + step).min(rows.len() - 1)
+        } else {
+            cur_row.saturating_sub(step)
+        };
+        let target_row = &rows[target_idx];
+        if !target_row.items.is_empty() {
+            let col = self.preferred_column.min(target_row.items.len() - 1);
+            self.select_item_index(target_row.items[col]);
+            self.ensure_cursor_visible(pane_w, pane_h);
         }
-        let target_column = self.preferred_column.min(target_row.items.len() - 1);
-        self.select_item_index(target_row.items[target_column]);
-        self.ensure_cursor_visible(pane_w, pane_h);
+    }
+
+    /// `j`: down one row, preserving `preferred_column` across ragged series boundaries.
+    pub fn move_down(&mut self, count: usize, pane_w: f32, pane_h: f32) {
+        self.move_row(count, true, pane_w, pane_h);
     }
 
     /// `k`: up one row, preserving `preferred_column` across ragged series boundaries.
     pub fn move_up(&mut self, count: usize, pane_w: f32, pane_h: f32) {
-        let cols = self.cols_for_width(pane_w);
-        let rows = self.flat_rows(cols);
-        if rows.is_empty() {
-            return;
+        self.move_row(count, false, pane_w, pane_h);
+    }
+
+    fn jump_to_section(&mut self, target_sec: usize, pane_w: f32, pane_h: f32) {
+        if let Some(&idx) = self.visible_sections[target_sec].items.first() {
+            self.select_with_col(idx, 0, pane_w, pane_h);
         }
-        let Some(c) = self.selected_coords(cols) else {
-            if let Some(&first) = rows[0].items.first() {
-                self.select_item_index(first);
-                self.ensure_cursor_visible(pane_w, pane_h);
-            }
-            return;
-        };
-        let Some(cur_flat_row) = rows.iter().position(|r| r.items.contains(&c.item_idx)) else {
-            return;
-        };
-        let target_flat_row = cur_flat_row.saturating_sub(count.max(1));
-        let target_row = &rows[target_flat_row];
-        if target_row.items.is_empty() {
-            return;
-        }
-        let target_column = self.preferred_column.min(target_row.items.len() - 1);
-        self.select_item_index(target_row.items[target_column]);
-        self.ensure_cursor_visible(pane_w, pane_h);
     }
 
     pub fn prev_section(&mut self, count: usize, pane_w: f32, pane_h: f32) {
         if self.visible_sections.is_empty() {
             return;
         }
-        let cols = self.cols_for_width(pane_w);
-        let cur_sec = self
-            .selected_coords(cols)
-            .map(|c| c.section_idx)
-            .unwrap_or(0);
+        let coords = self.selected_coords(self.cols_for_width(pane_w));
+        let cur_sec = coords.as_ref().map_or(0, |c| c.section_idx);
         let cur_first = self.visible_sections[cur_sec].items.first().copied();
-        let target_sec = if count <= 1
-            && self
-                .selected_coords(cols)
-                .is_some_and(|c| Some(c.item_idx) != cur_first)
-        {
+        let target = if count <= 1 && coords.is_some_and(|c| Some(c.item_idx) != cur_first) {
             cur_sec
         } else {
             cur_sec.saturating_sub(count.max(1))
         };
-        if let Some(&idx) = self.visible_sections[target_sec].items.first() {
-            self.select_item_index(idx);
-            self.preferred_column = 0;
-            self.ensure_cursor_visible(pane_w, pane_h);
-        }
+        self.jump_to_section(target, pane_w, pane_h);
     }
 
     pub fn next_section(&mut self, count: usize, pane_w: f32, pane_h: f32) {
         if self.visible_sections.is_empty() {
             return;
         }
-        let cols = self.cols_for_width(pane_w);
         let cur_sec = self
-            .selected_coords(cols)
-            .map(|c| c.section_idx)
-            .unwrap_or(0);
-        let target_sec = (cur_sec + count.max(1)).min(self.visible_sections.len() - 1);
-        if let Some(&idx) = self.visible_sections[target_sec].items.first() {
-            self.select_item_index(idx);
-            self.preferred_column = 0;
-            self.ensure_cursor_visible(pane_w, pane_h);
-        }
+            .selected_coords(self.cols_for_width(pane_w))
+            .map_or(0, |c| c.section_idx);
+        let target = (cur_sec + count.max(1)).min(self.visible_sections.len() - 1);
+        self.jump_to_section(target, pane_w, pane_h);
     }
 
     pub fn goto_first(&mut self, count: Option<u32>, pane_w: f32, pane_h: f32) {
         let cols = self.cols_for_width(pane_w);
         if let Some(n) = count {
-            let target_flat = n.saturating_sub(1) as usize;
-            let flat: Vec<usize> = self
-                .visible_sections
-                .iter()
-                .flat_map(|s| s.items.iter().copied())
-                .collect();
-            if let Some(&idx) = flat.get(target_flat).or_else(|| flat.last()) {
-                self.select_item_index(idx);
-                if let Some(c) = self.selected_coords(cols) {
-                    self.preferred_column = c.col_in_section;
-                }
-                self.ensure_cursor_visible(pane_w, pane_h);
+            let flat = self.visible_flat_items();
+            let target = n.saturating_sub(1) as usize;
+            if let Some(&idx) = flat.get(target).or_else(|| flat.last()) {
+                self.select_sync_col(idx, cols, pane_w, pane_h);
             }
             return;
         }
         if let Some(&first) = self.visible_sections.first().and_then(|s| s.items.first()) {
-            self.select_item_index(first);
-            self.preferred_column = 0;
-            self.ensure_cursor_visible(pane_w, pane_h);
+            self.select_with_col(first, 0, pane_w, pane_h);
         }
     }
 
@@ -822,11 +786,7 @@ impl LibraryState {
         }
         let cols = self.cols_for_width(pane_w);
         if let Some(&last) = self.visible_sections.last().and_then(|s| s.items.last()) {
-            self.select_item_index(last);
-            if let Some(c) = self.selected_coords(cols) {
-                self.preferred_column = c.col_in_section;
-            }
-            self.ensure_cursor_visible(pane_w, pane_h);
+            self.select_sync_col(last, cols, pane_w, pane_h);
         }
     }
 
@@ -835,6 +795,7 @@ impl LibraryState {
         let cols = self.cols_for_width(pane_w);
         let vis_top = self.scroll_y;
         let vis_bot = self.scroll_y + pane_h.max(1.0);
+        let row_h = self.row_height();
         let mut y_cursor = 6.0f32; // SPACING_SM
         let mut out = Vec::new();
         for section in &self.visible_sections {
@@ -845,10 +806,6 @@ impl LibraryState {
             if self.view_mode == LibraryViewMode::Grid {
                 y_cursor += 6.0;
             }
-            let row_h = match self.view_mode {
-                LibraryViewMode::Grid => self.grid_card_height() + LIBRARY_CARD_GAP,
-                LibraryViewMode::List => LIBRARY_LIST_ROW_H,
-            };
             for chunk in section.items.chunks(cols) {
                 let row_top = y_cursor;
                 let row_bot = y_cursor + row_h;
@@ -856,9 +813,7 @@ impl LibraryState {
                 if row_bot <= vis_top || row_top >= vis_bot {
                     continue;
                 }
-                for &idx in chunk {
-                    out.push(self.all_items[idx].key.clone());
-                }
+                out.extend(chunk.iter().map(|&idx| self.all_items[idx].key.clone()));
             }
             y_cursor += 10.0; // SPACING_MD
         }
@@ -866,8 +821,7 @@ impl LibraryState {
     }
 
     pub fn scroll_by_wheel(&mut self, dy: f32, pane_w: f32, pane_h: f32) {
-        let max_scroll = (self.total_content_height(pane_w) - pane_h).max(0.0);
-        self.scroll_y = (self.scroll_y + dy).clamp(0.0, max_scroll);
+        self.scroll_y = (self.scroll_y + dy).clamp(0.0, self.max_scroll(pane_w, pane_h));
     }
 
     pub fn half_page_down(&mut self, pane_w: f32, pane_h: f32) {
@@ -884,23 +838,19 @@ impl LibraryState {
         if rows.is_empty() {
             return;
         }
-        let total_h = self.total_content_height(pane_w);
-        let max_scroll = (total_h - pane_h).max(0.0);
+        let max_scroll = self.max_scroll(pane_w, pane_h);
         self.scroll_y = if down {
             (self.scroll_y + delta).min(max_scroll)
         } else {
             (self.scroll_y - delta).max(0.0)
         };
 
-        // Keep cursor inside the visible band.
         if let Some(c) = self.selected_coords(cols)
             && let Some(row) = rows.iter().find(|r| r.items.contains(&c.item_idx))
+            && row.y_start + row.height > self.scroll_y
+            && row.y_start < self.scroll_y + pane_h
         {
-            let in_band =
-                row.y_start + row.height > self.scroll_y && row.y_start < self.scroll_y + pane_h;
-            if in_band {
-                return;
-            }
+            return;
         }
         let target_y = if down {
             self.scroll_y + 16.0
@@ -924,59 +874,39 @@ impl LibraryState {
         };
         tracing::debug!(view_mode = ?self.view_mode, "toggled library view mode");
         let cols = self.cols_for_width(pane_w);
-        if let Some(c) = self.selected_coords(cols) {
-            self.preferred_column = c.col_in_section;
-        }
+        self.sync_preferred_column(cols);
         self.ensure_cursor_visible(pane_w, pane_h);
     }
 
     /// Returns keys of visible items plus a 1-row prefetch buffer above & below.
     pub fn visible_item_keys_with_prefetch(&self, pane_w: f32, pane_h: f32) -> Vec<String> {
-        let cols = self.cols_for_width(pane_w);
-        let rows = self.flat_rows(cols);
-        let band_pad = match self.view_mode {
-            LibraryViewMode::Grid => self.grid_card_height() + LIBRARY_CARD_GAP,
-            LibraryViewMode::List => LIBRARY_LIST_ROW_H,
-        };
+        let rows = self.flat_rows(self.cols_for_width(pane_w));
+        let band_pad = self.row_height();
         let min_y = (self.scroll_y - band_pad).max(0.0);
         let max_y = self.scroll_y + pane_h + band_pad;
-        let mut keys = Vec::new();
-        for row in rows.iter() {
-            if row.y_start + row.height >= min_y && row.y_start <= max_y {
-                for &idx in &row.items {
-                    if let Some(item) = self.all_items.get(idx) {
-                        keys.push(item.key.clone());
-                    }
-                }
-            }
-        }
-        keys
+        rows.iter()
+            .filter(|row| row.y_start + row.height >= min_y && row.y_start <= max_y)
+            .flat_map(|row| row.items.iter().filter_map(|&idx| self.all_items.get(idx)))
+            .map(|item| item.key.clone())
+            .collect()
     }
 
     pub fn step_item(&mut self, forward: bool, pane_w: f32, pane_h: f32) {
-        let flat: Vec<usize> = self
-            .visible_sections
-            .iter()
-            .flat_map(|s| s.items.iter().copied())
-            .collect();
+        let flat = self.visible_flat_items();
         if flat.is_empty() {
             return;
         }
         let cols = self.cols_for_width(pane_w);
-        let cur_idx = self.selected_coords(cols).map(|c| c.item_idx);
-        let pos = cur_idx
-            .and_then(|ci| flat.iter().position(|&idx| idx == ci))
+        let pos = self
+            .selected_coords(cols)
+            .and_then(|c| flat.iter().position(|&idx| idx == c.item_idx))
             .unwrap_or(0);
         let next_pos = if forward {
             (pos + 1) % flat.len()
         } else {
             pos.checked_sub(1).unwrap_or(flat.len() - 1)
         };
-        self.select_item_index(flat[next_pos]);
-        if let Some(c) = self.selected_coords(cols) {
-            self.preferred_column = c.col_in_section;
-        }
-        self.ensure_cursor_visible(pane_w, pane_h);
+        self.select_sync_col(flat[next_pos], cols, pane_w, pane_h);
     }
 
     pub fn remove_local_item(&mut self, path: &Path) {
@@ -986,24 +916,12 @@ impl LibraryState {
             return;
         };
         // Neighbor in visible order: next item, else previous (never jump to first).
-        let visible: Vec<usize> = self
-            .visible_sections
-            .iter()
-            .flat_map(|s| s.items.iter().copied())
-            .filter(|&i| i != pos)
-            .collect();
-        let next_key = self
-            .visible_sections
-            .iter()
-            .flat_map(|s| s.items.iter().copied())
-            .position(|i| i == pos)
-            .and_then(|vpos| {
-                // `visible` excludes pos: visible[vpos] is next, visible[vpos-1] previous.
-                visible
-                    .get(vpos)
-                    .or_else(|| vpos.checked_sub(1).and_then(|p| visible.get(p)))
-            })
-            .map(|&i| self.all_items[i].key.clone());
+        let flat = self.visible_flat_items();
+        let next_key = flat.iter().position(|&i| i == pos).and_then(|vpos| {
+            flat.get(vpos + 1)
+                .or_else(|| vpos.checked_sub(1).and_then(|p| flat.get(p)))
+                .map(|&i| self.all_items[i].key.clone())
+        });
         self.all_items.remove(pos);
         for section in &mut self.all_sections {
             section.items.retain(|&i| i != pos);
@@ -1068,33 +986,41 @@ impl ParsedLibraryFilter {
         let mut rest = Vec::new();
         for tok in query.split_whitespace() {
             let lower = tok.to_ascii_lowercase();
-            if let Some(v) = lower.strip_prefix("author:") {
-                if !v.is_empty() {
-                    out.authors.push(v.to_owned());
-                }
-            } else if let Some(v) = lower.strip_prefix("series:") {
-                if !v.is_empty() {
-                    out.series.push(v.to_owned());
-                }
-            } else if let Some(v) = lower
-                .strip_prefix("fmt:")
-                .or_else(|| lower.strip_prefix("format:"))
-            {
-                if !v.is_empty() {
-                    out.formats.push(v.to_owned());
-                }
-            } else if matches!(lower.as_str(), "unread" | "is:unread") {
-                out.status = Some(LibraryReadStatus::Unread);
-            } else if matches!(lower.as_str(), "reading" | "is:reading") {
-                out.status = Some(LibraryReadStatus::Reading);
-            } else if matches!(lower.as_str(), "finished" | "is:finished") {
-                out.status = Some(LibraryReadStatus::Finished);
-            } else {
-                rest.push(tok);
+            match lower.split_once(':') {
+                Some(("author", v)) if !v.is_empty() => out.authors.push(v.to_owned()),
+                Some(("author", _)) => {}
+                Some(("series", v)) if !v.is_empty() => out.series.push(v.to_owned()),
+                Some(("series", _)) => {}
+                Some(("fmt" | "format", v)) if !v.is_empty() => out.formats.push(v.to_owned()),
+                Some(("fmt" | "format", _)) => {}
+                _ => match lower.as_str() {
+                    "unread" | "is:unread" => out.status = Some(LibraryReadStatus::Unread),
+                    "reading" | "is:reading" => out.status = Some(LibraryReadStatus::Reading),
+                    "finished" | "is:finished" => out.status = Some(LibraryReadStatus::Finished),
+                    _ => rest.push(tok),
+                },
             }
         }
         out.free_text = rest.join(" ");
         out
+    }
+
+    pub(crate) fn free_text_terms(&self) -> Vec<String> {
+        self.free_text
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect()
+    }
+
+    pub(crate) fn matches_item(&self, item: &LibraryItem, terms: &[String]) -> bool {
+        if !self.matches_structured(item) {
+            return false;
+        }
+        if terms.is_empty() {
+            return true;
+        }
+        let hay = item.search_haystack.to_lowercase();
+        terms.iter().all(|t| hay.contains(t.as_str()))
     }
 
     pub(crate) fn matches_structured(&self, item: &LibraryItem) -> bool {

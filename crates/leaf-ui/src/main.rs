@@ -75,13 +75,7 @@ fn main() -> iced::Result {
     };
     let _log_guard = init_logging_with_options(&xdg.state_dir, cli.log_level, cli.log_stderr);
     install_panic_hook();
-    tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
-        log_level = ?cli.log_level,
-        log_stderr = cli.log_stderr,
-        no_config = cli.no_config,
-        "starting leaf"
-    );
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), log_level = ?cli.log_level, log_stderr = cli.log_stderr, no_config = cli.no_config, "starting leaf");
 
     let (config, config_error) = if cli.no_config {
         tracing::info!("--no-config set, using default configuration");
@@ -133,13 +127,7 @@ fn main() -> iced::Result {
     }
 
     let (win_w, win_h) = (config.raw.window.width, config.raw.window.height);
-    tracing::info!(
-        font_family = %effective_family,
-        extra_fonts = extra_fonts.len(),
-        win_w,
-        win_h,
-        "launching iced application"
-    );
+    tracing::info!(font_family = %effective_family, extra_fonts = extra_fonts.len(), win_w, win_h, "launching iced application");
 
     let mut builder = iced::application(
         move || {

@@ -190,7 +190,6 @@ impl AppState {
         }
     }
 
-    /// Apply a cursor-aware edit to the active picker's query.
     pub fn edit_picker_query(&mut self, edit: crate::picker::PickerEdit) {
         let is_search = self.picker.as_ref().is_some_and(|p| p.source.is_search());
         let mut changed = false;
@@ -399,11 +398,7 @@ impl AppState {
                     let path = buffer.path.clone();
                     if let Err(err) = self.open_path_in_slot_with_prompt(&path, target_slot, None) {
                         tracing::error!(path = %path.display(), ?target_slot, %err, "picker buffer switch failed");
-                        self.push_toast(
-                            NotifySeverity::Error,
-                            "Buffer switch failed",
-                            err.to_string(),
-                        );
+                        self.toast_error("Buffer switch failed", err.to_string());
                     }
                 }
             }
@@ -416,7 +411,7 @@ impl AppState {
             PickerPayload::RecentFile(path) => {
                 if let Err(err) = self.open_path_on_worker_in_slot(&path, target_slot) {
                     tracing::error!(path = %path.display(), ?target_slot, %err, "picker recent file open failed");
-                    self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
+                    self.toast_error("Open failed", err.to_string());
                 }
             }
             PickerPayload::Toc { page_idx, norm_y } => {
@@ -446,11 +441,7 @@ impl AppState {
                 let yank_chars = text.chars().count();
                 self.pending_effects
                     .push(EngineEffect::CopyToClipboard(text));
-                self.push_toast(
-                    NotifySeverity::Ok,
-                    "Copied yank item",
-                    format!("{yank_chars} chars"),
-                );
+                self.toast_ok("Copied yank item", format!("{yank_chars} chars"));
             }
             PickerPayload::TtsVoice(voice) => {
                 self.tts_set_voice(voice);
@@ -487,7 +478,7 @@ impl AppState {
                     }
                 }
                 tracing::info!(theme = %name, "switched theme");
-                self.push_toast(NotifySeverity::Ok, "Theme switched", name);
+                self.toast_ok("Theme switched", name);
             }
             PickerPayload::Keymap(inv) => {
                 self.enqueue_command(inv);

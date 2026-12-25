@@ -368,12 +368,7 @@ impl RenderMailbox {
             tracing::trace!(buffer_id = ?job.buffer_id, "ignoring enqueue_search_job after shutdown");
             return;
         }
-        tracing::trace!(
-            buffer_id = ?job.buffer_id,
-            search_gen = job.search_gen,
-            total_pages = job.total_pages,
-            "enqueued search job"
-        );
+        tracing::trace!(buffer_id = ?job.buffer_id, search_gen = job.search_gen, total_pages = job.total_pages, "enqueued search job");
         state.background_search.clear();
         state.background_search.push_back(job);
         self.condvar.notify_all();
@@ -387,12 +382,7 @@ impl RenderMailbox {
         }
         state.next_reload_seq += 1;
         job.seq = state.next_reload_seq;
-        tracing::trace!(
-            buffer_id = ?job.buffer_id,
-            seq = job.seq,
-            path = %job.path.display(),
-            "enqueued verify reload job"
-        );
+        tracing::trace!(buffer_id = ?job.buffer_id, seq = job.seq, path = %job.path.display(), "enqueued verify reload job");
         state
             .background_reload
             .retain(|existing| existing.buffer_id != job.buffer_id);
@@ -406,13 +396,7 @@ impl RenderMailbox {
             tracing::trace!(path = %job.path.display(), "ignoring enqueue_open_document after shutdown");
             return;
         }
-        tracing::trace!(
-            pane_id = ?job.pane_id,
-            path = %job.path.display(),
-            format = job.format.as_str(),
-            request_seq = job.request_seq,
-            "enqueued open document job"
-        );
+        tracing::trace!(pane_id = ?job.pane_id, path = %job.path.display(), format = job.format.as_str(), request_seq = job.request_seq, "enqueued open document job");
         state
             .background_open
             .retain(|existing| existing.pane_id != job.pane_id);

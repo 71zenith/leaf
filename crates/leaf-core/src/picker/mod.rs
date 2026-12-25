@@ -85,87 +85,33 @@ impl PickerSource {
 
     /// Empty-list message: names the missing thing on an empty query, else no matches.
     pub fn empty_text(self, has_query: bool) -> &'static str {
-        match self {
-            PickerSource::Commands { .. } => {
-                if has_query {
-                    "No matching commands"
-                } else {
-                    "No commands"
-                }
-            }
-            PickerSource::Buffers => {
-                if has_query {
-                    "No matching buffers or recent files"
-                } else {
-                    "No buffers or recent files"
-                }
-            }
-            PickerSource::Toc => {
-                if has_query {
-                    "No matching chapters"
-                } else {
-                    "No chapters in this document"
-                }
-            }
+        let (filtered, empty) = match self {
+            PickerSource::Commands { .. } => ("No matching commands", "No commands"),
+            PickerSource::Buffers => (
+                "No matching buffers or recent files",
+                "No buffers or recent files",
+            ),
+            PickerSource::Toc => ("No matching chapters", "No chapters in this document"),
             PickerSource::Annotations => {
-                if has_query {
-                    "No matching annotations"
-                } else {
-                    "No bookmarks or highlights yet"
-                }
+                ("No matching annotations", "No bookmarks or highlights yet")
             }
-            PickerSource::Search { .. } => "No matches",
-            PickerSource::Yanks => {
-                if has_query {
-                    "No matching yanks"
-                } else {
-                    "Yank ring is empty"
-                }
-            }
-            PickerSource::TtsVoices => {
-                if has_query {
-                    "No matching voices"
-                } else {
-                    "No voices available"
-                }
-            }
-            PickerSource::Dicts => {
-                if has_query {
-                    "No matching dictionaries"
-                } else {
-                    "No dictionaries installed (:dict.import <zip>)"
-                }
-            }
-            PickerSource::Workspaces => {
-                if has_query {
-                    "No matching workspaces"
-                } else {
-                    "No saved workspaces (:workspace.save <name>)"
-                }
-            }
-            PickerSource::Themes => {
-                if has_query {
-                    "No matching themes"
-                } else {
-                    "No themes found"
-                }
-            }
-            PickerSource::Keymaps => {
-                if has_query {
-                    "No matching keymaps"
-                } else {
-                    "No keymaps configured"
-                }
-            }
-            PickerSource::Library => {
-                if has_query {
-                    "No matching books"
-                } else {
-                    "No books in library"
-                }
-            }
-            PickerSource::Password => "Enter password",
-        }
+            PickerSource::Search { .. } => return "No matches",
+            PickerSource::Yanks => ("No matching yanks", "Yank ring is empty"),
+            PickerSource::TtsVoices => ("No matching voices", "No voices available"),
+            PickerSource::Dicts => (
+                "No matching dictionaries",
+                "No dictionaries installed (:dict.import <zip>)",
+            ),
+            PickerSource::Workspaces => (
+                "No matching workspaces",
+                "No saved workspaces (:workspace.save <name>)",
+            ),
+            PickerSource::Themes => ("No matching themes", "No themes found"),
+            PickerSource::Keymaps => ("No matching keymaps", "No keymaps configured"),
+            PickerSource::Library => ("No matching books", "No books in library"),
+            PickerSource::Password => return "Enter password",
+        };
+        if has_query { filtered } else { empty }
     }
 
     pub fn prompt_prefix(self) -> &'static str {
@@ -299,16 +245,12 @@ impl RawCandidate {
 /// Time-decayed command frecency score (zoxide/Mozilla-style buckets).
 pub fn command_frecency_score(count: u32, last_used_at: i64, now_unix: i64) -> f64 {
     let age_secs = now_unix.saturating_sub(last_used_at).max(0);
-    let weight = if age_secs < 3_600 {
-        4.0
-    } else if age_secs < 86_400 {
-        2.0
-    } else if age_secs < 604_800 {
-        1.0
-    } else if age_secs < 2_592_000 {
-        0.5
-    } else {
-        0.25
+    let weight = match age_secs {
+        0..3_600 => 4.0,
+        3_600..86_400 => 2.0,
+        86_400..604_800 => 1.0,
+        604_800..2_592_000 => 0.5,
+        _ => 0.25,
     };
     count as f64 * weight
 }
@@ -439,11 +381,21 @@ impl PickerState {
         state
     }
 
+    fn reset_cursor(&mut self) {
+        self.selected = 0;
+        self.scroll_offset = 0;
+    }
+
+    fn max_scroll_offset(&self) -> usize {
+        self.candidates
+            .len()
+            .saturating_sub(self.visible_rows.max(1))
+    }
+
     pub fn set_query(&mut self, query: String, ctx: &PickerContext<'_>) {
         self.query_cursor = query.chars().count();
         self.query = query;
-        self.selected = 0;
-        self.scroll_offset = 0;
+        self.reset_cursor();
         self.refilter(ctx);
     }
 
@@ -457,37 +409,28 @@ impl PickerState {
         let len = self.query.chars().count();
         let cur = self.query_cursor.min(len);
         let changed = match edit {
-            PickerEdit::Insert(text) => {
-                if text.is_empty() {
-                    false
-                } else {
-                    let byte = char_to_byte(&self.query, cur);
-                    self.query.insert_str(byte, &text);
-                    self.query_cursor = cur + text.chars().count();
-                    true
-                }
+            PickerEdit::Insert(text) if !text.is_empty() => {
+                self.query.insert_str(char_to_byte(&self.query, cur), &text);
+                self.query_cursor = cur + text.chars().count();
+                true
             }
-            PickerEdit::Backspace => {
-                if cur == 0 {
-                    false
-                } else {
-                    let start = char_to_byte(&self.query, cur - 1);
-                    let end = char_to_byte(&self.query, cur);
-                    self.query.replace_range(start..end, "");
-                    self.query_cursor = cur - 1;
-                    true
-                }
+            PickerEdit::Backspace if cur > 0 => {
+                let (start, end) = (
+                    char_to_byte(&self.query, cur - 1),
+                    char_to_byte(&self.query, cur),
+                );
+                self.query.replace_range(start..end, "");
+                self.query_cursor = cur - 1;
+                true
             }
-            PickerEdit::Delete => {
-                if cur >= len {
-                    false
-                } else {
-                    let start = char_to_byte(&self.query, cur);
-                    let end = char_to_byte(&self.query, cur + 1);
-                    self.query.replace_range(start..end, "");
-                    self.query_cursor = cur;
-                    true
-                }
+            PickerEdit::Delete if cur < len => {
+                let (start, end) = (
+                    char_to_byte(&self.query, cur),
+                    char_to_byte(&self.query, cur + 1),
+                );
+                self.query.replace_range(start..end, "");
+                self.query_cursor = cur;
+                true
             }
             PickerEdit::MoveLeft => {
                 self.query_cursor = cur.saturating_sub(1);
@@ -509,10 +452,10 @@ impl PickerState {
                 self.query_cursor = col.min(len);
                 false
             }
+            PickerEdit::Insert(_) | PickerEdit::Backspace | PickerEdit::Delete => false,
         };
         if changed && refilter {
-            self.selected = 0;
-            self.scroll_offset = 0;
+            self.reset_cursor();
             self.refilter(ctx);
         }
         changed
@@ -530,14 +473,10 @@ impl PickerState {
         self.raw_items.clear();
         self.candidates = build_search_picker_candidates(hits);
         if self.candidates.is_empty() {
-            self.selected = 0;
-            self.scroll_offset = 0;
+            self.reset_cursor();
         } else {
             self.selected = self.selected.min(self.candidates.len() - 1);
-            let visible = self.visible_rows.max(1);
-            self.scroll_offset = self
-                .scroll_offset
-                .min(self.candidates.len().saturating_sub(visible));
+            self.scroll_offset = self.scroll_offset.min(self.max_scroll_offset());
             self.ensure_selected_visible();
         }
         tracing::trace!(
@@ -566,15 +505,13 @@ impl PickerState {
         let (next, next_cursor) = delete_word_before_cursor(&self.query, self.query_cursor);
         self.query = next;
         self.query_cursor = next_cursor;
-        self.selected = 0;
-        self.scroll_offset = 0;
+        self.reset_cursor();
         self.refilter(ctx);
     }
 
     pub fn move_selection(&mut self, delta: isize) -> bool {
         if self.candidates.is_empty() {
-            self.selected = 0;
-            self.scroll_offset = 0;
+            self.reset_cursor();
             return false;
         }
         let len = self.candidates.len() as isize;
@@ -591,12 +528,9 @@ impl PickerState {
         if self.candidates.is_empty() {
             return (0, &[]);
         }
-        let visible = self.visible_rows.max(1);
         // Clamp to `len - ROWS`, not `len - 1`, so a shrunk list has no one-row tail.
-        let start = self
-            .scroll_offset
-            .min(self.candidates.len().saturating_sub(visible));
-        let end = (start + visible).min(self.candidates.len());
+        let start = self.scroll_offset.min(self.max_scroll_offset());
+        let end = (start + self.visible_rows.max(1)).min(self.candidates.len());
         (start, &self.candidates[start..end])
     }
 
@@ -639,11 +573,7 @@ impl PickerState {
             && let Some(lib) = ctx.library
         {
             let filter = crate::library::ParsedLibraryFilter::parse(query);
-            let terms: Vec<String> = filter
-                .free_text
-                .split_whitespace()
-                .map(str::to_lowercase)
-                .collect();
+            let terms = filter.free_text_terms();
             self.candidates = self
                 .raw_items
                 .iter()
@@ -651,20 +581,9 @@ impl PickerState {
                     let PickerPayload::LibraryItem { key } = &raw.payload else {
                         return false;
                     };
-                    let Some(&idx) = lib.key_to_idx.get(key) else {
-                        return false;
-                    };
-                    let item = &lib.all_items[idx];
-                    if !filter.matches_structured(item) {
-                        return false;
-                    }
-                    if !terms.is_empty() {
-                        let hay = item.search_haystack.to_lowercase();
-                        if !terms.iter().all(|t| hay.contains(t.as_str())) {
-                            return false;
-                        }
-                    }
-                    true
+                    lib.key_to_idx
+                        .get(key)
+                        .is_some_and(|&idx| filter.matches_item(&lib.all_items[idx], &terms))
                 })
                 .map(|raw| PickerCandidate::from_raw(raw, Vec::new()))
                 .collect();
@@ -730,216 +649,58 @@ pub fn delete_word_before_cursor(query: &str, cursor_char: usize) -> (String, us
     (format!("{new_before}{after}"), new_cursor)
 }
 
+fn cand(
+    primary: impl Into<String>,
+    marginalia: impl Into<String>,
+    payload: PickerPayload,
+) -> RawCandidate {
+    RawCandidate::new(primary.into(), marginalia.into(), payload)
+}
+
+fn binding_command(val: &crate::config::BindingValue) -> Option<(&str, Option<&str>, Vec<String>)> {
+    match val {
+        crate::config::BindingValue::Command(c) => Some((c.as_str(), None, Vec::new())),
+        crate::config::BindingValue::Detailed {
+            cmd: Some(c),
+            args,
+            desc,
+            unbind: false,
+        } => Some((c.as_str(), desc.as_deref(), args.clone())),
+        _ => None,
+    }
+}
+
 /// Builds the unfiltered candidates a picker source offers before query scoring.
 fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
     match source {
-        PickerSource::Commands { .. } => {
-            // First keybinding chord per command for marginalia; `normal` wins over `global`.
-            let mut key_by_cmd: HashMap<&str, String> = HashMap::new();
-            for (seq, binding_value) in ctx
-                .config
-                .raw
-                .keymap
-                .normal
-                .iter()
-                .chain(ctx.config.raw.keymap.global.iter())
-            {
-                let cmd_name = match binding_value {
-                    crate::config::BindingValue::Command(c) => Some(c.as_str()),
-                    crate::config::BindingValue::Detailed {
-                        cmd: Some(c),
-                        unbind: false,
-                        ..
-                    } => Some(c.as_str()),
-                    _ => None,
-                };
-                if let Some(name) = cmd_name {
-                    key_by_cmd.entry(name).or_insert_with(|| seq.clone());
-                }
-            }
-
-            // MRU entries may carry args or be bare goto tokens; rank by first
-            // token so they resurface on empty `:`, keeping the earliest rank.
-            let mut mru_map: HashMap<&str, usize> = HashMap::new();
-            for (i, s) in ctx.mru_ex_commands.iter().enumerate() {
-                if let Some(token) = s.split_whitespace().next() {
-                    mru_map.entry(token).or_insert(i);
-                }
-            }
-
-            let mut items: Vec<RawCandidate> = ctx
-                .commands
-                .all()
-                .map(|spec| {
-                    let alias_str = if spec.aliases.is_empty() {
-                        String::new()
-                    } else {
-                        format!(":{}", spec.aliases.join(" :"))
-                    };
-                    let key_str = key_by_cmd.get(spec.name).cloned().unwrap_or_default();
-                    let marginalia = match (key_str.is_empty(), alias_str.is_empty()) {
-                        (false, false) => format!("{alias_str}  {key_str}"),
-                        (false, true) => key_str,
-                        (true, false) => alias_str,
-                        (true, true) => spec.description.to_owned(),
-                    };
-                    let mru_rank = mru_map.get(spec.name).copied().or_else(|| {
-                        spec.aliases
-                            .iter()
-                            .filter_map(|a| mru_map.get(a).copied())
-                            .min()
-                    });
-                    let frec = std::iter::once(spec.name)
-                        .chain(spec.aliases.iter().copied())
-                        .filter_map(|k| ctx.command_frecency.get(k))
-                        .map(|&(count, ts)| command_frecency_score(count, ts, ctx.now_unix_secs))
-                        .fold(0.0_f64, f64::max);
-                    let frecency_boost = (frec * 20.0).round() as i64;
-                    RawCandidate::new(
-                        spec.name.to_owned(),
-                        marginalia,
-                        PickerPayload::Command {
-                            invocation: CommandInvocation::new(spec.name),
-                            record_ex_mru: Some(spec.name.to_owned()),
-                        },
-                    )
-                    .with_detail(spec.description)
-                    .with_mru_rank(mru_rank)
-                    .with_frecency_boost(frecency_boost)
-                })
-                .collect();
-            // Most useful first: frecency, then MRU recency, then name.
-            items.sort_by(|a, b| {
-                b.frecency_boost
-                    .cmp(&a.frecency_boost)
-                    .then_with(|| match (a.mru_rank, b.mru_rank) {
-                        (Some(x), Some(y)) => x.cmp(&y),
-                        (Some(_), None) => std::cmp::Ordering::Less,
-                        (None, Some(_)) => std::cmp::Ordering::Greater,
-                        (None, None) => std::cmp::Ordering::Equal,
-                    })
-                    .then_with(|| a.primary.cmp(&b.primary))
-            });
-            items
-        }
-        PickerSource::Buffers => {
-            // MRU order with the alternate buffer first: index 0 must never be
-            // the active pane's current buffer.
-            let mut ordered: Vec<&Buffer> = ctx.mru_buffers.to_vec();
-            if let Some(active) = ctx.active_buffer
-                && ordered.len() >= 2
-                && ordered[0].id == active.id
-            {
-                ordered.swap(0, 1);
-            }
-            let open_paths: std::collections::HashSet<&std::path::Path> =
-                ordered.iter().map(|b| b.path.as_path()).collect();
-            let mut out: Vec<RawCandidate> = ordered
-                .into_iter()
-                .map(|buffer| {
-                    let display_path = crate::config::xdg::shorten_home(&buffer.path);
-                    RawCandidate::new(
-                        buffer.title.clone(),
-                        format!("{}  {}", buffer.format.as_str(), display_path),
-                        PickerPayload::Buffer(buffer.id),
-                    )
-                    .with_detail(display_path)
-                })
-                .collect();
-            // Recent files not already open follow the buffers so `SPC ,`
-            // switches across both.
-            for recent in ctx.recent_files {
-                if open_paths.contains(recent.path.as_path()) {
-                    continue;
-                }
-                let display_path = crate::config::xdg::shorten_home(&recent.path);
-                out.push(
-                    RawCandidate::new(
-                        recent.title.clone(),
-                        format!(
-                            "recent {} p.{}  {}",
-                            recent.format,
-                            recent.page + 1,
-                            display_path
-                        ),
-                        PickerPayload::RecentFile(recent.path.clone()),
-                    )
-                    .with_detail(display_path),
-                );
-            }
-            // Pseudo-buffers at the tail so switching to them never disturbs MRU ordering.
-            out.push(RawCandidate::new(
-                "Library".to_owned(),
-                "leaf  library".to_owned(),
-                PickerPayload::Library,
-            ));
-            out.push(RawCandidate::new(
-                "Welcome".to_owned(),
-                "leaf  welcome screen".to_owned(),
-                PickerPayload::Welcome,
-            ));
-            out
-        }
-        PickerSource::Toc => {
-            let Some(buffer) = ctx.active_buffer else {
-                return Vec::new();
-            };
-            buffer
-                .toc
-                .iter()
-                .map(|entry| {
-                    let indent = "  ".repeat(entry.depth.min(6));
-                    RawCandidate::new(
-                        format!("{indent}{}", sanitize_single_line(&entry.title)),
-                        format!("p.{}", entry.page_idx + 1),
-                        PickerPayload::Toc {
-                            page_idx: entry.page_idx,
-                            norm_y: entry.norm_y,
-                        },
-                    )
-                })
-                .collect()
-        }
-        PickerSource::Annotations => {
-            let mut out: Vec<RawCandidate> = ctx
-                .bookmarks
-                .iter()
-                .map(|bookmark| {
-                    let kind = if bookmark.is_local() {
-                        "local"
-                    } else {
-                        "global"
-                    };
-                    let primary = if bookmark.is_local() {
-                        format!("[{}] {}", bookmark.register, bookmark.label)
-                    } else {
-                        format!(
-                            "[{}] {} — {}",
-                            bookmark.register, bookmark.title, bookmark.label
+        PickerSource::Commands { .. } => command_candidates(ctx),
+        PickerSource::Buffers => buffer_candidates(ctx),
+        PickerSource::Toc => ctx
+            .active_buffer
+            .map(|b| {
+                b.toc
+                    .iter()
+                    .map(|e| {
+                        let indent = "  ".repeat(e.depth.min(6));
+                        cand(
+                            format!("{indent}{}", sanitize_single_line(&e.title)),
+                            format!("p.{}", e.page_idx + 1),
+                            PickerPayload::Toc {
+                                page_idx: e.page_idx,
+                                norm_y: e.norm_y,
+                            },
                         )
-                    };
-                    RawCandidate::new(
-                        sanitize_single_line(&primary),
-                        format!("mark · {kind} · p.{}", bookmark.page + 1),
-                        PickerPayload::Bookmark(bookmark.clone()),
-                    )
-                })
-                .collect();
-            for h in ctx
-                .highlights
-                .iter()
-                .filter(|h| ctx.active_buffer.is_none_or(|b| b.path == h.doc_path))
-            {
-                out.push(highlight_candidate(h, true));
-            }
-            out
-        }
-        PickerSource::Search { .. } => Vec::new(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        PickerSource::Annotations => annotation_candidates(ctx),
+        PickerSource::Search { .. } | PickerSource::Password => Vec::new(),
         PickerSource::Yanks => ctx
             .yank_ring
             .iter()
             .map(|text| {
-                RawCandidate::new(
+                cand(
                     sanitize_single_line(text),
                     format!("{} chars", text.chars().count()),
                     PickerPayload::Yank(text.clone()),
@@ -956,8 +717,8 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
             .iter()
             .map(|d| {
                 let state = if d.enabled { "ON" } else { "OFF" };
-                RawCandidate::new(
-                    d.title.clone(),
+                cand(
+                    d.title.as_str(),
                     format!("[{state}] prio {} · {} entries", d.priority, d.entry_count),
                     PickerPayload::Dict(d.title.clone()),
                 )
@@ -974,8 +735,8 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
                     .and_then(|p| p.file_name())
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "empty".to_owned());
-                RawCandidate::new(
-                    ws.name.clone(),
+                cand(
+                    ws.name.as_str(),
                     format!("{layout} · {primary} p.{}", ws.primary_page + 1),
                     PickerPayload::Workspace(ws.name.clone()),
                 )
@@ -988,8 +749,161 @@ fn build_raw_candidates(source: PickerSource, ctx: &PickerContext<'_>) -> Vec<Ra
         ),
         PickerSource::Keymaps => keymap_candidates(ctx),
         PickerSource::Library => library_candidates(ctx),
-        PickerSource::Password => Vec::new(),
     }
+}
+
+fn command_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
+    // First keybinding chord per command for marginalia; `normal` wins over `global`.
+    let mut key_by_cmd: HashMap<&str, String> = HashMap::new();
+    for (seq, val) in ctx
+        .config
+        .raw
+        .keymap
+        .normal
+        .iter()
+        .chain(ctx.config.raw.keymap.global.iter())
+    {
+        if let Some((name, _, _)) = binding_command(val) {
+            key_by_cmd.entry(name).or_insert_with(|| seq.clone());
+        }
+    }
+    // MRU entries may carry args or be bare goto tokens; rank by first token.
+    let mut mru_map: HashMap<&str, usize> = HashMap::new();
+    for (i, s) in ctx.mru_ex_commands.iter().enumerate() {
+        if let Some(token) = s.split_whitespace().next() {
+            mru_map.entry(token).or_insert(i);
+        }
+    }
+    let mut items: Vec<RawCandidate> = ctx
+        .commands
+        .all()
+        .map(|spec| {
+            let aliases = if spec.aliases.is_empty() {
+                String::new()
+            } else {
+                format!(":{}", spec.aliases.join(" :"))
+            };
+            let key = key_by_cmd.get(spec.name).map(String::as_str).unwrap_or("");
+            let marginalia = match (key.is_empty(), aliases.is_empty()) {
+                (false, false) => format!("{aliases}  {key}"),
+                (false, true) => key.to_owned(),
+                (true, false) => aliases,
+                (true, true) => spec.description.to_owned(),
+            };
+            let mru_rank = mru_map.get(spec.name).copied().or_else(|| {
+                spec.aliases
+                    .iter()
+                    .filter_map(|a| mru_map.get(a).copied())
+                    .min()
+            });
+            let frec = std::iter::once(spec.name)
+                .chain(spec.aliases.iter().copied())
+                .filter_map(|k| ctx.command_frecency.get(k))
+                .map(|&(count, ts)| command_frecency_score(count, ts, ctx.now_unix_secs))
+                .fold(0.0_f64, f64::max);
+            cand(
+                spec.name,
+                marginalia,
+                PickerPayload::Command {
+                    invocation: CommandInvocation::new(spec.name),
+                    record_ex_mru: Some(spec.name.to_owned()),
+                },
+            )
+            .with_detail(spec.description)
+            .with_mru_rank(mru_rank)
+            .with_frecency_boost((frec * 20.0).round() as i64)
+        })
+        .collect();
+    // Most useful first: frecency, then MRU recency, then name.
+    items.sort_by(|a, b| {
+        b.frecency_boost
+            .cmp(&a.frecency_boost)
+            .then_with(|| match (a.mru_rank, b.mru_rank) {
+                (Some(x), Some(y)) => x.cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            })
+            .then_with(|| a.primary.cmp(&b.primary))
+    });
+    items
+}
+
+fn buffer_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
+    // MRU order with the alternate buffer first: index 0 must never be the active buffer.
+    let mut ordered: Vec<&Buffer> = ctx.mru_buffers.to_vec();
+    if let Some(active) = ctx.active_buffer
+        && ordered.len() >= 2
+        && ordered[0].id == active.id
+    {
+        ordered.swap(0, 1);
+    }
+    let open_paths: std::collections::HashSet<&std::path::Path> =
+        ordered.iter().map(|b| b.path.as_path()).collect();
+    let mut out: Vec<RawCandidate> = ordered
+        .into_iter()
+        .map(|buffer| {
+            let path = crate::config::xdg::shorten_home(&buffer.path);
+            cand(
+                buffer.title.as_str(),
+                format!("{}  {path}", buffer.format.as_str()),
+                PickerPayload::Buffer(buffer.id),
+            )
+            .with_detail(path)
+        })
+        .collect();
+    // Recent files not already open follow buffers so `SPC ,` switches across both.
+    for recent in ctx.recent_files {
+        if open_paths.contains(recent.path.as_path()) {
+            continue;
+        }
+        let path = crate::config::xdg::shorten_home(&recent.path);
+        out.push(
+            cand(
+                recent.title.as_str(),
+                format!("recent {} p.{}  {path}", recent.format, recent.page + 1),
+                PickerPayload::RecentFile(recent.path.clone()),
+            )
+            .with_detail(path),
+        );
+    }
+    // Pseudo-buffers at the tail so switching to them never disturbs MRU ordering.
+    out.push(cand("Library", "leaf  library", PickerPayload::Library));
+    out.push(cand(
+        "Welcome",
+        "leaf  welcome screen",
+        PickerPayload::Welcome,
+    ));
+    out
+}
+
+fn annotation_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
+    let mut out: Vec<RawCandidate> = ctx
+        .bookmarks
+        .iter()
+        .map(|bm| {
+            let (kind, primary) = if bm.is_local() {
+                ("local", format!("[{}] {}", bm.register, bm.label))
+            } else {
+                (
+                    "global",
+                    format!("[{}] {} — {}", bm.register, bm.title, bm.label),
+                )
+            };
+            cand(
+                sanitize_single_line(&primary),
+                format!("mark · {kind} · p.{}", bm.page + 1),
+                PickerPayload::Bookmark(bm.clone()),
+            )
+        })
+        .collect();
+    out.extend(
+        ctx.highlights
+            .iter()
+            .filter(|h| ctx.active_buffer.is_none_or(|b| b.path == h.doc_path))
+            .map(|h| highlight_candidate(h, true)),
+    );
+    out
 }
 
 fn highlight_candidate(
@@ -1005,20 +919,17 @@ fn highlight_candidate(
             sanitize_single_line(&h.text)
         )
     };
-    let meta = if with_kind_prefix {
-        format!("hl · {} · p.{}", h.color.label(), h.page + 1)
-    } else {
-        format!("{} · p.{}", h.color.label(), h.page + 1)
-    };
-    RawCandidate::new(primary, meta, PickerPayload::Highlight(h.clone()))
+    let prefix = if with_kind_prefix { "hl · " } else { "" };
+    cand(
+        primary,
+        format!("{prefix}{} · p.{}", h.color.label(), h.page + 1),
+        PickerPayload::Highlight(h.clone()),
+    )
 }
 
 fn keymap_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
     let km = &ctx.config.raw.keymap;
-    let modes: &[(
-        &str,
-        &std::collections::BTreeMap<String, crate::config::BindingValue>,
-    )] = &[
+    let modes = [
         ("global", &km.global),
         ("normal", &km.normal),
         ("welcome", &km.welcome),
@@ -1029,17 +940,9 @@ fn keymap_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
     ];
     let mut out = Vec::new();
     for (mode, map) in modes {
-        for (chord, val) in *map {
-            let (cmd, custom_desc, args) = match val {
-                crate::config::BindingValue::Command(c) => (c.as_str(), None, Vec::new()),
-                crate::config::BindingValue::Chain(_) => continue,
-                crate::config::BindingValue::Detailed {
-                    cmd: Some(c),
-                    args,
-                    desc,
-                    unbind,
-                } if !unbind => (c.as_str(), desc.as_deref(), args.clone()),
-                crate::config::BindingValue::Detailed { .. } => continue,
+        for (chord, val) in map {
+            let Some((cmd, custom_desc, args)) = binding_command(val) else {
+                continue;
             };
             let inv = CommandInvocation::new(cmd).with_args(args);
             let desc = custom_desc
@@ -1051,17 +954,20 @@ fn keymap_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
                         .map(|s| s.description)
                 })
                 .unwrap_or("");
-            let primary = format!("{chord}  {cmd}");
             let marginalia = if desc.is_empty() {
                 format!("[{mode}]")
             } else {
                 format!("[{mode}] {desc}")
             };
-            let mut cand = RawCandidate::new(primary, marginalia, PickerPayload::Keymap(inv));
+            let mut item = cand(
+                format!("{chord}  {cmd}"),
+                marginalia,
+                PickerPayload::Keymap(inv),
+            );
             if !desc.is_empty() {
-                cand = cand.with_detail(desc);
+                item = item.with_detail(desc);
             }
-            out.push(cand);
+            out.push(item);
         }
     }
     out
@@ -1083,17 +989,15 @@ fn library_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
             } else {
                 format!("{vol} · {fmt_prog}")
             };
-            let detail = {
-                let auth = item.authors_display();
-                if auth.is_empty() {
-                    section.name.clone()
-                } else {
-                    format!("{} — {}", section.name, auth)
-                }
+            let auth = item.authors_display();
+            let detail = if auth.is_empty() {
+                section.name.clone()
+            } else {
+                format!("{} — {auth}", section.name)
             };
             out.push(
-                RawCandidate::new(
-                    item.title().to_owned(),
+                cand(
+                    item.title(),
                     meta,
                     PickerPayload::LibraryItem {
                         key: item.key.clone(),
@@ -1115,11 +1019,7 @@ fn preset_candidates(
         .iter()
         .map(|&name| {
             let note = if active == name { "active" } else { "preset" };
-            RawCandidate::new(
-                name.to_owned(),
-                note.to_owned(),
-                make_payload(name.to_owned()),
-            )
+            cand(name, note, make_payload(name.to_owned()))
         })
         .collect()
 }
@@ -1168,12 +1068,10 @@ mod tests {
         assert_eq!(next, "alpha  gamma");
         assert_eq!(cursor, 6);
 
-        // Cursor at 0 is a no-op.
         let (next, cursor) = delete_word_before_cursor("alpha beta", 0);
         assert_eq!(next, "alpha beta");
         assert_eq!(cursor, 0);
 
-        // Cursor at end matches delete_last_word.
         let (next, cursor) = delete_word_before_cursor("alpha beta", 10);
         assert_eq!(next, "alpha ");
         assert_eq!(cursor, 6);

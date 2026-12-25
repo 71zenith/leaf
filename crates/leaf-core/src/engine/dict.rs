@@ -35,70 +35,40 @@ impl AppState {
         hit_idx: usize,
         context_lines: usize,
     ) -> Option<(ScanWindow, Vec<Option<usize>>, std::ops::Range<usize>)> {
-        let center = page_text.chars.get(hit_idx)?;
-        let cur_line = (center.block_idx, center.line_idx);
-
+        let _ = page_text.chars.get(hit_idx)?;
+        let line_of = |i: usize| (page_text.chars[i].block_idx, page_text.chars[i].line_idx);
+        let cur_line = line_of(hit_idx);
         // Include previous line (for hyphen wrap), current line, and next line.
-        let mut cur_start = hit_idx;
-        while cur_start > 0 {
-            let prev = &page_text.chars[cur_start - 1];
-            if (prev.block_idx, prev.line_idx) == cur_line {
-                cur_start -= 1;
-            } else {
-                break;
-            }
+        let mut window_start = hit_idx;
+        while window_start > 0 && line_of(window_start - 1) == cur_line {
+            window_start -= 1;
         }
-        let mut window_start = cur_start;
         for _ in 0..context_lines {
             if window_start == 0 {
                 break;
             }
-            let prev_line = (
-                page_text.chars[window_start - 1].block_idx,
-                page_text.chars[window_start - 1].line_idx,
-            );
-            while window_start > 0 {
-                let prev_char = &page_text.chars[window_start - 1];
-                if (prev_char.block_idx, prev_char.line_idx) == prev_line {
-                    window_start -= 1;
-                } else {
-                    break;
-                }
+            let prev = line_of(window_start - 1);
+            while window_start > 0 && line_of(window_start - 1) == prev {
+                window_start -= 1;
             }
         }
-
-        let mut cur_end = hit_idx + 1;
-        while cur_end < page_text.chars.len() {
-            let next = &page_text.chars[cur_end];
-            if (next.block_idx, next.line_idx) == cur_line {
-                cur_end += 1;
-            } else {
-                break;
-            }
+        let mut window_end = hit_idx + 1;
+        while window_end < page_text.chars.len() && line_of(window_end) == cur_line {
+            window_end += 1;
         }
-        let mut window_end = cur_end;
         for _ in 0..context_lines {
             if window_end >= page_text.chars.len() {
                 break;
             }
-            let next_line = (
-                page_text.chars[window_end].block_idx,
-                page_text.chars[window_end].line_idx,
-            );
-            while window_end < page_text.chars.len() {
-                let next_char = &page_text.chars[window_end];
-                if (next_char.block_idx, next_char.line_idx) == next_line {
-                    window_end += 1;
-                } else {
-                    break;
-                }
+            let next = line_of(window_end);
+            while window_end < page_text.chars.len() && line_of(window_end) == next {
+                window_end += 1;
             }
         }
 
         let mut text = String::with_capacity(window_end.saturating_sub(window_start) + 4);
-        let mut char_to_page_text: Vec<Option<usize>> =
-            Vec::with_capacity(window_end - window_start + 4);
-        let mut prev_line_key: Option<(u32, u32)> = None;
+        let mut char_to_page_text = Vec::with_capacity(window_end - window_start + 4);
+        let mut prev_line_key = None;
         let mut target_char_idx = 0usize;
 
         for (page_text_idx, page_char) in page_text
@@ -109,9 +79,7 @@ impl AppState {
             .skip(window_start)
         {
             let line_key = (page_char.block_idx, page_char.line_idx);
-            if let Some(prev) = prev_line_key
-                && prev != line_key
-            {
+            if prev_line_key.is_some_and(|prev| prev != line_key) {
                 text.push('\n');
                 char_to_page_text.push(None);
             }
@@ -124,12 +92,10 @@ impl AppState {
         }
 
         let span = word_span_at_char(&text, target_char_idx)?;
-        let page_text_indices: Vec<usize> = span
-            .clone()
+        let indices: Vec<usize> = span
             .filter_map(|ci| char_to_page_text.get(ci).and_then(|o| *o))
             .collect();
-        let span_start = *page_text_indices.first()?;
-        let span_end = *page_text_indices.last()? + 1;
+        let (span_start, span_end) = (*indices.first()?, *indices.last()? + 1);
         Some((
             ScanWindow {
                 text,
@@ -235,34 +201,34 @@ impl AppState {
         let max_words = self.config.raw.dict.max_phrase_words;
         if self.dict_reader.is_none() {
             tracing::debug!("dict lookup skipped: no dictionaries installed");
-            self.push_toast(
-                NotifySeverity::Info,
+            self.toast_info(
                 "No dictionaries installed",
                 "Run :dict.download en or :dict.download jp",
             );
             return;
         }
-        let lookup = self
+        let Some(result) = self
             .dict_reader
             .as_ref()
-            .and_then(|r| r.lookup_scan(&window, max_words));
-
-        let Some(result) = lookup else {
+            .and_then(|r| r.lookup_scan(&window, max_words))
+        else {
             dismiss_dict_hover(self, effects);
             return;
         };
 
-        let underline_rects = if let Some(page_text) = self.text_cache.get(&page_key) {
-            let chars_iter = result
-                .matched_char_ranges
-                .iter()
-                .flat_map(|r| r.clone())
-                .filter_map(|ci| char_to_page_text.get(ci).and_then(|o| *o))
-                .filter_map(|pi| page_text.chars.get(pi));
-            merge_line_union_rects(chars_iter)
-        } else {
-            Vec::new()
-        };
+        let underline_rects = self
+            .text_cache
+            .get(&page_key)
+            .map(|page_text| {
+                let chars = result
+                    .matched_char_ranges
+                    .iter()
+                    .flat_map(|r| r.clone())
+                    .filter_map(|ci| char_to_page_text.get(ci).and_then(|o| *o))
+                    .filter_map(|pi| page_text.chars.get(pi));
+                merge_line_union_rects(chars)
+            })
+            .unwrap_or_default();
 
         let anchor_pane_rect = underline_rects
             .first()
@@ -276,14 +242,13 @@ impl AppState {
         let page_underline_rects = underline_rects.into_iter().map(|r| (page_idx, r)).collect();
 
         self.hover_grace_seq += 1;
-        let seq = self.hover_grace_seq;
         self.float = Some(FloatSurfaceState {
             pane_id,
             tier: FloatTier::Hover,
             anchor_pane_rect,
             preferred_w: crate::config::constants::DICT_FLOAT_MAX_WIDTH,
             preferred_h: crate::config::constants::DICT_FLOAT_MAX_HEIGHT,
-            hover_seq: seq,
+            hover_seq: self.hover_grace_seq,
             pointer_over_link: true,
             pointer_over_card: false,
             payload: FloatPayload::Dictionary {
@@ -337,7 +302,6 @@ impl AppState {
         });
     }
 
-    /// Fallback anchor when there is no page rect: 240 wide, centred, at 35% of pane height.
     fn dict_float_anchor(viewport_w: f32, viewport_h: f32) -> [f32; 4] {
         [viewport_w * 0.5 - 120.0, viewport_h * 0.35, 240.0, 20.0]
     }
@@ -348,11 +312,7 @@ impl AppState {
                 self.lookup_manual_dict(&active.text);
                 return;
             }
-            self.push_toast(
-                NotifySeverity::Warn,
-                "No selection",
-                "Select text or use :dict <term>",
-            );
+            self.toast_warn("No selection", "Select text or use :dict <term>");
             return;
         };
         let pane_id = self.active_pane().id;
@@ -407,7 +367,6 @@ impl AppState {
         );
     }
 
-    /// Shared lookup+install tail for selection/visual dictionary.
     fn dict_lookup_and_install(
         &mut self,
         text: String,
@@ -418,8 +377,7 @@ impl AppState {
     ) {
         let max_words = self.config.raw.dict.max_phrase_words;
         let Some(reader) = &self.dict_reader else {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "No dictionaries installed",
                 "Import a Yomitan v3 .zip with :dict.import <path>",
             );
@@ -439,11 +397,7 @@ impl AppState {
                 term_len = text.len(),
                 "dictionary lookup returned no definition"
             );
-            self.push_toast(
-                NotifySeverity::Info,
-                "No definition found",
-                text.trim().to_owned(),
-            );
+            self.toast_info("No definition found", text.trim().to_owned());
             return;
         };
         self.install_dict_float(pane_id, anchor_pane_rect, result, rects);
@@ -572,27 +526,18 @@ impl AppState {
     pub(super) fn lookup_manual_dict(&mut self, term: &str) {
         let trimmed = term.trim();
         if trimmed.is_empty() {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Usage: :dict <term>",
-                "Enter a word or phrase",
-            );
+            self.toast_warn("Usage: :dict <term>", "Enter a word or phrase");
             return;
         }
         let Some(reader) = &self.dict_reader else {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "No dictionaries installed",
                 "Import a Yomitan v3 .zip with :dict.import <path>",
             );
             return;
         };
         let Some(result) = reader.lookup_term(trimmed) else {
-            self.push_toast(
-                NotifySeverity::Info,
-                "No definition found",
-                trimmed.to_owned(),
-            );
+            self.toast_info("No definition found", trimmed.to_owned());
             return;
         };
         let pane = self.active_pane();
@@ -619,8 +564,7 @@ impl AppState {
     pub(super) fn import_dict_async(&mut self, raw_path: &str) {
         let trimmed = raw_path.trim();
         if trimmed.is_empty() {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "Usage: :dict.import <path>",
                 "Supply a Yomitan v3 .zip file or folder",
             );
@@ -630,18 +574,13 @@ impl AppState {
         let db_path = self.xdg.dicts_db();
         tracing::info!(path = %path.display(), db = %db_path.display(), "starting async dictionary import");
         let tx = self.worker_events_tx.clone();
-        self.push_toast(
-            NotifySeverity::Info,
-            "Importing dictionary…",
-            path.display().to_string(),
-        );
+        self.toast_info("Importing dictionary…", path.display().to_string());
         crate::render::pool::spawn_named("leaf-dict-import", move || {
             let results = import_yomitan_path(&db_path, &path);
             crate::render::pool::send_event(&tx, WorkerEvent::DictImportFinished { results });
         });
     }
 
-    /// Reopen the dictionary reader after a DB change (import, toggle, remove, priority).
     pub(super) fn reopen_dict_reader(&mut self) {
         self.dict_reader = DictReader::open_readonly(&self.xdg.dicts_db());
         tracing::debug!(
@@ -653,7 +592,7 @@ impl AppState {
     pub(super) fn cmd_toggle_dict(&mut self, title: &str) {
         let t = title.trim();
         if t.is_empty() {
-            self.push_toast(NotifySeverity::Warn, "Usage: :dict.toggle <title>", "");
+            self.toast_warn("Usage: :dict.toggle <title>", "");
             return;
         }
         let db = self.xdg.dicts_db();
@@ -661,15 +600,14 @@ impl AppState {
             Ok(enabled) => {
                 tracing::info!(title = t, enabled, "toggled dictionary");
                 self.reopen_dict_reader();
-                self.push_toast(
-                    NotifySeverity::Ok,
+                self.toast_ok(
                     "Dictionary updated",
                     format!("\"{t}\" {}", if enabled { "enabled" } else { "disabled" }),
                 );
             }
             Err(err) => {
                 tracing::warn!(title = t, %err, "failed to toggle dictionary");
-                self.push_toast(NotifySeverity::Error, "Toggle failed", err);
+                self.toast_error("Toggle failed", err);
             }
         }
     }
@@ -677,7 +615,7 @@ impl AppState {
     pub(super) fn cmd_remove_dict(&mut self, title: &str) {
         let t = title.trim();
         if t.is_empty() {
-            self.push_toast(NotifySeverity::Warn, "Usage: :dict.remove <title>", "");
+            self.toast_warn("Usage: :dict.remove <title>", "");
             return;
         }
         let db = self.xdg.dicts_db();
@@ -685,30 +623,22 @@ impl AppState {
             Ok(()) => {
                 tracing::info!(title = t, "removed dictionary");
                 self.reopen_dict_reader();
-                self.push_toast(NotifySeverity::Ok, "Dictionary removed", t.to_owned());
+                self.toast_ok("Dictionary removed", t.to_owned());
             }
             Err(err) => {
                 tracing::warn!(title = t, %err, "failed to remove dictionary");
-                self.push_toast(NotifySeverity::Error, "Remove failed", err);
+                self.toast_error("Remove failed", err);
             }
         }
     }
 
     pub(super) fn cmd_priority_dict(&mut self, args: &[String]) {
         if args.len() < 2 {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Usage: :dict.priority <title> <num>",
-                "",
-            );
+            self.toast_warn("Usage: :dict.priority <title> <num>", "");
             return;
         }
         let Some(prio) = args.last().and_then(|s| s.parse::<i64>().ok()) else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "Invalid priority",
-                "Expected integer priority after title",
-            );
+            self.toast_warn("Invalid priority", "Expected integer priority after title");
             return;
         };
         let title = args[..args.len() - 1].join(" ");
@@ -717,15 +647,14 @@ impl AppState {
             Ok(()) => {
                 tracing::info!(title = %title, priority = prio, "updated dictionary priority");
                 self.reopen_dict_reader();
-                self.push_toast(
-                    NotifySeverity::Ok,
+                self.toast_ok(
                     "Priority updated",
                     format!("\"{title}\" priority set to {prio}"),
                 );
             }
             Err(err) => {
                 tracing::warn!(title = %title, priority = prio, %err, "failed to update dictionary priority");
-                self.push_toast(NotifySeverity::Error, "Priority update failed", err);
+                self.toast_error("Priority update failed", err);
             }
         }
     }
@@ -735,8 +664,7 @@ impl AppState {
     pub fn enter_dict_ocr_region(&mut self) {
         let pipe_name = self.config.raw.dict.ocr_pipe.trim().to_owned();
         if !self.config.raw.pipes.contains_key(&pipe_name) && pipe_name != "ocr" {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "OCR pipe not configured",
                 format!("Configure [pipes.{pipe_name}] in config.toml first"),
             );
@@ -744,8 +672,7 @@ impl AppState {
         }
         self.region_output_override = Some("dict".to_owned());
         self.enter_region_select(Some(pipe_name));
-        self.push_toast(
-            NotifySeverity::Info,
+        self.toast_info(
             "OCR -> Dictionary",
             "Drag a box around text to recognize and look up",
         );
@@ -756,8 +683,7 @@ impl AppState {
     pub fn lookup_text_in_dict(&mut self, raw: &str) {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "OCR returned no text",
                 "Try selecting a tighter region around the text",
             );
@@ -770,20 +696,18 @@ impl AppState {
         };
         if self.dict_reader.is_none() {
             tracing::debug!("dict lookup skipped: no dictionaries installed");
-            self.push_toast(
-                NotifySeverity::Info,
+            self.toast_info(
                 "No dictionaries installed",
                 "Run :dict.download en or :dict.download jp",
             );
             return;
         }
-        let lookup = self
+        let Some(result) = self
             .dict_reader
             .as_ref()
-            .and_then(|r| r.lookup_scan(&window, max_words));
-        let Some(result) = lookup else {
-            self.push_toast(
-                NotifySeverity::Info,
+            .and_then(|r| r.lookup_scan(&window, max_words))
+        else {
+            self.toast_info(
                 "No dictionary entry",
                 trimmed.chars().take(60).collect::<String>(),
             );

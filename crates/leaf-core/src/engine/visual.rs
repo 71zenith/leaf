@@ -105,8 +105,7 @@ impl AppState {
                 start_page = start_page + 1,
                 "enter_visual found no text layer"
             );
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "No text found",
                 format!("No text found from page {} on.", start_page + 1),
             );
@@ -179,7 +178,7 @@ impl AppState {
             return;
         }
         let Some(last) = self.visual_last.clone() else {
-            self.push_toast(NotifySeverity::Warn, "No previous selection", "");
+            self.toast_warn("No previous selection", "");
             return;
         };
         if Some(last.buffer_id) != self.visual_active_buffer() {
@@ -259,7 +258,6 @@ impl AppState {
             return;
         }
         self.visual_flash_range();
-        // Pending find target character.
         if let Some((fwd, till)) = self.visual.as_ref().and_then(|v| v.pending_find) {
             self.visual.as_mut().expect("visual").pending_find = None;
             if token.chars().count() == 1 {
@@ -300,7 +298,6 @@ impl AppState {
             }
             return;
         }
-        // Pending text-object prefix (i/a).
         if let Some(around) = self.visual.as_ref().and_then(|v| v.pending_obj_around) {
             let count = match &mut self.visual {
                 Some(v) => {
@@ -340,7 +337,6 @@ impl AppState {
             }
             return;
         }
-        // Pending `g`.
         if self.visual.as_ref().is_some_and(|v| v.pending_g) {
             let (count, has_count) = match &mut self.visual {
                 Some(v) => {

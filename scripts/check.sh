@@ -8,7 +8,6 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo check --workspace --no-default-features
-cargo check -p leaf-ui --features qa-harness
 
 if [[ "${1:-}" == "--release" ]]; then
     cargo build --release

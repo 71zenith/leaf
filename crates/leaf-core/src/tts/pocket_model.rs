@@ -191,13 +191,7 @@ pub(crate) fn load_model(model_dir: &Path) -> Result<LoadedModel, String> {
         .map(|i| i.name().to_owned())
         .collect();
 
-    tracing::info!(
-        model_dir = %model_dir.display(),
-        inputs = input_names.len(),
-        voices = assets.voices.len(),
-        sample_rate = assets.config.sample_rate,
-        "Pocket TTS model loaded"
-    );
+    tracing::info!(model_dir = %model_dir.display(), inputs = input_names.len(), voices = assets.voices.len(), sample_rate = assets.config.sample_rate, "Pocket TTS model loaded");
 
     Ok(LoadedModel {
         model_dir: model_dir.to_path_buf(),
@@ -209,6 +203,82 @@ pub(crate) fn load_model(model_dir: &Path) -> Result<LoadedModel, String> {
         voice_cache: HashMap::new(),
         rng: XorShift64::from_clock(),
     })
+}
+
+macro_rules! dyn_tensor {
+    ($shape:expr, $data:expr) => {
+        Tensor::from_array(($shape, $data))
+            .map(Tensor::into_dyn)
+            .map_err(|e| e.to_string())
+    };
+}
+
+struct StepInputs<'a> {
+    tokens: Vec<i64>,
+    latent: Vec<f32>,
+    is_bos: Vec<f32>,
+    cond: Vec<f32>,
+    gates: &'a [f32; 3],
+    noise: Vec<f32>,
+    seq_len: usize,
+    flow_kv: &'a KvCache,
+    flow_offset: i64,
+    mimi_kv: &'a KvCache,
+    mimi_offset: i64,
+    mimi_conv: Vec<f32>,
+    decode_steps: f32,
+}
+
+fn step_inputs(
+    input_names: &HashSet<String>,
+    cfg: &ModelConfig,
+    s: StepInputs<'_>,
+) -> Result<
+    Vec<(
+        std::borrow::Cow<'static, str>,
+        ort::session::SessionInputValue<'static>,
+    )>,
+    String,
+> {
+    Ok(build_inputs(
+        input_names,
+        vec![
+            ("tokens", dyn_tensor!([1usize, s.seq_len], s.tokens)?),
+            (
+                "latent",
+                dyn_tensor!([1usize, s.seq_len, cfg.latent_dim], s.latent)?,
+            ),
+            ("is_bos", dyn_tensor!([1usize, s.seq_len, 1], s.is_bos)?),
+            (
+                "cond",
+                dyn_tensor!([1usize, s.seq_len, cfg.model_dim], s.cond)?,
+            ),
+            ("gates", dyn_tensor!([3usize], s.gates.to_vec())?),
+            ("noise", dyn_tensor!([1usize, cfg.latent_dim], s.noise)?),
+            ("flow_kv", s.flow_kv.window_tensor(None)?.into_dyn()),
+            (
+                "flow_offset",
+                dyn_tensor!([0usize; 0], vec![s.flow_offset])?,
+            ),
+            (
+                "mimi_kv",
+                s.mimi_kv.window_tensor(Some(cfg.mimi_kv_len))?.into_dyn(),
+            ),
+            (
+                "mimi_offset",
+                dyn_tensor!([0usize; 0], vec![s.mimi_offset])?,
+            ),
+            (
+                "mimi_conv",
+                dyn_tensor!([cfg.conv_state_size], s.mimi_conv)?,
+            ),
+            (
+                "decode_steps",
+                dyn_tensor!([0usize; 0], vec![s.decode_steps])?,
+            ),
+            ("lora", dyn_tensor!([0usize; 0], vec![0.0f32])?),
+        ],
+    ))
 }
 
 fn build_inputs<'a>(
@@ -303,91 +373,25 @@ impl LoadedModel {
                 cfg.mimi_head_dim,
                 cfg.mimi_kv_len,
             );
-            let inputs = build_inputs(
+            let inputs = step_inputs(
                 &self.input_names,
-                vec![
-                    (
-                        "tokens",
-                        Tensor::from_array(([1usize, seq], vec![0i64; seq]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "latent",
-                        Tensor::from_array((
-                            [1usize, seq, cfg.latent_dim],
-                            vec![0.0f32; seq * cfg.latent_dim],
-                        ))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                    ),
-                    (
-                        "is_bos",
-                        Tensor::from_array(([1usize, seq, 1], vec![0.0f32; seq]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "cond",
-                        Tensor::from_array(([1usize, seq, cfg.model_dim], cond))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "gates",
-                        Tensor::from_array(([3usize], GATE_COND.to_vec()))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "noise",
-                        Tensor::from_array((
-                            [1usize, cfg.latent_dim],
-                            vec![0.0f32; cfg.latent_dim],
-                        ))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                    ),
-                    ("flow_kv", flow_kv.window_tensor(None)?.into_dyn()),
-                    (
-                        "flow_offset",
-                        Tensor::from_array(([0usize; 0], vec![0i64]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "mimi_kv",
-                        mimi_kv.window_tensor(Some(cfg.mimi_kv_len))?.into_dyn(),
-                    ),
-                    (
-                        "mimi_offset",
-                        Tensor::from_array(([0usize; 0], vec![0i64]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "mimi_conv",
-                        Tensor::from_array((
-                            [cfg.conv_state_size],
-                            vec![0.0f32; cfg.conv_state_size],
-                        ))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                    ),
-                    (
-                        "decode_steps",
-                        Tensor::from_array(([0usize; 0], vec![1.0f32]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "lora",
-                        Tensor::from_array(([0usize; 0], vec![0.0f32]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                ],
-            );
+                cfg,
+                StepInputs {
+                    tokens: vec![0i64; seq],
+                    latent: vec![0.0f32; seq * cfg.latent_dim],
+                    is_bos: vec![0.0f32; seq],
+                    cond,
+                    gates: &GATE_COND,
+                    noise: vec![0.0f32; cfg.latent_dim],
+                    seq_len: seq,
+                    flow_kv: &flow_kv,
+                    flow_offset: 0,
+                    mimi_kv: &mimi_kv,
+                    mimi_offset: 0,
+                    mimi_conv: vec![0.0f32; cfg.conv_state_size],
+                    decode_steps: 1.0,
+                },
+            )?;
             let outputs = self
                 .session
                 .run(inputs)
@@ -459,89 +463,25 @@ impl LoadedModel {
         let mut mimi_conv = vec![0.0f32; cfg.conv_state_size];
         let mut mimi_offset = 0i64;
 
-        // Text prompt prefill.
-        let text_inputs = build_inputs(
+        let text_inputs = step_inputs(
             &self.input_names,
-            vec![
-                (
-                    "tokens",
-                    Tensor::from_array(([1usize, tok_len], tokens))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-                (
-                    "latent",
-                    Tensor::from_array((
-                        [1usize, tok_len, cfg.latent_dim],
-                        vec![0.0f32; tok_len * cfg.latent_dim],
-                    ))
-                    .map_err(|e| e.to_string())?
-                    .into_dyn(),
-                ),
-                (
-                    "is_bos",
-                    Tensor::from_array(([1usize, tok_len, 1], vec![0.0f32; tok_len]))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-                (
-                    "cond",
-                    Tensor::from_array((
-                        [1usize, tok_len, cfg.model_dim],
-                        vec![0.0f32; tok_len * cfg.model_dim],
-                    ))
-                    .map_err(|e| e.to_string())?
-                    .into_dyn(),
-                ),
-                (
-                    "gates",
-                    Tensor::from_array(([3usize], GATE_TEXT.to_vec()))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-                (
-                    "noise",
-                    Tensor::from_array(([1usize, cfg.latent_dim], vec![0.0f32; cfg.latent_dim]))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-                ("flow_kv", flow_kv.window_tensor(None)?.into_dyn()),
-                (
-                    "flow_offset",
-                    Tensor::from_array(([0usize; 0], vec![flow_kv.len as i64]))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-                (
-                    "mimi_kv",
-                    mimi_kv.window_tensor(Some(cfg.mimi_kv_len))?.into_dyn(),
-                ),
-                (
-                    "mimi_offset",
-                    Tensor::from_array(([0usize; 0], vec![mimi_offset]))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-                (
-                    "mimi_conv",
-                    Tensor::from_array(([cfg.conv_state_size], mimi_conv.clone()))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-                (
-                    "decode_steps",
-                    Tensor::from_array(([0usize; 0], vec![decode_steps]))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-                (
-                    "lora",
-                    Tensor::from_array(([0usize; 0], vec![0.0f32]))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                ),
-            ],
-        );
+            cfg,
+            StepInputs {
+                tokens,
+                latent: vec![0.0f32; tok_len * cfg.latent_dim],
+                is_bos: vec![0.0f32; tok_len],
+                cond: vec![0.0f32; tok_len * cfg.model_dim],
+                gates: &GATE_TEXT,
+                noise: vec![0.0f32; cfg.latent_dim],
+                seq_len: tok_len,
+                flow_kv: &flow_kv,
+                flow_offset: flow_kv.len as i64,
+                mimi_kv: &mimi_kv,
+                mimi_offset,
+                mimi_conv: mimi_conv.clone(),
+                decode_steps,
+            },
+        )?;
         let text_out = self
             .session
             .run(text_inputs)
@@ -549,7 +489,6 @@ impl LoadedModel {
         flow_kv.append(&extract_f32(&text_out, "flow_kv_new")?);
         drop(text_out);
 
-        // Autoregressive frame generation.
         let mut latent = vec![0.0f32; cfg.latent_dim];
         let mut noise = vec![0.0f32; cfg.latent_dim];
         let mut is_bos = 1.0f32;
@@ -562,85 +501,25 @@ impl LoadedModel {
                 return Ok((Vec::new(), sample_rate));
             }
             self.rng.fill_normal(&mut noise, std);
-            let step_inputs = build_inputs(
+            let step_inputs = step_inputs(
                 &self.input_names,
-                vec![
-                    (
-                        "tokens",
-                        Tensor::from_array(([1usize, 1], vec![0i64]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "latent",
-                        Tensor::from_array(([1usize, 1, cfg.latent_dim], latent.clone()))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "is_bos",
-                        Tensor::from_array(([1usize, 1, 1], vec![is_bos]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "cond",
-                        Tensor::from_array((
-                            [1usize, 1, cfg.model_dim],
-                            vec![0.0f32; cfg.model_dim],
-                        ))
-                        .map_err(|e| e.to_string())?
-                        .into_dyn(),
-                    ),
-                    (
-                        "gates",
-                        Tensor::from_array(([3usize], GATE_LATENT.to_vec()))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "noise",
-                        Tensor::from_array(([1usize, cfg.latent_dim], noise.clone()))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    ("flow_kv", flow_kv.window_tensor(None)?.into_dyn()),
-                    (
-                        "flow_offset",
-                        Tensor::from_array(([0usize; 0], vec![flow_kv.len as i64]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "mimi_kv",
-                        mimi_kv.window_tensor(Some(cfg.mimi_kv_len))?.into_dyn(),
-                    ),
-                    (
-                        "mimi_offset",
-                        Tensor::from_array(([0usize; 0], vec![mimi_offset]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "mimi_conv",
-                        Tensor::from_array(([cfg.conv_state_size], mimi_conv.clone()))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "decode_steps",
-                        Tensor::from_array(([0usize; 0], vec![decode_steps]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                    (
-                        "lora",
-                        Tensor::from_array(([0usize; 0], vec![0.0f32]))
-                            .map_err(|e| e.to_string())?
-                            .into_dyn(),
-                    ),
-                ],
-            );
+                cfg,
+                StepInputs {
+                    tokens: vec![0i64],
+                    latent: latent.clone(),
+                    is_bos: vec![is_bos],
+                    cond: vec![0.0f32; cfg.model_dim],
+                    gates: &GATE_LATENT,
+                    noise: noise.clone(),
+                    seq_len: 1,
+                    flow_kv: &flow_kv,
+                    flow_offset: flow_kv.len as i64,
+                    mimi_kv: &mimi_kv,
+                    mimi_offset,
+                    mimi_conv: mimi_conv.clone(),
+                    decode_steps,
+                },
+            )?;
             let out = self
                 .session
                 .run(step_inputs)
@@ -665,13 +544,7 @@ impl LoadedModel {
             }
         }
 
-        tracing::debug!(
-            seq = seq_id,
-            samples = pcm.len(),
-            sample_rate,
-            eos_frame = ?eos_frame,
-            "TTS synthesis finished"
-        );
+        tracing::debug!(seq = seq_id, samples = pcm.len(), sample_rate, eos_frame = ?eos_frame, "TTS synthesis finished");
         Ok((pcm, sample_rate))
     }
 }

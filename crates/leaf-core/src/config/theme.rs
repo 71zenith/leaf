@@ -1,19 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_BASE16_MONO_TOML: &str =
-    include_str!("../../../../defaults/themes/base16_mono.toml");
+pub const DEFAULT_BASE16_MONO_TOML: &str = include_str!("../../../../defaults/themes/Dark.toml");
 pub const BUILTIN_THEME_NAMES: &[&str] = &["Dark", "Light", "Gruvbox", "Nord"];
 
 pub fn builtin_theme_toml(name: &str) -> Option<&'static str> {
     match name {
         "Dark" => Some(DEFAULT_BASE16_MONO_TOML),
-        "Light" => Some(include_str!(
-            "../../../../defaults/themes/base16_light.toml"
-        )),
-        "Gruvbox" => Some(include_str!(
-            "../../../../defaults/themes/gruvbox_dark.toml"
-        )),
-        "Nord" => Some(include_str!("../../../../defaults/themes/nord.toml")),
+        "Light" => Some(include_str!("../../../../defaults/themes/Light.toml")),
+        "Gruvbox" => Some(include_str!("../../../../defaults/themes/Gruvbox.toml")),
+        "Nord" => Some(include_str!("../../../../defaults/themes/Nord.toml")),
         _ => None,
     }
 }
@@ -101,7 +96,7 @@ impl Default for Base16ThemeRaw {
         // Embedded theme file is the single source of palette defaults; a parse
         // failure means a broken shipped file, not a runtime condition.
         toml::from_str(DEFAULT_BASE16_MONO_TOML)
-            .expect("embedded base16_mono.toml must deserialize into Base16ThemeRaw")
+            .expect("embedded Dark.toml must deserialize into Base16ThemeRaw")
     }
 }
 
@@ -205,7 +200,7 @@ mod tests {
         assert_eq!(
             toml::Value::try_from(Base16ThemeRaw::default()).unwrap(),
             toml::Value::try_from(parsed).unwrap(),
-            "Base16ThemeRaw::default drifted from base16_mono.toml"
+            "Base16ThemeRaw::default drifted from Dark.toml"
         );
     }
 

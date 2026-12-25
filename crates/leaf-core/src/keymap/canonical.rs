@@ -329,7 +329,6 @@ mod tests {
             logo: true,
             ..Default::default()
         };
-        // Super/logo chords are ignored entirely (compositor's keys).
         assert_eq!(canonicalize_key(&input(ch("x"), logo)), None);
         let ctrl_shift = ModifiersState {
             control: true,
@@ -340,7 +339,6 @@ mod tests {
             canonicalize_key(&input(ch(":"), ctrl_shift)).as_deref(),
             Some("C-S-:")
         );
-        // Real Alt maps to M-.
         let alt = ModifiersState {
             alt: true,
             ..Default::default()
@@ -349,7 +347,6 @@ mod tests {
             canonicalize_key(&input(ch("x"), alt)).as_deref(),
             Some("M-x")
         );
-        // Ctrl+Alt is distinct from Ctrl alone.
         let ctrl_alt = ModifiersState {
             control: true,
             alt: true,

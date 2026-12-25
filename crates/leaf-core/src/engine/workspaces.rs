@@ -58,7 +58,7 @@ impl AppState {
             store.save_workspace(record);
         }
         if notify {
-            self.push_toast(NotifySeverity::Ok, "Workspace saved", format!("\"{name}\""));
+            self.toast_ok("Workspace saved", format!("\"{name}\""));
         }
     }
 
@@ -71,8 +71,7 @@ impl AppState {
         let Some(ws) = self.workspaces.get(name).cloned() else {
             tracing::debug!(name, notify, "workspace not found");
             if notify {
-                self.push_toast(
-                    NotifySeverity::Warn,
+                self.toast_warn(
                     "Workspace not found",
                     format!("No saved workspace \"{name}\""),
                 );
@@ -116,11 +115,7 @@ impl AppState {
             SplitSlot::Primary
         };
         self.after_pane_switch();
-        self.push_toast(
-            NotifySeverity::Ok,
-            "Workspace loaded",
-            format!("\"{name}\""),
-        );
+        self.toast_ok("Workspace loaded", format!("\"{name}\""));
     }
 
     pub fn workspace_delete(&mut self, raw_name: &str) {
@@ -130,14 +125,9 @@ impl AppState {
             if let Some(store) = &self.store {
                 store.delete_workspace(name.to_owned());
             }
-            self.push_toast(
-                NotifySeverity::Info,
-                "Workspace deleted",
-                format!("\"{name}\""),
-            );
+            self.toast_info("Workspace deleted", format!("\"{name}\""));
         } else {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "Workspace not found",
                 format!("No saved workspace \"{name}\""),
             );

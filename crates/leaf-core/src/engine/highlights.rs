@@ -63,8 +63,7 @@ impl AppState {
             Some(raw) => match crate::highlights::HighlightColor::parse(raw) {
                 Some(c) => Some(c),
                 None => {
-                    self.push_toast(
-                        NotifySeverity::Warn,
+                    self.toast_warn(
                         "Invalid highlight color",
                         "Expected yellow|green|blue|red|purple",
                     );
@@ -74,7 +73,7 @@ impl AppState {
             None => None,
         };
         let Some(buffer_id) = self.active_pane().buffer_id else {
-            self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+            self.toast_warn("No document", "Open a document first");
             return;
         };
         let page = self.active_pane().active_page;
@@ -88,17 +87,12 @@ impl AppState {
             if let Some(store) = &self.store {
                 store.upsert_highlight(updated.clone());
             }
-            self.push_toast(
-                NotifySeverity::Ok,
+            self.toast_ok(
                 format!("Highlight color: {}", updated.color.label()),
                 format!("p.{} (#{})", page + 1, updated.id),
             );
         } else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "No highlights",
-                "No highlights on this page",
-            );
+            self.toast_warn("No highlights", "No highlights on this page");
         }
     }
 
@@ -114,11 +108,7 @@ impl AppState {
             rects,
         }) = self.active_selection()
         else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "No selection",
-                "Select text first to highlight it",
-            );
+            self.toast_warn("No selection", "Select text first to highlight it");
             return;
         };
         let Some(doc_path) = self.buffers.get(buffer_id).map(|b| b.path.clone()) else {
@@ -148,8 +138,7 @@ impl AppState {
         self.exit_visual();
         self.selection = None;
         self.refresh_selection_or_search_flag();
-        self.push_toast(
-            NotifySeverity::Ok,
+        self.toast_ok(
             format!("Highlighted ({})", color.label()),
             format!("p.{}", page + 1),
         );
@@ -179,7 +168,7 @@ impl AppState {
             if let Some(store) = &self.store {
                 store.delete_highlight(id);
             }
-            self.push_toast(NotifySeverity::Info, "Highlight deleted", format!("#{id}"));
+            self.toast_info("Highlight deleted", format!("#{id}"));
         }
     }
 
@@ -193,27 +182,19 @@ impl AppState {
                         if let Some(store) = &self.store {
                             store.delete_highlight(id);
                         }
-                        self.push_toast(
-                            NotifySeverity::Info,
-                            "Highlight removed",
-                            format!("#{id}"),
-                        );
+                        self.toast_info("Highlight removed", format!("#{id}"));
                     } else {
-                        self.push_toast(
-                            NotifySeverity::Warn,
-                            "Highlight not found",
-                            format!("#{id}"),
-                        );
+                        self.toast_warn("Highlight not found", format!("#{id}"));
                     }
                 }
                 Err(_) => {
-                    self.push_toast(NotifySeverity::Warn, "Invalid highlight id", raw.to_owned());
+                    self.toast_warn("Invalid highlight id", raw.to_owned());
                 }
             }
             return;
         }
         let Some(buffer_id) = self.active_pane().buffer_id else {
-            self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+            self.toast_warn("No document", "Open a document first");
             return;
         };
         let page = self.active_pane().active_page;
@@ -224,17 +205,12 @@ impl AppState {
             if let Some(store) = &self.store {
                 store.delete_highlight(removed.id);
             }
-            self.push_toast(
-                NotifySeverity::Info,
+            self.toast_info(
                 "Highlight removed",
                 format!("p.{} (#{})", page + 1, removed.id),
             );
         } else {
-            self.push_toast(
-                NotifySeverity::Warn,
-                "No highlights",
-                "No highlights on this page",
-            );
+            self.toast_warn("No highlights", "No highlights on this page");
         }
     }
 
@@ -247,8 +223,7 @@ impl AppState {
             Some(raw) => match crate::highlights::HighlightColor::parse(raw) {
                 Some(c) => Some(c),
                 None => {
-                    self.push_toast(
-                        NotifySeverity::Warn,
+                    self.toast_warn(
                         "Invalid highlight color",
                         "Expected yellow|green|blue|red|purple",
                     );
@@ -258,7 +233,7 @@ impl AppState {
             None => None,
         };
         let Some(buffer_id) = self.active_pane().buffer_id else {
-            self.push_toast(NotifySeverity::Warn, "No document", "Open a document first");
+            self.toast_warn("No document", "Open a document first");
             return;
         };
         let Some(buffer) = self.buffers.get(buffer_id) else {
@@ -266,8 +241,7 @@ impl AppState {
         };
         let items = self.highlights.for_doc_color(&buffer.path, color_filter);
         if items.is_empty() {
-            self.push_toast(
-                NotifySeverity::Warn,
+            self.toast_warn(
                 "No highlights",
                 match color_filter {
                     Some(c) => format!("No {} highlights in this document", c.label()),
@@ -290,8 +264,7 @@ impl AppState {
             .export_markdown_filtered(&buffer.path, &title, color_filter);
         tracing::info!(count = items.len(), filter = ?color_filter, "exported highlights as markdown");
         self.pending_effects.push(EngineEffect::CopyToClipboard(md));
-        self.push_toast(
-            NotifySeverity::Ok,
+        self.toast_ok(
             "Exported highlights",
             format!("{} copied as Markdown", items.len()),
         );
