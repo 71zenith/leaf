@@ -111,6 +111,8 @@ impl AppState {
             page,
             idx: start_idx,
         };
+        self.clear_visual_pendings();
+        self.exit_submode_to_base();
         self.visual = Some(VisualState::new(buffer_id, pos, kind));
         if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);

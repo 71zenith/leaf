@@ -75,15 +75,7 @@ impl AppState {
         // (exit_submode_to_base alone leaves Visual alive with a stale cursor).
         self.clear_visual_pendings();
         self.input_router.resolver.clear();
-        if matches!(
-            self.mode(),
-            InputMode::Visual
-                | InputMode::LinkHints
-                | InputMode::MarkSet
-                | InputMode::MarkJump
-                | InputMode::Magnify
-                | InputMode::RegionSelect
-        ) {
+        if self.surfaces().exclusive().is_submode() {
             self.exit_submode_to_base();
         }
         if source.is_search() {

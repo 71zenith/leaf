@@ -912,12 +912,14 @@ impl AppState {
                 || vis.pending_find.is_some()
                 || vis.pending_g
                 || vis.pending_obj_around.is_some()
+                || vis.pending_mark.is_some()
                 || vis.count.is_some())
         {
             vis.yank_pending = false;
             vis.count = None;
             vis.pending_find = None;
             vis.pending_obj_around = None;
+            vis.pending_mark = None;
             vis.pending_g = false;
             return;
         }
@@ -1195,16 +1197,26 @@ impl AppState {
             self.magnify = None;
             self.region_select = None;
             self.link_hints = None;
+            self.page_map = None;
+            self.mark = None;
             self.visual = None;
         }
         // Submodes anchored to another pane are invisible but still swallow keys: drop them.
         let active_id = self.active_pane().id;
+        let active_buf = self.active_pane().buffer_id;
         if self
             .link_hints
             .as_ref()
             .is_some_and(|h| h.pane_id != active_id)
         {
             self.link_hints = None;
+        }
+        if self
+            .page_map
+            .as_ref()
+            .is_some_and(|m| m.pane_id != active_id || Some(m.buffer_id) != active_buf)
+        {
+            self.page_map = None;
         }
         if self
             .region_select

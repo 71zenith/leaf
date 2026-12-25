@@ -60,6 +60,7 @@ impl AppState {
                         || v.pending_g
                         || v.pending_find.is_some()
                         || v.pending_obj_around.is_some()
+                        || v.pending_mark.is_some()
                 });
                 let suppress = visual_pending || matches!(token.as_str(), "v" | "V" | "K");
                 self.on_visual_key(&token);
@@ -145,7 +146,8 @@ impl AppState {
                         if let Some(r) = rows.get(*selected) {
                             // Never trigger navigation rows on h/l so the menu stays open.
                             match r.action {
-                                "toc" | "recent" | "commands" | "theme" | "session_stats" => None,
+                                "toc" | "page_map" | "recent" | "commands" | "theme"
+                                | "session_stats" => None,
                                 act => Some(act),
                             }
                         } else if *selected == rows.len() {
@@ -185,7 +187,8 @@ impl AppState {
 
     pub fn handle_settings_action(&mut self, action: &'static str) {
         match action {
-            "toc" | "commands" | "recent" | "theme" | "session_stats" | "tts_voice" => {
+            "toc" | "page_map" | "commands" | "recent" | "theme" | "session_stats"
+            | "tts_voice" => {
                 self.close_float();
             }
             _ => {}

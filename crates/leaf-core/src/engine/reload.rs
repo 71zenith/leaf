@@ -45,6 +45,13 @@ impl AppState {
         {
             self.visual = None;
         }
+        if self
+            .page_map
+            .as_ref()
+            .is_some_and(|m| m.buffer_id == buffer_id)
+        {
+            self.page_map = None;
+        }
         if self.link_hints.as_ref().is_some_and(|h| {
             h.items
                 .first()

@@ -92,6 +92,7 @@ impl AppState {
             scroll_row: 0,
         };
         state.ensure_selected_visible(grid.cols, grid.rows);
+        self.clear_visual_pendings();
         self.exit_submode_to_base();
         self.page_map = Some(state);
         self.request_page_map_tiles();
@@ -167,6 +168,8 @@ impl AppState {
         let grid = PageMapGrid::compute(pw, ph);
         let cols = grid.cols;
         let vis_rows = grid.rows;
+        let view = pane.effective_view();
+        let preserve_images = view.preserve_images && view.shader != crate::pane::ShaderMode::None;
         let start_page = (map.scroll_row * cols) as u32;
         let end_page = ((map.scroll_row + vis_rows + 1) * cols).min(page_count as usize) as u32;
         let scale = self.scale_factor.max(1.0);
@@ -209,6 +212,11 @@ impl AppState {
                 target_h,
             };
             self.tile_requests.enqueue_single_visible(job);
+        }
+        if preserve_images {
+            for page_idx in start_page..end_page {
+                self.ensure_page_images(map.buffer_id, page_idx);
+            }
         }
     }
 }

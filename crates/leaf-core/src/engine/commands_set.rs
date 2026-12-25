@@ -169,6 +169,10 @@ impl AppState {
                     _ => self.config.raw.view.wheel_scroll_px = v,
                 }
                 self.config.raw.sanitize();
+                let step_px = self.config.raw.view.scroll_step_px;
+                for pane in self.layout.iter_mut() {
+                    pane.base_view.scroll_step_px = step_px;
+                }
                 if is_epub {
                     self.reflow_open_epubs();
                 }
@@ -221,6 +225,16 @@ impl AppState {
                 if let Ok(b) = val.parse::<bool>() {
                     self.config.raw.view.crop_margins = b;
                     self.crop_margins = b;
+                    self.active_pane_mut().overrides.crop_margins = Some(b);
+                    if b {
+                        let pane = self.active_pane();
+                        if let Some(buffer_id) = pane.buffer_id {
+                            let page = pane.active_page;
+                            self.ensure_page_text(buffer_id, page);
+                        }
+                    }
+                    self.persist_pane_doc_state(self.active_slot);
+                    self.stage_visible_gpu_tiles(false);
                 }
             }
             "sync_scroll" => {
