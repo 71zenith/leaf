@@ -1,8 +1,28 @@
 pub mod tokenizer;
+pub mod wav;
 pub mod wsola;
 
 #[cfg(feature = "tts")]
+mod pocket_model;
+#[cfg(feature = "tts")]
 pub mod pocket_onnx;
+
+/// Process-wide ONNX Runtime environment for Pocket TTS.
+#[cfg(feature = "tts")]
+pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment, String> {
+    static ENV: std::sync::OnceLock<Result<ort::environment::Environment, String>> =
+        std::sync::OnceLock::new();
+    let res = ENV.get_or_init(|| match std::env::var_os("ORT_DYLIB_PATH") {
+        Some(dylib) => ort::init_from(dylib)
+            .map_err(|e| format!("failed to load ORT dylib: {e}"))?
+            .build()
+            .map_err(|e| format!("failed to init ORT environment: {e}")),
+        None => ort::init()
+            .build()
+            .map_err(|e| format!("failed to init ORT environment: {e}")),
+    });
+    res.as_ref().map_err(Clone::clone)
+}
 
 use std::ops::Range;
 use std::path::PathBuf;

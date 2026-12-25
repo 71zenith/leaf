@@ -36,7 +36,7 @@ fn tts_lifecycle_advances_sentences_pages_and_stops_on_close() {
     // Start TTS on page 0.
     let _ = cmd(&mut app, "tts.toggle");
     assert_eq!(app.tts_playback_state(), TtsPlaybackState::Playing);
-    assert_eq!(app.tts_status_label().as_deref(), Some("TTS 1.0x"));
+    assert_eq!(app.tts_status_label().as_deref(), Some("TTS 1.0x 1/2"));
     let calls = backend.take_calls();
     let seq1 = calls
         .iter()
