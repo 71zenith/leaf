@@ -28,6 +28,43 @@ pub fn intern_font_family(name: &str) -> &'static str {
     leaked
 }
 
+pub struct SystemMonoFont {
+    pub family: String,
+    pub font_bytes: Vec<Vec<u8>>,
+}
+
+/// Resolve the user's fontconfig `monospace` font (Regular + Bold) so
+/// `theme.font_family = ""` never falls back to a broken/boxy fontdb guess.
+pub fn resolve_system_monospace() -> Option<SystemMonoFont> {
+    fn query(pattern: &str) -> Option<(String, Vec<u8>)> {
+        let out = std::process::Command::new("fc-match")
+            .args(["-f", "%{family}\n%{file}\n", pattern])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8(out.stdout).ok()?;
+        let mut lines = text.lines();
+        let family = lines.next()?.split(',').next()?.trim().to_owned();
+        let file = lines.next()?.trim();
+        if family.is_empty() || file.is_empty() {
+            return None;
+        }
+        let bytes = std::fs::read(file).ok()?;
+        Some((family, bytes))
+    }
+
+    let (family, regular) = query("monospace")?;
+    let mut font_bytes = vec![regular];
+    if let Some((_, bold)) = query("monospace:weight=bold")
+        && bold != font_bytes[0]
+    {
+        font_bytes.push(bold);
+    }
+    Some(SystemMonoFont { family, font_bytes })
+}
+
 pub fn font_for_family(family_name: &str, bold: bool) -> Font {
     let trimmed = family_name.trim();
     let family = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("monospace") {

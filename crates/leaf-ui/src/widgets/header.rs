@@ -248,11 +248,12 @@ pub fn pane_top_progress_strip<'a, M: 'a>(
 pub fn simple_progress_bar<'a, M: 'a>(
     theme: &UiTheme,
     progress: f32,
+    height: f32,
     accent: iced::Color,
     track: iced::Color,
 ) -> Element<'a, M> {
     ProgressBarWidget {
-        height: theme.progress_bar_height(),
+        height: height.max(theme.progress_bar_height()),
         hairline: theme.hairline(),
         has_buffer: true,
         progress,

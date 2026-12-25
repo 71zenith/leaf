@@ -32,6 +32,7 @@ pub struct LibraryAssets<'a> {
 struct ItemCard<'a> {
     item: &'a LibraryItem,
     section_kind: leaf_core::library::SectionKind,
+    show_vol_badge: bool,
     selected: bool,
     cover_handle: Option<iced_image::Handle>,
     hint: Option<(&'a str, &'a str)>,
@@ -91,6 +92,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         )
         .width(Length::Fill)
         .height(Length::Fill)
+        .padding(SPACING_XS)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         ._boxed()
@@ -108,6 +110,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         )
         .width(Length::Fill)
         .height(Length::Fill)
+        .padding(SPACING_XS)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         ._boxed()
@@ -178,8 +181,14 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
 
                 match library.view_mode {
                     LibraryViewMode::Grid => {
-                        let card_w = library.card_width;
+                        let fitted_w = ((inner_w
+                            - cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP)
+                            / cols.max(1) as f32)
+                            .floor()
+                            .clamp(library.card_width, library.card_width * 1.18);
+                        let card_w = fitted_w;
                         let cover_h = library.card_cover_height();
+                        let show_vol_badge = section.items.len() > 1;
                         let mut cards_row = row![].spacing(LIBRARY_CARD_GAP);
                         for &item_idx in chunk {
                             let item = &library.all_items[item_idx];
@@ -196,6 +205,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 ItemCard {
                                     item,
                                     section_kind: section.kind,
+                                    show_vol_badge,
                                     selected: is_selected,
                                     cover_handle,
                                     hint,
@@ -227,6 +237,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                 ItemCard {
                                     item,
                                     section_kind: section.kind,
+                                    show_vol_badge: section.items.len() > 1,
                                     selected: is_selected,
                                     cover_handle,
                                     hint,
@@ -259,8 +270,13 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         let offset_y = first_drawn_y
             .map(|y0| (vis_top - y0).max(0.0))
             .unwrap_or(0.0);
-        let grid_row_w =
-            cols as f32 * library.card_width + cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP;
+        let grid_row_w = {
+            let fitted_w = ((inner_w - cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP)
+                / cols.max(1) as f32)
+                .floor()
+                .clamp(library.card_width, library.card_width * 1.18);
+            cols as f32 * fitted_w + cols.saturating_sub(1) as f32 * LIBRARY_CARD_GAP
+        };
         let horiz_pad = if library.view_mode == LibraryViewMode::Grid {
             SPACING_LG + ((inner_w - grid_row_w).max(0.0) * 0.5).floor()
         } else {
@@ -346,6 +362,7 @@ fn grid_card<'a, M: Clone + 'a>(
     let ItemCard {
         item,
         section_kind,
+        show_vol_badge,
         selected,
         cover_handle,
         hint,
@@ -393,6 +410,7 @@ fn grid_card<'a, M: Clone + 'a>(
         )
         .width(Length::Fill)
         .height(Length::Fill)
+        .padding(SPACING_XS)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         .style(move |_| solid_fill(well_background))
@@ -407,44 +425,66 @@ fn grid_card<'a, M: Clone + 'a>(
         )
         .width(Length::Fill)
         .height(Length::Fill)
+        .padding(SPACING_XS)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         .style(move |_| solid_fill(placeholder_background))
         ._boxed()
     };
 
-    let well: Element<'a, M> = if let Some((label, typed)) = hint {
-        let badge_layer = container(super::link_hint_badge(ui, label, typed, false))
-            .width(Length::Fill)
-            .height(Length::Fixed(cover_h))
-            .padding(SPACING_XS)
-            .align_x(Horizontal::Left)
-            .align_y(Vertical::Top);
-        stack([cover_el, badge_layer._boxed()])
-            .width(Length::Fill)
-            .height(Length::Fixed(cover_h))
-            ._boxed()
+    let mut well_layers: Vec<Element<'a, M>> = vec![cover_el];
+    let vol_text = item.list_volume_column(section_kind);
+    if show_vol_badge && !vol_text.is_empty() {
+        let vol_bg = to_iced_color(palette.base01);
+        let vol_fg = if selected {
+            to_iced_color(palette.base0d)
+        } else {
+            to_iced_color(palette.base05)
+        };
+        let vol_border = if selected {
+            border_color
+        } else {
+            divider_color
+        };
+        well_layers.push(
+            container(meta_badge(ui, &vol_text, vol_fg, vol_bg, vol_border))
+                .width(Length::Fill)
+                .height(Length::Fixed(cover_h))
+                .padding(SPACING_XS)
+                .align_x(Horizontal::Right)
+                .align_y(Vertical::Top)
+                ._boxed(),
+        );
+    }
+    if let Some((label, typed)) = hint {
+        well_layers.push(
+            container(super::link_hint_badge(ui, label, typed, false))
+                .width(Length::Fill)
+                .height(Length::Fixed(cover_h))
+                .padding(SPACING_XS)
+                .align_x(Horizontal::Left)
+                .align_y(Vertical::Top)
+                ._boxed(),
+        );
     } else if item.progress > 0.001 {
-        let prog_strip = container(super::header::simple_progress_bar(
-            ui,
-            item.progress,
-            accent,
-            track_background,
-        ))
+        well_layers.push(
+            container(super::header::simple_progress_bar(
+                ui,
+                item.progress,
+                4.0,
+                accent,
+                track_background,
+            ))
+            .width(Length::Fill)
+            .height(Length::Fixed(cover_h))
+            .align_y(Vertical::Bottom)
+            ._boxed(),
+        );
+    }
+    let well: Element<'a, M> = stack(well_layers)
         .width(Length::Fill)
         .height(Length::Fixed(cover_h))
-        .align_y(Vertical::Bottom);
-
-        stack([cover_el, prog_strip._boxed()])
-            .width(Length::Fill)
-            .height(Length::Fixed(cover_h))
-            ._boxed()
-    } else {
-        container(cover_el)
-            .width(Length::Fill)
-            .height(Length::Fixed(cover_h))
-            ._boxed()
-    };
+        ._boxed();
 
     let title_sz = ui.sizes.picker;
     let sub_sz = ui.sizes.picker_marginalia();
@@ -516,6 +556,7 @@ fn list_row<'a, M: Clone + 'a>(
     let ItemCard {
         item,
         section_kind,
+        show_vol_badge,
         selected,
         cover_handle,
         hint,
@@ -542,7 +583,7 @@ fn list_row<'a, M: Clone + 'a>(
         .height(Length::Fill)
         .style(move |_| solid_fill(strip_color));
 
-    let mini_cover: Element<'a, M> = if let Some(handle) = cover_handle {
+    let mini_cover_base: Element<'a, M> = if let Some(handle) = cover_handle {
         container(
             iced_image(handle)
                 .content_fit(ContentFit::Contain)
@@ -562,6 +603,26 @@ fn list_row<'a, M: Clone + 'a>(
             .height(Length::Fixed(38.0))
             .style(move |_| sharp_card_style(placeholder_background, divider_color, hairline))
             ._boxed()
+    };
+    let mini_cover: Element<'a, M> = if item.progress > 0.001 {
+        let track_bg = to_iced_color(ui.palette.base02);
+        let prog_layer = container(super::header::simple_progress_bar(
+            ui,
+            item.progress,
+            2.5,
+            accent,
+            track_bg,
+        ))
+        .width(Length::Fixed(26.0))
+        .height(Length::Fixed(38.0))
+        .padding([0.0, hairline])
+        .align_y(Vertical::Bottom);
+        stack([mini_cover_base, prog_layer._boxed()])
+            .width(Length::Fixed(26.0))
+            .height(Length::Fixed(38.0))
+            ._boxed()
+    } else {
+        mini_cover_base
     };
 
     let show_vol = inner_w >= 380.0;
@@ -610,11 +671,27 @@ fn list_row<'a, M: Clone + 'a>(
     .width(Length::Fill)
     .clip(true);
 
-    let vol_chars = ((vol_w - 6.0) / sub_adv).floor().max(6.0) as usize;
-    let fmt_chars = ((fmt_w - 6.0) / sub_adv).floor().max(8.0) as usize;
-    let volume_text = super::truncate_ellipsis(&item.list_volume_column(section_kind), vol_chars);
-    let format_progress =
-        super::truncate_ellipsis(&item.list_format_progress(format_priority), fmt_chars);
+    let volume_text = item.list_volume_column(section_kind);
+    let badge_bg = to_iced_color(ui.palette.base01);
+    let badge_border = if selected { accent } else { divider_color };
+    let badge_fg = if selected {
+        accent
+    } else {
+        secondary_foreground
+    };
+    let fmt_label = item.primary_format_str(format_priority);
+    let (progress_text, progress_color) = if item.is_missing() {
+        ("missing".to_owned(), muted_foreground)
+    } else if item.progress >= 0.995 {
+        ("100%".to_owned(), to_iced_color(ui.palette.base0b))
+    } else if item.progress > 0.001 {
+        (
+            format!("{}%", (item.progress * 100.0).round() as u32),
+            accent,
+        )
+    } else {
+        ("—".to_owned(), muted_foreground)
+    };
 
     let mut main_row = row![
         strip,
@@ -632,19 +709,18 @@ fn list_row<'a, M: Clone + 'a>(
             );
     }
     main_row = main_row.push(title_block._boxed());
-    if show_vol {
+    if show_vol && show_vol_badge && !volume_text.is_empty() {
         main_row = main_row
             .push(
-                container(
-                    text(volume_text)
-                        .font(font)
-                        .size(ui.sizes.chrome)
-                        .color(secondary_foreground)
-                        .wrapping(text::Wrapping::None),
-                )
+                container(meta_badge(
+                    ui,
+                    &volume_text,
+                    badge_fg,
+                    badge_bg,
+                    badge_border,
+                ))
                 .width(Length::Fixed(vol_w))
                 .align_x(Horizontal::Right)
-                .clip(true)
                 ._boxed(),
             )
             .push(space::horizontal().width(Length::Fixed(col_gap))._boxed());
@@ -652,19 +728,33 @@ fn list_row<'a, M: Clone + 'a>(
     let main_row = main_row
         .push(
             container(
-                text(format_progress)
-                    .font(font)
-                    .size(ui.sizes.chrome)
-                    .color(if item.is_missing() {
-                        muted_foreground
-                    } else {
-                        secondary_foreground
-                    })
-                    .wrapping(text::Wrapping::None),
+                row![
+                    meta_badge(
+                        ui,
+                        fmt_label,
+                        if item.is_missing() {
+                            muted_foreground
+                        } else {
+                            badge_fg
+                        },
+                        badge_bg,
+                        badge_border,
+                    ),
+                    container(
+                        text(progress_text)
+                            .font(font)
+                            .size(ui.sizes.chrome)
+                            .color(progress_color)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .width(Length::Fixed((sub_adv * 4.5).ceil().max(38.0)))
+                    .align_x(Horizontal::Right),
+                ]
+                .spacing(SPACING_SM)
+                .align_y(Vertical::Center),
             )
             .width(Length::Fixed(fmt_w))
             .align_x(Horizontal::Right)
-            .clip(true)
             ._boxed(),
         )
         .push(
@@ -693,6 +783,26 @@ fn list_row<'a, M: Clone + 'a>(
             .height(Length::Fixed(LIBRARY_LIST_ROW_H)),
     )
     .on_press(on_click_item(pane_id, item.key.clone()))
+    ._boxed()
+}
+
+fn meta_badge<'a, M: 'a>(
+    ui: &UiTheme,
+    label: &str,
+    fg: iced::Color,
+    bg: iced::Color,
+    border: iced::Color,
+) -> Element<'a, M> {
+    let hairline = ui.hairline();
+    container(
+        text(label.to_owned())
+            .font(ui.font())
+            .size(ui.sizes.caption)
+            .color(fg)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([1.0, 5.0])
+    .style(move |_| sharp_card_style(bg, border, hairline))
     ._boxed()
 }
 

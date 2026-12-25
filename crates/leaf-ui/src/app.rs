@@ -342,7 +342,7 @@ impl LeafApp {
             },
             Message::SecondTick => {
                 self.engine.tts_check_sleep_timer();
-                Task::none()
+                self.apply_effects()
             }
             Message::SmoothScrollFrame(now) => {
                 let dt = self
@@ -357,8 +357,9 @@ impl LeafApp {
             Message::FontLoaded(_) => Task::none(),
             Message::HeaderMenuToggle => self.dispatch_command("view.settings_menu"),
             Message::SettingsAction(action) => {
+                let prev_font_path = self.engine.config().raw.theme.font_path.clone();
                 self.engine.handle_settings_action(action);
-                self.finish_engine_step(self.engine.config().raw.theme.font_path.clone())
+                self.finish_engine_step(prev_font_path)
             }
             Message::DictEntryClick(idx) => {
                 self.engine.activate_dict_entry(idx);
@@ -392,8 +393,9 @@ impl LeafApp {
             Message::StatuslineTtsClick => self.dispatch_command("tts.toggle"),
             Message::StatuslineSessionClick => self.dispatch_command("session.stats"),
             Message::StatuslineZoomClick => {
+                let prev_font_path = self.engine.config().raw.theme.font_path.clone();
                 self.engine.handle_settings_action("zoom_cycle");
-                self.finish_engine_step(self.engine.config().raw.theme.font_path.clone())
+                self.finish_engine_step(prev_font_path)
             }
             Message::SelectionEdgeTick(pane_id) => {
                 self.engine.pointer_edge_step(pane_id);

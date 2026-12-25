@@ -453,7 +453,7 @@ impl LeafApp {
     }
 
     /// Quads that redraw embedded images uninverted over a shader-tinted page.
-    fn preserved_image_quads(
+    pub(super) fn preserved_image_quads(
         &self,
         tile_id: Option<leaf_core::render::TileId>,
         format: leaf_core::buffer::DocFormat,

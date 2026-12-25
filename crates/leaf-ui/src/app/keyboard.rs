@@ -209,7 +209,8 @@ impl LeafApp {
                         mouse::ScrollDelta::Pixels { y, .. } => -y / 24.0,
                     };
                     self.engine.handle_picker_wheel(dy_rows);
-                    return Task::none();
+                    self.engine.stage_visible_gpu_tiles(false);
+                    return self.apply_effects();
                 }
                 let slot = self.slot_at_cursor();
                 let line_height_px = self.engine.config().raw.view.wheel_scroll_px;

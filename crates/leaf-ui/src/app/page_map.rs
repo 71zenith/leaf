@@ -43,7 +43,8 @@ impl LeafApp {
         let primary_fg = to_iced_color(palette.base05);
         let emphasis_fg = to_iced_color(palette.base06);
         let accent_fg = to_iced_color(palette.base0d);
-        let shader_mode = pane.effective_view().shader;
+        let view = pane.effective_view();
+        let shader_mode = view.shader;
 
         let start_row = map.scroll_row;
         let total_rows = buffer.page_count().div_ceil(cols.max(1));
@@ -91,24 +92,39 @@ impl LeafApp {
                     self.modifiers,
                     Message::Viewport,
                 );
-                program.pages = vec![DrawPageQuad {
+                // Fit page inside (thumb_w, thumb_h) preserving its true aspect ratio.
+                let page_sz = buffer.page_sizes[page_idx as usize];
+                let page_aspect = (page_sz.width / page_sz.height.max(1.0)).clamp(0.25, 4.0);
+                let cell_aspect = (thumb_w / thumb_h.max(1.0)).max(0.01);
+                let (draw_w, draw_h) = if page_aspect > cell_aspect {
+                    (thumb_w, (thumb_w / page_aspect).max(1.0))
+                } else {
+                    ((thumb_h * page_aspect).max(1.0), thumb_h)
+                };
+                let thumb_rect = Rectangle {
+                    x: ((thumb_w - draw_w) * 0.5).floor().max(0.0),
+                    y: ((thumb_h - draw_h) * 0.5).floor().max(0.0),
+                    width: draw_w,
+                    height: draw_h,
+                };
+                let mut pages = vec![DrawPageQuad {
                     tile_id: cached_id,
-                    rect: Rectangle {
-                        x: 0.0,
-                        y: 0.0,
-                        width: thumb_w,
-                        height: thumb_h,
-                    },
+                    rect: thumb_rect,
                     uv_rect: [0.0, 0.0, 1.0, 1.0],
                     shader_mode,
                 }];
+                let page_key = buffer.page_key(page_idx);
+                pages.extend(self.preserved_image_quads(
+                    cached_id,
+                    buffer.format,
+                    &page_key,
+                    &view,
+                    [0.0, 0.0, 1.0, 1.0],
+                    thumb_rect,
+                ));
+                program.pages = pages;
                 program.frame_rects = vec![DrawSolidRect {
-                    rect: Rectangle {
-                        x: 0.0,
-                        y: 0.0,
-                        width: thumb_w,
-                        height: thumb_h,
-                    },
+                    rect: thumb_rect,
                     color: palette.page_frame.to_array(),
                     border_color: None,
                 }];

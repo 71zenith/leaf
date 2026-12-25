@@ -8,7 +8,7 @@ use leaf_core::cli::{CliAction, parse_args};
 use leaf_core::config::{Config, XdgDirs, init_logging_with_options, install_panic_hook};
 
 use crate::app::LeafApp;
-use crate::theme::{font_for_family, load_custom_font_bytes};
+use crate::theme::{font_for_family, load_custom_font_bytes, resolve_system_monospace};
 
 #[expect(clippy::print_stdout, clippy::print_stderr)]
 fn main() -> iced::Result {
@@ -62,13 +62,26 @@ fn main() -> iced::Result {
         }
     };
 
-    let default_font = font_for_family(&config.raw.theme.font_family, false);
     let custom_font_bytes = config
         .raw
         .theme
         .font_path
         .as_deref()
         .and_then(load_custom_font_bytes);
+    let mut extra_fonts = Vec::new();
+    let effective_family = if config.raw.theme.font_family.trim().is_empty()
+        && custom_font_bytes.is_none()
+        && let Some(sys) = resolve_system_monospace()
+    {
+        extra_fonts.extend(sys.font_bytes);
+        sys.family
+    } else {
+        config.raw.theme.font_family.clone()
+    };
+    let default_font = font_for_family(&effective_family, false);
+    if let Some(bytes) = custom_font_bytes {
+        extra_fonts.push(bytes);
+    }
 
     let (win_w, win_h) = (config.raw.window.width, config.raw.window.height);
 
@@ -91,8 +104,8 @@ fn main() -> iced::Result {
     .window_size((win_w, win_h))
     .exit_on_close_request(false);
 
-    if let Some(bytes) = custom_font_bytes {
-        builder = builder.fonts([bytes]);
+    if !extra_fonts.is_empty() {
+        builder = builder.fonts(extra_fonts);
     }
 
     builder.run()
