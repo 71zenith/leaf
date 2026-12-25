@@ -72,7 +72,8 @@ pub fn time_stretch_mono(samples: &[f32], sample_rate: u32, speed: f32) -> Vec<f
         }
 
         out_pos += syn_hop;
-        in_pos = best_pos.saturating_add(ana_hop);
+        // Advance by nominal analysis hop so silence at speed=0.5 never stalls.
+        in_pos = in_pos.saturating_add(ana_hop);
     }
 
     let final_len = (out_pos + syn_hop).min(out.len());

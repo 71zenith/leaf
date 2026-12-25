@@ -540,6 +540,7 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("failed opening dicts.db: {e}"))?;
+    let _ = connection.busy_timeout(std::time::Duration::from_millis(5000));
     let mut statement = connection
         .prepare(
             "SELECT id, title, revision, format, priority, enabled, entry_count

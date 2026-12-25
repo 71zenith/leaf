@@ -1032,6 +1032,10 @@ fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result
             "DELETE FROM epub_layout_cache WHERE canonical_path = ?1",
             params![path_value],
         )?;
+        conn.execute(
+            "DELETE FROM highlights WHERE doc_path = ?1",
+            params![path_value],
+        )?;
         Ok(())
     })();
     if res.is_ok() {

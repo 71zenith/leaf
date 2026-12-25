@@ -221,6 +221,8 @@ fn worker_loop(
                 }
                 if let Some(model) = loaded.as_mut()
                     && let Ok((pcm, sr)) = model.synthesize(&text, &voice, &active_seq, seq)
+                    && active_seq.load(Ordering::Acquire) == seq
+                    && !pcm.is_empty()
                 {
                     push_prefetch(
                         &mut prefetched,
@@ -411,6 +413,8 @@ fn play_pcm_blocking(
                             .iter()
                             .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
                         && let Ok((pcm, sr)) = model.synthesize(&text, &voice, active_seq, seq)
+                        && active_seq.load(Ordering::Acquire) == seq
+                        && !pcm.is_empty()
                     {
                         push_prefetch(
                             prefetched,
@@ -448,6 +452,8 @@ fn play_pcm_blocking(
                             .iter()
                             .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
                         && let Ok((pcm, sr)) = model.synthesize(&text, &voice, active_seq, seq)
+                        && active_seq.load(Ordering::Acquire) == seq
+                        && !pcm.is_empty()
                     {
                         push_prefetch(
                             prefetched,
