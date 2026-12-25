@@ -10,6 +10,7 @@ mod library;
 mod link_hints;
 mod navigation;
 mod open_path;
+pub mod page_map;
 mod password;
 mod picker;
 mod pointer;
@@ -94,6 +95,7 @@ pub enum InputMode {
     Magnify,
     RegionSelect,
     LinkHints,
+    PageMap,
     MarkSet,
     MarkJump,
     Library,
@@ -108,6 +110,7 @@ impl InputMode {
             InputMode::Magnify => "MAGNIFY",
             InputMode::RegionSelect => "REGION",
             InputMode::LinkHints => "FOLLOW",
+            InputMode::PageMap => "MAP",
             InputMode::MarkSet => "MARK SET",
             InputMode::MarkJump => "MARK JUMP",
             InputMode::Library => "LIBRARY",
@@ -226,6 +229,7 @@ pub struct AppState {
     magnify: Option<MagnifyState>,
     region_select: Option<RegionSelectState>,
     link_hints: Option<LinkHintState>,
+    page_map: Option<page_map::PageMapState>,
     active_pipe: Option<(String, u64)>,
     toasts: ToastQueue,
     recent_files: Vec<RecentFileEntry>,
@@ -470,6 +474,7 @@ impl AppState {
             magnify: None,
             region_select: None,
             link_hints: None,
+            page_map: None,
             active_pipe: None,
             toasts: {
                 let mut q = ToastQueue::default();
@@ -918,6 +923,7 @@ impl AppState {
         self.magnify = None;
         self.region_select = None;
         self.link_hints = None;
+        self.page_map = None;
         self.mark = None;
         self.sync_mode_for_active_pane();
     }
@@ -1049,6 +1055,15 @@ impl AppState {
     }
     pub fn link_hints(&self) -> &Option<LinkHintState> {
         &self.link_hints
+    }
+
+    pub fn best_available_tile_id(&self, tile_id: &TileId) -> Option<TileId> {
+        self.tiles.best_available_cached(
+            tile_id.buffer_id,
+            tile_id.reload_epoch,
+            tile_id.page_idx,
+            tile_id.zoom_bucket,
+        )
     }
     pub fn toasts(&self) -> &ToastQueue {
         &self.toasts

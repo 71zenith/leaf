@@ -50,6 +50,10 @@ impl AppState {
                 self.on_link_hint_backspace();
                 false
             }
+            RouteOutcome::PageMapKey(token) => {
+                self.on_page_map_key(&token);
+                false
+            }
             RouteOutcome::VisualKey(token) => {
                 let visual_pending = self.visual.as_ref().is_some_and(|v| {
                     v.yank_pending

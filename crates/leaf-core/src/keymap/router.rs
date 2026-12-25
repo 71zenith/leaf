@@ -41,6 +41,7 @@ pub enum RouteOutcome {
     SwallowByFloat,
     LinkHintChar(char),
     LinkHintBackspace,
+    PageMapKey(String),
     VisualKey(String),
     MarkRegisterKey(char),
     Unbound,
@@ -173,6 +174,7 @@ impl InputRouter {
                         RouteOutcome::Ignored
                     }
                 }
+                InputMode::PageMap => RouteOutcome::PageMapKey(token),
                 InputMode::MarkSet | InputMode::MarkJump => {
                     if let Some(ch) = single_char(&token) {
                         RouteOutcome::MarkRegisterKey(ch)

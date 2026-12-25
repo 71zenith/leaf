@@ -231,6 +231,11 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         &["welcome"],
     ),
     CommandSpec::with_aliases(
+        "view.page_map",
+        "Toggle thumbnail page map grid",
+        &["pagemap", "pm", "thumbs"],
+    ),
+    CommandSpec::with_aliases(
         "buffer.close",
         "Close active buffer (:bd)",
         &["bd", "bdelete"],

@@ -20,6 +20,14 @@ pub const LIBRARY_SECTION_HEADER_H: f32 = 30.0;
 pub const LIBRARY_CARD_META_H: f32 = 58.0;
 pub const LIBRARY_LIST_ROW_H: f32 = 46.0;
 
+/// Number of grid columns that fit inside `avail_w` given `cell_w` and `gap`.
+#[inline]
+pub fn grid_cols(avail_w: f32, cell_w: f32, gap: f32) -> usize {
+    ((avail_w.max(cell_w) + gap) / (cell_w + gap))
+        .floor()
+        .max(1.0) as usize
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionKind {
     NamedSeries,
@@ -369,10 +377,11 @@ impl LibraryState {
 
     pub fn cols_for_width(&self, pane_w: f32) -> usize {
         match self.view_mode {
-            LibraryViewMode::Grid => ((pane_w - LIBRARY_PADDING_H)
-                / (self.card_width + LIBRARY_CARD_GAP))
-                .floor()
-                .max(1.0) as usize,
+            LibraryViewMode::Grid => grid_cols(
+                pane_w - LIBRARY_PADDING_H,
+                self.card_width,
+                LIBRARY_CARD_GAP,
+            ),
             LibraryViewMode::List => 1,
         }
     }

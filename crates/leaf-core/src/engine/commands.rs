@@ -274,6 +274,9 @@ impl AppState {
             "view.toggle_crop" => {
                 self.toggle_crop_margins();
             }
+            "view.page_map" => {
+                self.toggle_page_map();
+            }
             "view.settings_menu" => {
                 self.toggle_settings_menu();
             }

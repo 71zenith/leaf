@@ -36,6 +36,7 @@ pub enum Exclusive {
     Magnify,
     RegionSelect,
     LinkHints,
+    PageMap,
     Mark(MarkPending),
     Library,
     Welcome,
@@ -57,6 +58,7 @@ impl Exclusive {
             Exclusive::Magnify => InputMode::Magnify,
             Exclusive::RegionSelect => InputMode::RegionSelect,
             Exclusive::LinkHints => InputMode::LinkHints,
+            Exclusive::PageMap => InputMode::PageMap,
             Exclusive::Mark(MarkPending::Set) => InputMode::MarkSet,
             Exclusive::Mark(MarkPending::Jump) => InputMode::MarkJump,
             Exclusive::Library => InputMode::Library,
@@ -96,6 +98,7 @@ pub struct Surfaces {
     pub magnify: bool,
     pub region_select: bool,
     pub link_hints: bool,
+    pub page_map: bool,
     pub mark: Option<MarkPending>,
     pub picker: bool,
     pub float: Option<FloatFacts>,
@@ -113,6 +116,8 @@ impl Surfaces {
             Exclusive::RegionSelect
         } else if self.link_hints {
             Exclusive::LinkHints
+        } else if self.page_map {
+            Exclusive::PageMap
         } else if let Some(mark) = self.mark {
             Exclusive::Mark(mark)
         } else {
@@ -185,6 +190,7 @@ impl AppState {
             magnify: self.magnify.is_some(),
             region_select: self.region_select.is_some(),
             link_hints: self.link_hints.is_some(),
+            page_map: self.page_map.is_some(),
             mark: self.mark,
             picker: self.picker.is_some(),
             float: self.float.as_ref().map(|float| FloatFacts {
@@ -233,6 +239,7 @@ mod tests {
             magnify: false,
             region_select: false,
             link_hints: false,
+            page_map: false,
             mark: None,
             picker: false,
             float: None,

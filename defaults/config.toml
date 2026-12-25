@@ -242,6 +242,7 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "SPC u d" = { cmd = "discord.toggle", desc = "discord presence" }
 "K" = { cmd = "dict.lookup", desc = "dictionary lookup" }
 "SPC m" = { cmd = "mode.magnify", desc = "magnify" }
+"SPC p" = { cmd = "view.page_map", desc = "page map" }
 "SPC r" = { cmd = "mode.region_select", desc = "region select" }
 "SPC o o" = { cmd = "pipe.ocr", desc = "ocr region" }
 "SPC o d" = { cmd = "dict.ocr", desc = "ocr -> dictionary" }
