@@ -72,6 +72,7 @@
             install -Dm644 assets/leaf.png $out/share/icons/hicolor/256x256/apps/leaf.png
             wrapProgram $out/bin/leaf \
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
+              --prefix PATH : "${pkgs.lib.makeBinPath [pkgs.tesseract]}" \
               --set-default ORT_DYLIB_PATH "${pkgs.onnxruntime}/lib/libonnxruntime.so"
           '';
 
@@ -118,6 +119,9 @@
             gnumake
             mold
             llvmPackages.libclang
+
+            # External runtime tools (OCR pipe)
+            tesseract
 
             # Formatting for this flake
             alejandra
