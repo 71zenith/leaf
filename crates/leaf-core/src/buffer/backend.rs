@@ -194,8 +194,8 @@ pub(crate) fn open_doc_with_password(
         }
         let mut document = authenticate_document(Document::open(path)?, path, password, passwords)?;
         document.layout(
-            epub_cfg.page_width,
-            epub_cfg.page_height,
+            epub_cfg.page_width.max(100.0),
+            epub_cfg.page_height.max(100.0),
             epub_cfg.font_size,
         )?;
         Ok(document)
@@ -372,7 +372,7 @@ pub(crate) fn open_mupdf_document_with_format(
         }
         DocFormat::Cbz => {
             let remap = cbz_remap.as_ref().expect("cbz_remap present");
-            let first = measure_cbz_page_size(&document, remap[0])?;
+            let first = measure_cbz_page_size(&document, remap[0]).unwrap_or_default();
             // A failed probe yields the unmeasured default, so page 0 is retried
             // lazily instead of being pinned at a bogus size.
             let seed = PageSizePt {

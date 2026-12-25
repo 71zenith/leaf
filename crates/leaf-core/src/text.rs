@@ -78,6 +78,9 @@ pub fn extract_page_images_from_doc(
             ((r.x1 - bounds.x0) / bw).clamp(0.0, 1.0),
             ((r.y1 - bounds.y0) / bh).clamp(0.0, 1.0),
         ];
+        if norm[2] <= norm[0] || norm[3] <= norm[1] {
+            continue;
+        }
         let key = (
             (norm[0] * 1000.0) as i32,
             (norm[1] * 1000.0) as i32,

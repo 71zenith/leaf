@@ -256,6 +256,16 @@ pub(crate) fn search_page_with_haystack_opts(
     while let Some(rel) = hay[search_from..].find(norm_query) {
         let start_b = search_from + rel;
         let end_b = start_b + q_len;
+        // Reject matches that stop in the middle of an NFD combining sequence
+        // (e.g. `"cafe"` matching `"café"`).
+        if hay[end_b..]
+            .chars()
+            .next()
+            .is_some_and(unicode_normalization::char::is_combining_mark)
+        {
+            search_from = ceil_char_boundary(hay, start_b + 1);
+            continue;
+        }
         if whole_word {
             let left_ok = start_b == 0
                 || hay[..start_b]
@@ -268,7 +278,7 @@ pub(crate) fn search_page_with_haystack_opts(
                     .next()
                     .is_none_or(|c| !c.is_alphanumeric() && c != '_');
             if !left_ok || !right_ok {
-                search_from = end_b.max(start_b + 1);
+                search_from = ceil_char_boundary(hay, start_b + 1);
                 continue;
             }
         }
@@ -350,7 +360,7 @@ pub(crate) fn search_cross_page_with_haystack(
             a_tail_start,
         ),
     ];
-    let dehyphenated = trim_soft_hyphens(hay_a);
+    let dehyphenated = trim_soft_hyphens(hay_a.trim_end_matches(' '));
     if dehyphenated.len() != hay_a.len() && !dehyphenated.is_empty() {
         let deh_tail_start =
             floor_char_boundary(dehyphenated, dehyphenated.len().saturating_sub(win_len));
@@ -367,8 +377,8 @@ pub(crate) fn search_cross_page_with_haystack(
         while let Some(rel) = combined[from..].find(norm_query) {
             let s_b = from + rel;
             let e_b = s_b + q_len;
-            from = e_b.max(s_b + 1);
             if !(s_b < sep && e_b > b_start) {
+                from = ceil_char_boundary(&combined, s_b + 1);
                 continue;
             }
             if whole_word {
@@ -382,9 +392,11 @@ pub(crate) fn search_cross_page_with_haystack(
                     .next()
                     .is_none_or(|c| !c.is_alphanumeric() && c != '_');
                 if !left_ok || !right_ok {
+                    from = ceil_char_boundary(&combined, s_b + 1);
                     continue;
                 }
             }
+            from = e_b.max(s_b + 1);
             let (Some(&c_start), Some(&c_end)) =
                 (map_a.get(a_offset + s_b), map_a.get(a_offset + sep - 1))
             else {
