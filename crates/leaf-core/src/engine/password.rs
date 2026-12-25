@@ -17,6 +17,7 @@ impl AppState {
         jump_origin: Option<JumpTarget>,
         pending_page_spec: Option<String>,
     ) {
+        tracing::info!(path = %path.display(), ?slot, "opening password prompt for encrypted document");
         self.password_request = Some(PasswordRequest {
             path,
             slot,
@@ -33,6 +34,7 @@ impl AppState {
             return;
         };
         if let Err(err) = DocFormat::detect(&req.path) {
+            tracing::error!(path = %req.path.display(), %err, "password unlock format detect failed");
             self.password_request = None;
             self.close_picker_and_restore();
             self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
@@ -45,6 +47,7 @@ impl AppState {
             &self.passwords,
         ) {
             Ok((doc, snapshot)) => {
+                tracing::info!(path = %req.path.display(), ?req.slot, "encrypted document unlocked");
                 self.passwords.set(req.path.clone(), password);
                 self.password_request = None;
                 self.close_picker_and_restore();
@@ -68,6 +71,7 @@ impl AppState {
                 }
             }
             Err(LeafError::IncorrectPassword) => {
+                tracing::warn!(path = %req.path.display(), "incorrect password submitted for document");
                 self.push_toast(
                     NotifySeverity::Error,
                     "Incorrect password",
@@ -79,6 +83,7 @@ impl AppState {
                 }
             }
             Err(err) => {
+                tracing::error!(path = %req.path.display(), %err, "failed to open encrypted document");
                 self.password_request = None;
                 self.close_picker_and_restore();
                 self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());

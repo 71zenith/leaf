@@ -168,6 +168,7 @@ impl RenderMailbox {
             .copied()
             .filter(|t| t.buffer_id == buffer_id)
             .collect();
+        let aborted = doomed.len();
         for tile_id in doomed {
             abort_cookie_ptr(&mut state, tile_id);
         }
@@ -203,6 +204,7 @@ impl RenderMailbox {
         if state.removed_buffers.len() > 256 {
             state.removed_buffers.pop_front();
         }
+        tracing::debug!(buffer_id = ?buffer_id, aborted_cookies = aborted, removed_seq = seq, "removed buffer from mailbox");
         self.condvar.notify_all();
     }
 
@@ -231,6 +233,7 @@ impl RenderMailbox {
     ) {
         let mut state = self.lock_state();
         if state.shutdown {
+            tracing::trace!(pane_id = ?pane_id, "ignoring set_pane_requests after shutdown");
             return;
         }
         let mut wanted = HashSet::with_capacity(visible.len() + prefetch.len());
@@ -295,6 +298,7 @@ impl RenderMailbox {
     pub fn enqueue_single_visible(&self, job: RenderPageJob) {
         let mut state = self.lock_state();
         if state.shutdown {
+            tracing::trace!(tile = ?job.tile_id, "ignoring enqueue_single_visible after shutdown");
             return;
         }
         state
@@ -307,6 +311,7 @@ impl RenderMailbox {
         }
         let queue = state.visible_by_pane.entry(job.pane_id).or_default();
         if !queue.iter().any(|existing| existing.tile_id == job.tile_id) {
+            tracing::trace!(pane_id = ?job.pane_id, tile = ?job.tile_id, "enqueued single visible render job");
             queue.push_back(job);
             self.condvar.notify_all();
         }
@@ -318,6 +323,10 @@ impl RenderMailbox {
         }
         let mut state = self.lock_state();
         if state.shutdown {
+            tracing::trace!(
+                count = jobs.len(),
+                "ignoring enqueue_measure_jobs after shutdown"
+            );
             return;
         }
         // Build the queued-key set once (O(N)) instead of scanning the queue per job
@@ -334,7 +343,7 @@ impl RenderMailbox {
                 )
             })
             .collect();
-        let mut added = false;
+        let mut added = 0usize;
         for job in jobs {
             let key = (
                 job.buffer_id,
@@ -344,10 +353,11 @@ impl RenderMailbox {
             );
             if queued.insert(key) {
                 state.background_measure.push_back(job);
-                added = true;
+                added += 1;
             }
         }
-        if added {
+        if added > 0 {
+            tracing::trace!(added, "enqueued measure jobs");
             self.condvar.notify_all();
         }
     }
@@ -355,8 +365,15 @@ impl RenderMailbox {
     pub fn enqueue_search_job(&self, job: SearchDocumentJob) {
         let mut state = self.lock_state();
         if state.shutdown {
+            tracing::trace!(buffer_id = ?job.buffer_id, "ignoring enqueue_search_job after shutdown");
             return;
         }
+        tracing::trace!(
+            buffer_id = ?job.buffer_id,
+            search_gen = job.search_gen,
+            total_pages = job.total_pages,
+            "enqueued search job"
+        );
         state.background_search.clear();
         state.background_search.push_back(job);
         self.condvar.notify_all();
@@ -365,10 +382,17 @@ impl RenderMailbox {
     pub fn enqueue_verify_reload(&self, mut job: VerifyReloadJob) {
         let mut state = self.lock_state();
         if state.shutdown {
+            tracing::trace!(buffer_id = ?job.buffer_id, "ignoring enqueue_verify_reload after shutdown");
             return;
         }
         state.next_reload_seq += 1;
         job.seq = state.next_reload_seq;
+        tracing::trace!(
+            buffer_id = ?job.buffer_id,
+            seq = job.seq,
+            path = %job.path.display(),
+            "enqueued verify reload job"
+        );
         state
             .background_reload
             .retain(|existing| existing.buffer_id != job.buffer_id);
@@ -379,8 +403,16 @@ impl RenderMailbox {
     pub fn enqueue_open_document(&self, job: OpenDocumentJob) {
         let mut state = self.lock_state();
         if state.shutdown {
+            tracing::trace!(path = %job.path.display(), "ignoring enqueue_open_document after shutdown");
             return;
         }
+        tracing::trace!(
+            pane_id = ?job.pane_id,
+            path = %job.path.display(),
+            format = job.format.as_str(),
+            request_seq = job.request_seq,
+            "enqueued open document job"
+        );
         state
             .background_open
             .retain(|existing| existing.pane_id != job.pane_id);
@@ -440,6 +472,10 @@ impl RenderMailbox {
         loop {
             let state = &mut *guard;
             if state.shutdown {
+                tracing::trace!(
+                    worker = worker_idx,
+                    "worker exiting mailbox pop on shutdown"
+                );
                 return None;
             }
 
@@ -451,6 +487,7 @@ impl RenderMailbox {
                 &allow_render,
             ) {
                 state.in_flight_tiles.insert(job.tile_id);
+                tracing::trace!(worker = worker_idx, tile = ?job.tile_id, priority = "visible", "dispatched render job");
                 return Some(WorkerJob::RenderPage {
                     priority: RenderPriority::Visible,
                     job,
@@ -463,6 +500,7 @@ impl RenderMailbox {
                 .position(|j| epub_owner || j.format != DocFormat::Epub)
                 && let Some(job) = state.background_open.remove(pos)
             {
+                tracing::trace!(worker = worker_idx, path = %job.path.display(), "dispatched open document job");
                 return Some(WorkerJob::OpenDocument(job));
             }
 
@@ -475,6 +513,7 @@ impl RenderMailbox {
                 state
                     .reload_in_flight
                     .push((job.buffer_id, job.expected_epoch, job.seq));
+                tracing::trace!(worker = worker_idx, buffer_id = ?job.buffer_id, seq = job.seq, "dispatched verify reload job");
                 return Some(WorkerJob::VerifyReload(job));
             }
 
@@ -483,6 +522,7 @@ impl RenderMailbox {
                     .background_search
                     .retain(|job| job.active_search_gen.load(Ordering::Relaxed) == job.search_gen);
                 if let Some(job) = state.background_search.pop_front() {
+                    tracing::trace!(worker = worker_idx, buffer_id = ?job.buffer_id, search_gen = job.search_gen, "dispatched search job");
                     return Some(WorkerJob::SearchDocument(job));
                 }
             }
@@ -495,6 +535,7 @@ impl RenderMailbox {
                 &allow_render,
             ) {
                 state.in_flight_tiles.insert(job.tile_id);
+                tracing::trace!(worker = worker_idx, tile = ?job.tile_id, priority = "prefetch", "dispatched render job");
                 return Some(WorkerJob::RenderPage {
                     priority: RenderPriority::AdjacentPrefetch,
                     job,
@@ -502,10 +543,12 @@ impl RenderMailbox {
             }
 
             if let Some(job) = state.background_measure.pop_front() {
+                tracing::trace!(worker = worker_idx, buffer_id = ?job.buffer_id, page = job.logical_page, "dispatched measure job");
                 return Some(WorkerJob::MeasurePage(job));
             }
 
             if allow_background_heavy && let Some(job) = state.background_covers.pop_front() {
+                tracing::trace!(worker = worker_idx, item_key = %job.item_key, "dispatched cover job");
                 return Some(WorkerJob::RenderCover(job));
             }
 
@@ -553,6 +596,7 @@ impl RenderMailbox {
         if let Some(&min_epoch) = state.buffer_epoch.get(&job.tile_id.buffer_id)
             && job.tile_id.reload_epoch < min_epoch
         {
+            tracing::trace!(tile = ?job.tile_id, min_epoch = min_epoch.0, "dropped cancelled render job: epoch stale");
             state.cancel_requeues.remove(&job.tile_id);
             state.cookie_aborted.remove(&job.tile_id);
             return;
@@ -564,6 +608,7 @@ impl RenderMailbox {
                 .values()
                 .any(|wanted| wanted.contains(&job.tile_id))
         {
+            tracing::trace!(tile = ?job.tile_id, shutdown = state.shutdown, "dropped cancelled render job: no longer wanted");
             // Nobody wants it: don't leak the abort mark / attempts.
             state.cancel_requeues.remove(&job.tile_id);
             state.cookie_aborted.remove(&job.tile_id);
@@ -574,6 +619,7 @@ impl RenderMailbox {
             .get(&job.pane_id)
             .is_some_and(|queue| queue.iter().any(|existing| existing.tile_id == job.tile_id));
         if already_queued {
+            tracing::trace!(tile = ?job.tile_id, "cancelled render job already requeued");
             // The queued run must not inherit this abort mark: the worker checks
             // should_abort (including the mark) before registering a fresh cookie.
             state.cookie_aborted.remove(&job.tile_id);
@@ -581,11 +627,13 @@ impl RenderMailbox {
         }
         let attempts = state.cancel_requeues.entry(job.tile_id).or_insert(0);
         if *attempts >= 3 {
+            tracing::warn!(tile = ?job.tile_id, attempts = *attempts, "dropped cancelled render job after max requeue attempts");
             state.cancel_requeues.remove(&job.tile_id);
             state.cookie_aborted.remove(&job.tile_id);
             return;
         }
         *attempts += 1;
+        tracing::debug!(tile = ?job.tile_id, attempt = *attempts, "requeueing cancelled render job");
         // Fresh run, fresh mark (see already_queued above).
         state.cookie_aborted.remove(&job.tile_id);
         // Back of the queue: a cancelled job must not jump ahead of never-started work.
@@ -649,9 +697,11 @@ impl RenderMailbox {
         let mut state = self.lock_state();
         // Abort live renders so worker joins in Drop are prompt.
         let live: Vec<TileId> = state.cookie_ptrs.keys().copied().collect();
+        let aborted = live.len();
         for tile_id in live {
             abort_cookie_ptr(&mut state, tile_id);
         }
+        tracing::debug!(aborted_cookies = aborted, "shutting down render mailbox");
         state.shutdown = true;
         state.wanted_by_pane.clear();
         state.visible_by_pane.clear();
@@ -740,6 +790,7 @@ fn abort_cookie_ptr(state: &mut MailboxState, tile_id: TileId) {
     if let Some(&ptr) = state.cookie_ptrs.get(&tile_id)
         && ptr != 0
     {
+        tracing::trace!(tile = ?tile_id, "aborting in-flight MuPDF cookie");
         state.cookie_aborted.insert(tile_id);
         // SAFETY: `ptr` is `&mupdf::Cookie` (one field at offset 0: `*mut fz_cookie`);
         // the C struct's offset 0 is `int abort`.

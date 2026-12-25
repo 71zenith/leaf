@@ -772,14 +772,17 @@ impl AppState {
             || lower.starts_with("https://")
             || lower.starts_with("mailto:");
         if !allowed {
+            tracing::warn!(url = trimmed, "blocked disallowed external URL scheme");
             self.push_toast(NotifySeverity::Warn, "Blocked external URL scheme", trimmed);
             return;
         }
         match open::that_detached(trimmed) {
             Ok(()) => {
+                tracing::info!(url = trimmed, "opened external URL");
                 self.push_toast(NotifySeverity::Info, "Opened external link", trimmed);
             }
             Err(err) => {
+                tracing::error!(url = trimmed, %err, "failed to open external URL");
                 self.push_toast(
                     NotifySeverity::Error,
                     "Failed to open link",

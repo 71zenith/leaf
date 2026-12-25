@@ -69,6 +69,9 @@ impl AppState {
                 }
             }
         }
+        if deferred {
+            tracing::trace!("pane viewport sync deferred re-render during resize");
+        }
         deferred
     }
 }

@@ -297,6 +297,15 @@ impl Pipeline for ViewportPipeline {
             mapped_at_creation: false,
         });
 
+        tracing::info!(
+            ?format,
+            target_is_srgb,
+            page_uniform_stride,
+            initial_page_cap,
+            initial_solid_cap = initial_cap,
+            "ViewportPipeline initialized"
+        );
+
         Self {
             target_is_srgb,
             last_target_size: (0, 0),
@@ -327,6 +336,11 @@ impl Pipeline for ViewportPipeline {
         }
         self.solid_staging.clear();
         self.page_staging.clear();
+        tracing::debug!(
+            textures = self.textures.len(),
+            pooled = self.texture_pool_count,
+            "ViewportPipeline trimmed"
+        );
     }
 }
 
@@ -415,9 +429,16 @@ impl Primitive for ViewportPrimitive {
                     .enumerate()
                     .filter(|(i, op)| match op {
                         GpuSyncOp::Upload(u) => {
-                            u.width != 0
-                                && u.height != 0
-                                && last_upload_at.get(&u.tile_id).copied() == Some(*i)
+                            if u.width == 0 || u.height == 0 {
+                                tracing::warn!(
+                                    tile_id = ?u.tile_id,
+                                    width = u.width,
+                                    height = u.height,
+                                    "skipping zero-size GPU tile upload"
+                                );
+                                return false;
+                            }
+                            last_upload_at.get(&u.tile_id).copied() == Some(*i)
                         }
                         _ => true,
                     })
@@ -428,21 +449,32 @@ impl Primitive for ViewportPrimitive {
         for op in ops {
             let upload = match op {
                 GpuSyncOp::ClearAll => {
+                    tracing::debug!(
+                        evicted_active = pipeline.textures.len(),
+                        evicted_pool = pipeline.texture_pool_count,
+                        "GPU ClearAll"
+                    );
                     pipeline.textures.clear();
                     pipeline.texture_pool.clear();
                     pipeline.texture_pool_count = 0;
                     continue;
                 }
                 GpuSyncOp::Evict(tid) => {
-                    if let Some(tile) = pipeline.textures.remove(&tid)
-                        && pipeline.texture_pool_count < MAX_POOLED_TEXTURES
-                    {
-                        pipeline
-                            .texture_pool
-                            .entry((tile.width, tile.height))
-                            .or_default()
-                            .push(tile);
-                        pipeline.texture_pool_count += 1;
+                    if let Some(tile) = pipeline.textures.remove(&tid) {
+                        if pipeline.texture_pool_count < MAX_POOLED_TEXTURES {
+                            let (w, h) = (tile.width, tile.height);
+                            pipeline.texture_pool.entry((w, h)).or_default().push(tile);
+                            pipeline.texture_pool_count += 1;
+                            tracing::trace!(
+                                ?tid,
+                                w,
+                                h,
+                                pool_count = pipeline.texture_pool_count,
+                                "GPU tile evicted to pool"
+                            );
+                        } else {
+                            tracing::trace!(?tid, "GPU tile evicted and dropped (pool full)");
+                        }
                     }
                     continue;
                 }
@@ -464,6 +496,13 @@ impl Primitive for ViewportPrimitive {
                 });
             let gpu_tile = match recycled {
                 Some(tile) => {
+                    tracing::trace!(
+                        tile_id = ?upload.tile_id,
+                        w = upload.width,
+                        h = upload.height,
+                        pool_count = pipeline.texture_pool_count,
+                        "GPU tile upload (recycled from pool)"
+                    );
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &tile.texture,
@@ -482,6 +521,12 @@ impl Primitive for ViewportPrimitive {
                     tile
                 }
                 None => {
+                    tracing::trace!(
+                        tile_id = ?upload.tile_id,
+                        w = upload.width,
+                        h = upload.height,
+                        "GPU tile upload (new texture)"
+                    );
                     let texture = device.create_texture(&wgpu::TextureDescriptor {
                         label: Some("leaf.page_tex"),
                         size,
@@ -667,6 +712,11 @@ impl Primitive for ViewportPrimitive {
                     &pipeline.sampler,
                     &pipeline.page_uniform_buffer,
                 );
+                tracing::debug!(
+                    new_cap = pipeline.page_uniform_cap,
+                    bytes = pipeline.page_uniform_cap * pipeline.page_uniform_stride,
+                    "reallocated page uniform buffer"
+                );
                 reallocated = true;
             }
             if reallocated {
@@ -689,6 +739,11 @@ impl Primitive for ViewportPrimitive {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
+            tracing::debug!(
+                new_cap = pipeline.solid_instance_cap,
+                bytes = pipeline.solid_instance_cap * std::mem::size_of::<SolidInstance>(),
+                "reallocated solid instance buffer"
+            );
             solid_reallocated = true;
         }
         if !pipeline.solid_staging.is_empty() {
@@ -761,6 +816,11 @@ impl Primitive for ViewportPrimitive {
                     render_pass.set_bind_group(0, &pipeline.group0_bind_group, &[page.dyn_offset]);
                     render_pass.set_bind_group(1, &gpu_tile.bind_group, &[]);
                     render_pass.draw(0..6, 0..1);
+                } else {
+                    tracing::warn!(
+                        tile_id = ?page.tile_id,
+                        "missing GPU tile texture at draw time"
+                    );
                 }
             }
         }

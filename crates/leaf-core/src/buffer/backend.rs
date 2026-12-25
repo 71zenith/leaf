@@ -38,50 +38,71 @@ impl DocFormat {
 
     pub fn detect(path: &Path) -> Result<Self> {
         // Sniff content before extension: a reload can overwrite a file without renaming it.
-        if let Ok(mut f) = std::fs::File::open(path) {
-            use std::io::Read;
-            let mut head = [0u8; 1024];
-            let mut n = 0usize;
-            while n < head.len() {
-                match f.read(&mut head[n..]) {
-                    Ok(0) | Err(_) => break,
-                    Ok(k) => n += k,
-                }
-            }
-            let head = &head[..n];
-            if head.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
-                // O(1) spec-EPUB check: the first local header stores "mimetype"
-                // uncompressed, so its 20-byte payload sits at 38 + extra_len.
-                if head.len() >= 58
-                    && head[8..10] == [0, 0]
-                    && u16::from_le_bytes([head[26], head[27]]) == 8
-                    && &head[30..38] == b"mimetype"
-                {
-                    let extra_len = u16::from_le_bytes([head[28], head[29]]) as usize;
-                    let payload_start = 38 + extra_len;
-                    if head
-                        .get(payload_start..payload_start + 20)
-                        .is_some_and(|p| p == b"application/epub+zip")
-                    {
-                        return Ok(DocFormat::Epub);
+        match std::fs::File::open(path) {
+            Ok(mut f) => {
+                use std::io::Read;
+                let mut head = [0u8; 1024];
+                let mut n = 0usize;
+                while n < head.len() {
+                    match f.read(&mut head[n..]) {
+                        Ok(0) => break,
+                        Err(err) => {
+                            tracing::debug!(path = %path.display(), %err, "format sniff read failed; falling back to extension");
+                            break;
+                        }
+                        Ok(k) => n += k,
                     }
                 }
-                // Non-spec EPUBs skip the leading mimetype: distinguish from CBZ by container.xml.
-                use std::io::{BufReader, Seek, SeekFrom};
-                let is_epub = f
-                    .seek(SeekFrom::Start(0))
-                    .ok()
-                    .and_then(|_| zip::ZipArchive::new(BufReader::new(f)).ok())
-                    .is_some_and(|mut a| a.by_name("META-INF/container.xml").is_ok());
-                return Ok(if is_epub {
-                    DocFormat::Epub
-                } else {
-                    DocFormat::Cbz
-                });
+                let head = &head[..n];
+                if head.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
+                    // O(1) spec-EPUB check: the first local header stores "mimetype"
+                    // uncompressed, so its 20-byte payload sits at 38 + extra_len.
+                    if head.len() >= 58
+                        && head[8..10] == [0, 0]
+                        && u16::from_le_bytes([head[26], head[27]]) == 8
+                        && &head[30..38] == b"mimetype"
+                    {
+                        let extra_len = u16::from_le_bytes([head[28], head[29]]) as usize;
+                        let payload_start = 38 + extra_len;
+                        if head
+                            .get(payload_start..payload_start + 20)
+                            .is_some_and(|p| p == b"application/epub+zip")
+                        {
+                            tracing::trace!(path = %path.display(), format = "EPUB", "detected format from magic mimetype");
+                            return Ok(DocFormat::Epub);
+                        }
+                    }
+                    // Non-spec EPUBs skip the leading mimetype: distinguish from CBZ by container.xml.
+                    use std::io::{BufReader, Seek, SeekFrom};
+                    let is_epub = match f.seek(SeekFrom::Start(0)) {
+                        Ok(_) => match zip::ZipArchive::new(BufReader::new(f)) {
+                            Ok(mut a) => a.by_name("META-INF/container.xml").is_ok(),
+                            Err(err) => {
+                                tracing::debug!(path = %path.display(), %err, "zip open failed during format sniff; assuming CBZ");
+                                false
+                            }
+                        },
+                        Err(err) => {
+                            tracing::debug!(path = %path.display(), %err, "seek failed during format sniff; assuming CBZ");
+                            false
+                        }
+                    };
+                    let detected = if is_epub {
+                        DocFormat::Epub
+                    } else {
+                        DocFormat::Cbz
+                    };
+                    tracing::trace!(path = %path.display(), format = detected.as_str(), "detected zip format");
+                    return Ok(detected);
+                }
+                // MuPDF tolerates junk before %PDF-, so scan the whole sniff window for the header.
+                if head.windows(5).any(|w| w == b"%PDF-") {
+                    tracing::trace!(path = %path.display(), format = "PDF", "detected format from magic header");
+                    return Ok(DocFormat::Pdf);
+                }
             }
-            // MuPDF tolerates junk before %PDF-, so scan the whole sniff window for the header.
-            if head.windows(5).any(|w| w == b"%PDF-") {
-                return Ok(DocFormat::Pdf);
+            Err(err) => {
+                tracing::debug!(path = %path.display(), %err, "failed to open file for format sniff; falling back to extension");
             }
         }
         let ext = path
@@ -89,14 +110,23 @@ impl DocFormat {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
-        match ext.as_str() {
+        let detected = match ext.as_str() {
             "pdf" => Ok(DocFormat::Pdf),
             "epub" => Ok(DocFormat::Epub),
             "cbz" => Ok(DocFormat::Cbz),
             _ => Err(LeafError::UnsupportedDocument(format!(
                 "Unsupported file extension '.{ext}' (supported: pdf, epub, cbz)"
             ))),
+        };
+        match &detected {
+            Ok(fmt) => {
+                tracing::debug!(path = %path.display(), ext = %ext, format = fmt.as_str(), "detected format from extension fallback");
+            }
+            Err(err) => {
+                tracing::warn!(path = %path.display(), ext = %ext, %err, "unsupported document format");
+            }
         }
+        detected
     }
 }
 
@@ -179,6 +209,12 @@ pub(crate) fn open_doc_with_password(
     passwords: &PasswordStore,
 ) -> Result<Document> {
     init_mupdf_font_loader();
+    tracing::debug!(
+        path = %path.display(),
+        format = format.as_str(),
+        has_explicit_password = password.is_some(),
+        "opening MuPDF document"
+    );
     if format == DocFormat::Epub {
         let _epub_font_scope = EpubFontScope::enter();
         let css = epub_cfg.build_user_css();
@@ -193,11 +229,16 @@ pub(crate) fn open_doc_with_password(
             ctx.set_user_css(&css)?;
         }
         let mut document = authenticate_document(Document::open(path)?, path, password, passwords)?;
-        document.layout(
-            epub_cfg.page_width.max(100.0),
-            epub_cfg.page_height.max(100.0),
-            epub_cfg.font_size,
-        )?;
+        let width = epub_cfg.page_width.max(100.0);
+        let height = epub_cfg.page_height.max(100.0);
+        document.layout(width, height, epub_cfg.font_size)?;
+        tracing::debug!(
+            path = %path.display(),
+            width,
+            height,
+            font_size = epub_cfg.font_size,
+            "laid out EPUB document"
+        );
         Ok(document)
     } else {
         authenticate_document(Document::open(path)?, path, password, passwords)
@@ -326,8 +367,12 @@ pub(crate) fn open_mupdf_document_with_format(
                 // to the default size and retry lazily as a measure job.
                 let size = match measure_loaded_page_size(&document, i) {
                     Ok(size) => size,
-                    Err(_) if i == 0 => PageSizePt::default(),
-                    Err(_) => {
+                    Err(err) if i == 0 => {
+                        tracing::warn!(path = %path.display(), page = i, %err, "failed to measure first page; using default size");
+                        PageSizePt::default()
+                    }
+                    Err(err) => {
+                        tracing::warn!(path = %path.display(), page = i, %err, "failed to measure early page; deferring lazily");
                         page_sizes.push(PageSizePt {
                             measured: false,
                             ..fallback
@@ -347,32 +392,62 @@ pub(crate) fn open_mupdf_document_with_format(
                 page_sizes.resize(page_count, fallback);
             }
 
-            if document.is_pdf()
-                && let Ok(pdf_doc) = PdfDocument::try_from(document.clone())
-            {
-                // Skip per-page FFI when the catalog has no /PageLabels dictionary (most PDFs).
-                let has_page_labels = pdf_doc
-                    .catalog()
-                    .ok()
-                    .and_then(|cat| cat.get_dict("PageLabels").ok().flatten())
-                    .is_some_and(|obj| !obj.is_null().unwrap_or(true));
-                if has_page_labels {
-                    // Label lookup is per-page MuPDF work, so cap the eager pass;
-                    // the statusline falls back to page numbers beyond it.
-                    for (i, slot) in page_labels.iter_mut().take(100_000).enumerate() {
-                        if let Ok(label) = pdf_doc.page_label(i) {
-                            let trimmed = label.trim();
-                            if !trimmed.is_empty() {
-                                *slot = Some(trimmed.to_owned());
+            if document.is_pdf() {
+                match PdfDocument::try_from(document.clone()) {
+                    Ok(pdf_doc) => {
+                        // Skip per-page FFI when the catalog has no /PageLabels dictionary (most PDFs).
+                        let has_page_labels = match pdf_doc.catalog() {
+                            Ok(cat) => match cat.get_dict("PageLabels") {
+                                Ok(Some(obj)) => !obj.is_null().unwrap_or(true),
+                                Ok(None) => false,
+                                Err(err) => {
+                                    tracing::debug!(path = %path.display(), %err, "failed to read PDF PageLabels dict");
+                                    false
+                                }
+                            },
+                            Err(err) => {
+                                tracing::debug!(path = %path.display(), %err, "failed to read PDF catalog");
+                                false
+                            }
+                        };
+                        if has_page_labels {
+                            // Label lookup is per-page MuPDF work, so cap the eager pass;
+                            // the statusline falls back to page numbers beyond it.
+                            let mut label_errors = 0usize;
+                            for (i, slot) in page_labels.iter_mut().take(100_000).enumerate() {
+                                match pdf_doc.page_label(i) {
+                                    Ok(label) => {
+                                        let trimmed = label.trim();
+                                        if !trimmed.is_empty() {
+                                            *slot = Some(trimmed.to_owned());
+                                        }
+                                    }
+                                    Err(err) => {
+                                        label_errors += 1;
+                                        tracing::trace!(path = %path.display(), page = i, %err, "failed to read PDF page label");
+                                    }
+                                }
+                            }
+                            if label_errors > 0 {
+                                tracing::debug!(path = %path.display(), label_errors, "some PDF page labels failed to read");
                             }
                         }
+                    }
+                    Err(err) => {
+                        tracing::debug!(path = %path.display(), %err, "failed to convert document to PdfDocument");
                     }
                 }
             }
         }
         DocFormat::Cbz => {
             let remap = cbz_remap.as_ref().expect("cbz_remap present");
-            let first = measure_cbz_page_size(&document, remap[0]).unwrap_or_default();
+            let first = match measure_cbz_page_size(&document, remap[0]) {
+                Ok(size) => size,
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), mupdf_page = remap[0], %err, "failed to measure first CBZ page; using default size");
+                    PageSizePt::default()
+                }
+            };
             // A failed probe yields the unmeasured default, so page 0 is retried
             // lazily instead of being pinned at a bogus size.
             let seed = PageSizePt {
@@ -393,24 +468,50 @@ pub(crate) fn open_mupdf_document_with_format(
         .is_some_and(|n| n.starts_with("mupdf-worker-"));
     let toc = if format == DocFormat::Pdf && !on_large_stack {
         let reopened: Option<Vec<TocEntry>> = std::thread::scope(|scope| {
-            std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
                 .spawn_scoped(scope, || {
-                    open_doc_with_password(path, format, epub_cfg, password, passwords)
-                        .ok()
-                        .map(|reopened_doc| {
-                            extract_toc_with_format(&reopened_doc, &page_sizes, page_count, format)
-                        })
-                })
-                .ok()
-                .and_then(|h| h.join().ok())
-                .flatten()
+                    match open_doc_with_password(path, format, epub_cfg, password, passwords) {
+                        Ok(reopened_doc) => Some(extract_toc_with_format(
+                            &reopened_doc,
+                            &page_sizes,
+                            page_count,
+                            format,
+                        )),
+                        Err(err) => {
+                            tracing::warn!(path = %path.display(), %err, "failed to reopen PDF on 64 MiB thread for TOC extraction");
+                            None
+                        }
+                    }
+                }) {
+                Ok(h) => match h.join() {
+                    Ok(res) => res,
+                    Err(_) => {
+                        tracing::warn!(path = %path.display(), "64 MiB TOC extraction thread panicked; falling back to current thread");
+                        None
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), %err, "failed to spawn 64 MiB TOC extraction thread; falling back to current thread");
+                    None
+                }
+            }
         });
         reopened
             .unwrap_or_else(|| extract_toc_with_format(&document, &page_sizes, page_count, format))
     } else {
         extract_toc_with_format(&document, &page_sizes, page_count, format)
     };
+
+    tracing::info!(
+        path = %path.display(),
+        format = format.as_str(),
+        mupdf_pages = mupdf_count,
+        logical_pages = page_count,
+        toc_entries = toc.len(),
+        cbz_remapped = cbz_remap.is_some(),
+        "opened document"
+    );
 
     Ok((
         document,
@@ -475,12 +576,18 @@ fn measure_cbz_page_size(document: &Document, mupdf_page_idx: usize) -> Result<P
     }
     let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
     let device = Device::from_native(probe.clone())?;
-    let _ = page.run(&device, &Matrix::IDENTITY);
+    if let Err(err) = page.run(&device, &Matrix::IDENTITY) {
+        tracing::debug!(mupdf_page = mupdf_page_idx, %err, "CBZ image probe page.run failed");
+    }
     drop(device);
 
     let Some((px_w, px_h)) = probe.borrow().dims else {
         // No image found (corrupt page or failed run): return the unmeasured default
         // instead of a bogus 1x1 size, so lazy measurement retries.
+        tracing::debug!(
+            mupdf_page = mupdf_page_idx,
+            "no image found on CBZ page; returning default size"
+        );
         return Ok(PageSizePt::default());
     };
     // Match the page-bounds aspect: MuPDF folds EXIF orientation and anisotropic
@@ -509,8 +616,12 @@ fn extract_toc_with_format(
     page_count: usize,
     format: DocFormat,
 ) -> Vec<TocEntry> {
-    let Ok(outlines) = document.outlines() else {
-        return Vec::new();
+    let outlines = match document.outlines() {
+        Ok(outlines) => outlines,
+        Err(err) => {
+            tracing::debug!(format = format.as_str(), %err, "failed to load document outlines");
+            return Vec::new();
+        }
     };
     let mut flattener = OutlineFlattener {
         document,
@@ -546,11 +657,20 @@ impl OutlineFlattener<'_> {
     fn walk(&mut self, outlines: &[Outline], depth: usize) {
         // Hostile PDFs can nest outlines 10^5 deep: cap both depth and
         // total entries so open can never stack-overflow or balloon.
-        if depth > 32 || self.budget == 0 {
+        if depth > 32 {
+            tracing::warn!(
+                depth,
+                "outline nesting exceeded max depth 32; truncating branch"
+            );
+            return;
+        }
+        if self.budget == 0 {
+            tracing::warn!("outline entry count exceeded budget 10000; truncating");
             return;
         }
         for item in outlines {
             if self.budget == 0 {
+                tracing::warn!("outline entry count exceeded budget 10000; truncating");
                 return;
             }
             self.budget -= 1;
@@ -765,6 +885,13 @@ pub(crate) fn rasterize_mupdf_page_for_format(
     cookie_hook(0);
     let pixmap = run_result?;
     if should_abort() || cookie.incomplete() {
+        tracing::debug!(
+            mupdf_page = mupdf_page_idx,
+            format = format.as_str(),
+            aborted = should_abort(),
+            incomplete = cookie.incomplete(),
+            "raster aborted or incomplete; discarding pixmap"
+        );
         return Ok(None);
     }
     let stride = pixmap.stride().max(0) as usize;
@@ -789,15 +916,41 @@ fn build_display_list(
     cookie: &Cookie,
     run_annotations: bool,
 ) -> Option<DisplayList> {
-    let bounds = page.bounds().ok()?;
-    let mut list = DisplayList::new(bounds).ok()?;
-    let device = Device::from_display_list(&mut list).ok()?;
+    let bounds = match page.bounds() {
+        Ok(b) => b,
+        Err(err) => {
+            tracing::debug!(%err, "build_display_list: failed to get page bounds");
+            return None;
+        }
+    };
+    let mut list = match DisplayList::new(bounds) {
+        Ok(l) => l,
+        Err(err) => {
+            tracing::debug!(%err, "build_display_list: failed to allocate DisplayList");
+            return None;
+        }
+    };
+    let device = match Device::from_display_list(&mut list) {
+        Ok(d) => d,
+        Err(err) => {
+            tracing::debug!(%err, "build_display_list: failed to create display list device");
+            return None;
+        }
+    };
     let mut built = page.run_contents_with_cookie(&device, &Matrix::IDENTITY, cookie);
     if built.is_ok() && run_annotations {
         built = page.run_annotations_with_cookie(&device, &Matrix::IDENTITY, cookie);
     }
     drop(device);
-    if built.is_err() || cookie.incomplete() {
+    if let Err(err) = built {
+        tracing::debug!(%err, run_annotations, "build_display_list: page run failed");
+        return None;
+    }
+    if cookie.incomplete() {
+        tracing::debug!(
+            run_annotations,
+            "build_display_list: cookie incomplete; discarding partial list"
+        );
         return None;
     }
     Some(list)

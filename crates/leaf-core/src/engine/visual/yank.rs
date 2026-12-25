@@ -100,6 +100,7 @@ impl AppState {
         }
         let yank_chars = self.visual_copy_range(first, last, false, effects);
         if yank_chars > 0 {
+            tracing::debug!(yank_chars, linewise, "yanked visual selection");
             self.push_toast(
                 NotifySeverity::Ok,
                 "Yanked selection",

@@ -40,19 +40,40 @@ pub struct BookmarkStore {
 impl BookmarkStore {
     /// Drop marks scoped to or targeting `path` so deleted library items don't resurrect them.
     pub fn purge_path(&mut self, path: &Path) {
+        let local_before = self.local.len();
+        let global_before = self.global.len();
         self.local.retain(|(scope, _), _| scope != path);
         self.global.retain(|_, entry| entry.target_path != path);
+        tracing::debug!(
+            path = %path.display(),
+            removed_local = local_before - self.local.len(),
+            removed_global = global_before - self.global.len(),
+            "purged bookmarks for path"
+        );
     }
 
     pub fn load_all(&mut self, entries: Vec<BookmarkEntry>) {
         self.local.clear();
         self.global.clear();
+        let count = entries.len();
         for entry in entries {
             self.insert(entry);
         }
+        tracing::debug!(
+            count,
+            local_count = self.local.len(),
+            global_count = self.global.len(),
+            "loaded bookmarks"
+        );
     }
 
     pub fn insert(&mut self, entry: BookmarkEntry) {
+        tracing::trace!(
+            register = %entry.register,
+            is_local = entry.is_local(),
+            page = entry.page,
+            "stored bookmark"
+        );
         if let Some(scope) = &entry.scope_path {
             self.local.insert((scope.clone(), entry.register), entry);
         } else {
@@ -77,11 +98,24 @@ impl BookmarkStore {
     }
 
     pub fn remove_local(&mut self, doc_path: &Path, register: char) -> Option<BookmarkEntry> {
-        self.local.remove(&(doc_path.to_path_buf(), register))
+        let removed = self.local.remove(&(doc_path.to_path_buf(), register));
+        tracing::debug!(
+            path = %doc_path.display(),
+            register = %register,
+            removed = removed.is_some(),
+            "removed local bookmark"
+        );
+        removed
     }
 
     pub fn remove_global(&mut self, register: char) -> Option<BookmarkEntry> {
-        self.global.remove(&register)
+        let removed = self.global.remove(&register);
+        tracing::debug!(
+            register = %register,
+            removed = removed.is_some(),
+            "removed global bookmark"
+        );
+        removed
     }
 
     /// Picker order: active document's local marks (`a..z`), then global marks (`0..9`, `A..Z`).

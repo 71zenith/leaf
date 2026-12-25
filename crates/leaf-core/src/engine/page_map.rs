@@ -74,6 +74,7 @@ impl AppState {
 
     pub fn toggle_page_map(&mut self) {
         if self.page_map.is_some() {
+            tracing::debug!("closing page map");
             self.page_map = None;
             return;
         }
@@ -101,10 +102,19 @@ impl AppState {
         self.clear_visual_pendings();
         self.exit_submode_to_base();
         self.page_map = Some(state);
+        tracing::debug!(
+            ?pane_id,
+            ?buffer_id,
+            page_count,
+            cols = grid.cols,
+            rows = grid.rows,
+            "opened page map"
+        );
         self.request_page_map_tiles();
     }
 
     pub fn page_map_jump_to(&mut self, page_idx: u32) {
+        tracing::debug!(page = page_idx + 1, "jumping from page map");
         self.page_map = None;
         self.jump_to_page(self.active_slot, page_idx, 0.0, true);
         self.stage_visible_gpu_tiles(false);

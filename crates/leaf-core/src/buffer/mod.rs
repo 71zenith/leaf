@@ -227,15 +227,23 @@ impl BufferManager {
                     || buffer.cbz_remap != snapshot.cbz_remap
                     || buffer.page_labels != snapshot.page_labels;
                 if !changed {
+                    tracing::trace!(
+                        buffer_id = ?existing,
+                        path = %canonical_path.display(),
+                        "reusing unchanged buffer on insert_or_replace"
+                    );
                     self.touch_mru(existing);
                     return existing;
                 }
                 buffer.reload_epoch.bump();
+                let new_epoch = buffer.reload_epoch;
                 let snapshot_sizes = apply_snapshot_metadata(buffer, snapshot);
                 // Merge seed sizes with resident measurements only when the measured
                 // pages agree (same file); otherwise the file changed, so take the
                 // snapshot sizes wholesale and let stale measurements go.
-                if buffer.page_sizes.len() == snapshot_sizes.len() && !measured_changed {
+                let merged_sizes =
+                    buffer.page_sizes.len() == snapshot_sizes.len() && !measured_changed;
+                if merged_sizes {
                     let mut merged = snapshot_sizes;
                     for (seed, measured) in merged.iter_mut().zip(buffer.page_sizes.iter()) {
                         if !seed.measured && measured.measured {
@@ -246,12 +254,22 @@ impl BufferManager {
                 } else {
                     buffer.page_sizes = snapshot_sizes;
                 }
+                tracing::info!(
+                    buffer_id = ?existing,
+                    path = %canonical_path.display(),
+                    reload_epoch = new_epoch.0,
+                    pages = buffer.page_sizes.len(),
+                    merged_sizes,
+                    "replaced buffer metadata and bumped reload_epoch"
+                );
             }
             self.touch_mru(existing);
             return existing;
         }
 
-        let chapter_ticks = compute_chapter_ticks(&snapshot.toc, snapshot.page_sizes.len());
+        let pages = snapshot.page_sizes.len();
+        let format = snapshot.format;
+        let chapter_ticks = compute_chapter_ticks(&snapshot.toc, pages);
         let id = self.buffers.insert_with_key(|id| Buffer {
             id,
             path: canonical_path.clone(),
@@ -265,6 +283,13 @@ impl BufferManager {
             cbz_remap: snapshot.cbz_remap,
             chapter_ticks,
         });
+        tracing::info!(
+            buffer_id = ?id,
+            path = %canonical_path.display(),
+            format = format.as_str(),
+            pages,
+            "inserted new buffer"
+        );
         self.by_path.insert(canonical_path, id);
         self.touch_mru(id);
         id
@@ -275,9 +300,19 @@ impl BufferManager {
         id: BufferId,
         snapshot: DocumentMetadataSnapshot,
     ) -> Option<ReloadEpoch> {
-        let buffer = self.buffers.get_mut(id)?;
+        let Some(buffer) = self.buffers.get_mut(id) else {
+            tracing::warn!(buffer_id = ?id, "apply_reload_snapshot called for missing buffer");
+            return None;
+        };
         buffer.reload_epoch.bump();
         buffer.page_sizes = apply_snapshot_metadata(buffer, snapshot);
+        tracing::info!(
+            buffer_id = ?id,
+            path = %buffer.path.display(),
+            reload_epoch = buffer.reload_epoch.0,
+            pages = buffer.page_sizes.len(),
+            "applied reload snapshot"
+        );
         Some(buffer.reload_epoch)
     }
 
@@ -293,6 +328,11 @@ impl BufferManager {
         let removed = self.buffers.remove(id)?;
         self.by_path.remove(&removed.path);
         self.mru.retain(|&b| b != id);
+        tracing::info!(
+            buffer_id = ?id,
+            path = %removed.path.display(),
+            "removed buffer"
+        );
         Some(removed)
     }
 

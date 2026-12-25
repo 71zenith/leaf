@@ -56,14 +56,19 @@ impl LeafApp {
 
     pub(super) fn apply_effects(&mut self) -> Task<Message> {
         let effects = self.engine.drain_pending_effects();
+        if !effects.is_empty() {
+            tracing::trace!(count = effects.len(), "applying engine effects batch");
+        }
         let mut tasks = Vec::new();
         for effect in effects {
             match effect {
                 EngineEffect::Quit => {
+                    tracing::info!("EngineEffect::Quit received; flushing and exiting");
                     self.engine.shutdown_flush();
                     tasks.push(iced::exit());
                 }
                 EngineEffect::OpenFileDialog => {
+                    tracing::debug!("opening native file dialog");
                     tasks.push(Task::perform(
                         async move {
                             let (tx, rx) = futures::channel::oneshot::channel();
@@ -71,20 +76,30 @@ impl LeafApp {
                                 let picked = rfd::FileDialog::new()
                                     .add_filter("Documents & Comics", &["pdf", "epub", "cbz"])
                                     .pick_file();
-                                let _ = tx.send(picked);
+                                if tx.send(picked).is_err() {
+                                    tracing::warn!("file dialog result receiver dropped");
+                                }
                             });
-                            rx.await.ok().flatten()
+                            match rx.await {
+                                Ok(path) => path,
+                                Err(_) => {
+                                    tracing::warn!("file dialog channel closed unexpectedly");
+                                    None
+                                }
+                            }
                         },
                         Message::OpenDialogResult,
                     ));
                 }
                 EngineEffect::TileEvicted(evictions) => {
                     if !evictions.is_empty() {
+                        tracing::trace!(count = evictions.len(), "queueing GPU tile evictions");
                         let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
                         sync.ops.extend(evictions.into_iter().map(GpuSyncOp::Evict));
                     }
                 }
                 EngineEffect::ClearAllTiles => {
+                    tracing::debug!("queueing GPU ClearAllTiles");
                     let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
                     sync.ops.push(GpuSyncOp::ClearAll);
                 }
@@ -94,6 +109,13 @@ impl LeafApp {
                     height,
                     rgba,
                 } => {
+                    tracing::trace!(
+                        ?tile_id,
+                        width,
+                        height,
+                        bytes = rgba.len(),
+                        "queueing GPU tile upload"
+                    );
                     let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
                     sync.ops.push(GpuSyncOp::Upload(PendingTextureUpload {
                         tile_id,
@@ -103,9 +125,15 @@ impl LeafApp {
                     }));
                 }
                 EngineEffect::Toast(toast) => {
+                    tracing::trace!(
+                        id = toast.id,
+                        duration_ms = toast.duration_ms,
+                        "spawning toast dismiss timer"
+                    );
                     tasks.push(spawn_toast_timer(&toast));
                 }
                 EngineEffect::CopyToClipboard(text) => {
+                    tracing::trace!(bytes = text.len(), "copying text to clipboard");
                     tasks.push(iced::clipboard::write(text).map(|_| Message::Noop));
                 }
                 EngineEffect::CopyImageToClipboard {
@@ -113,6 +141,12 @@ impl LeafApp {
                     width,
                     height,
                 } => {
+                    tracing::trace!(
+                        width,
+                        height,
+                        bytes = rgba.len(),
+                        "copying image to clipboard"
+                    );
                     let image = iced::clipboard::Image {
                         rgba: rgba.to_vec().into(),
                         size: iced::Size { width, height },
@@ -123,19 +157,23 @@ impl LeafApp {
                     );
                 }
                 EngineEffect::StartHoverGraceTimer(seq) => {
+                    tracing::trace!(seq, "starting hover grace timer");
                     tasks.push(self.spawn_hover_grace_timer(seq));
                 }
                 EngineEffect::StartWhichKeyTimer { seq, delay_ms } => {
+                    tracing::trace!(seq, delay_ms, "starting which-key timer");
                     tasks.push(delayed_task(Duration::from_millis(delay_ms), seq, |s| {
                         Message::Timer(TimerKind::WhichKey, s)
                     }));
                 }
                 EngineEffect::ScheduleSearchDebounce { seq, delay_ms } => {
+                    tracing::trace!(seq, delay_ms, "scheduling search debounce timer");
                     tasks.push(delayed_task(Duration::from_millis(delay_ms), seq, |s| {
                         Message::Timer(TimerKind::SearchDebounce, s)
                     }));
                 }
                 EngineEffect::ScheduleSelectionEdgeTick { pane_id, delay_ms } => {
+                    tracing::trace!(?pane_id, delay_ms, "scheduling selection edge tick");
                     tasks.push(delayed_task(
                         Duration::from_millis(delay_ms),
                         pane_id,
@@ -143,6 +181,7 @@ impl LeafApp {
                     ));
                 }
                 EngineEffect::ScheduleDiscordDebounce { seq, delay_secs } => {
+                    tracing::trace!(seq, delay_secs, "scheduling discord debounce timer");
                     tasks.push(delayed_task(Duration::from_secs(delay_secs), seq, |s| {
                         Message::Timer(TimerKind::DiscordDebounce, s)
                     }));

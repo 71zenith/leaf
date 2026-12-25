@@ -346,6 +346,9 @@ impl AppState {
             crate::config::constants::RELOAD_DEBOUNCE_MS,
             worker_events_tx.clone(),
         );
+        if watcher.is_none() {
+            tracing::warn!("file watcher failed to spawn; disk reload disabled");
+        }
         let pool = WorkerPool::spawn(
             config.raw.render.worker_threads,
             config.raw.epub.clone(),
@@ -364,11 +367,25 @@ impl AppState {
         let tile_requests: Arc<dyn TileRequests> =
             Arc::new(WorkerMailbox::new(Arc::clone(pool.mailbox())));
         let discord = if config.raw.discord.enabled {
-            DiscordWorker::spawn(&config.raw.discord.client_id)
+            let worker = DiscordWorker::spawn(&config.raw.discord.client_id);
+            if worker.is_none() {
+                tracing::warn!("discord presence worker failed to spawn");
+            } else {
+                tracing::info!("discord presence worker started");
+            }
+            worker
         } else {
             None
         };
         let dict_reader = DictReader::open_readonly(&xdg.dicts_db());
+        tracing::info!(
+            store = store.is_some(),
+            watcher = watcher.is_some(),
+            worker_threads = config.raw.render.worker_threads,
+            discord = discord.is_some(),
+            dict_reader = dict_reader.is_some(),
+            "AppState initialized"
+        );
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
 
         let mut state =
@@ -592,6 +609,11 @@ impl AppState {
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
         let clamped = scale_factor.clamp(1.0, 3.0);
         if (clamped - self.scale_factor).abs() > 0.01 {
+            tracing::info!(
+                old = self.scale_factor,
+                new = clamped,
+                "scale factor changed; evicting tile cache"
+            );
             self.scale_factor = clamped;
             self.tiles.evict_all();
             self.flush_tile_evictions();
@@ -688,8 +710,14 @@ impl AppState {
 
     pub fn reload_config(&mut self) -> std::result::Result<(), String> {
         let new_cfg = match &self.config_source {
-            ConfigSource::Xdg => Config::load_from_xdg(&self.xdg).map_err(|e| e.to_string())?,
-            ConfigSource::File(path) => Config::load_from_path(path).map_err(|e| e.to_string())?,
+            ConfigSource::Xdg => Config::load_from_xdg(&self.xdg).map_err(|e| {
+                tracing::error!(err = %e, "failed to reload XDG config");
+                e.to_string()
+            })?,
+            ConfigSource::File(path) => Config::load_from_path(path).map_err(|e| {
+                tracing::error!(path = %path.display(), err = %e, "failed to reload config file");
+                e.to_string()
+            })?,
             ConfigSource::NoConfig => Config::default(),
         };
         tracing::info!(source = ?self.config_source, "config reloaded");
@@ -754,6 +782,7 @@ impl AppState {
             restart_fields.push("session.enabled");
         }
         if !restart_fields.is_empty() {
+            tracing::warn!(fields = ?restart_fields, "config reload requires restart for fields");
             self.push_toast(
                 NotifySeverity::Info,
                 "Restart required",
@@ -826,6 +855,7 @@ impl AppState {
     }
 
     pub fn shutdown_flush(&mut self) {
+        tracing::info!("shutting down engine; flushing state");
         // Persist every pane's position (paged turns included) before flushing the store.
         let slots: Vec<SplitSlot> = match &self.layout {
             SplitLayout::Single(_) => vec![SplitSlot::Primary],
@@ -861,6 +891,7 @@ impl AppState {
             store.flush_sync();
         }
         sweep_pid_temp_dir();
+        tracing::debug!("shutdown flush complete");
     }
 
     /// Reopen the previous session's panes/split from the reserved `"_last"`
@@ -910,7 +941,8 @@ impl AppState {
     }
 
     pub fn exit_submode_to_base(&mut self) {
-        if self.mode() == InputMode::Visual
+        let prev_mode = self.mode();
+        if prev_mode == InputMode::Visual
             && let Some(vis) = &mut self.visual
             && (vis.yank_pending
                 || vis.pending_find.is_some()
@@ -939,6 +971,10 @@ impl AppState {
         self.page_map = None;
         self.mark = None;
         self.sync_mode_for_active_pane();
+        let next_mode = self.mode();
+        if prev_mode != next_mode {
+            tracing::debug!(?prev_mode, ?next_mode, "exited submode to base");
+        }
     }
 
     fn slot_for_pane_id(&self, id: PaneId) -> Option<SplitSlot> {

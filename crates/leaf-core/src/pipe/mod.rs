@@ -98,12 +98,14 @@ fn ensure_private_temp_dir(dir: &Path) -> std::io::Result<()> {
                 // Never follow a pre-existing symlink at the predictable PID
                 // path when writing crops.
                 if meta.file_type().is_symlink() || !meta.is_dir() {
+                    tracing::warn!(path = %dir.display(), "refusing non-private pipe temp path");
                     return Err(std::io::Error::other(format!(
                         "refusing non-private temp path {}",
                         dir.display()
                     )));
                 }
                 if meta.permissions().mode() & 0o777 != 0o700 {
+                    tracing::debug!(path = %dir.display(), "chmodding pipe temp dir to 0700");
                     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
                 }
             }
@@ -111,6 +113,7 @@ fn ensure_private_temp_dir(dir: &Path) -> std::io::Result<()> {
                 let mut b = std::fs::DirBuilder::new();
                 b.recursive(true).mode(0o700);
                 b.create(dir)?;
+                tracing::debug!(path = %dir.display(), "created private pipe temp dir");
             }
         }
         Ok(())
@@ -127,7 +130,10 @@ pub fn sweep_pid_temp_dir() {
         && meta.is_dir()
         && !meta.file_type().is_symlink()
     {
-        let _ = std::fs::remove_dir_all(dir);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => tracing::debug!(path = %dir.display(), "swept pipe temp dir"),
+            Err(e) => tracing::warn!(path = %dir.display(), %e, "failed to sweep pipe temp dir"),
+        }
     }
 }
 
@@ -237,6 +243,7 @@ fn save_crop_png(rgba: &[u8], width: u32, height: u32) -> Result<PathBuf> {
     let seq = CROP_SEQ.fetch_add(1, Ordering::Relaxed);
     let out_path = dir.join(format!("crop-{seq}.png"));
     save_rgba_png(&out_path, width, height, rgba)?;
+    tracing::debug!(path = %out_path.display(), width, height, "saved pipe crop PNG");
     Ok(out_path)
 }
 
@@ -248,12 +255,19 @@ fn read_capped(r: impl std::io::Read) -> (Vec<u8>, bool) {
     use std::io::Read as _;
     let mut bytes = Vec::new();
     // A mid-stream read error leaves the buffer incomplete, so report it as truncated.
-    let read_failed = r
-        .take(PIPE_MAX_OUTPUT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .is_err();
+    let read_failed = match r.take(PIPE_MAX_OUTPUT_BYTES + 1).read_to_end(&mut bytes) {
+        Ok(_) => false,
+        Err(e) => {
+            tracing::warn!(%e, "pipe stream read failed; output marked truncated");
+            true
+        }
+    };
     let over = bytes.len() as u64 > PIPE_MAX_OUTPUT_BYTES;
     if over {
+        tracing::warn!(
+            cap_bytes = PIPE_MAX_OUTPUT_BYTES,
+            "pipe stream exceeded output cap; truncating"
+        );
         bytes.truncate(PIPE_MAX_OUTPUT_BYTES as usize);
     }
     (bytes, read_failed || over)
@@ -264,7 +278,18 @@ fn read_capped(r: impl std::io::Read) -> (Vec<u8>, bool) {
 fn join_reader_bounded(rx: std::sync::mpsc::Receiver<(Vec<u8>, bool)>) -> (Vec<u8>, bool) {
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {
         Ok(v) => v,
-        Err(_) => (Vec::new(), true),
+        Err(e) => {
+            tracing::warn!(%e, "pipe reader thread did not finish within 2s; detaching");
+            (Vec::new(), true)
+        }
+    }
+}
+
+fn remove_temp_crop(crop: &Path) {
+    if let Err(e) = std::fs::remove_file(crop)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %crop.display(), %e, "failed to remove pipe temp crop");
     }
 }
 
@@ -275,13 +300,19 @@ fn spawn_capped_reader<R: std::io::Read + Send + 'static>(
 ) -> Option<std::sync::mpsc::Receiver<(Vec<u8>, bool)>> {
     let reader = stream?;
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+    match std::thread::Builder::new()
         .name(thread_name.to_owned())
         .spawn(move || {
-            let _ = tx.send(read_capped(reader));
-        })
-        .ok()?;
-    Some(rx)
+            if tx.send(read_capped(reader)).is_err() {
+                tracing::debug!("pipe reader receiver dropped before send");
+            }
+        }) {
+        Ok(_) => Some(rx),
+        Err(e) => {
+            tracing::warn!(thread = thread_name, %e, "failed to spawn pipe reader thread");
+            None
+        }
+    }
 }
 
 pub fn spawn_pipe_command(
@@ -301,8 +332,9 @@ pub fn spawn_pipe_command(
             .as_deref()
             .is_some_and(|s| s.trim() == "{selection}");
     if uses_selection && tokens.selection.trim().is_empty() {
+        tracing::warn!(seq, name = %name, "pipe aborted: empty {{selection}}");
         if let Some(crop) = &temp_crop {
-            let _ = std::fs::remove_file(crop);
+            remove_temp_crop(crop);
         }
         crate::render::pool::try_send_event(
             &events_tx,
@@ -335,6 +367,7 @@ pub fn spawn_pipe_command(
     let spawn_result = std::thread::Builder::new()
         .name(format!("leaf-pipe-{name}"))
         .spawn(move || {
+            let _span = tracing::info_span!("pipe.exec", name = %name).entered();
             let mut cmd = Command::new(&program);
             cmd.args(&argv)
                 .stdout(Stdio::piped())
@@ -345,6 +378,14 @@ pub fn spawn_pipe_command(
                 cmd.stdin(Stdio::null());
             }
 
+            tracing::info!(
+                seq,
+                name = %name,
+                program = %program,
+                argc = argv.len(),
+                has_stdin = stdin_payload.is_some(),
+                "spawning pipe command"
+            );
             let res = match cmd.spawn() {
                 Ok(mut child) => {
                     let mut writer_failed = false;
@@ -353,21 +394,25 @@ pub fn spawn_pipe_command(
                     {
                         // Write stdin on a helper thread: writing inline
                         // deadlocks while we drain stdout/stderr.
-                        if std::thread::Builder::new()
+                        if let Err(e) = std::thread::Builder::new()
                             .name(format!("leaf-pipe-{name}-stdin"))
                             .spawn(move || {
                                 if let Err(e) = child_in.write_all(input.as_bytes()) {
                                     tracing::warn!(%e, "pipe stdin write failed; pipe input truncated");
                                 }
                             })
-                            .is_err()
                         {
+                            tracing::warn!(seq, name = %name, %e, "failed to spawn pipe stdin writer thread");
                             writer_failed = true;
                         }
                     }
                     if writer_failed {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        if let Err(e) = child.kill() {
+                            tracing::warn!(seq, name = %name, %e, "failed to kill pipe child after stdin writer failure");
+                        }
+                        if let Err(e) = child.wait() {
+                            tracing::warn!(seq, name = %name, %e, "failed to wait on pipe child after stdin writer failure");
+                        }
                         (None, Some("failed to start stdin writer thread".to_owned()))
                     } else {
                         // Capped readers plus a deadline: a runaway pipe can
@@ -385,7 +430,9 @@ pub fn spawn_pipe_command(
                                 Ok(None) => {
                                     if std::time::Instant::now() >= deadline {
                                         timed_out = true;
-                                        let _ = child.kill();
+                                        if let Err(e) = child.kill() {
+                                            tracing::warn!(seq, name = %name, %e, "failed to kill timed-out pipe child");
+                                        }
                                         break child.wait();
                                     }
                                     std::thread::sleep(std::time::Duration::from_millis(25));
@@ -398,6 +445,7 @@ pub fn spawn_pipe_command(
                         let (stderr_bytes, stderr_trunc) =
                             err_thread.map(join_reader_bounded).unwrap_or_default();
                         if timed_out {
+                            tracing::warn!(seq, name = %name, timeout_secs = PIPE_TIMEOUT_SECS, "pipe command timed out; killed");
                             (
                                 None,
                                 Some(format!(
@@ -409,6 +457,7 @@ pub fn spawn_pipe_command(
                                 Ok(status) if status.success() => {
                                     let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
                                     if stdout_trunc {
+                                        tracing::warn!(seq, name = %name, "pipe command stdout truncated");
                                         (
                                             None,
                                             Some(format!(
@@ -419,13 +468,16 @@ pub fn spawn_pipe_command(
                                     } else if stdout.trim().is_empty() {
                                         // Empty stdout becomes a toast, not a
                                         // blank float or clipboard yank.
+                                        tracing::debug!(seq, name = %name, "pipe command produced no output");
                                         (None, Some(format!("Pipe '{name}' produced no output")))
                                     } else {
+                                        tracing::debug!(seq, name = %name, bytes = stdout.len(), "pipe command succeeded");
                                         (Some(stdout), None)
                                     }
                                 }
                                 Ok(status) => {
                                     let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+                                    tracing::warn!(seq, name = %name, %status, stderr_trunc, "pipe command exited non-zero");
                                     let suffix = if stderr_trunc {
                                         " (stderr truncated)"
                                     } else {
@@ -441,20 +493,29 @@ pub fn spawn_pipe_command(
                                         )),
                                     )
                                 }
-                                Err(e) => (None, Some(e.to_string())),
+                                Err(e) => {
+                                    tracing::warn!(seq, name = %name, %e, "pipe command wait failed");
+                                    (None, Some(e.to_string()))
+                                }
                             }
                         }
                     }
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => (
-                    None,
-                    Some(format!("Pipe binary '{program}' not found in PATH")),
-                ),
-                Err(err) => (None, Some(format!("Failed to run '{program}': {err}"))),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    tracing::warn!(seq, name = %name, program = %program, "pipe binary not found in PATH");
+                    (
+                        None,
+                        Some(format!("Pipe binary '{program}' not found in PATH")),
+                    )
+                }
+                Err(err) => {
+                    tracing::warn!(seq, name = %name, program = %program, %err, "failed to spawn pipe binary");
+                    (None, Some(format!("Failed to run '{program}': {err}")))
+                }
             };
 
             if let Some(crop) = &temp_crop {
-                let _ = std::fs::remove_file(crop);
+                remove_temp_crop(crop);
             }
 
             crate::render::pool::send_event(&events_tx, WorkerEvent::PipeFinished {
@@ -471,9 +532,10 @@ pub fn spawn_pipe_command(
 
     // Dropping this Err would leave `active_pipe` stuck, so report it as PipeFinished.
     if let Err(e) = spawn_result {
+        tracing::warn!(seq, name = %err_name, %e, "failed to spawn pipe worker thread");
         let error_msg = format!("Failed to start pipe '{err_name}': {e}");
         if let Some(crop) = &err_crop {
-            let _ = std::fs::remove_file(crop);
+            remove_temp_crop(crop);
         }
         crate::render::pool::try_send_event(
             &err_tx,

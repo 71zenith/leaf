@@ -448,7 +448,10 @@ pub fn match_picker_command(
             "prev" => Some(picker_command("picker.prev")),
             "clear-line" => Some(picker_command("picker.clear_query")),
             "delete-word" => Some(picker_command("picker.delete_word")),
-            _ => None,
+            other => {
+                tracing::warn!(token = %token, action = %other, "unknown picker binding action");
+                None
+            }
         };
     }
     // Alt/Super-modified keys belong to the text input, not the picker.

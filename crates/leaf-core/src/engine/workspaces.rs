@@ -53,6 +53,7 @@ impl AppState {
             updated_at: self.clock.unix_secs(),
         };
         self.workspaces.insert(name.to_owned(), record.clone());
+        tracing::info!(name, dual, notify, "saved workspace");
         if let Some(store) = &self.store {
             store.save_workspace(record);
         }
@@ -68,6 +69,7 @@ impl AppState {
     pub(super) fn workspace_load_inner(&mut self, raw_name: &str, notify: bool) {
         let name = raw_name.trim();
         let Some(ws) = self.workspaces.get(name).cloned() else {
+            tracing::debug!(name, notify, "workspace not found");
             if notify {
                 self.push_toast(
                     NotifySeverity::Warn,
@@ -90,20 +92,23 @@ impl AppState {
             self.close_active_pane(&mut effects);
             self.pending_effects.extend(effects);
         }
-        if let Some(path) = &ws.primary_path
-            && self
-                .open_path_in_slot_auto(path, SplitSlot::Primary)
-                .is_ok()
-        {
-            self.jump_to_page(SplitSlot::Primary, ws.primary_page, 0.0, false);
+        if let Some(path) = &ws.primary_path {
+            match self.open_path_in_slot_auto(path, SplitSlot::Primary) {
+                Ok(()) => self.jump_to_page(SplitSlot::Primary, ws.primary_page, 0.0, false),
+                Err(err) => {
+                    tracing::warn!(workspace = name, path = %path.display(), %err, "failed to open primary workspace document")
+                }
+            }
         }
         if ws.dual
             && let Some(path) = &ws.secondary_path
-            && self
-                .open_path_in_slot_auto(path, SplitSlot::Secondary)
-                .is_ok()
         {
-            self.jump_to_page(SplitSlot::Secondary, ws.secondary_page, 0.0, false);
+            match self.open_path_in_slot_auto(path, SplitSlot::Secondary) {
+                Ok(()) => self.jump_to_page(SplitSlot::Secondary, ws.secondary_page, 0.0, false),
+                Err(err) => {
+                    tracing::warn!(workspace = name, path = %path.display(), %err, "failed to open secondary workspace document")
+                }
+            }
         }
         self.active_slot = if ws.dual && ws.active_is_secondary {
             SplitSlot::Secondary
@@ -121,6 +126,7 @@ impl AppState {
     pub fn workspace_delete(&mut self, raw_name: &str) {
         let name = raw_name.trim();
         if self.workspaces.remove(name).is_some() {
+            tracing::info!(name, "deleted workspace");
             if let Some(store) = &self.store {
                 store.delete_workspace(name.to_owned());
             }

@@ -57,6 +57,7 @@ impl AppState {
             Some(m) => format!("{m}m focus timer started"),
             None => "Tracking reading time and pages".to_owned(),
         };
+        tracing::info!(target_mins = ?target_mins, "reading session started");
         self.push_toast(NotifySeverity::Ok, "Reading session started", msg);
     }
 
@@ -72,12 +73,17 @@ impl AppState {
         };
         if sess.paused_at.take().is_some() {
             sess.started_at = now;
+            tracing::info!("reading session resumed");
             self.push_toast(NotifySeverity::Ok, "Reading session resumed", "");
         } else {
             sess.accumulated_secs = sess
                 .accumulated_secs
                 .saturating_add(now.saturating_duration_since(sess.started_at).as_secs());
             sess.paused_at = Some(now);
+            tracing::info!(
+                elapsed_secs = sess.accumulated_secs,
+                "reading session paused"
+            );
             self.push_toast(NotifySeverity::Info, "Reading session paused", "");
         }
     }
@@ -103,6 +109,7 @@ impl AppState {
         let pages = sess.pages_read.len();
         // Skip empty 0-second shutdown artifacts unless the user stopped manually.
         if notify || elapsed >= 5 || pages > 0 {
+            tracing::info!(elapsed_secs = elapsed, pages, "persisting reading session");
             let ended_at = self.clock.unix_secs();
             let rec = crate::store::SessionRecord {
                 started_at: ended_at.saturating_sub(elapsed as i64),
@@ -149,6 +156,7 @@ impl AppState {
             }
         }
         if just_completed {
+            tracing::info!("focus reading session target reached");
             self.push_toast(
                 NotifySeverity::Ok,
                 "Focus session complete",

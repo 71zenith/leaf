@@ -102,8 +102,14 @@ struct RawCli {
     #[arg(long)]
     log_stderr: bool,
 
-    /// Enable Unix-socket JSON-RPC IPC server (optional custom socket path)
-    #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
+    /// Enable Unix-socket JSON-RPC IPC server (optional custom socket path via --ipc=PATH)
+    #[arg(
+        long,
+        value_name = "PATH",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = ""
+    )]
     ipc: Option<String>,
 
     /// Allow unsafe commands (sys.pipe, library.delete_local) over IPC
@@ -262,5 +268,21 @@ mod tests {
         assert!(parse_args(["--config"]).is_err());
         assert!(parse_args(["--page="]).is_err());
         assert!(parse_args(["--log-level", "verbose"]).is_err());
+    }
+
+    #[test]
+    fn ipc_flag_does_not_consume_positional_file() {
+        let CliAction::Run(args) = parse_args(["--ipc", "book.pdf"]).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(args.ipc_socket, Some(crate::ipc::pid_socket_path()));
+        assert_eq!(args.files, vec![PathBuf::from("book.pdf")]);
+
+        let CliAction::Run(args) = parse_args(["--ipc=/tmp/custom.sock", "book.pdf"]).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert_eq!(args.ipc_socket, Some(PathBuf::from("/tmp/custom.sock")));
+        assert_eq!(args.files, vec![PathBuf::from("book.pdf")]);
     }
 }

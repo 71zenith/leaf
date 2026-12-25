@@ -17,8 +17,14 @@ pub struct IpcEnvelope {
 
 impl IpcEnvelope {
     pub fn respond(&self, response: IpcResponse) {
-        if let Some(tx) = self.reply.lock().expect("ipc reply lock poisoned").take() {
-            let _ = tx.send(response);
+        if let Some(tx) = self.reply.lock().expect("ipc reply lock poisoned").take()
+            && tx.send(response).is_err()
+        {
+            tracing::warn!(
+                id = %self.request.id,
+                method = %self.request.method,
+                "IPC reply receiver dropped"
+            );
         }
     }
 }
@@ -44,22 +50,39 @@ pub fn spawn_ipc_server(socket_path: PathBuf) -> std::io::Result<IpcStreamHandle
         .name("leaf-ipc-server".to_owned())
         .spawn(move || {
             for incoming in listener.incoming() {
-                let Ok(stream) = incoming else {
-                    break;
+                let stream = match incoming {
+                    Ok(stream) => stream,
+                    Err(err) => {
+                        tracing::error!(%err, "IPC accept loop error; stopping listener");
+                        break;
+                    }
                 };
+                tracing::debug!("IPC client connected");
                 let mut tx = tx.clone();
-                std::thread::Builder::new()
+                if let Err(err) = std::thread::Builder::new()
                     .name("leaf-ipc-conn".to_owned())
                     .spawn(move || {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-                        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
-                        let Ok(mut writer) = stream.try_clone() else {
-                            return;
+                        if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(15))) {
+                            tracing::warn!(%err, "failed to set IPC read timeout");
+                        }
+                        if let Err(err) = stream.set_write_timeout(Some(Duration::from_secs(15))) {
+                            tracing::warn!(%err, "failed to set IPC write timeout");
+                        }
+                        let mut writer = match stream.try_clone() {
+                            Ok(w) => w,
+                            Err(err) => {
+                                tracing::warn!(%err, "failed to clone IPC stream");
+                                return;
+                            }
                         };
                         let reader = BufReader::new(stream);
                         for line in reader.lines() {
-                            let Ok(line) = line else {
-                                break;
+                            let line = match line {
+                                Ok(line) => line,
+                                Err(err) => {
+                                    tracing::debug!(%err, "IPC read error; closing connection");
+                                    break;
+                                }
                             };
                             let trimmed = line.trim();
                             if trimmed.is_empty() {
@@ -78,35 +101,56 @@ pub fn spawn_ipc_server(socket_path: PathBuf) -> std::io::Result<IpcStreamHandle
                                     ))
                                     .is_err()
                                     {
+                                        tracing::warn!(%id, "IPC UI channel closed");
                                         IpcResponse::err(id, -32603, "leaf UI channel closed")
                                     } else {
                                         match reply_rx.recv_timeout(Duration::from_secs(15)) {
                                             Ok(r) => r,
-                                            Err(_) => IpcResponse::err(
-                                                id,
-                                                -32603,
-                                                "IPC request timed out waiting for UI",
-                                            ),
+                                            Err(_) => {
+                                                tracing::warn!(
+                                                    %id,
+                                                    "IPC request timed out waiting for UI"
+                                                );
+                                                IpcResponse::err(
+                                                    id,
+                                                    -32603,
+                                                    "IPC request timed out waiting for UI",
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                Err(e) => IpcResponse::err(
-                                    serde_json::Value::Null,
-                                    -32700,
-                                    format!("parse error: {e}"),
-                                ),
+                                Err(e) => {
+                                    tracing::warn!(%e, "IPC JSON-RPC parse error");
+                                    IpcResponse::err(
+                                        serde_json::Value::Null,
+                                        -32700,
+                                        format!("parse error: {e}"),
+                                    )
+                                }
                             };
-                            if let Ok(mut out) = serde_json::to_string(&resp) {
-                                out.push('\n');
-                                if writer.write_all(out.as_bytes()).is_err()
-                                    || writer.flush().is_err()
-                                {
-                                    break;
+                            match serde_json::to_string(&resp) {
+                                Ok(mut out) => {
+                                    out.push('\n');
+                                    if let Err(err) = writer.write_all(out.as_bytes()) {
+                                        tracing::warn!(%err, "IPC write error; closing connection");
+                                        break;
+                                    }
+                                    if let Err(err) = writer.flush() {
+                                        tracing::warn!(%err, "IPC flush error; closing connection");
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, "failed to serialize IPC response");
                                 }
                             }
                         }
+                        tracing::debug!("IPC client disconnected");
                     })
-                    .ok();
+                {
+                    tracing::error!(%err, "failed to spawn IPC connection thread");
+                }
             }
         })?;
 
@@ -118,6 +162,7 @@ pub fn spawn_ipc_server(socket_path: PathBuf) -> std::io::Result<IpcStreamHandle
 impl Drop for super::LeafApp {
     fn drop(&mut self) {
         if let Some(path) = &self.ipc_socket_path {
+            tracing::debug!(path = %path.display(), "cleaning up IPC socket on drop");
             leaf_core::ipc::cleanup_ipc_socket(path);
         }
     }
@@ -129,18 +174,35 @@ impl super::LeafApp {
         if self.pending_ipc_idle.is_empty() || !self.engine.is_render_idle() {
             return;
         }
+        tracing::debug!(
+            count = self.pending_ipc_idle.len(),
+            "resolving pending IPC render.wait_idle requests"
+        );
         for (_seq, (id, reply)) in self.pending_ipc_idle.drain() {
             let resp = IpcResponse::ok(
                 id,
                 serde_json::json!({ "ok": true, "idle": true, "timed_out": false }),
             );
-            if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take() {
-                let _ = tx.send(resp);
+            if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take()
+                && tx.send(resp).is_err()
+            {
+                tracing::warn!("IPC wait_idle reply receiver dropped");
             }
         }
     }
 
     pub(super) fn handle_ipc_request(&mut self, env: IpcEnvelope) -> iced::Task<super::Message> {
+        let _span = tracing::debug_span!(
+            "ipc.request",
+            method = %env.request.method,
+            id = %env.request.id
+        )
+        .entered();
+        tracing::debug!(
+            id = %env.request.id,
+            method = %env.request.method,
+            "handling IPC request"
+        );
         if let Some(mut resp) =
             leaf_core::ipc::dispatch_core_rpc(&mut self.engine, &env.request, self.ipc_allow_unsafe)
         {
@@ -164,6 +226,7 @@ impl super::LeafApp {
 
         match env.request.method.as_str() {
             "app.quit" => {
+                tracing::info!(id = %env.request.id, "IPC app.quit received; flushing and exiting");
                 env.respond(IpcResponse::ok(
                     env.request.id.clone(),
                     serde_json::json!({ "ok": true }),
@@ -227,6 +290,7 @@ impl super::LeafApp {
                 )
             }
             other => {
+                tracing::warn!(id = %env.request.id, method = %other, "IPC method not found");
                 env.respond(IpcResponse::err(
                     env.request.id.clone(),
                     -32601,

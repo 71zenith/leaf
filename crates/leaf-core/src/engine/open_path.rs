@@ -16,8 +16,10 @@ impl AppState {
             return Ok(());
         }
         if DocFormat::detect(raw_path).ok() == Some(DocFormat::Epub) {
+            tracing::debug!(path = %raw_path.display(), ?slot, "opening EPUB asynchronously");
             self.open_path_on_worker_in_slot(raw_path, slot).map(|_| ())
         } else {
+            tracing::debug!(path = %raw_path.display(), ?slot, "opening fixed-layout document synchronously");
             self.open_path_in_slot_with_prompt(raw_path, slot, None)
                 .map(|_| ())
         }
@@ -55,6 +57,7 @@ impl AppState {
             }
             Ok(None) => {}
             Err(err) => {
+                tracing::error!(path = %raw_path.display(), ?target_slot, %err, "failed to open dropped file");
                 self.set_active_slot(prev_slot);
                 self.after_pane_switch();
                 self.push_toast(NotifySeverity::Error, "Drop failed", err.to_string());
@@ -115,10 +118,14 @@ impl AppState {
                     self.attach_snapshot_in_slot(canonical, snapshot, Some(doc), slot)
                 }
                 Err(LeafError::PasswordRequired | LeafError::IncorrectPassword) => {
+                    tracing::info!(path = %canonical.display(), ?slot, "document requires password; opening prompt");
                     self.open_password_picker(canonical, slot, jump_origin, pending_page_spec);
                     return Ok(None);
                 }
-                Err(err) => return Err(err),
+                Err(err) => {
+                    tracing::error!(path = %canonical.display(), ?slot, %err, "failed to open document");
+                    return Err(err);
+                }
             }
         };
         if let Some(origin) = jump_origin {
@@ -242,6 +249,7 @@ impl AppState {
         if format == DocFormat::Epub
             && let Some(snapshot) = self.cached_epub_snapshot(&canonical)
         {
+            tracing::debug!(path = %canonical.display(), pages = snapshot.page_sizes.len(), "epub layout cache hit");
             self.pending_open_by_pane.remove(&pane_id);
             self.pending_page_spec_by_pane.remove(&pane_id);
             let buffer_id = self.attach_snapshot_in_slot(canonical, snapshot, None, slot);
@@ -250,11 +258,15 @@ impl AppState {
             }
             return Ok(Some(buffer_id));
         }
+        if format == DocFormat::Epub {
+            tracing::debug!(path = %canonical.display(), "epub layout cache miss");
+        }
         self.pending_open_seq = self.pending_open_seq.wrapping_add(1);
         let req_seq = self.pending_open_seq;
         self.pending_open_by_pane
             .insert(pane_id, (req_seq, canonical.clone(), jump_origin));
         if let Some(mailbox) = self.worker_mailbox() {
+            tracing::debug!(path = %canonical.display(), ?format, ?slot, ?pane_id, req_seq, "enqueued async document open");
             mailbox.enqueue_open_document(OpenDocumentJob {
                 slot,
                 pane_id,
@@ -262,6 +274,8 @@ impl AppState {
                 format,
                 request_seq: req_seq,
             });
+        } else {
+            tracing::warn!(path = %canonical.display(), ?slot, ?pane_id, "no worker mailbox available for async open");
         }
         Ok(None)
     }
@@ -436,6 +450,15 @@ impl AppState {
         }
 
         if let Some(buffer) = self.buffers.get(buffer_id) {
+            tracing::info!(
+                path = %canonical.display(),
+                ?buffer_id,
+                ?slot,
+                page = recorded_page + 1,
+                total_pages = buffer.page_count(),
+                format = buffer.format.as_str(),
+                "attached buffer to pane"
+            );
             if let Some(w) = &self.watcher {
                 w.watch(&buffer.path);
             }
@@ -491,7 +514,7 @@ impl AppState {
             .collect();
         let measure_max_pages = crate::config::constants::MEASURE_MAX_PAGES;
         let measure_anchor_window = crate::config::constants::MEASURE_ANCHOR_WINDOW as i64;
-        pages
+        let selected: Vec<usize> = pages
             .iter()
             .enumerate()
             .filter(|(i, p)| {
@@ -501,6 +524,15 @@ impl AppState {
                         .any(|a| (**p as i64 - *a as i64).abs() <= measure_anchor_window)
             })
             .map(|(_, p)| *p)
-            .collect()
+            .collect();
+        if selected.len() < pages.len() {
+            tracing::debug!(
+                ?buffer_id,
+                total_unmeasured = pages.len(),
+                enqueued = selected.len(),
+                "capped initial measure fan-out"
+            );
+        }
+        selected
     }
 }

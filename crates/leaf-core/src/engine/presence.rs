@@ -6,7 +6,15 @@ impl AppState {
             old.shutdown();
         }
         if self.config.raw.discord.enabled {
-            self.discord = DiscordWorker::spawn(&self.config.raw.discord.client_id);
+            let worker = DiscordWorker::spawn(&self.config.raw.discord.client_id);
+            if worker.is_none() {
+                tracing::warn!("failed to reload discord presence worker");
+            } else {
+                tracing::info!("reloaded discord presence worker");
+            }
+            self.discord = worker;
+        } else {
+            tracing::debug!("discord presence worker disabled");
         }
         self.sync_discord_immediate();
     }
@@ -163,6 +171,7 @@ impl AppState {
     }
 
     pub fn on_window_focus_change(&mut self, focused: bool) {
+        tracing::trace!(focused, "window focus changed");
         self.window_focused = focused;
         let now = self.clock.now();
         let now_unix = self.clock.unix_secs();

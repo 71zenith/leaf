@@ -160,6 +160,8 @@ impl SentencePieceTokenizer {
                             && let Ok(byte) = u8::from_str_radix(hex, 16)
                         {
                             byte_tokens[byte as usize] = Some(id);
+                        } else {
+                            tracing::warn!(piece = %piece, "malformed SentencePiece byte token");
                         }
                     }
                     1 => {

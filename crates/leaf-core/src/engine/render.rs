@@ -153,6 +153,7 @@ impl AppState {
             self.layout_metrics(),
         );
         if layout.rows.is_empty() {
+            tracing::warn!(pane_id = ?pane.id, ?buffer_id, "empty layout rows; clearing pane render state");
             // No visible rows: drop stale wanted/protected state so workers stop
             // rendering for a layout that no longer exists.
             self.clear_pane_render_state(pane.id);
@@ -329,6 +330,7 @@ impl AppState {
         self.clear_orphaned_gpu_tiles();
         let evictions = self.tiles.take_evictions();
         if !evictions.is_empty() {
+            tracing::trace!(count = evictions.len(), "flushing tile evictions");
             for tile_id in &evictions {
                 self.gpu_resident_tiles.remove(tile_id);
             }
@@ -407,6 +409,9 @@ impl AppState {
                     });
                 }
             }
+        }
+        if !uploads.is_empty() {
+            tracing::trace!(count = uploads.len(), "staging visible GPU tiles");
         }
         self.pending_effects.extend(uploads);
     }

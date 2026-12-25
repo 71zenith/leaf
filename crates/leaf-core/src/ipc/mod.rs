@@ -1,7 +1,7 @@
 pub mod mcp;
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -300,6 +300,7 @@ pub fn dispatch_core_rpc(
     req: &IpcRequest,
     allow_unsafe: bool,
 ) -> Option<IpcResponse> {
+    tracing::trace!(method = %req.method, id = ?req.id, "IPC RPC dispatch");
     match req.method.as_str() {
         "ping" => Some(IpcResponse::ok(
             req.id.clone(),
@@ -332,6 +333,7 @@ pub fn dispatch_core_rpc(
                 ));
             };
             if !allow_unsafe && UNSAFE_IPC_COMMANDS.contains(&canonical) {
+                tracing::warn!(command = canonical, "blocked unsafe command over IPC");
                 return Some(IpcResponse::err(
                     req.id.clone(),
                     -32001,
@@ -352,6 +354,7 @@ pub fn dispatch_core_rpc(
             {
                 args.push(arg.to_owned());
             }
+            tracing::debug!(command = canonical, args = ?args, "IPC executing command");
             engine.enqueue_command(CommandInvocation::new(canonical).with_args(args));
             engine.process_commands();
             Some(IpcResponse::ok(
@@ -390,6 +393,7 @@ pub fn dispatch_core_rpc(
                 engine.handle_key_press(&raw);
                 dispatched += 1;
             }
+            tracing::debug!(keys, dispatched, "IPC dispatched key sequence");
             Some(IpcResponse::ok(
                 req.id.clone(),
                 json!({ "ok": true, "dispatched": dispatched }),
@@ -427,6 +431,7 @@ fn dispatch_pointer_rpc(engine: &mut AppState, req: &IpcRequest) -> IpcResponse 
             .unwrap_or(false),
     );
 
+    tracing::trace!(action, x, y, "IPC pointer action");
     match action {
         "move" => {
             engine.on_pane_pointer_moved_with_mods(pane_id, (x, y), mods);
@@ -555,10 +560,20 @@ pub fn parse_key_token(token: &str) -> Option<RawKeyInput> {
 pub fn bind_ipc_listener(path: &Path) -> std::io::Result<UnixListener> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
-        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        if let Err(e) = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)) {
+            tracing::warn!(path = %parent.display(), %e, "failed to chmod IPC socket dir to 0700");
+        }
     }
-    if path.exists() {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.file_type().is_socket() {
+            tracing::warn!(path = %path.display(), "refusing to overwrite non-socket IPC path");
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("refusing to overwrite non-socket path {}", path.display()),
+            ));
+        }
         if UnixStream::connect(path).is_ok() {
+            tracing::warn!(path = %path.display(), "another leaf IPC server is already listening");
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AddrInUse,
                 format!(
@@ -567,10 +582,18 @@ pub fn bind_ipc_listener(path: &Path) -> std::io::Result<UnixListener> {
                 ),
             ));
         }
-        let _ = std::fs::remove_file(path);
+        match std::fs::remove_file(path) {
+            Ok(()) => tracing::debug!(path = %path.display(), "removed stale IPC socket"),
+            Err(e) => {
+                tracing::warn!(path = %path.display(), %e, "failed to remove stale IPC socket")
+            }
+        }
     }
     let listener = UnixListener::bind(path)?;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        tracing::warn!(path = %path.display(), %e, "failed to chmod IPC socket to 0600");
+    }
+    tracing::info!(path = %path.display(), "IPC listener bound");
     if path.parent() == Some(default_socket_dir().as_path())
         && path
             .file_name()
@@ -578,20 +601,41 @@ pub fn bind_ipc_listener(path: &Path) -> std::io::Result<UnixListener> {
             .is_some_and(|n| n.starts_with("ipc-"))
     {
         let latest = default_socket_path();
-        let _ = std::fs::remove_file(&latest);
-        let _ = std::os::unix::fs::symlink(path, &latest);
+        if let Err(e) = std::fs::remove_file(&latest)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %latest.display(), %e, "failed to remove previous latest.sock symlink");
+        }
+        match std::os::unix::fs::symlink(path, &latest) {
+            Ok(()) => {
+                tracing::debug!(latest = %latest.display(), target = %path.display(), "updated latest.sock symlink")
+            }
+            Err(e) => {
+                tracing::warn!(latest = %latest.display(), target = %path.display(), %e, "failed to create latest.sock symlink")
+            }
+        }
     }
     Ok(listener)
 }
 
 /// Remove a bound IPC socket and clean up `latest.sock` if it points to it.
 pub fn cleanup_ipc_socket(path: &Path) {
-    let _ = std::fs::remove_file(path);
+    match std::fs::remove_file(path) {
+        Ok(()) => tracing::debug!(path = %path.display(), "removed IPC socket"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(path = %path.display(), %e, "failed to remove IPC socket"),
+    }
     let latest = default_socket_path();
     if let Ok(target) = std::fs::read_link(&latest)
         && target == path
     {
-        let _ = std::fs::remove_file(&latest);
+        match std::fs::remove_file(&latest) {
+            Ok(()) => tracing::debug!(path = %latest.display(), "removed latest.sock symlink"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!(path = %latest.display(), %e, "failed to remove latest.sock symlink")
+            }
+        }
     }
 }
 
@@ -749,5 +793,15 @@ mod tests {
                 .error
                 .is_some()
         );
+    }
+
+    #[test]
+    fn bind_ipc_listener_refuses_non_socket_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("book.pdf");
+        std::fs::write(&file, b"keep-me").expect("write");
+        let err = bind_ipc_listener(&file).expect_err("must reject regular file");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&file).expect("read"), b"keep-me");
     }
 }

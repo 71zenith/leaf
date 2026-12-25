@@ -12,14 +12,26 @@ pub mod pocket_onnx;
 pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment, String> {
     static ENV: std::sync::OnceLock<Result<ort::environment::Environment, String>> =
         std::sync::OnceLock::new();
-    let res = ENV.get_or_init(|| match std::env::var_os("ORT_DYLIB_PATH") {
-        Some(dylib) => ort::init_from(dylib)
-            .map_err(|e| format!("failed to load ORT dylib: {e}"))?
-            .build()
-            .map_err(|e| format!("failed to init ORT environment: {e}")),
-        None => ort::init()
-            .build()
-            .map_err(|e| format!("failed to init ORT environment: {e}")),
+    let res = ENV.get_or_init(|| {
+        let init_res = match std::env::var_os("ORT_DYLIB_PATH") {
+            Some(dylib) => {
+                tracing::info!(dylib = %std::path::Path::new(&dylib).display(), "initializing ORT from ORT_DYLIB_PATH");
+                ort::init_from(dylib)
+                    .map_err(|e| format!("failed to load ORT dylib: {e}"))?
+                    .build()
+                    .map_err(|e| format!("failed to init ORT environment: {e}"))
+            }
+            None => {
+                tracing::info!("initializing default ORT environment");
+                ort::init()
+                    .build()
+                    .map_err(|e| format!("failed to init ORT environment: {e}"))
+            }
+        };
+        if let Err(ref e) = init_res {
+            tracing::error!(error = %e, "ORT initialization failed");
+        }
+        init_res
     });
     res.as_ref().map_err(Clone::clone)
 }
@@ -94,6 +106,9 @@ impl TtsBackend for StubTtsBackend {
         _speed: f32,
         _model_dir: PathBuf,
     ) {
+        tracing::warn!(
+            "TTS backend disabled at compile time (tts feature off); ignoring start_sentence"
+        );
     }
     fn set_paused(&self, _paused: bool) {}
     fn set_volume(&self, _volume: f32) {}

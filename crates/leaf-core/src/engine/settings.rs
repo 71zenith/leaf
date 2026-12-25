@@ -154,6 +154,7 @@ impl AppState {
             crate::pane::ZoomMode::Manual(_) => crate::pane::ZoomMode::FitWidth,
         };
         self.active_pane_mut().overrides.zoom_mode = Some(next);
+        tracing::debug!(?next, "cycled zoom mode");
         // Layout depends on zoom mode: re-anchor the page and persist, not just
         // re-render tiles.
         self.refresh_active_page(self.active_slot);
@@ -167,12 +168,14 @@ impl AppState {
             Some(FloatPayload::SettingsMenu { .. })
         );
         if is_menu {
+            tracing::debug!("closing settings menu");
             self.float = None;
             return;
         }
         // Tier discipline: don't open over the exclusive picker or a keyboard
         // submode, and don't silently destroy a sticky focused float.
         if self.picker.is_some() {
+            tracing::trace!("settings menu open blocked: picker active");
             return;
         }
         if matches!(
@@ -185,6 +188,7 @@ impl AppState {
                 | InputMode::PageMap
                 | InputMode::RegionSelect
         ) {
+            tracing::trace!(mode = ?self.mode(), "settings menu open blocked: submode active");
             return;
         }
         if self
@@ -192,8 +196,10 @@ impl AppState {
             .as_ref()
             .is_some_and(|f| f.tier == FloatTier::Focused && !f.dismiss_on_unhandled())
         {
+            tracing::trace!("settings menu open blocked: sticky focused float active");
             return;
         }
+        tracing::debug!("opening settings menu");
         let pane = self.active_pane().clone();
         let (viewport_w, _viewport_h) = pane.last_viewport;
         let settings_w = crate::config::constants::FLOAT_SETTINGS_WIDTH;

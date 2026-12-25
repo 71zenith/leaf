@@ -55,6 +55,10 @@ pub fn generate_hint_labels_with_alphabet(count: usize, alphabet: &str) -> Vec<S
         }
         if seen.len() < 2 {
             // Degenerate alphabet: fall back to deduped `[general] hint_chars`.
+            tracing::warn!(
+                alphabet,
+                "degenerate hint_chars alphabet (< 2 unique non-whitespace chars); falling back to default"
+            );
             let mut fallback = Vec::new();
             for ch in GeneralConfig::default().hint_chars.chars() {
                 if !ch.is_whitespace() && !fallback.contains(&ch) {

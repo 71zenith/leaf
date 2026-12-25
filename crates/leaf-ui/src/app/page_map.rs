@@ -84,6 +84,15 @@ impl LeafApp {
                     zoom_bucket: PAGE_MAP_ZOOM_BUCKET,
                 };
                 let cached_id = self.engine.best_available_tile_id(&req_id);
+                if cached_id.is_none() {
+                    tracing::trace!(
+                        buffer_id = ?map.buffer_id,
+                        page = page_idx,
+                        epoch = ?buffer.reload_epoch,
+                        zoom_bucket = PAGE_MAP_ZOOM_BUCKET,
+                        "page map thumbnail tile miss"
+                    );
+                }
                 let mut program = ViewportProgram::from_palette(
                     pane.id,
                     palette,

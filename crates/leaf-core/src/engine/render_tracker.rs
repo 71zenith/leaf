@@ -48,6 +48,7 @@ impl RenderTracker {
 
     pub(super) fn try_request_measure(&self, key: PageKey, now: Instant) -> bool {
         if Self::is_backed_off(&self.failed_measures, &key, now) {
+            tracing::debug!(?key, "measure request skipped: in failure backoff");
             return false;
         }
         self.requested_set().insert(key)
@@ -57,8 +58,13 @@ impl RenderTracker {
         self.requested_set().remove(&key);
         if !measured {
             if self.failed_measures.len() > MAX_FAILED_ENTRIES {
+                tracing::warn!(
+                    limit = MAX_FAILED_ENTRIES,
+                    "failed_measures cache exceeded limit; clearing"
+                );
                 self.failed_measures.clear();
             }
+            tracing::debug!(?key, "activating measure failure backoff");
             self.failed_measures.insert(key, now);
             return;
         }
@@ -75,8 +81,13 @@ impl RenderTracker {
 
     pub(super) fn record_tile_failure(&mut self, tile_id: TileId, now: Instant) {
         if self.failed_tiles.len() > MAX_FAILED_ENTRIES {
+            tracing::warn!(
+                limit = MAX_FAILED_ENTRIES,
+                "failed_tiles cache exceeded limit; clearing"
+            );
             self.failed_tiles.clear();
         }
+        tracing::debug!(?tile_id, "activating tile failure backoff");
         self.failed_tiles.insert(tile_id, now);
     }
 

@@ -191,6 +191,14 @@ pub(crate) fn load_model(model_dir: &Path) -> Result<LoadedModel, String> {
         .map(|i| i.name().to_owned())
         .collect();
 
+    tracing::info!(
+        model_dir = %model_dir.display(),
+        inputs = input_names.len(),
+        voices = assets.voices.len(),
+        sample_rate = assets.config.sample_rate,
+        "Pocket TTS model loaded"
+    );
+
     Ok(LoadedModel {
         model_dir: model_dir.to_path_buf(),
         session,
@@ -249,14 +257,22 @@ impl LoadedModel {
     fn prefilled_voice(&mut self, voice: &str) -> Result<(KvCache, usize), String> {
         let resolved_voice = if self.voice_blobs.contains_key(voice) {
             voice
-        } else if self.voice_blobs.contains_key("alba") {
-            "alba"
         } else {
-            self.voice_blobs
-                .keys()
-                .next()
-                .map(String::as_str)
-                .ok_or_else(|| "assets.json contains no voices".to_owned())?
+            let fallback = if self.voice_blobs.contains_key("alba") {
+                "alba"
+            } else {
+                self.voice_blobs
+                    .keys()
+                    .next()
+                    .map(String::as_str)
+                    .ok_or_else(|| "assets.json contains no voices".to_owned())?
+            };
+            tracing::warn!(
+                requested = voice,
+                fallback,
+                "requested TTS voice unavailable; falling back"
+            );
+            fallback
         };
         let cfg = &self.config;
         let (values, length) = if let Some(cached) = self.voice_cache.get(resolved_voice) {
@@ -376,6 +392,7 @@ impl LoadedModel {
                 .session
                 .run(inputs)
                 .map_err(|e| format!("voice prefill failed: {e}"))?;
+            tracing::debug!(voice = resolved_voice, seq, "prefilled TTS voice KV cache");
             let kv_new = extract_f32(&outputs, "flow_kv_new")?;
             self.voice_cache
                 .insert(resolved_voice.to_owned(), (kv_new.clone(), seq));
@@ -422,6 +439,14 @@ impl LoadedModel {
         let sample_rate = self.config.sample_rate;
         let std = self.config.temperature.max(0.0).sqrt();
         let decode_steps = self.config.sampler_decode_steps.max(1.0);
+
+        tracing::debug!(
+            seq = seq_id,
+            voice,
+            tokens = tok_len,
+            max_frames,
+            "TTS synthesis started"
+        );
 
         let (mut flow_kv, _voice_len) = self.prefilled_voice(voice)?;
         let cfg = &self.config;
@@ -533,6 +558,7 @@ impl LoadedModel {
 
         for frame in 0..max_frames {
             if active_seq.load(Ordering::Acquire) != seq_id {
+                tracing::debug!(seq = seq_id, frame, "TTS synthesis preempted");
                 return Ok((Vec::new(), sample_rate));
             }
             self.rng.fill_normal(&mut noise, std);
@@ -639,6 +665,13 @@ impl LoadedModel {
             }
         }
 
+        tracing::debug!(
+            seq = seq_id,
+            samples = pcm.len(),
+            sample_rate,
+            eos_frame = ?eos_frame,
+            "TTS synthesis finished"
+        );
         Ok((pcm, sample_rate))
     }
 }

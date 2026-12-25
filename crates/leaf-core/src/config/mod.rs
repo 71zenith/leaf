@@ -688,14 +688,17 @@ impl Config {
     pub fn load_from_xdg(xdg: &XdgDirs) -> Result<Self> {
         let user_path = xdg.config_file();
         let user_str = if user_path.exists() {
+            tracing::info!(path = %user_path.display(), "loading user config");
             Some(std::fs::read_to_string(&user_path)?)
         } else {
+            tracing::debug!(path = %user_path.display(), "no user config found; using embedded defaults");
             None
         };
         Self::from_toml_str(user_str.as_deref(), Some(&xdg.config_dir))
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self> {
+        tracing::info!(path = %path.display(), "loading config from path");
         let user_str = std::fs::read_to_string(path)?;
         Self::from_toml_str(Some(&user_str), path.parent())
     }
@@ -729,11 +732,21 @@ impl Config {
         )?;
         if let Some(dir) = config_dir {
             let custom_theme = dir.join("themes").join(format!("{}.toml", raw.theme.name));
-            if custom_theme.exists()
-                && let Ok(theme_str) = std::fs::read_to_string(&custom_theme)
-                && let Ok(theme_toml) = toml::from_str::<toml::Value>(&theme_str)
-            {
-                deep_merge_toml(&mut palette_val, theme_toml);
+            if custom_theme.exists() {
+                match std::fs::read_to_string(&custom_theme) {
+                    Ok(theme_str) => match toml::from_str::<toml::Value>(&theme_str) {
+                        Ok(theme_toml) => {
+                            tracing::debug!(path = %custom_theme.display(), "merged custom theme file");
+                            deep_merge_toml(&mut palette_val, theme_toml);
+                        }
+                        Err(e) => {
+                            tracing::warn!(path = %custom_theme.display(), %e, "failed to parse custom theme file");
+                        }
+                    },
+                    Err(e) => {
+                        tracing::warn!(path = %custom_theme.display(), %e, "failed to read custom theme file");
+                    }
+                }
             }
         }
         // Explicit `[theme.palette]` entries apply verbatim over built-in and custom theme files.
@@ -764,6 +777,13 @@ impl Config {
 
         let discord_ignore_set = build_glob_set(&raw.discord.ignore_paths)?;
         let analytics_ignore_set = build_glob_set(&raw.session.ignore_paths)?;
+
+        tracing::debug!(
+            theme = %raw.theme.name,
+            rules = raw.rules.len(),
+            has_user_toml = user_toml.is_some_and(|s| !s.trim().is_empty()),
+            "config loaded"
+        );
 
         Ok(Self {
             raw,
@@ -941,10 +961,12 @@ pub fn expand_tilde(path: &Path) -> std::path::PathBuf {
         if let Some(home) = std::env::var_os("HOME") {
             return Path::new(&home).join(rest);
         }
-    } else if s == "~"
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return Path::new(&home).to_path_buf();
+        tracing::warn!(path = %path.display(), "HOME unset; cannot expand tilde");
+    } else if s == "~" {
+        if let Some(home) = std::env::var_os("HOME") {
+            return Path::new(&home).to_path_buf();
+        }
+        tracing::warn!(path = %path.display(), "HOME unset; cannot expand tilde");
     }
     path.to_path_buf()
 }

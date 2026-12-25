@@ -64,12 +64,15 @@ impl LeafApp {
             iced::Event::InputMethod(ime) => {
                 match ime {
                     iced::advanced::input_method::Event::Preedit(text, _) => {
+                        tracing::trace!(active = !text.is_empty(), len = text.len(), "IME preedit");
                         self.engine.input_router_mut().ime_preedit_active = !text.is_empty();
                     }
                     iced::advanced::input_method::Event::Closed => {
+                        tracing::trace!("IME closed");
                         self.engine.input_router_mut().ime_preedit_active = false;
                     }
-                    iced::advanced::input_method::Event::Commit(_) => {
+                    iced::advanced::input_method::Event::Commit(text) => {
+                        tracing::trace!(len = text.len(), "IME commit");
                         self.engine.input_router_mut().ime_preedit_active = false;
                     }
                     _ => {}
@@ -78,11 +81,13 @@ impl LeafApp {
             }
             iced::Event::Window(window_event) => match window_event {
                 window::Event::Opened { size, .. } => {
+                    tracing::info!(width = size.width, height = size.height, "window opened");
                     self.window_size = size;
                     self.sync_pane_viewports();
                     window::oldest().map(Message::WindowOpened)
                 }
                 window::Event::Resized(size) => {
+                    tracing::debug!(width = size.width, height = size.height, "window resized");
                     self.window_size = size;
                     if self.sync_pane_viewports_on_resize() {
                         self.resize_seq += 1;
@@ -94,19 +99,23 @@ impl LeafApp {
                     Task::none()
                 }
                 window::Event::Rescaled(factor) => {
+                    tracing::debug!(factor, "window rescaled");
                     self.engine.set_scale_factor(factor);
                     self.refresh_themes();
                     self.apply_effects()
                 }
                 window::Event::CloseRequested => {
+                    tracing::info!("window close requested; flushing and exiting");
                     self.engine.shutdown_flush();
                     iced::exit()
                 }
                 window::Event::Focused => {
+                    tracing::debug!("window focused");
                     self.engine.on_window_focus_change(true);
                     Task::none()
                 }
                 window::Event::Unfocused => {
+                    tracing::debug!("window unfocused");
                     self.modifiers = Modifiers::empty();
                     self.engine.on_window_unfocused();
                     self.engine.on_window_focus_change(false);
@@ -121,8 +130,9 @@ impl LeafApp {
                     Task::none()
                 }
                 window::Event::FileDropped(path) => {
-                    self.file_hovered = false;
                     let slot = self.slot_at_cursor();
+                    tracing::info!(path = %path.display(), ?slot, "file dropped onto window");
+                    self.file_hovered = false;
                     self.engine.open_dropped_file(&path, slot);
                     self.sync_pane_viewports();
                     self.apply_effects()
@@ -136,6 +146,7 @@ impl LeafApp {
                 }
                 keyboard::Event::KeyReleased { physical_key, .. } => {
                     let code = physical_key_to_code(&physical_key);
+                    tracing::trace!(code, "key released");
                     let _ = self
                         .engine
                         .input_router_mut()
@@ -150,6 +161,7 @@ impl LeafApp {
                     repeat,
                     ..
                 } => {
+                    tracing::trace!(?modified_key, ?modifiers, repeat, ?status, "key pressed");
                     self.modifiers = modifiers;
                     // Checked before the Captured early-return: a repeat of the key that just
                     // opened a modal would otherwise land as text in the freshly focused input.
@@ -203,6 +215,7 @@ impl LeafApp {
                 self.apply_effects()
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                tracing::trace!(?delta, "global wheel scrolled");
                 if self.engine.picker().is_some() {
                     let dy_rows = match delta {
                         mouse::ScrollDelta::Lines { y, .. } => -y,

@@ -192,7 +192,9 @@ fn extract_freq_meta(data: &Value) -> Option<(String, Option<i64>)> {
 }
 
 fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), String> {
-    let _ = connection.busy_timeout(std::time::Duration::from_millis(5000));
+    if let Err(e) = connection.busy_timeout(std::time::Duration::from_millis(5000)) {
+        tracing::warn!(%e, "dicts.db busy_timeout setup failed");
+    }
     connection
         .execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -344,6 +346,15 @@ pub fn import_yomitan_zip(
     term_bank_names.sort_by(|a, b| natord::compare(a, b));
     meta_bank_names.sort_by(|a, b| natord::compare(a, b));
 
+    tracing::info!(
+        zip = %zip_path.display(),
+        title = %title,
+        revision = %index.revision,
+        term_banks = term_bank_names.len(),
+        meta_banks = meta_bank_names.len(),
+        "starting Yomitan dictionary import"
+    );
+
     let mut connection = open_writable_dicts(db_path)?;
 
     let transaction = connection
@@ -477,6 +488,11 @@ pub fn import_yomitan_zip(
 
     if entry_count == 0 && meta_count == 0 {
         // Fail so the transaction rolls back, keeping any same-title dictionary intact.
+        tracing::warn!(
+            title = %title,
+            zip = %zip_path.display(),
+            "rolling back empty Yomitan dictionary import"
+        );
         return Err(format!(
             "no term or metadata entries imported from \"{title}\" (no matching banks or all rows malformed)"
         ));
@@ -489,9 +505,18 @@ pub fn import_yomitan_zip(
         )
         .map_err(|e| format!("failed updating entry_count: {e}"))?;
 
-    transaction
-        .commit()
-        .map_err(|e| format!("dicts.db commit failed: {e}"))?;
+    transaction.commit().map_err(|e| {
+        tracing::warn!(title = %title, %e, "dicts.db commit failed");
+        format!("dicts.db commit failed: {e}")
+    })?;
+
+    tracing::info!(
+        title = %title,
+        revision = %index.revision,
+        entry_count,
+        meta_count,
+        "committed Yomitan dictionary import"
+    );
 
     Ok(ImportedDictSummary {
         title,
@@ -506,8 +531,12 @@ pub fn import_yomitan_path(
     path: &Path,
 ) -> Vec<std::result::Result<ImportedDictSummary, String>> {
     if path.is_dir() {
-        let Ok(rd) = std::fs::read_dir(path) else {
-            return vec![Err(format!("cannot read directory {}", path.display()))];
+        let rd = match std::fs::read_dir(path) {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), %e, "cannot read dictionary directory");
+                return vec![Err(format!("cannot read directory {}", path.display()))];
+            }
         };
         let mut zips: Vec<_> = rd
             .flatten()
@@ -540,7 +569,9 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("failed opening dicts.db: {e}"))?;
-    let _ = connection.busy_timeout(std::time::Duration::from_millis(5000));
+    if let Err(e) = connection.busy_timeout(std::time::Duration::from_millis(5000)) {
+        tracing::warn!(path = %db_path.display(), %e, "dicts.db busy_timeout setup failed");
+    }
     let mut statement = connection
         .prepare(
             "SELECT id, title, revision, format, priority, enabled, entry_count
@@ -561,7 +592,16 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
             })
         })
         .map_err(|e| format!("map dictionaries failed: {e}"))?;
-    Ok(rows.flatten().collect())
+    let mut out = Vec::new();
+    for row in rows {
+        match row {
+            Ok(meta) => out.push(meta),
+            Err(e) => {
+                tracing::warn!(path = %db_path.display(), %e, "failed to decode dictionary row")
+            }
+        }
+    }
+    Ok(out)
 }
 
 pub fn toggle_dictionary(db_path: &Path, title: &str) -> std::result::Result<bool, String> {

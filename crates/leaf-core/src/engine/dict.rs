@@ -234,6 +234,7 @@ impl AppState {
         self.last_dict_scan = Some((buffer_id, page_idx, page_span));
         let max_words = self.config.raw.dict.max_phrase_words;
         if self.dict_reader.is_none() {
+            tracing::debug!("dict lookup skipped: no dictionaries installed");
             self.push_toast(
                 NotifySeverity::Info,
                 "No dictionaries installed",
@@ -434,6 +435,10 @@ impl AppState {
             reader.lookup_term(&text)
         };
         let Some(result) = result else {
+            tracing::debug!(
+                term_len = text.len(),
+                "dictionary lookup returned no definition"
+            );
             self.push_toast(
                 NotifySeverity::Info,
                 "No definition found",
@@ -623,6 +628,7 @@ impl AppState {
         }
         let path = expand_tilde(Path::new(trimmed));
         let db_path = self.xdg.dicts_db();
+        tracing::info!(path = %path.display(), db = %db_path.display(), "starting async dictionary import");
         let tx = self.worker_events_tx.clone();
         self.push_toast(
             NotifySeverity::Info,
@@ -638,6 +644,10 @@ impl AppState {
     /// Reopen the dictionary reader after a DB change (import, toggle, remove, priority).
     pub(super) fn reopen_dict_reader(&mut self) {
         self.dict_reader = DictReader::open_readonly(&self.xdg.dicts_db());
+        tracing::debug!(
+            available = self.dict_reader.is_some(),
+            "reopened dictionary reader"
+        );
     }
 
     pub(super) fn cmd_toggle_dict(&mut self, title: &str) {
@@ -649,6 +659,7 @@ impl AppState {
         let db = self.xdg.dicts_db();
         match toggle_dictionary(&db, t) {
             Ok(enabled) => {
+                tracing::info!(title = t, enabled, "toggled dictionary");
                 self.reopen_dict_reader();
                 self.push_toast(
                     NotifySeverity::Ok,
@@ -657,6 +668,7 @@ impl AppState {
                 );
             }
             Err(err) => {
+                tracing::warn!(title = t, %err, "failed to toggle dictionary");
                 self.push_toast(NotifySeverity::Error, "Toggle failed", err);
             }
         }
@@ -671,10 +683,12 @@ impl AppState {
         let db = self.xdg.dicts_db();
         match remove_dictionary(&db, t) {
             Ok(()) => {
+                tracing::info!(title = t, "removed dictionary");
                 self.reopen_dict_reader();
                 self.push_toast(NotifySeverity::Ok, "Dictionary removed", t.to_owned());
             }
             Err(err) => {
+                tracing::warn!(title = t, %err, "failed to remove dictionary");
                 self.push_toast(NotifySeverity::Error, "Remove failed", err);
             }
         }
@@ -701,6 +715,7 @@ impl AppState {
         let db = self.xdg.dicts_db();
         match set_dictionary_priority(&db, &title, prio) {
             Ok(()) => {
+                tracing::info!(title = %title, priority = prio, "updated dictionary priority");
                 self.reopen_dict_reader();
                 self.push_toast(
                     NotifySeverity::Ok,
@@ -709,6 +724,7 @@ impl AppState {
                 );
             }
             Err(err) => {
+                tracing::warn!(title = %title, priority = prio, %err, "failed to update dictionary priority");
                 self.push_toast(NotifySeverity::Error, "Priority update failed", err);
             }
         }
@@ -753,6 +769,7 @@ impl AppState {
             target_char_idx: 0,
         };
         if self.dict_reader.is_none() {
+            tracing::debug!("dict lookup skipped: no dictionaries installed");
             self.push_toast(
                 NotifySeverity::Info,
                 "No dictionaries installed",

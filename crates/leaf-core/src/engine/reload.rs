@@ -8,8 +8,21 @@ impl AppState {
         old_page_count: usize,
     ) {
         let Some(buffer) = self.buffers.get(buffer_id) else {
+            tracing::debug!(
+                ?buffer_id,
+                ?new_epoch,
+                "finish_buffer_reload skipped: buffer missing"
+            );
             return;
         };
+        tracing::info!(
+            ?buffer_id,
+            ?new_epoch,
+            old_page_count,
+            new_page_count = buffer.page_count(),
+            path = %buffer.path.display(),
+            "finishing buffer reload"
+        );
         let page_count = buffer.page_count().max(1);
         let last_page = last_page_index(buffer);
         let generation = buffer_generation(buffer.id);
@@ -169,6 +182,7 @@ impl AppState {
 
             match open_mupdf_document(&path, &epub_cfg, &self.passwords) {
                 Ok((doc, snapshot)) => {
+                    tracing::info!(?buffer_id, path = %path.display(), pages = snapshot.page_sizes.len(), "EPUB reflowed");
                     if let Some(new_epoch) = self.buffers.apply_reload_snapshot(buffer_id, snapshot)
                     {
                         self.main_docs
@@ -177,6 +191,7 @@ impl AppState {
                     }
                 }
                 Err(err) => {
+                    tracing::error!(?buffer_id, path = %path.display(), %err, "EPUB reflow failed");
                     self.push_toast(NotifySeverity::Error, "EPUB reflow failed", err.to_string());
                 }
             }
@@ -186,6 +201,11 @@ impl AppState {
     /// Drop cached work for `buffer_id` from an older epoch. Every version-keyed
     /// cache is listed here so a new one cannot be forgotten; tiles are excluded.
     fn prune_versions(&mut self, buffer_id: BufferId, new_epoch: crate::buffer::ReloadEpoch) {
+        tracing::debug!(
+            ?buffer_id,
+            ?new_epoch,
+            "pruning stale buffer version caches"
+        );
         self.render_tracker.prune_reload(buffer_id, new_epoch);
         self.text_cache
             .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));

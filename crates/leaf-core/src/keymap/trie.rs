@@ -128,6 +128,7 @@ impl KeyTrie {
             for (seq, binding_value) in global.iter().chain(mode.iter()) {
                 let tokens: Vec<&str> = seq.split_whitespace().collect();
                 if tokens.is_empty() {
+                    tracing::warn!(seq = %seq, "dropping empty keymap sequence");
                     continue;
                 }
                 if matches!(binding_value, BindingValue::Detailed { unbind: true, .. }) {
@@ -136,6 +137,8 @@ impl KeyTrie {
                 }
                 if let Some((invocations, label)) = resolve_binding(binding_value, chains) {
                     root.insert_sequence(&tokens, invocations, label);
+                } else {
+                    tracing::warn!(seq = %seq, "dropping invalid keymap binding");
                 }
             }
             root
@@ -357,6 +360,7 @@ impl KeyResolver {
                 .saturating_add(digit)
                 .min(99_999);
             self.pending_count = Some(next);
+            tracing::trace!(token, count = next, "accumulated key count prefix");
             return KeyResolution::Pending {
                 start_which_key_seq: None,
             };
@@ -366,6 +370,7 @@ impl KeyResolver {
         let mut cursor = root;
         for prev in &self.pending_tokens {
             let Some(next) = cursor.children.get(prev) else {
+                tracing::trace!(token, prev = %prev, ?mode, "pending chord invalidated; unbound");
                 self.clear();
                 return KeyResolution::Unbound;
             };
@@ -373,6 +378,7 @@ impl KeyResolver {
         }
 
         let Some(target) = cursor.children.get(token) else {
+            tracing::trace!(token, ?mode, pending = ?self.pending_tokens, "keymap token unbound");
             self.clear();
             return KeyResolution::Unbound;
         };
@@ -380,6 +386,13 @@ impl KeyResolver {
         if let Some(cmds) = &target.action {
             let count = self.pending_count.take();
             let cmds_cloned = cmds.clone();
+            tracing::trace!(
+                token,
+                ?mode,
+                count = ?count,
+                commands = ?cmds_cloned.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                "keymap chord matched"
+            );
             self.pending_tokens.clear();
             self.pending_entries.clear();
             self.which_key_visible = false;
@@ -395,6 +408,13 @@ impl KeyResolver {
             self.pending_entries = target.which_key_entries();
             self.seq_id += 1;
             let seq = self.seq_id;
+            tracing::trace!(
+                token,
+                ?mode,
+                pending = ?self.pending_tokens,
+                seq,
+                "keymap chord pending"
+            );
             // Always return the new seq: the app re-arms the hide timer for the deepened
             // chord, and a stale-seq hide would be ignored so the popup never hides.
             return KeyResolution::Pending {
@@ -402,6 +422,11 @@ impl KeyResolver {
             };
         }
 
+        tracing::trace!(
+            token,
+            ?mode,
+            "keymap node has no action or children; unbound"
+        );
         self.clear();
         KeyResolution::Unbound
     }

@@ -56,6 +56,7 @@ fn download_url_to_file(url: &str, dest: &Path) -> std::result::Result<(), Strin
         Ok(())
     })();
     if res.is_err() {
+        tracing::warn!(url, dest = %dest.display(), "download failed; removing partial file");
         let _ = std::fs::remove_file(&tmp);
     }
     res.map_err(|e| format!("failed to write {}: {e}", dest.display()))
@@ -66,16 +67,20 @@ impl AppState {
     pub fn open_remote_url(&mut self, url: String, slot: SplitSlot) {
         let cache_dir = self.xdg.cache_dir.join("remote");
         if let Err(err) = std::fs::create_dir_all(&cache_dir) {
+            tracing::error!(dir = %cache_dir.display(), %err, "failed to create remote cache directory");
             self.push_toast(NotifySeverity::Error, "Remote open failed", err.to_string());
             return;
         }
         let dest = cache_dir.join(remote_cache_filename(&url));
         if dest.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+            tracing::debug!(url = %url, path = %dest.display(), "remote document cache hit");
             if let Err(err) = self.open_path_in_slot_auto(&dest, slot) {
+                tracing::error!(path = %dest.display(), %err, "failed to open cached remote document");
                 self.push_toast(NotifySeverity::Error, "Remote open failed", err.to_string());
             }
             return;
         }
+        tracing::info!(url = %url, dest = %dest.display(), ?slot, "starting remote document download");
         self.push_toast(
             NotifySeverity::Info,
             "Downloading remote document...",
@@ -101,6 +106,7 @@ impl AppState {
     pub fn download_tts_model(&mut self) {
         let target_dir = self.tts_model_dir();
         if let Err(err) = std::fs::create_dir_all(&target_dir) {
+            tracing::error!(dir = %target_dir.display(), %err, "failed to create TTS model directory");
             self.push_toast(
                 NotifySeverity::Error,
                 "TTS download failed",
@@ -110,6 +116,7 @@ impl AppState {
         }
         let model_path = target_dir.join("model.onnx");
         let assets_path = target_dir.join("assets.json");
+        tracing::info!(dir = %target_dir.display(), "starting Pocket TTS model download");
         self.push_toast(
             NotifySeverity::Info,
             "Downloading Pocket TTS...",
@@ -137,6 +144,10 @@ impl AppState {
             "en" | "english" => ("English (Kaikki)", DICT_EN_URL, "kty-en-en.zip"),
             "jp" | "ja" | "japanese" => ("Japanese (JMdict)", DICT_JP_URL, "JMdict_english.zip"),
             _ => {
+                tracing::warn!(
+                    lang = raw_lang,
+                    "dict.download called with unknown language"
+                );
                 self.push_toast(
                     NotifySeverity::Warn,
                     "Usage: :dict.download <en|jp>",
@@ -147,6 +158,7 @@ impl AppState {
         };
         let cache_dir = self.xdg.cache_dir.join("downloads");
         if let Err(err) = std::fs::create_dir_all(&cache_dir) {
+            tracing::error!(dir = %cache_dir.display(), %err, "failed to create dictionary download cache directory");
             self.push_toast(
                 NotifySeverity::Error,
                 "Dictionary download failed",
@@ -155,6 +167,7 @@ impl AppState {
             return;
         }
         let zip_path: PathBuf = cache_dir.join(filename);
+        tracing::info!(label, url, dest = %zip_path.display(), "starting dictionary download");
         self.push_toast(
             NotifySeverity::Info,
             format!("Downloading {label}..."),

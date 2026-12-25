@@ -215,6 +215,10 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                     if !self.is_focused {
                         // Clicking an unfocused pane only focuses it; remember the press so the
                         // release (by then focus has flipped) is swallowed below.
+                        tracing::trace!(
+                            pane_id = ?self.pane_id,
+                            "focus-gating left click on unfocused pane"
+                        );
                         state.pointer_down_unfocused = true;
                         mark_unfocused_press(self.pane_id);
                         return Some(
@@ -242,6 +246,11 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
             )) => {
                 if let Some(pos) = cursor.position_in(bounds) {
                     if !self.is_focused {
+                        tracing::trace!(
+                            pane_id = ?self.pane_id,
+                            ?btn,
+                            "focus-gating click on unfocused pane"
+                        );
                         return Some(
                             shader::Action::publish((self.on_interaction)(
                                 ViewportInteraction::FocusPane(self.pane_id),
@@ -313,6 +322,10 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                 if let Some(pos) = cursor.position_in(bounds) {
                     if !self.is_focused {
                         // Focus gate: first wheel tick on an unfocused pane only focuses it.
+                        tracing::trace!(
+                            pane_id = ?self.pane_id,
+                            "focus-gating wheel scroll on unfocused pane"
+                        );
                         return Some(
                             shader::Action::publish((self.on_interaction)(
                                 ViewportInteraction::FocusPane(self.pane_id),
@@ -335,6 +348,13 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                             1.0
                         };
                         if (factor - 1.0).abs() > 1e-4 {
+                            tracing::trace!(
+                                pane_id = ?self.pane_id,
+                                factor,
+                                x = pos.x,
+                                y = pos.y,
+                                "viewport wheel zoom"
+                            );
                             return Some(
                                 shader::Action::publish((self.on_interaction)(
                                     ViewportInteraction::WheelZoom {

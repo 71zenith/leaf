@@ -140,7 +140,10 @@ pub fn send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) {
     for _ in 0..1000 {
         match tx.try_send(event) {
             Ok(()) => return,
-            Err(e) if e.is_disconnected() => return,
+            Err(e) if e.is_disconnected() => {
+                tracing::debug!("worker event channel disconnected; dropping event");
+                return;
+            }
             Err(e) => {
                 event = e.into_inner();
                 std::thread::sleep(std::time::Duration::from_millis(5));

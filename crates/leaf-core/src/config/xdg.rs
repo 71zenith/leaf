@@ -19,7 +19,10 @@ impl XdgDirs {
         let home = env::var_os("HOME")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+            .unwrap_or_else(|| {
+                tracing::warn!("HOME unset or empty; falling back to '.' for XDG dirs");
+                PathBuf::from(".")
+            });
 
         let resolve_xdg = |var: &str, default_rel: &str| -> PathBuf {
             env::var_os(var)
@@ -117,8 +120,12 @@ pub fn sanitize_filename_stem(raw: &str, max_len: usize) -> String {
 
 /// Keep at most `keep` log files (`leaf.log` and `leaf.log.*`) in `state_dir`.
 pub fn prune_old_logs(state_dir: &Path, keep: usize) {
-    let Ok(rd) = fs::read_dir(state_dir) else {
-        return;
+    let rd = match fs::read_dir(state_dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            tracing::warn!(path = %state_dir.display(), %e, "failed to read log directory for pruning");
+            return;
+        }
     };
     let mut files: Vec<(bool, String, PathBuf)> = rd
         .flatten()
@@ -138,7 +145,11 @@ pub fn prune_old_logs(state_dir: &Path, keep: usize) {
     // Sort newest first: active `leaf.log` first, then descending date suffix.
     files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     for (_, _, path) in files.into_iter().skip(keep) {
-        let _ = fs::remove_file(path);
+        if let Err(e) = fs::remove_file(&path) {
+            tracing::warn!(path = %path.display(), %e, "failed to prune old log file");
+        } else {
+            tracing::debug!(path = %path.display(), "pruned old log file");
+        }
     }
 }
 
@@ -153,28 +164,60 @@ pub fn init_logging_with_options(
     log_level: Option<crate::cli::LogLevel>,
     log_stderr: bool,
 ) -> Option<WorkerGuard> {
-    use tracing_subscriber::fmt::writer::MakeWriterExt;
+    use std::io::IsTerminal;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
 
     prune_old_logs(state_dir, 10);
     let file_appender = tracing_appender::rolling::daily(state_dir, "leaf.log");
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
     let filter = match log_level {
-        Some(level) => EnvFilter::new(format!("leaf_core={level},leaf_ui={level},warn")),
+        Some(level) => {
+            let base = env::var("RUST_LOG")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .and_then(|v| EnvFilter::try_new(v).ok());
+            if let Some(mut f) = base {
+                if let Ok(d) = format!("leaf_core={level}").parse() {
+                    f = f.add_directive(d);
+                }
+                if let Ok(d) = format!("leaf_ui={level}").parse() {
+                    f = f.add_directive(d);
+                }
+                f
+            } else {
+                EnvFilter::new(format!("leaf_core={level},leaf_ui={level},warn"))
+            }
+        }
         None => EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| EnvFilter::new("leaf_core=info,leaf_ui=info,warn")),
     };
 
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_thread_names(true)
+        .with_thread_ids(true)
+        .with_writer(non_blocking)
+        .with_ansi(false);
+
     if log_stderr {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_writer(non_blocking.and(std::io::stderr))
-            .with_ansi(false)
+        let force_color = env::var_os("CLICOLOR_FORCE").is_some_and(|v| v != "0")
+            || env::var_os("FORCE_COLOR").is_some_and(|v| v != "0");
+        let use_ansi =
+            force_color || (std::io::stderr().is_terminal() && env::var_os("NO_COLOR").is_none());
+        let stderr_layer = tracing_subscriber::fmt::layer()
+            .with_thread_names(true)
+            .with_thread_ids(true)
+            .with_writer(std::io::stderr)
+            .with_ansi(use_ansi);
+        let _ = tracing_subscriber::registry()
+            .with(filter)
+            .with(file_layer)
+            .with(stderr_layer)
             .try_init();
     } else {
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_writer(non_blocking)
-            .with_ansi(false)
+        let _ = tracing_subscriber::registry()
+            .with(filter)
+            .with(file_layer)
             .try_init();
     }
 

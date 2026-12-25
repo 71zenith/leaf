@@ -46,7 +46,19 @@ struct FontEntry {
 
 impl FontEntry {
     fn font(&self) -> Option<Font> {
-        Font::from_bytes_with_index(&self.family, self.font_index, &self.data).ok()
+        match Font::from_bytes_with_index(&self.family, self.font_index, &self.data) {
+            Ok(font) => Some(font),
+            Err(err) => {
+                tracing::warn!(
+                    family = %self.family,
+                    font_index = self.font_index,
+                    byte_len = self.data.len(),
+                    %err,
+                    "failed to instantiate MuPDF font from bytes"
+                );
+                None
+            }
+        }
     }
 }
 
@@ -78,7 +90,13 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
         }
         // Load outside the lock (tens of MB): a racing loader may
         // duplicate the work, but the lock is never held across I/O.
-        let loaded = handle.load().ok()?;
+        let loaded = match handle.load() {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                tracing::debug!(path = %path.display(), font_index = *idx, %err, "failed to load font handle");
+                return None;
+            }
+        };
         let entry = FontEntry {
             family: loaded.family_name(),
             font_index,
@@ -92,10 +110,23 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
         if *total_bytes + entry.data.len() <= ENTRY_DEDUPE_MAX_BYTES {
             *total_bytes += entry.data.len();
             map.insert(key, entry.clone());
+        } else {
+            tracing::trace!(
+                family = %entry.family,
+                total_bytes = *total_bytes,
+                entry_bytes = entry.data.len(),
+                "font dedupe cache at byte limit; not retaining"
+            );
         }
         return Some(entry);
     }
-    let loaded = handle.load().ok()?;
+    let loaded = match handle.load() {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            tracing::debug!(font_index, %err, "failed to load in-memory font handle");
+            return None;
+        }
+    };
     Some(FontEntry {
         family: loaded.family_name(),
         font_index,
@@ -116,13 +147,14 @@ fn load_named_entry_with(
     use font_kit::properties::{Properties, Style, Weight};
     let handle = match source.select_by_postscript_name(name) {
         Ok(h) => h,
-        Err(_) => {
+        Err(err) => {
             let mut stripped = name;
             for suffix in ["MT", "PS", "IdentityH"] {
                 if let Some(s) = stripped.strip_suffix(suffix) {
                     stripped = s;
                 }
             }
+            tracing::trace!(name, stripped, %err, "postscript font lookup missed; trying family fallback");
             let mut props = Properties::new();
             props = *props
                 .weight(if hints.bold {
@@ -139,7 +171,13 @@ fn load_named_entry_with(
             if hints.serif {
                 families.push(FamilyName::Serif);
             }
-            source.select_best_match(&families, &props).ok()?
+            match source.select_best_match(&families, &props) {
+                Ok(h) => h,
+                Err(fallback_err) => {
+                    tracing::debug!(name, stripped, %fallback_err, "font family fallback lookup failed");
+                    return None;
+                }
+            }
         }
     };
     let entry = entry_from_handle(&handle)?;
@@ -147,6 +185,15 @@ fn load_named_entry_with(
         && let Some(font) = entry.font()
         && ((hints.bold && !font.is_bold()) || (hints.italic && !font.is_italic()))
     {
+        tracing::debug!(
+            requested = name,
+            matched_family = %entry.family,
+            want_bold = hints.bold,
+            got_bold = font.is_bold(),
+            want_italic = hints.italic,
+            got_italic = font.is_italic(),
+            "dropping substituted font because exact metrics were required"
+        );
         return None;
     }
     Some(entry)
@@ -229,7 +276,16 @@ static ALL_FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
 
 fn all_families() -> &'static [String] {
     use font_kit::source::SystemSource;
-    ALL_FAMILIES.get_or_init(|| SystemSource::new().all_families().unwrap_or_default())
+    ALL_FAMILIES.get_or_init(|| match SystemSource::new().all_families() {
+        Ok(families) => {
+            tracing::debug!(count = families.len(), "enumerated system font families");
+            families
+        }
+        Err(err) => {
+            tracing::warn!(%err, "failed to enumerate system font families");
+            Vec::new()
+        }
+    })
 }
 
 fn entry_with_glyph(
@@ -345,32 +401,43 @@ fn entry_with_glyph_using(
         (token_pos, serif_rank)
     });
 
-    if allow_large {
+    let found = if allow_large {
         // CJK faces are giant collections, so size guards only burn ~1s of
         // fontconfig matching: go straight to ranked collections; coverage still decides.
-        for family in &ranked {
-            if let Some(entry) = covers(family, u64::MAX) {
-                return Some(entry);
-            }
-        }
-        return families
+        ranked
             .iter()
-            .take(MAX_UNRANKED_PROBES)
-            .filter_map(|f| covers(f, u64::MAX))
-            .next();
+            .find_map(|family| covers(family, u64::MAX))
+            .or_else(|| {
+                families
+                    .iter()
+                    .take(MAX_UNRANKED_PROBES)
+                    .filter_map(|f| covers(f, u64::MAX))
+                    .next()
+            })
+    } else {
+        // Small faces first for non-CJK scripts.
+        ranked
+            .iter()
+            .find_map(|family| covers(family, SMALL))
+            .or_else(|| {
+                families
+                    .iter()
+                    .take(MAX_UNRANKED_PROBES)
+                    .filter_map(|f| covers(f, SMALL))
+                    .next()
+            })
+    };
+    if found.is_none() {
+        tracing::debug!(
+            codepoint = format_args!("U+{:04X}", sample as u32),
+            serif,
+            bold,
+            italic,
+            allow_large,
+            "no fallback font found covering sample glyph"
+        );
     }
-
-    // Small faces first for non-CJK scripts.
-    for family in &ranked {
-        if let Some(entry) = covers(family, SMALL) {
-            return Some(entry);
-        }
-    }
-    families
-        .iter()
-        .take(MAX_UNRANKED_PROBES)
-        .filter_map(|f| covers(f, SMALL))
-        .next()
+    found
 }
 
 /// Family-name tokens used only to rank fallback candidates per script.
@@ -458,6 +525,7 @@ static EPUB_FONT_OVERRIDE_CACHE: EpubFontOverrideCache = Mutex::new(None);
 pub fn set_epub_font_family(family: Option<String>) {
     let family = family.filter(|name| !name.trim().is_empty());
     let has_override = family.is_some();
+    tracing::info!(family = ?family, has_override, "updating EPUB font family override");
     {
         // Store the family before publishing `HAS_EPUB_FONT_OVERRIDE` with Release
         // ordering, so workers never see `true` before the new string.
@@ -599,6 +667,7 @@ static FONT_LOADER_INIT: OnceLock<()> = OnceLock::new();
 
 pub(crate) fn init_mupdf_font_loader() {
     FONT_LOADER_INIT.get_or_init(|| {
+        tracing::debug!("initializing custom MuPDF font loader");
         mupdf::font_loader::set_font_loader(CachingFontLoader::default());
     });
 }

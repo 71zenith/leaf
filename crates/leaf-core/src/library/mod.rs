@@ -368,10 +368,17 @@ impl LibraryState {
     }
 
     pub fn set_data(&mut self, items: Vec<LibraryItem>, sections: Vec<LibrarySection>) {
+        let item_count = items.len();
+        let section_count = sections.len();
         self.all_items = items;
         self.all_sections = sections;
         self.loading = false;
         self.rebuild_key_index();
+        tracing::debug!(
+            items = item_count,
+            sections = section_count,
+            "library data updated"
+        );
         self.apply_filter();
     }
 
@@ -457,6 +464,16 @@ impl LibraryState {
         self.layout_rev = self.layout_rev.wrapping_add(1);
         *self.flat_rows_cache.borrow_mut() = None;
 
+        tracing::debug!(
+            has_query = !self.filter_query.trim().is_empty(),
+            query_len = self.filter_query.trim().len(),
+            total_items = self.all_items.len(),
+            visible_sections = self.visible_sections.len(),
+            visible_items = self.total_visible_items(),
+            layout_rev = self.layout_rev,
+            "library filter applied"
+        );
+
         if self.visible_sections.is_empty() {
             self.scroll_y = 0.0;
         }
@@ -503,6 +520,12 @@ impl LibraryState {
             && cached.view_mode == self.view_mode
             && cached.card_w_bits == card_w_bits
         {
+            tracing::trace!(
+                rev = self.layout_rev,
+                cols,
+                rows = cached.rows.len(),
+                "library flat rows cache hit"
+            );
             return Arc::clone(&cached.rows);
         }
 
@@ -532,6 +555,7 @@ impl LibraryState {
             }
             y += 10.0;
         }
+        let row_count = out.len();
         let rows = Arc::new(out);
         *self.flat_rows_cache.borrow_mut() = Some(CachedFlatRows {
             rev: self.layout_rev,
@@ -540,6 +564,13 @@ impl LibraryState {
             card_w_bits,
             rows: Arc::clone(&rows),
         });
+        tracing::trace!(
+            rev = self.layout_rev,
+            cols,
+            view_mode = ?self.view_mode,
+            rows = row_count,
+            "library flat rows cache recomputed"
+        );
         rows
     }
 
@@ -891,6 +922,7 @@ impl LibraryState {
             LibraryViewMode::Grid => LibraryViewMode::List,
             LibraryViewMode::List => LibraryViewMode::Grid,
         };
+        tracing::debug!(view_mode = ?self.view_mode, "toggled library view mode");
         let cols = self.cols_for_width(pane_w);
         if let Some(c) = self.selected_coords(cols) {
             self.preferred_column = c.col_in_section;
@@ -950,6 +982,7 @@ impl LibraryState {
     pub fn remove_local_item(&mut self, path: &Path) {
         let target_key = local_book_key(path);
         let Some(pos) = self.all_items.iter().position(|i| i.key == target_key) else {
+            tracing::trace!(path = %path.display(), "remove_local_item: item not found");
             return;
         };
         // Neighbor in visible order: next item, else previous (never jump to first).
@@ -982,6 +1015,12 @@ impl LibraryState {
         }
         self.all_sections.retain(|s| !s.items.is_empty());
         self.rebuild_key_index();
+        tracing::debug!(
+            path = %path.display(),
+            removed_index = pos,
+            remaining_items = self.all_items.len(),
+            "removed local library item"
+        );
         if self.selected_key.as_deref() == Some(target_key.as_str()) {
             self.selected_key = next_key;
         }

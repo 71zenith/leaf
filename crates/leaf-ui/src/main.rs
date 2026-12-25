@@ -60,7 +60,8 @@ fn main() -> iced::Result {
         }
         Ok(CliAction::Run(cli)) => cli,
         Err(err) => {
-            eprintln!("error: {err}");
+            let msg = err.strip_prefix("error: ").unwrap_or(&err);
+            eprintln!("error: {msg}");
             std::process::exit(2);
         }
     };
@@ -74,12 +75,23 @@ fn main() -> iced::Result {
     };
     let _log_guard = init_logging_with_options(&xdg.state_dir, cli.log_level, cli.log_stderr);
     install_panic_hook();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        log_level = ?cli.log_level,
+        log_stderr = cli.log_stderr,
+        no_config = cli.no_config,
+        "starting leaf"
+    );
 
     let (config, config_error) = if cli.no_config {
+        tracing::info!("--no-config set, using default configuration");
         (Config::default(), None)
     } else if let Some(path) = &cli.config_path {
         match Config::load_from_path(path) {
-            Ok(cfg) => (cfg, None),
+            Ok(cfg) => {
+                tracing::info!(path = %path.display(), "loaded config from --config path");
+                (cfg, None)
+            }
             Err(err) => {
                 tracing::warn!(path = %path.display(), %err, "failed to load --config file, using defaults");
                 (Config::default(), Some(err.to_string()))
@@ -87,7 +99,10 @@ fn main() -> iced::Result {
         }
     } else {
         match Config::load_from_xdg(&xdg) {
-            Ok(cfg) => (cfg, None),
+            Ok(cfg) => {
+                tracing::info!(config_dir = %xdg.config_dir.display(), "loaded user config from XDG");
+                (cfg, None)
+            }
             Err(err) => {
                 tracing::warn!(%err, "failed to load user config.toml, using defaults");
                 (Config::default(), Some(err.to_string()))
@@ -113,10 +128,18 @@ fn main() -> iced::Result {
     };
     let default_font = font_for_family(&effective_family, false);
     if let Some(bytes) = custom_font_bytes {
+        tracing::info!(bytes = bytes.len(), "registering custom font");
         extra_fonts.push(bytes);
     }
 
     let (win_w, win_h) = (config.raw.window.width, config.raw.window.height);
+    tracing::info!(
+        font_family = %effective_family,
+        extra_fonts = extra_fonts.len(),
+        win_w,
+        win_h,
+        "launching iced application"
+    );
 
     let mut builder = iced::application(
         move || {
@@ -141,5 +164,10 @@ fn main() -> iced::Result {
         builder = builder.fonts(extra_fonts);
     }
 
-    builder.run()
+    let result = builder.run();
+    match &result {
+        Ok(()) => tracing::info!("leaf exited cleanly"),
+        Err(err) => tracing::error!(%err, "iced application exited with error"),
+    }
+    result
 }

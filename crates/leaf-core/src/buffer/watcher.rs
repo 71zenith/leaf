@@ -47,30 +47,40 @@ impl DocumentWatcher {
         let fs_tx = tx.clone();
 
         let mut watcher: RecommendedWatcher =
-            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                if let Ok(event) = res
-                    && !event.paths.is_empty()
-                {
-                    match &event.kind {
-                        // Metadata-only changes (touch/chmod) must not cycle
-                        // the whole reload pipeline.
-                        EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {}
-                        EventKind::Remove(_) => {
-                            let _ = fs_tx.send(WatcherMsg::FsRemove(event.paths));
+            match notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
+                Ok(event) if !event.paths.is_empty() => match &event.kind {
+                    // Metadata-only changes (touch/chmod) must not cycle
+                    // the whole reload pipeline.
+                    EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {}
+                    EventKind::Remove(_) => {
+                        if let Err(err) = fs_tx.send(WatcherMsg::FsRemove(event.paths)) {
+                            tracing::debug!(%err, "watcher callback failed to send FsRemove");
                         }
-                        EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any => {
-                            let _ = fs_tx.send(WatcherMsg::FsEvent(event.paths));
-                        }
-                        _ => {}
                     }
+                    EventKind::Modify(_) | EventKind::Create(_) | EventKind::Any => {
+                        if let Err(err) = fs_tx.send(WatcherMsg::FsEvent(event.paths)) {
+                            tracing::debug!(%err, "watcher callback failed to send FsEvent");
+                        }
+                    }
+                    _ => {}
+                },
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(%err, "file watcher notify error");
                 }
-            })
-            .ok()?;
+            }) {
+                Ok(w) => w,
+                Err(err) => {
+                    tracing::error!(%err, "failed to create file watcher");
+                    return None;
+                }
+            };
 
         let debounce = Duration::from_millis(debounce_ms);
-        let handle = thread::Builder::new()
+        let handle = match thread::Builder::new()
             .name("leaf-doc-watcher".to_owned())
             .spawn(move || {
+                tracing::debug!(debounce_ms, "document watcher thread started");
                 let mut watched_files: HashSet<PathBuf> = HashSet::new();
                 let mut dir_counts: HashMap<PathBuf, usize> = HashMap::new();
                 let mut pending_deadlines: HashMap<PathBuf, Instant> = HashMap::new();
@@ -105,9 +115,11 @@ impl DocumentWatcher {
                             {
                                 let count = dir_counts.entry(parent.to_path_buf()).or_insert(0);
                                 if *count == 0
-                                    && watcher.watch(parent, RecursiveMode::NonRecursive).is_err()
+                                    && let Err(err) =
+                                        watcher.watch(parent, RecursiveMode::NonRecursive)
                                 {
                                     // Parent missing: retry rather than never watching.
+                                    tracing::warn!(dir = %parent.display(), %err, "failed to watch parent directory; scheduling rewatch");
                                     schedule_rewatch(&mut pending_rewatch, parent);
                                 }
                                 *count += 1;
@@ -122,7 +134,9 @@ impl DocumentWatcher {
                                 *count = count.saturating_sub(1);
                                 if *count == 0 {
                                     dir_counts.remove(parent);
-                                    let _ = watcher.unwatch(parent);
+                                    if let Err(err) = watcher.unwatch(parent) {
+                                        tracing::debug!(dir = %parent.display(), %err, "failed to unwatch parent directory");
+                                    }
                                 }
                             }
                         }
@@ -135,14 +149,16 @@ impl DocumentWatcher {
                                 let mut rewatch_failed = false;
                                 match dir_counts.entry(path.clone()) {
                                     Entry::Occupied(mut e) => {
-                                        let _ = watcher.unwatch(e.key());
+                                        if let Err(err) = watcher.unwatch(e.key()) {
+                                            tracing::debug!(dir = %e.key().display(), %err, "failed to unwatch removed directory");
+                                        }
                                         if n == 0 {
                                             e.remove();
                                         } else {
-                                            if watcher
+                                            if let Err(err) = watcher
                                                 .watch(e.key(), RecursiveMode::NonRecursive)
-                                                .is_err()
                                             {
+                                                tracing::warn!(dir = %e.key().display(), %err, "rewatch after directory removal failed; scheduling backoff");
                                                 rewatch_failed = true;
                                             }
                                             *e.get_mut() = n;
@@ -182,12 +198,18 @@ impl DocumentWatcher {
                                 pending_rewatch.remove(&dir);
                                 continue;
                             }
-                            if dir.is_dir()
-                                && watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok()
-                            {
-                                dir_counts.insert(dir.clone(), n);
-                                pending_rewatch.remove(&dir);
-                                continue;
+                            if dir.is_dir() {
+                                match watcher.watch(&dir, RecursiveMode::NonRecursive) {
+                                    Ok(()) => {
+                                        tracing::info!(dir = %dir.display(), files = n, "rewatch succeeded");
+                                        dir_counts.insert(dir.clone(), n);
+                                        pending_rewatch.remove(&dir);
+                                        continue;
+                                    }
+                                    Err(err) => {
+                                        tracing::debug!(dir = %dir.display(), %err, "rewatch retry failed");
+                                    }
+                                }
                             }
                             let mut exhausted = false;
                             if let Some((when, attempts)) = pending_rewatch.get_mut(&dir) {
@@ -199,9 +221,16 @@ impl DocumentWatcher {
                                     let delay = Duration::from_millis(500u64 << shift)
                                         .min(Duration::from_secs(30));
                                     *when = now + delay;
+                                    tracing::debug!(
+                                        dir = %dir.display(),
+                                        attempt = *attempts,
+                                        delay_ms = delay.as_millis() as u64,
+                                        "scheduled rewatch backoff retry"
+                                    );
                                 }
                             }
                             if exhausted {
+                                tracing::warn!(dir = %dir.display(), "rewatch retries exhausted; dropping directory watch");
                                 pending_rewatch.remove(&dir);
                                 // Let a future Watch re-attempt instead of counting a phantom watch.
                                 dir_counts.remove(&dir);
@@ -218,6 +247,7 @@ impl DocumentWatcher {
                     for path in ready {
                         pending_deadlines.remove(&path);
                         if watched_files.contains(&path) {
+                            tracing::debug!(path = %path.display(), "emitting debounced FileChangedOnDisk");
                             crate::render::pool::send_event(
                                 &events_tx,
                                 WorkerEvent::FileChangedOnDisk(path),
@@ -225,8 +255,13 @@ impl DocumentWatcher {
                         }
                     }
                 }
-            })
-            .ok()?;
+            }) {
+            Ok(h) => h,
+            Err(err) => {
+                tracing::error!(%err, "failed to spawn document watcher thread");
+                return None;
+            }
+        };
 
         Some(Self {
             tx,
@@ -235,23 +270,33 @@ impl DocumentWatcher {
     }
 
     pub fn watch(&self, canonical_path: &Path) {
-        let _ = self
+        if let Err(err) = self
             .tx
-            .send(WatcherMsg::Watch(canonical_path.to_path_buf()));
+            .send(WatcherMsg::Watch(canonical_path.to_path_buf()))
+        {
+            tracing::debug!(path = %canonical_path.display(), %err, "failed to enqueue watcher Watch message");
+        }
     }
 
     pub fn unwatch(&self, canonical_path: &Path) {
-        let _ = self
+        if let Err(err) = self
             .tx
-            .send(WatcherMsg::Unwatch(canonical_path.to_path_buf()));
+            .send(WatcherMsg::Unwatch(canonical_path.to_path_buf()))
+        {
+            tracing::debug!(path = %canonical_path.display(), %err, "failed to enqueue watcher Unwatch message");
+        }
     }
 }
 
 impl Drop for DocumentWatcher {
     fn drop(&mut self) {
-        let _ = self.tx.send(WatcherMsg::Shutdown);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        if let Err(err) = self.tx.send(WatcherMsg::Shutdown) {
+            tracing::debug!(%err, "failed to send watcher Shutdown message");
+        }
+        if let Some(h) = self.handle.take()
+            && h.join().is_err()
+        {
+            tracing::warn!("document watcher thread panicked on shutdown");
         }
     }
 }

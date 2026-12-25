@@ -23,7 +23,10 @@ impl Clock for SystemClock {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
+            .unwrap_or_else(|e| {
+                tracing::warn!(%e, "system clock before UNIX_EPOCH; returning 0");
+                0
+            })
     }
 }
 

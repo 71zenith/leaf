@@ -113,6 +113,7 @@ impl AppState {
 
         self.library_reload_seq += 1;
         let seq = self.library_reload_seq;
+        tracing::info!(?pane_id, seq, path = %lib_path.display(), "spawning calibre library reload");
         let tx = self.worker_events_tx.clone();
         crate::render::pool::spawn_named("leaf-library-reload", move || {
             let (calibre_books, error) = match query_calibre_library(&lib_path) {
@@ -222,6 +223,7 @@ impl AppState {
             }
             Ok(()) => {}
             Err(err) => {
+                tracing::error!(path = %path.display(), ?target_slot, in_split, %err, "failed to open library item");
                 self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
             }
         }
@@ -244,6 +246,7 @@ impl AppState {
                     .map(|(_, path)| path)
             });
         let Some(path) = target_opt else {
+            tracing::warn!(key, "cannot open library item: no readable format found");
             self.push_toast(
                 NotifySeverity::Warn,
                 "Cannot open item",
@@ -303,6 +306,7 @@ impl AppState {
         };
 
         self.saved_docs.remove(&path);
+        tracing::info!(path = %path.display(), title = %title, "removed local item from library");
         self.cover_cache
             .remove(&crate::library::local_book_key(&path));
         self.recent_files.retain(|r| r.path != path);

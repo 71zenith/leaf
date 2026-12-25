@@ -414,6 +414,7 @@ impl PickerState {
         } else {
             build_raw_candidates(source, ctx)
         };
+        let raw_count = raw_items.len();
         let mut state = Self {
             source,
             query: String::new(),
@@ -429,6 +430,12 @@ impl PickerState {
             matcher: Matcher::new(MatcherConfig::DEFAULT),
         };
         state.refilter(ctx);
+        tracing::debug!(
+            source = ?source,
+            raw_count,
+            candidate_count = state.candidates.len(),
+            "opened picker"
+        );
         state
     }
 
@@ -513,6 +520,10 @@ impl PickerState {
 
     pub fn refresh_search_results(&mut self, hits: &[SearchHit], header_note: Option<String>) {
         if !self.source.is_search() {
+            tracing::trace!(
+                source = ?self.source,
+                "ignoring search results for non-search picker"
+            );
             return;
         }
         self.header_note = header_note;
@@ -529,6 +540,12 @@ impl PickerState {
                 .min(self.candidates.len().saturating_sub(visible));
             self.ensure_selected_visible();
         }
+        tracing::trace!(
+            hit_count = hits.len(),
+            candidate_count = self.candidates.len(),
+            selected = self.selected,
+            "refreshed search picker results"
+        );
     }
 
     /// Slide the scroll window just enough to keep `selected` visible.
@@ -594,6 +611,11 @@ impl PickerState {
         }
         if self.source.is_search() {
             self.candidates = build_search_picker_candidates(ctx.search_hits);
+            tracing::trace!(
+                source = ?self.source,
+                candidate_count = self.candidates.len(),
+                "refiltered search picker"
+            );
             return;
         }
 
@@ -604,6 +626,12 @@ impl PickerState {
                 .iter()
                 .map(|raw| PickerCandidate::from_raw(raw, Vec::new()))
                 .collect();
+            tracing::trace!(
+                source = ?self.source,
+                has_query = false,
+                candidate_count = self.candidates.len(),
+                "refiltered picker"
+            );
             return;
         }
 
@@ -640,6 +668,13 @@ impl PickerState {
                 })
                 .map(|raw| PickerCandidate::from_raw(raw, Vec::new()))
                 .collect();
+            tracing::trace!(
+                source = ?self.source,
+                has_query = true,
+                query_len = query.len(),
+                candidate_count = self.candidates.len(),
+                "refiltered library picker"
+            );
             return;
         }
 
@@ -661,6 +696,14 @@ impl PickerState {
 
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.primary.cmp(&b.1.primary)));
         self.candidates = scored.into_iter().map(|(_, c)| c).collect();
+        tracing::trace!(
+            source = ?self.source,
+            has_query = true,
+            query_len = query.len(),
+            raw_count = self.raw_items.len(),
+            candidate_count = self.candidates.len(),
+            "refiltered picker"
+        );
     }
 }
 

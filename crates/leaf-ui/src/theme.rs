@@ -21,6 +21,11 @@ pub fn intern_font_family(name: &str) -> &'static str {
         return existing;
     }
     if guard.len() >= 64 {
+        tracing::warn!(
+            family = %trimmed,
+            cap = 64,
+            "font family interner cap reached; falling back to default"
+        );
         return DEFAULT_FONT_FAMILY;
     }
     let leaked: &'static str = Box::leak(trimmed.to_owned().into_boxed_str());
@@ -45,21 +50,41 @@ pub fn cached_system_mono_family() -> Option<&'static str> {
 /// `theme.font_family = ""` never falls back to a broken/boxy fontdb guess.
 pub fn resolve_system_monospace() -> Option<SystemMonoFont> {
     fn query(pattern: &str) -> Option<(String, Vec<u8>)> {
-        let out = std::process::Command::new("fc-match")
+        let out = match std::process::Command::new("fc-match")
             .args(["-f", "%{family}\n%{file}\n", pattern])
             .output()
-            .ok()?;
+        {
+            Ok(out) => out,
+            Err(err) => {
+                tracing::warn!(%err, pattern, "fc-match failed to spawn");
+                return None;
+            }
+        };
         if !out.status.success() {
+            tracing::warn!(status = %out.status, pattern, "fc-match exited with non-zero status");
             return None;
         }
-        let text = String::from_utf8(out.stdout).ok()?;
+        let text = match String::from_utf8(out.stdout) {
+            Ok(text) => text,
+            Err(err) => {
+                tracing::warn!(%err, pattern, "fc-match output was not valid UTF-8");
+                return None;
+            }
+        };
         let mut lines = text.lines();
         let family = lines.next()?.split(',').next()?.trim().to_owned();
         let file = lines.next()?.trim();
         if family.is_empty() || file.is_empty() {
+            tracing::warn!(pattern, "fc-match returned empty family or file path");
             return None;
         }
-        let bytes = std::fs::read(file).ok()?;
+        let bytes = match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::warn!(%err, file, pattern, "failed to read font file reported by fc-match");
+                return None;
+            }
+        };
         Some((family, bytes))
     }
 
@@ -71,6 +96,11 @@ pub fn resolve_system_monospace() -> Option<SystemMonoFont> {
     {
         font_bytes.push(bold);
     }
+    tracing::debug!(
+        family = %family,
+        faces = font_bytes.len(),
+        "resolved system monospace font"
+    );
     Some(SystemMonoFont { family, font_bytes })
 }
 
@@ -108,7 +138,10 @@ pub fn load_custom_font_bytes(font_path: &str) -> Option<Vec<u8>> {
     }
     let path = expand_tilde(Path::new(trimmed));
     match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
+        Ok(bytes) => {
+            tracing::debug!(path = %path.display(), bytes = bytes.len(), "loaded custom font bytes");
+            Some(bytes)
+        }
         Err(err) => {
             tracing::warn!(%err, path = %path.display(), "theme.font_path unreadable; using system monospace font");
             None

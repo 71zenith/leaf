@@ -39,14 +39,30 @@ impl TileRequests for WorkerMailbox {
         visible: Vec<RenderPageJob>,
         prefetch: Vec<RenderPageJob>,
     ) {
+        tracing::trace!(
+            pane_id = ?pane_id,
+            visible = visible.len(),
+            prefetch = prefetch.len(),
+            "mailbox set_pane_requests"
+        );
         self.mailbox.set_pane_requests(pane_id, visible, prefetch);
     }
 
     fn clear_pane(&self, pane_id: PaneId) {
+        tracing::trace!(pane_id = ?pane_id, "mailbox clear_pane");
         self.mailbox.clear_pane(pane_id);
     }
 
     fn enqueue_single_visible(&self, job: RenderPageJob) {
+        tracing::trace!(
+            pane_id = ?job.pane_id,
+            buffer_id = ?job.tile_id.buffer_id,
+            page = job.tile_id.page_idx,
+            zoom_bucket = job.tile_id.zoom_bucket,
+            target_w = job.target_w,
+            target_h = job.target_h,
+            "mailbox enqueue_single_visible"
+        );
         self.mailbox.enqueue_single_visible(job);
     }
 }

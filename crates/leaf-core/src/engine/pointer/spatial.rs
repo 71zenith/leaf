@@ -3,8 +3,10 @@ use super::super::*;
 impl AppState {
     pub(in crate::engine) fn toggle_magnify(&mut self, cursor_pos: Option<(f32, f32)>) {
         if self.mode() == InputMode::Magnify {
+            tracing::debug!("exiting magnify mode");
             self.exit_submode_to_base();
         } else {
+            tracing::debug!("entering magnify mode");
             let (viewport_w, viewport_h) = self.active_pane().last_viewport;
             self.magnify = Some(MagnifyState::centered_in(
                 viewport_w,
@@ -62,6 +64,7 @@ impl AppState {
     }
 
     pub(in crate::engine) fn enter_region_select(&mut self, pipe_name: Option<String>) {
+        tracing::debug!(pipe = ?pipe_name, "entering region select mode");
         let pane_id = self.active_pane().id;
         self.region_select = Some(RegionSelectState {
             pipe_name,
@@ -142,6 +145,7 @@ impl AppState {
             crate::config::constants::REGION_COPY_MAX_EDGE,
         ) {
             Ok(crop_path) => {
+                tracing::info!(path = %crop_path.display(), page = page_idx + 1, "rasterized region crop PNG");
                 let target_pipe = reg.pipe_name.or_else(|| {
                     if self.config.raw.pipes.contains_key("ocr") {
                         Some("ocr".to_owned())
@@ -162,6 +166,7 @@ impl AppState {
                 }
             }
             Err(err) => {
+                tracing::error!(path = %path.display(), page = page_idx + 1, %err, "rasterize_page_region_png failed");
                 self.push_toast(NotifySeverity::Error, "Region crop failed", err.to_string());
             }
         }

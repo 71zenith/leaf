@@ -113,7 +113,13 @@ impl JumpList {
     /// Truncates any forward history after `cursor`.
     pub fn push(&mut self, entry: JumpTarget) {
         if self.cursor < self.entries.len() {
+            let truncated = self.entries.len() - self.cursor;
             self.entries.truncate(self.cursor);
+            tracing::trace!(
+                truncated,
+                cursor = self.cursor,
+                "jumplist truncated forward history"
+            );
         }
 
         if let Some(last) = self.entries.last()
@@ -127,6 +133,11 @@ impl JumpList {
         if self.entries.len() > MAX_JUMPLIST_ENTRIES {
             let overflow = self.entries.len() - MAX_JUMPLIST_ENTRIES;
             self.entries.drain(0..overflow);
+            tracing::trace!(
+                overflow,
+                cap = MAX_JUMPLIST_ENTRIES,
+                "jumplist evicted overflow entries"
+            );
         }
         self.cursor = self.entries.len();
     }
@@ -149,6 +160,11 @@ impl JumpList {
                 if self.entries.len() > MAX_JUMPLIST_ENTRIES {
                     let overflow = self.entries.len() - MAX_JUMPLIST_ENTRIES;
                     self.entries.drain(0..overflow);
+                    tracing::trace!(
+                        overflow,
+                        cap = MAX_JUMPLIST_ENTRIES,
+                        "jumplist evicted overflow entries on jump_back"
+                    );
                 }
                 self.cursor = self.entries.len().saturating_sub(1);
             } else {
@@ -163,6 +179,11 @@ impl JumpList {
             return None;
         }
         self.cursor -= 1;
+        tracing::trace!(
+            cursor = self.cursor,
+            len = self.entries.len(),
+            "jumplist stepped back"
+        );
         self.entries.get(self.cursor).cloned()
     }
 
@@ -172,11 +193,17 @@ impl JumpList {
             return None;
         }
         self.cursor += 1;
+        tracing::trace!(
+            cursor = self.cursor,
+            len = self.entries.len(),
+            "jumplist stepped forward"
+        );
         self.entries.get(self.cursor).cloned()
     }
 
     pub fn remove_buffer(&mut self, buffer_id: BufferId) {
-        let mut new_entries = Vec::with_capacity(self.entries.len());
+        let before = self.entries.len();
+        let mut new_entries = Vec::with_capacity(before);
         let mut new_cursor = 0usize;
         for (i, entry) in self.entries.iter().enumerate() {
             let keep = match entry {
@@ -192,6 +219,16 @@ impl JumpList {
         }
         self.entries = new_entries;
         self.cursor = new_cursor.min(self.entries.len());
+        let removed = before - self.entries.len();
+        if removed > 0 {
+            tracing::trace!(
+                buffer_id = ?buffer_id,
+                removed,
+                remaining = self.entries.len(),
+                cursor = self.cursor,
+                "jumplist removed buffer entries"
+            );
+        }
     }
 }
 

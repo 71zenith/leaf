@@ -147,6 +147,11 @@ impl AnalyticsEngine {
             }
             self.pace_samples.insert(p, s);
         }
+        tracing::info!(
+            dwell_docs = self.page_dwell.len(),
+            pace_docs = self.pace_samples.len(),
+            "analytics hydrated"
+        );
     }
 
     pub fn remove_doc(&mut self, path: &Path) {
@@ -175,6 +180,13 @@ impl AnalyticsEngine {
             active.accumulated_secs += dt;
         } else {
             // Idle gap exceeded: credit only tail_grace and start a fresh segment.
+            tracing::debug!(
+                path = %active.file_path.display(),
+                dt,
+                idle_cap = policy.idle_cap,
+                tail_grace = policy.tail_grace,
+                "analytics idle gap exceeded; splitting dwell segment"
+            );
             active.accumulated_secs += policy.tail_grace;
             self.commit_active_page_dwell(now_unix, store, false);
             if let Some(a) = &mut self.active {
@@ -324,6 +336,10 @@ impl AnalyticsEngine {
         now_unix: i64,
         store: Option<&StoreHandle>,
     ) {
+        tracing::debug!(
+            had_active = self.active.is_some(),
+            "analytics flushing on shutdown"
+        );
         self.clear_active_pane(now, now_unix, store);
     }
 
@@ -382,7 +398,14 @@ impl AnalyticsEngine {
                 ring.drain(0..excess);
             }
             if let Some(store_handle) = store {
-                let json = serde_json::to_string(ring).unwrap_or_else(|_| "[]".to_owned());
+                let json = serde_json::to_string(ring).unwrap_or_else(|e| {
+                    tracing::warn!(
+                        %e,
+                        path = %path.display(),
+                        "analytics pace_samples serialize failed; persisting empty array"
+                    );
+                    "[]".to_owned()
+                });
                 store_handle.update_pace_samples(path, json);
             }
         }

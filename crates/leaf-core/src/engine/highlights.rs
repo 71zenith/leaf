@@ -136,6 +136,12 @@ impl AppState {
             },
             now_unix,
         );
+        tracing::info!(
+            id = entry.id,
+            page = page + 1,
+            color = color.label(),
+            "highlight added"
+        );
         if let Some(store) = &self.store {
             store.upsert_highlight(entry);
         }
@@ -169,6 +175,7 @@ impl AppState {
 
     pub fn highlight_delete(&mut self, id: u64) {
         if self.highlights.delete(id) {
+            tracing::info!(id, "highlight deleted");
             if let Some(store) = &self.store {
                 store.delete_highlight(id);
             }
@@ -281,6 +288,7 @@ impl AppState {
         let md = self
             .highlights
             .export_markdown_filtered(&buffer.path, &title, color_filter);
+        tracing::info!(count = items.len(), filter = ?color_filter, "exported highlights as markdown");
         self.pending_effects.push(EngineEffect::CopyToClipboard(md));
         self.push_toast(
             NotifySeverity::Ok,

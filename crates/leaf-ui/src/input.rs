@@ -61,6 +61,7 @@ pub fn to_raw_key_input(
             Named::F34 => NamedKey::Function(34),
             Named::F35 => NamedKey::Function(35),
             _ => {
+                tracing::trace!(?named, ?modifiers, physical_code, "unhandled named key");
                 return RawKeyInput {
                     physical_code,
                     key: LogicalKey::Character(String::new()),
@@ -70,7 +71,10 @@ pub fn to_raw_key_input(
             }
         }),
         Key::Character(s) => LogicalKey::Character(s.to_string()),
-        Key::Unidentified => LogicalKey::Character(String::new()),
+        Key::Unidentified => {
+            tracing::trace!(?modifiers, physical_code, "unidentified key event");
+            LogicalKey::Character(String::new())
+        }
     };
 
     RawKeyInput {

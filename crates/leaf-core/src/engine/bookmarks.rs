@@ -72,6 +72,7 @@ impl AppState {
         } else {
             "Global bookmark"
         };
+        tracing::debug!(register = %reg, page = page + 1, kind, "bookmark set");
         self.push_toast(
             NotifySeverity::Ok,
             format!("{kind} '{reg}' set"),
@@ -147,6 +148,7 @@ impl AppState {
             }
             Ok(None) => {}
             Err(err) => {
+                tracing::error!(path = %entry.target_path.display(), register = %entry.register, %err, "failed to open bookmark target");
                 self.push_toast(
                     NotifySeverity::Error,
                     "Bookmark open failed",
@@ -181,8 +183,10 @@ impl AppState {
             r
         };
         if removed.is_some() {
+            tracing::debug!(register = %reg, "bookmark deleted");
             self.push_toast(NotifySeverity::Ok, format!("Deleted mark '{reg}'"), "");
         } else {
+            tracing::debug!(register = %reg, "bookmark delete requested for unset mark");
             self.push_toast(NotifySeverity::Warn, format!("Mark '{reg}' not set"), "");
         }
     }

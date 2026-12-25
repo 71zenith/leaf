@@ -37,6 +37,7 @@ impl SelectionState {
 
     pub fn line_rects(&self, page: u32, text: &PageTextData) -> Vec<[f32; 4]> {
         if text.chars.is_empty() {
+            tracing::trace!(page, "line_rects early return: empty page text");
             return Vec::new();
         }
         let Some((start, end)) = self.segment_range(page) else {
@@ -44,6 +45,7 @@ impl SelectionState {
         };
         let hi = end.min(text.chars.len().saturating_sub(1));
         if start > hi {
+            tracing::trace!(page, start, hi, "line_rects early return: empty range");
             return Vec::new();
         }
         merge_line_union_rects(&text.chars[start..=hi])
@@ -53,6 +55,7 @@ impl SelectionState {
 /// Locate the nearest character index in `PageTextData` to normalized `[nx, ny]`.
 pub fn hit_test_char(text: &PageTextData, nx: f32, ny: f32) -> Option<usize> {
     if text.chars.is_empty() {
+        tracing::trace!(nx, ny, "hit_test_char early return: empty page text");
         return None;
     }
     let mut best_idx = 0usize;

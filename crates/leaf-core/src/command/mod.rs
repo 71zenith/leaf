@@ -103,6 +103,13 @@ impl CommandQueue {
     }
 
     pub fn push(&mut self, inv: CommandInvocation) {
+        tracing::trace!(
+            command = %inv.name,
+            args = ?inv.args,
+            count = ?inv.count,
+            queue_len = self.queue.len() + 1,
+            "command queued"
+        );
         self.queue.push_back(inv);
     }
 
@@ -117,7 +124,15 @@ impl CommandQueue {
             self.queue.clear();
             return None;
         }
-        self.queue.pop_front()
+        let inv = self.queue.pop_front();
+        if let Some(ref cmd) = inv {
+            tracing::trace!(
+                command = %cmd.name,
+                remaining = self.queue.len(),
+                "command dequeued"
+            );
+        }
+        inv
     }
 
     pub fn is_empty(&self) -> bool {

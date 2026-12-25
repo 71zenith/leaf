@@ -87,21 +87,33 @@ impl TtsBackend for PocketOnnxBackend {
     ) {
         self.active_seq.store(seq, Ordering::Release);
         self.paused.store(false, Ordering::Release);
-        let _ = self.cmd_tx.send(TtsCommand::Start {
-            seq,
-            text,
-            voice,
-            speed,
-            model_dir,
-        });
+        if self
+            .cmd_tx
+            .send(TtsCommand::Start {
+                seq,
+                text,
+                voice,
+                speed,
+                model_dir,
+            })
+            .is_err()
+        {
+            tracing::warn!(seq, "TTS worker unavailable; start_sentence dropped");
+        }
     }
 
     fn prefetch_sentence(&self, text: String, voice: String, model_dir: PathBuf) {
-        let _ = self.cmd_tx.send(TtsCommand::Prefetch {
-            text,
-            voice,
-            model_dir,
-        });
+        if self
+            .cmd_tx
+            .send(TtsCommand::Prefetch {
+                text,
+                voice,
+                model_dir,
+            })
+            .is_err()
+        {
+            tracing::warn!("TTS worker unavailable; prefetch_sentence dropped");
+        }
     }
 
     fn set_paused(&self, paused: bool) {
@@ -112,6 +124,7 @@ impl TtsBackend for PocketOnnxBackend {
         let clamped = if volume.is_finite() {
             volume.clamp(0.0, 2.0)
         } else {
+            tracing::warn!(volume, "non-finite TTS volume; defaulting to 1.0");
             1.0
         };
         self.volume_bits.store(clamped.to_bits(), Ordering::Release);
@@ -128,7 +141,9 @@ impl TtsBackend for PocketOnnxBackend {
     fn stop(&self) {
         self.active_seq.store(0, Ordering::Release);
         self.paused.store(false, Ordering::Release);
-        let _ = self.cmd_tx.send(TtsCommand::Stop);
+        if self.cmd_tx.send(TtsCommand::Stop).is_err() {
+            tracing::warn!("TTS worker unavailable; stop dropped");
+        }
     }
 }
 
@@ -215,26 +230,33 @@ fn worker_loop(
                     continue;
                 }
                 if loaded.as_ref().is_none_or(|m| m.model_dir != model_dir) {
-                    if let Ok(model) = load_model(&model_dir) {
-                        loaded = Some(model);
-                    } else {
-                        continue;
+                    match load_model(&model_dir) {
+                        Ok(model) => loaded = Some(model),
+                        Err(e) => {
+                            tracing::warn!(%e, model_dir = %model_dir.display(), "TTS prefetch model load failed");
+                            continue;
+                        }
                     }
                 }
                 let seq = active_seq.load(Ordering::Acquire);
                 if seq == 0 {
                     continue;
                 }
-                if let Some(model) = loaded.as_mut()
-                    && let Ok((pcm, sr)) = model.synthesize(&text, &voice, &active_seq, seq)
-                    && active_seq.load(Ordering::Acquire) == seq
-                    && !pcm.is_empty()
-                {
-                    push_prefetch(
-                        &mut prefetched,
-                        (text, voice, model_dir, pcm, sr),
-                        prefetch_cap.load(Ordering::Acquire),
-                    );
+                if let Some(model) = loaded.as_mut() {
+                    match model.synthesize(&text, &voice, &active_seq, seq) {
+                        Ok((pcm, sr)) => {
+                            if active_seq.load(Ordering::Acquire) == seq && !pcm.is_empty() {
+                                push_prefetch(
+                                    &mut prefetched,
+                                    (text, voice, model_dir, pcm, sr),
+                                    prefetch_cap.load(Ordering::Acquire),
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            tracing::debug!(%e, seq, "TTS prefetch synthesis failed");
+                        }
+                    }
                 }
             }
             TtsCommand::Start {
@@ -294,8 +316,12 @@ fn worker_loop(
                 apply_edge_fade(&mut samples, sample_rate);
                 if audio_stream.is_none() {
                     match rodio::OutputStreamBuilder::open_default_stream() {
-                        Ok(s) => audio_stream = Some(s),
+                        Ok(s) => {
+                            tracing::info!("opened default rodio audio output stream");
+                            audio_stream = Some(s);
+                        }
                         Err(e) => {
+                            tracing::warn!(%e, "failed to open default rodio audio output stream");
                             send_event(
                                 &events_tx,
                                 WorkerEvent::Tts(TtsEvent::Error {
@@ -418,15 +444,21 @@ fn play_pcm_blocking(
                         && !prefetched
                             .iter()
                             .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
-                        && let Ok((pcm, sr)) = model.synthesize(&text, &voice, active_seq, seq)
-                        && active_seq.load(Ordering::Acquire) == seq
-                        && !pcm.is_empty()
                     {
-                        push_prefetch(
-                            prefetched,
-                            (text, voice, model_dir, pcm, sr),
-                            prefetch_cap.load(Ordering::Acquire),
-                        );
+                        match model.synthesize(&text, &voice, active_seq, seq) {
+                            Ok((pcm, sr)) => {
+                                if active_seq.load(Ordering::Acquire) == seq && !pcm.is_empty() {
+                                    push_prefetch(
+                                        prefetched,
+                                        (text, voice, model_dir, pcm, sr),
+                                        prefetch_cap.load(Ordering::Acquire),
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                tracing::debug!(%e, seq, "TTS in-playback prefetch synthesis failed");
+                            }
+                        }
                     }
                 }
                 other => {
@@ -457,15 +489,21 @@ fn play_pcm_blocking(
                         && !prefetched
                             .iter()
                             .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
-                        && let Ok((pcm, sr)) = model.synthesize(&text, &voice, active_seq, seq)
-                        && active_seq.load(Ordering::Acquire) == seq
-                        && !pcm.is_empty()
                     {
-                        push_prefetch(
-                            prefetched,
-                            (text, voice, model_dir, pcm, sr),
-                            prefetch_cap.load(Ordering::Acquire),
-                        );
+                        match model.synthesize(&text, &voice, active_seq, seq) {
+                            Ok((pcm, sr)) => {
+                                if active_seq.load(Ordering::Acquire) == seq && !pcm.is_empty() {
+                                    push_prefetch(
+                                        prefetched,
+                                        (text, voice, model_dir, pcm, sr),
+                                        prefetch_cap.load(Ordering::Acquire),
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                tracing::debug!(%e, seq, "TTS in-playback prefetch synthesis failed");
+                            }
+                        }
                     }
                 }
                 other => {

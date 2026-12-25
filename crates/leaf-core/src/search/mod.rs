@@ -298,11 +298,18 @@ pub(crate) fn search_page_with_haystack_opts(
             );
             // Ligature expansion maps several hay bytes to one source char, so a
             // later match starting at that char is the same hit.
-            if last_span.is_none_or(|(last_lo, _)| lo != last_lo)
-                && let Some(hit) = hit_from_span(page_idx, chars, lo, hi, snippet)
-            {
-                last_span = Some((lo, hi));
-                hits.push(hit);
+            if last_span.is_none_or(|(last_lo, _)| lo != last_lo) {
+                if let Some(hit) = hit_from_span(page_idx, chars, lo, hi, snippet) {
+                    last_span = Some((lo, hi));
+                    hits.push(hit);
+                } else {
+                    tracing::trace!(
+                        page = page_idx,
+                        lo,
+                        hi,
+                        "skipped search hit span with no visible line rect"
+                    );
+                }
             }
         }
         // Non-overlapping matches: resume past this match's end so
@@ -602,6 +609,11 @@ impl SearchState {
     /// sorted; re-sort only when a batch arrives out of order or on `done`.
     pub fn append_streamed_hits(&mut self, mut new_hits: Vec<SearchHit>, done: bool) {
         if self.hits.len() >= MAX_SEARCH_HITS {
+            tracing::debug!(
+                max_hits = MAX_SEARCH_HITS,
+                dropped = new_hits.len(),
+                "search hit list at cap; ignoring streamed batch"
+            );
             if done {
                 self.sort_and_reindex_hits();
             }
@@ -609,6 +621,12 @@ impl SearchState {
         }
         let room = MAX_SEARCH_HITS - self.hits.len();
         if new_hits.len() > room {
+            tracing::debug!(
+                max_hits = MAX_SEARCH_HITS,
+                incoming = new_hits.len(),
+                kept = room,
+                "truncating streamed search hits at cap"
+            );
             new_hits.truncate(room);
         }
         if new_hits.is_empty() {

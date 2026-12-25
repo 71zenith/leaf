@@ -158,8 +158,20 @@ pub fn build_spread_rows_cached(
         direction,
     };
     if let Some(hit) = SPREAD_ROWS_CACHE.with(|c| c.borrow_mut().get(&key).cloned()) {
+        tracing::trace!(
+            buffer_id = ?buffer_id,
+            sizes_version,
+            page_count = page_sizes.len(),
+            "spread rows cache hit"
+        );
         return hit;
     }
+    tracing::trace!(
+        buffer_id = ?buffer_id,
+        sizes_version,
+        page_count = page_sizes.len(),
+        "spread rows cache miss"
+    );
     let rows = Arc::new(build_spread_rows(
         page_sizes,
         spread,
@@ -503,8 +515,20 @@ pub fn compute_layout_with_metrics(
         metrics,
     );
     if let Some(hit) = LAYOUT_CACHE.with(|c| c.borrow_mut().get(&key).cloned()) {
+        tracing::trace!(
+            buffer_id = ?buffer.id,
+            sizes_version = buffer.sizes_version,
+            anchor_page = anchor.anchor_page,
+            "layout cache hit"
+        );
         return hit;
     }
+    tracing::trace!(
+        buffer_id = ?buffer.id,
+        sizes_version = buffer.sizes_version,
+        anchor_page = anchor.anchor_page,
+        "layout cache miss"
+    );
 
     let computed = compute_layout_uncached(
         buffer,
@@ -544,6 +568,12 @@ fn compute_layout_uncached(
         direction,
     );
     if rows.is_empty() {
+        tracing::debug!(
+            buffer_id = ?buffer.id,
+            viewport_w,
+            viewport_h,
+            "layout computed with empty spread rows"
+        );
         return ComputedLayout {
             scale: 1.0,
             rows: Arc::new(Vec::new()),
@@ -593,8 +623,21 @@ fn compute_layout_uncached(
             let cached_geom = geom_key
                 .and_then(|k| CONTINUOUS_GEOM_CACHE.with(|c| c.borrow_mut().get(&k).cloned()));
             let geom = if let Some(hit) = cached_geom {
+                tracing::trace!(
+                    buffer_id = ?buffer.id,
+                    sizes_version = buffer.sizes_version,
+                    rows = hit.rows.len(),
+                    "continuous geom cache hit"
+                );
                 hit
             } else {
+                if geom_key.is_some() {
+                    tracing::trace!(
+                        buffer_id = ?buffer.id,
+                        sizes_version = buffer.sizes_version,
+                        "continuous geom cache miss"
+                    );
+                }
                 let scale = resolve_scale_with_metrics(
                     &rows,
                     anchor_row_idx,

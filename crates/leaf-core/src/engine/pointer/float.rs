@@ -11,6 +11,7 @@ impl AppState {
         let pane = self.active_pane();
         let (viewport_w, viewport_h) = pane.last_viewport;
         let lines: Vec<String> = full_text.lines().map(str::to_owned).collect();
+        tracing::debug!(pane_id = ?pane.id, title = %title, lines = lines.len(), "opening centered text card float");
         self.float = Some(FloatSurfaceState {
             pane_id: pane.id,
             tier: FloatTier::Focused,
@@ -269,6 +270,7 @@ impl AppState {
                 crate::config::constants::DICT_FLOAT_MAX_HEIGHT,
             ),
         };
+        tracing::trace!(?pane_id, ?tier, target_page, "opening link peek float");
         self.float = Some(FloatSurfaceState {
             pane_id,
             tier,
@@ -329,6 +331,7 @@ impl AppState {
 
     pub fn promote_float_to_focused(&mut self) {
         if let Some(f) = &mut self.float {
+            tracing::trace!(pane_id = ?f.pane_id, "promoted float to focused");
             f.tier = FloatTier::Focused;
         }
     }

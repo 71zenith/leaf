@@ -20,6 +20,7 @@ impl AppState {
 
     pub fn split_active(&mut self) {
         if self.layout.is_dual() {
+            tracing::debug!("split_active ignored: already dual");
             return;
         }
         let SplitLayout::Single(primary) = &self.layout else {
@@ -29,6 +30,7 @@ impl AppState {
         secondary.id = self.pane_ids.alloc();
         secondary.jumplist = JumpList::new();
         secondary.stop_smooth_scroll();
+        tracing::info!(primary_id = ?primary.id, secondary_id = ?secondary.id, "split pane vertically");
         self.layout = SplitLayout::Dual {
             primary: primary.clone(),
             secondary,
@@ -48,6 +50,7 @@ impl AppState {
             SplitLayout::Dual {
                 primary, secondary, ..
             } => {
+                tracing::info!(closed_pane = ?active_id, ?self.active_slot, "closing active split pane");
                 self.tile_requests.clear_pane(active_id);
                 self.pane_ids.free(active_id);
                 let survivor = match self.active_slot {
@@ -87,6 +90,7 @@ impl AppState {
         let Some(closed_buffer_id) = self.active_pane().buffer_id else {
             return;
         };
+        tracing::info!(?closed_buffer_id, "closing active buffer");
         if let Some(removed) = self.buffers.remove(closed_buffer_id)
             && let Some(w) = &self.watcher
         {
@@ -724,6 +728,7 @@ impl AppState {
                 norm_x,
             } => {
                 let Some(buffer) = self.buffers.get(buffer_id) else {
+                    tracing::debug!(?buffer_id, "apply_jump_entry skipped: buffer missing");
                     return;
                 };
                 let clamped_page = clamp_page(page, buffer);

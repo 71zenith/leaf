@@ -77,16 +77,23 @@ impl InputRouter {
         trie: &KeyTrie,
     ) -> RouteOutcome {
         if self.ime_preedit_active {
+            tracing::trace!("ignoring key press during IME preedit");
             return RouteOutcome::Ignored;
         }
 
         let Some(token) = canonicalize_key(input) else {
             // Unbindable keys (Super chords, empty chars) must not leak pending chord state.
+            tracing::trace!(
+                key = ?input.key,
+                modifiers = ?input.modifiers,
+                "ignoring unbindable key; cleared pending chord"
+            );
             self.resolver.clear();
             return RouteOutcome::Ignored;
         };
         // Held ESC unwinds exactly one tier, not every tier in one physical hold.
         if input.is_repeat && token == "ESC" {
+            tracing::trace!("ignoring repeated ESC");
             return RouteOutcome::Ignored;
         }
         // Single-char submodes consume one press: autorepeat must not append hints or re-fire marks.
@@ -96,15 +103,18 @@ impl InputRouter {
                 InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
             )
         {
+            tracing::trace!(token = %token, ?mode, "ignoring repeated submode key");
             return RouteOutcome::Ignored;
         }
         // Holding the current chord key must not re-feed the trie, which would
         // cancel the chord as unbound or fire a deeper binding.
         if input.is_repeat && self.resolver.last_pending_token() == Some(token.as_str()) {
+            tracing::trace!(token = %token, "ignoring repeated chord key");
             return RouteOutcome::Ignored;
         }
 
         if token == "ESC" {
+            tracing::trace!(?mode, ?tier, "routing ESC");
             return RouteOutcome::Esc;
         }
 

@@ -80,6 +80,12 @@ impl PickerState {
                     .map(|raw| PickerCandidate::new(raw.primary, raw.marginalia, raw.payload)),
             );
             self.candidates = results;
+            tracing::trace!(
+                has_query = false,
+                raw_count = self.raw_items.len(),
+                candidate_count = self.candidates.len(),
+                "filtered ex picker"
+            );
             return;
         }
 
@@ -146,6 +152,13 @@ impl PickerState {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.primary.cmp(&b.1.primary)));
         results.extend(scored.into_iter().map(|(_, c)| c));
         self.candidates = results;
+        tracing::trace!(
+            has_query = true,
+            query_len = query_raw.len(),
+            has_args = !args_tail.is_empty(),
+            candidate_count = self.candidates.len(),
+            "filtered ex picker"
+        );
     }
 }
 
@@ -162,6 +175,12 @@ fn resolve_ex_page_jump(token: &str, buffer: Option<&Buffer>) -> Option<PickerCa
             && label.eq_ignore_ascii_case(token)
         {
             let physical_page = idx + 1;
+            tracing::trace!(
+                page_idx = idx,
+                total_pages = total,
+                is_label = true,
+                "resolved ex page jump"
+            );
             return Some(PickerCandidate::new(
                 format!("Jump to p.{label} (physical {physical_page})"),
                 format!("{physical_page}/{total}"),
@@ -179,6 +198,12 @@ fn resolve_ex_page_jump(token: &str, buffer: Option<&Buffer>) -> Option<PickerCa
         && page >= 1
         && page <= total
     {
+        tracing::trace!(
+            page_idx = page - 1,
+            total_pages = total,
+            is_label = false,
+            "resolved ex page jump"
+        );
         return Some(PickerCandidate::new(
             format!("Jump to p.{page}"),
             format!("{page}/{total}"),

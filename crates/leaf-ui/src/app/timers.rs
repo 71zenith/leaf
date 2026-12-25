@@ -44,6 +44,7 @@ pub(super) fn install_signal_watcher(tx: futures::channel::mpsc::Sender<WorkerEv
             .spawn(move || {
                 loop {
                     if SIGNAL_QUIT.load(std::sync::atomic::Ordering::SeqCst) {
+                        tracing::info!("signal watcher detected quit signal; forwarding SignalQuit");
                         leaf_core::render::pool::send_event(&tx, WorkerEvent::SignalQuit);
                         break;
                     }
@@ -110,7 +111,12 @@ fn shared_timer_state() -> &'static Arc<SharedTimerState> {
                         if top.deadline <= now {
                             let Reverse(expired) = guard.pop().expect("peeked entry");
                             drop(guard);
-                            let _ = expired.tx.send(());
+                            if expired.tx.send(()).is_err() {
+                                tracing::warn!(
+                                    seq = expired.seq,
+                                    "timer receiver dropped before expiry delivery"
+                                );
+                            }
                             guard = worker_state.heap.lock().expect("timer heap poisoned");
                         } else {
                             break;
@@ -150,7 +156,9 @@ pub(super) async fn async_sleep(duration: Duration) {
         guard.push(Reverse(entry));
         timer_state.cvar.notify_one();
     }
-    let _ = rx.await;
+    if rx.await.is_err() {
+        tracing::warn!(seq, "async_sleep channel closed before timer fired");
+    }
 }
 
 /// One-shot delayed message: sleep `delay`, then deliver `value` through `to_message`.

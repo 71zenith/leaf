@@ -59,7 +59,13 @@ impl ToastQueue {
         };
         self.items.push(item.clone());
         while self.items.len() > self.max_items.max(1) {
-            self.items.remove(0);
+            let evicted = self.items.remove(0);
+            tracing::debug!(
+                evicted_id = evicted.id,
+                max_items = self.max_items,
+                remaining = self.items.len(),
+                "evicted oldest toast past max_items"
+            );
         }
         item
     }

@@ -21,7 +21,7 @@ def main() -> int:
         shot_path = os.path.join(tmp, "shot.png")
 
         app = subprocess.Popen(
-            [leaf_bin, "--no-config", "--ipc", sock],
+            [leaf_bin, "--no-config", f"--ipc={sock}"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
@@ -38,7 +38,7 @@ def main() -> int:
                 raise RuntimeError(f"IPC socket did not appear at {sock}")
 
             mcp = subprocess.Popen(
-                [leaf_bin, "--mcp", "--ipc", sock],
+                [leaf_bin, "--mcp", f"--ipc={sock}"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -101,7 +101,7 @@ def main() -> int:
             assert ptr["ok"] is True
 
             remote = subprocess.run(
-                [leaf_bin, "--ipc", sock, "--remote", "pane.close"],
+                [leaf_bin, f"--ipc={sock}", "--remote", "pane.close"],
                 capture_output=True,
                 text=True,
                 check=True,

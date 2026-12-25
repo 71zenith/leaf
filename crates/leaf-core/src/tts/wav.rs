@@ -15,8 +15,21 @@ pub fn write_mono_wav_16bit(path: &Path, samples: &[f32], sample_rate: u32) -> s
         std::fs::rename(&tmp, path)?;
         Ok(())
     })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    match &res {
+        Ok(()) => tracing::info!(
+            path = %path.display(),
+            samples = samples.len(),
+            sample_rate,
+            "wrote WAV file"
+        ),
+        Err(e) => {
+            tracing::warn!(path = %path.display(), %e, "WAV write failed; cleaning up partial file");
+            if let Err(rm_err) = std::fs::remove_file(&tmp)
+                && rm_err.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %tmp.display(), error = %rm_err, "failed to remove partial WAV file");
+            }
+        }
     }
     buf.clear();
     res
@@ -31,6 +44,13 @@ fn encode_mono_wav_16bit(samples: &[f32], sample_rate: u32) -> Vec<u8> {
         .saturating_mul((bits_per_sample / 8) as u32);
     let block_align: u16 = num_channels * (bits_per_sample / 8);
     let max_samples = (u32::MAX / 2) as usize;
+    if samples.len() > max_samples {
+        tracing::warn!(
+            samples = samples.len(),
+            max_samples,
+            "WAV sample count exceeds RIFF cap; truncating"
+        );
+    }
     let clamped_samples = &samples[..samples.len().min(max_samples)];
     let data_len: u32 = (clamped_samples.len() * 2) as u32;
     let riff_len: u32 = 36u32.saturating_add(data_len);

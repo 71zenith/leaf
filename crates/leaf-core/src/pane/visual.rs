@@ -256,6 +256,12 @@ pub fn visual_motion(
     curswant: &mut f32,
 ) -> usize {
     if text.chars.is_empty() || pos >= text.chars.len() {
+        tracing::trace!(
+            len = text.chars.len(),
+            pos,
+            motion = ?motion,
+            "visual_motion early return"
+        );
         return pos;
     }
     if matches!(motion, VisualMotion::Up | VisualMotion::Down) {
@@ -320,6 +326,12 @@ pub fn visual_range(
 /// First/last character of `count` lines starting at `pos`'s line.
 pub fn visual_lines(text: &PageTextData, pos: usize, count: u32) -> (usize, usize) {
     if text.chars.is_empty() || pos >= text.chars.len() {
+        tracing::trace!(
+            len = text.chars.len(),
+            pos,
+            count,
+            "visual_lines early return"
+        );
         return (pos, pos);
     }
     let mut last = line_last(text, pos);
@@ -343,6 +355,13 @@ pub fn visual_find(
     count: u32,
 ) -> usize {
     if text.chars.is_empty() || pos >= text.chars.len() {
+        tracing::trace!(
+            len = text.chars.len(),
+            pos,
+            forward,
+            till,
+            "visual_find early return"
+        );
         return pos;
     }
     let skip = if till && repeat { 1 } else { 0 };
@@ -393,6 +412,13 @@ pub fn visual_word_object(
     count: u32,
 ) -> (usize, usize) {
     if text.chars.is_empty() || pos >= text.chars.len() {
+        tracing::trace!(
+            len = text.chars.len(),
+            pos,
+            big,
+            around,
+            "visual_word_object early return"
+        );
         return (pos, pos);
     }
     let key = line_key(text, pos);
@@ -478,10 +504,18 @@ pub fn visual_operator_range(
     range: OperatorRange,
 ) -> Option<(usize, usize)> {
     if text.chars.is_empty() {
+        tracing::debug!(range = ?range, "visual_operator_range failed: empty page text");
         return None;
     }
     let (mut first, mut last) = (origin.min(target), origin.max(target));
     if last >= text.chars.len() {
+        tracing::debug!(
+            origin,
+            target,
+            len = text.chars.len(),
+            range = ?range,
+            "visual_operator_range failed: index out of bounds"
+        );
         return None;
     }
     match range {
@@ -493,6 +527,12 @@ pub fn visual_operator_range(
         OperatorRange::Inclusive => Some((first, last)),
         OperatorRange::Exclusive => {
             if first == last {
+                tracing::debug!(
+                    origin,
+                    target,
+                    range = ?range,
+                    "visual_operator_range failed: empty exclusive range"
+                );
                 return None;
             }
             last = visual_exclusive_end(text, last);
@@ -509,6 +549,7 @@ pub fn visual_page_entry(
     curswant: f32,
 ) -> Option<usize> {
     if text.chars.is_empty() {
+        tracing::trace!(motion = ?motion, "visual_page_entry early return: empty page text");
         return None;
     }
     let n = text.chars.len();
@@ -575,6 +616,7 @@ fn has_size(text: &PageTextData, pos: usize) -> bool {
 /// Bounding box to draw the caret on a character (normalized page coords).
 pub fn visual_caret_rect(text: &PageTextData, pos: usize) -> [f32; 4] {
     if text.chars.is_empty() {
+        tracing::trace!(pos, "visual_caret_rect early return: empty page text");
         return [0.0, 0.0, 0.0, 0.0];
     }
     let pos = pos.min(text.chars.len() - 1);
@@ -624,6 +666,7 @@ pub fn visual_caret_rect(text: &PageTextData, pos: usize) -> [f32; 4] {
 /// then closest character on it.
 pub fn visual_index_at(text: &PageTextData, nx: f32, ny: f32) -> usize {
     if text.chars.is_empty() {
+        tracing::trace!(nx, ny, "visual_index_at early return: empty page text");
         return 0;
     }
     let mut best_line_start = 0usize;

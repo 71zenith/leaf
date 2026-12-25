@@ -83,6 +83,17 @@ impl AppState {
         }
 
         if let Some(mailbox) = self.worker_mailbox() {
+            tracing::debug!(
+                ?buffer_id,
+                search_gen = generation,
+                query_len = job.query.len(),
+                backward,
+                case_sensitive,
+                whole_word = self.search_whole_word,
+                total_pages,
+                start_page,
+                "enqueued document search job"
+            );
             mailbox.enqueue_search_job(job);
         }
     }
@@ -158,6 +169,11 @@ impl AppState {
         // jump on another buffer's hits.
         if self.search.buffer_id.is_some() && self.search.buffer_id != self.active_pane().buffer_id
         {
+            tracing::debug!(
+                search_buffer = ?self.search.buffer_id,
+                active_buffer = ?self.active_pane().buffer_id,
+                "clearing stale search belonging to another buffer"
+            );
             self.clear_search();
             return;
         }

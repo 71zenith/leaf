@@ -212,6 +212,7 @@ impl AppState {
             self.input_router.resolver.is_pending(),
             self.input_router.has_search_or_selection,
         );
+        tracing::trace!(?plan, "escape dispatched");
         match plan {
             EscPlan::ClosePicker => {
                 self.input_router.resolver.clear();

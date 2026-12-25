@@ -13,17 +13,23 @@ impl AppState {
     ) -> Option<T> {
         if let Some(doc) = self.main_docs.get(&version) {
             extract(doc)
-        } else if let Ok(doc) = crate::buffer::open_doc_with_epub_config(
-            path,
-            format,
-            &self.config.raw.epub,
-            &self.passwords,
-        ) {
-            let res = extract(&doc);
-            self.main_docs.insert(version, doc);
-            res
         } else {
-            None
+            match crate::buffer::open_doc_with_epub_config(
+                path,
+                format,
+                &self.config.raw.epub,
+                &self.passwords,
+            ) {
+                Ok(doc) => {
+                    let res = extract(&doc);
+                    self.main_docs.insert(version, doc);
+                    res
+                }
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), ?format, ?version, %err, "failed to open main-thread document for extraction");
+                    None
+                }
+            }
         }
     }
 
@@ -62,7 +68,13 @@ impl AppState {
             // Cache only successful extractions so a failure cannot poison
             // the page until reload; empty-but-Ok pages are cached.
             let extracted = self.with_main_doc(&path, format, version, |doc| {
-                extract_page_text_from_doc(doc, mu_idx).ok()
+                match extract_page_text_from_doc(doc, mu_idx) {
+                    Ok(data) => Some(data),
+                    Err(err) => {
+                        tracing::warn!(path = %path.display(), page_idx, %err, "failed to extract page text");
+                        None
+                    }
+                }
             });
             if let Some(data) = extracted {
                 self.text_cache.insert(key, Arc::new(data));
@@ -80,7 +92,13 @@ impl AppState {
         let key = crate::buffer::PageKey::new(version, page_idx);
         if !self.text_cache.contains_key(&key) {
             let extracted = self.with_main_doc(&path, format, version, |doc| {
-                extract_page_text_from_doc(doc, mu_idx).ok()
+                match extract_page_text_from_doc(doc, mu_idx) {
+                    Ok(data) => Some(data),
+                    Err(err) => {
+                        tracing::warn!(path = %path.display(), page_idx, %err, "failed to extract page text");
+                        None
+                    }
+                }
             });
             if let Some(data) = extracted {
                 self.text_cache.insert(key, Arc::new(data));
@@ -97,7 +115,13 @@ impl AppState {
         let key = crate::buffer::PageKey::new(version, page_idx);
         if !self.link_cache.contains_key(&key) {
             let extracted = self.with_main_doc(&path, format, version, |doc| {
-                extract_page_links_from_doc(doc, page_idx, mu_idx).ok()
+                match extract_page_links_from_doc(doc, page_idx, mu_idx) {
+                    Ok(links) => Some(links),
+                    Err(err) => {
+                        tracing::warn!(path = %path.display(), page_idx, %err, "failed to extract page links");
+                        None
+                    }
+                }
             });
             if let Some(links) = extracted {
                 self.link_cache.insert(key, links);
@@ -129,7 +153,13 @@ impl AppState {
         }
         let min_hint_image_pt = crate::config::constants::MIN_HINT_IMAGE_PT;
         let rects = self.with_main_doc(&path, format, version, |doc| {
-            crate::text::extract_page_images_from_doc(doc, mu_idx, min_hint_image_pt).ok()
+            match crate::text::extract_page_images_from_doc(doc, mu_idx, min_hint_image_pt) {
+                Ok(rects) => Some(rects),
+                Err(err) => {
+                    tracing::warn!(path = %path.display(), page_idx, %err, "failed to extract page images");
+                    None
+                }
+            }
         })?;
         let arc = std::sync::Arc::new(rects);
         self.image_cache.insert(key, std::sync::Arc::clone(&arc));

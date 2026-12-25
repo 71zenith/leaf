@@ -83,6 +83,7 @@ impl AppState {
                     if let Err(err) =
                         self.open_path_in_slot_auto(Path::new(path_str), self.active_slot)
                     {
+                        tracing::error!(path = %path_str, %err, "file.open command failed");
                         self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                     }
                 } else {
@@ -98,6 +99,7 @@ impl AppState {
                     );
                 }
                 Err(err) => {
+                    tracing::error!(%err, "config.reload command failed");
                     self.push_toast(NotifySeverity::Error, "Config reload failed", err);
                 }
             },
@@ -242,6 +244,8 @@ impl AppState {
             "mark.del" => {
                 if let Some(reg) = inv.args.first().and_then(|s| s.chars().next()) {
                     self.delete_bookmark(reg);
+                } else {
+                    tracing::warn!("mark.del called without register argument");
                 }
             }
             "view.set" => {
@@ -418,10 +422,14 @@ impl AppState {
                 }
             }
             "nav.goto" => {
-                if let Some(arg) = inv.args.first()
-                    && let Ok(p) = arg.parse::<u32>()
-                {
-                    self.jump_to_page(self.active_slot, p.saturating_sub(1), 0.0, true);
+                if let Some(arg) = inv.args.first() {
+                    if let Ok(p) = arg.parse::<u32>() {
+                        self.jump_to_page(self.active_slot, p.saturating_sub(1), 0.0, true);
+                    } else {
+                        tracing::warn!(arg = %arg, "nav.goto invalid page number");
+                    }
+                } else {
+                    tracing::warn!("nav.goto called without page argument");
                 }
             }
             "nav.jump_back" => {
@@ -662,12 +670,14 @@ impl AppState {
                         .map(|p| p.to_path_buf())
                 {
                     if let Err(err) = open::that_detached(&dir) {
+                        tracing::error!(dir = %dir.display(), %err, "file.reveal failed to open folder");
                         self.push_toast(
                             NotifySeverity::Error,
                             "Failed to open folder",
                             err.to_string(),
                         );
                     } else {
+                        tracing::info!(dir = %dir.display(), "opened containing folder");
                         self.push_toast(
                             NotifySeverity::Info,
                             "Opening folder",

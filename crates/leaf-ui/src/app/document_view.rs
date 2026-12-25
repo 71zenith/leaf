@@ -132,6 +132,29 @@ impl LeafApp {
                     .best_available_with_epoch_fallback_cached(
                         buffer.id, epoch, p.page_idx, bucket,
                     );
+                match tile_id {
+                    None => {
+                        tracing::trace!(
+                            buffer_id = ?buffer.id,
+                            page = p.page_idx,
+                            epoch = ?epoch,
+                            zoom_bucket = bucket,
+                            "document tile miss"
+                        );
+                    }
+                    Some(tid) if tid.reload_epoch != epoch || tid.zoom_bucket != bucket => {
+                        tracing::trace!(
+                            buffer_id = ?buffer.id,
+                            page = p.page_idx,
+                            want_epoch = ?epoch,
+                            want_bucket = bucket,
+                            got_epoch = ?tid.reload_epoch,
+                            got_bucket = tid.zoom_bucket,
+                            "document tile fallback"
+                        );
+                    }
+                    Some(_) => {}
+                }
                 let page_x = p.doc_x - display_scroll_x;
                 let page_y = p.doc_y - display_scroll_y;
                 let page_key = buffer.page_key(p.page_idx);
@@ -525,8 +548,17 @@ impl LeafApp {
             magnify.lens_rect_in_pane(viewport_width, viewport_height);
         // Anchor on the lens box's clamped centre; at pane edges the box is displaced inward.
         let (center_x, center_y) = (lens_x + lens_width * 0.5, lens_y + lens_height * 0.5);
-        let target_page =
-            layout.page_at_doc_point(display_scroll_x + center_x, display_scroll_y + center_y)?;
+        let Some(target_page) =
+            layout.page_at_doc_point(display_scroll_x + center_x, display_scroll_y + center_y)
+        else {
+            tracing::trace!(
+                buffer_id = ?buffer.id,
+                doc_x = display_scroll_x + center_x,
+                doc_y = display_scroll_y + center_y,
+                "magnify lens skipped: no page at doc point"
+            );
+            return None;
+        };
 
         let px = target_page.doc_x - display_scroll_x;
         let py = target_page.doc_y - display_scroll_y;
@@ -551,6 +583,31 @@ impl LeafApp {
                 target_page.page_idx,
                 magnify_bucket,
             );
+        match tile_id {
+            None => {
+                tracing::trace!(
+                    buffer_id = ?buffer.id,
+                    page = target_page.page_idx,
+                    epoch = ?buffer.reload_epoch,
+                    zoom_bucket = magnify_bucket,
+                    "magnify lens tile miss"
+                );
+            }
+            Some(tid)
+                if tid.reload_epoch != buffer.reload_epoch || tid.zoom_bucket != magnify_bucket =>
+            {
+                tracing::trace!(
+                    buffer_id = ?buffer.id,
+                    page = target_page.page_idx,
+                    want_epoch = ?buffer.reload_epoch,
+                    want_bucket = magnify_bucket,
+                    got_epoch = ?tid.reload_epoch,
+                    got_bucket = tid.zoom_bucket,
+                    "magnify lens tile fallback"
+                );
+            }
+            Some(_) => {}
+        }
 
         let page_key = buffer.page_key(target_page.page_idx);
         let crop_uv = self.engine.page_crop_uv(&page_key);

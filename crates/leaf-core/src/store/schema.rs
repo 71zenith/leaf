@@ -7,8 +7,10 @@ use rusqlite::Connection;
 const SCHEMA_VERSION: i64 = 4;
 
 pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!(path = %parent.display(), %e, "failed to create sqlite parent directory");
     }
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_millis(5000))?;
@@ -106,5 +108,10 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
             ON reading_sessions(started_at DESC);",
     )?;
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tracing::debug!(
+        path = %path.display(),
+        schema_version = SCHEMA_VERSION,
+        "sqlite connection configured"
+    );
     Ok(conn)
 }

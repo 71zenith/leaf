@@ -33,5 +33,11 @@ impl LeafApp {
         self.iced_theme = build_iced_theme(&self.engine.config().palette);
         self.home_user_color =
             home_username_color(&self.engine.config().palette, self.home_accent_slot);
+        tracing::debug!(
+            theme = %self.ui_theme.palette.name,
+            font_family = %self.ui_theme.font_family,
+            scale_factor = self.ui_theme.scale_factor,
+            "refreshed UI theme"
+        );
     }
 }

@@ -140,34 +140,41 @@ impl Default for ThemePalette {
 impl ThemePalette {
     pub fn from_raw(raw: &Base16ThemeRaw) -> Self {
         let d = Base16ThemeRaw::default();
-        let parse = |s: &str, fb: &str| {
-            RgbColor::from_hex(s)
-                .or_else(|| RgbColor::from_hex(fb))
-                .unwrap_or(RgbColor::from_rgb8(0x14, 0x14, 0x14))
+        let parse = |field: &str, s: &str, fb: &str| {
+            RgbColor::from_hex(s).unwrap_or_else(|| {
+                tracing::warn!(
+                    theme = %raw.name,
+                    field,
+                    value = s,
+                    fallback = fb,
+                    "invalid theme hex color; using fallback"
+                );
+                RgbColor::from_hex(fb).unwrap_or(RgbColor::from_rgb8(0x14, 0x14, 0x14))
+            })
         };
         Self {
             name: raw.name.clone(),
-            base00: parse(&raw.base00, &d.base00),
-            base01: parse(&raw.base01, &d.base01),
-            base02: parse(&raw.base02, &d.base02),
-            base03: parse(&raw.base03, &d.base03),
-            base04: parse(&raw.base04, &d.base04),
-            base05: parse(&raw.base05, &d.base05),
-            base06: parse(&raw.base06, &d.base06),
-            base07: parse(&raw.base07, &d.base07),
-            base08: parse(&raw.base08, &d.base08),
-            base09: parse(&raw.base09, &d.base09),
-            base0a: parse(&raw.base0a, &d.base0a),
-            base0b: parse(&raw.base0b, &d.base0b),
-            base0c: parse(&raw.base0c, &d.base0c),
-            base0d: parse(&raw.base0d, &d.base0d),
-            base0e: parse(&raw.base0e, &d.base0e),
-            base0f: parse(&raw.base0f, &d.base0f),
-            border_strong: parse(&raw.border_strong, &d.border_strong),
-            page_frame: parse(&raw.page_frame, &d.page_frame),
-            dark_paper: parse(&raw.dark_paper, &d.dark_paper),
-            sepia_paper: parse(&raw.sepia_paper, &d.sepia_paper),
-            sepia_ink: parse(&raw.sepia_ink, &d.sepia_ink),
+            base00: parse("base00", &raw.base00, &d.base00),
+            base01: parse("base01", &raw.base01, &d.base01),
+            base02: parse("base02", &raw.base02, &d.base02),
+            base03: parse("base03", &raw.base03, &d.base03),
+            base04: parse("base04", &raw.base04, &d.base04),
+            base05: parse("base05", &raw.base05, &d.base05),
+            base06: parse("base06", &raw.base06, &d.base06),
+            base07: parse("base07", &raw.base07, &d.base07),
+            base08: parse("base08", &raw.base08, &d.base08),
+            base09: parse("base09", &raw.base09, &d.base09),
+            base0a: parse("base0A", &raw.base0a, &d.base0a),
+            base0b: parse("base0B", &raw.base0b, &d.base0b),
+            base0c: parse("base0C", &raw.base0c, &d.base0c),
+            base0d: parse("base0D", &raw.base0d, &d.base0d),
+            base0e: parse("base0E", &raw.base0e, &d.base0e),
+            base0f: parse("base0F", &raw.base0f, &d.base0f),
+            border_strong: parse("border_strong", &raw.border_strong, &d.border_strong),
+            page_frame: parse("page_frame", &raw.page_frame, &d.page_frame),
+            dark_paper: parse("dark_paper", &raw.dark_paper, &d.dark_paper),
+            sepia_paper: parse("sepia_paper", &raw.sepia_paper, &d.sepia_paper),
+            sepia_ink: parse("sepia_ink", &raw.sepia_ink, &d.sepia_ink),
         }
     }
 }

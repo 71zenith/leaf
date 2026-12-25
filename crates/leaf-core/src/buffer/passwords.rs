@@ -24,10 +24,12 @@ impl PasswordStore {
     }
 
     pub fn set(&self, path: PathBuf, password: String) {
-        self.inner
-            .lock()
-            .expect("password store lock poisoned")
-            .insert(path, password);
+        let count = {
+            let mut guard = self.inner.lock().expect("password store lock poisoned");
+            guard.insert(path.clone(), password);
+            guard.len()
+        };
+        tracing::debug!(path = %path.display(), entries = count, "cached session password");
     }
 
     pub fn get(&self, path: &Path) -> Option<String> {
@@ -39,10 +41,15 @@ impl PasswordStore {
     }
 
     pub fn remove(&self, path: &Path) {
-        self.inner
+        let removed = self
+            .inner
             .lock()
             .expect("password store lock poisoned")
-            .remove(path);
+            .remove(path)
+            .is_some();
+        if removed {
+            tracing::debug!(path = %path.display(), "removed cached session password");
+        }
     }
 
     fn len(&self) -> usize {

@@ -100,6 +100,11 @@ impl AppState {
             page += 1;
         }
         if !found {
+            tracing::debug!(
+                ?buffer_id,
+                start_page = start_page + 1,
+                "enter_visual found no text layer"
+            );
             self.push_toast(
                 NotifySeverity::Warn,
                 "No text found",
@@ -114,6 +119,7 @@ impl AppState {
         self.clear_visual_pendings();
         self.exit_submode_to_base();
         self.visual = Some(VisualState::new(buffer_id, pos, kind));
+        tracing::debug!(?buffer_id, page = page + 1, ?kind, "entered visual mode");
         if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);
         }
@@ -139,6 +145,7 @@ impl AppState {
 
     pub(super) fn exit_visual(&mut self) {
         if self.visual.is_some() {
+            tracing::debug!("exiting visual mode");
             self.save_visual_last();
         }
         self.visual = None;
@@ -176,6 +183,7 @@ impl AppState {
             return;
         };
         if Some(last.buffer_id) != self.visual_active_buffer() {
+            tracing::debug!(last_buffer = ?last.buffer_id, active_buffer = ?self.visual_active_buffer(), "reselect_visual skipped: buffer mismatch");
             return;
         }
         let buffer_id = last.buffer_id;

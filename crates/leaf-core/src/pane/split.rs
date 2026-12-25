@@ -37,6 +37,10 @@ impl SplitLayout {
         let scale = if metrics.scale_factor.is_finite() {
             metrics.scale_factor.clamp(1.0, 3.0)
         } else {
+            tracing::warn!(
+                scale_factor = metrics.scale_factor,
+                "non-finite scale_factor in split layout; falling back to 1.0"
+            );
             1.0
         };
         let primary_width = match self {
@@ -47,6 +51,10 @@ impl SplitLayout {
                 let clamped = if ratio.is_finite() {
                     ratio.clamp(0.15, 0.85)
                 } else {
+                    tracing::warn!(
+                        ratio = *ratio,
+                        "non-finite split ratio; falling back to 0.5"
+                    );
                     0.5
                 };
                 let snapped = (total * clamped * scale).round() / scale;
@@ -160,12 +168,19 @@ impl SplitLayout {
         } = self
         {
             std::mem::swap(primary, secondary);
+            tracing::debug!(
+                primary = ?primary.id,
+                secondary = ?secondary.id,
+                "swapped split panes"
+            );
         }
     }
 
     pub fn adjust_ratio(&mut self, delta: f32) {
         if let SplitLayout::Dual { ratio, .. } = self {
+            let prev = *ratio;
             *ratio = (*ratio + delta).clamp(0.15, 0.85);
+            tracing::trace!(prev, next = *ratio, delta, "adjusted split ratio");
         }
     }
 }

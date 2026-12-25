@@ -237,8 +237,10 @@ impl AppState {
             _ => "",
         };
         if cmd.is_empty() {
+            tracing::warn!(action, "unknown settings menu action");
             return;
         }
+        tracing::debug!(action, cmd, "executing settings menu action");
         let was_stats_card = matches!(
             self.float.as_ref().map(|f| &f.payload),
             Some(FloatPayload::StatsCard { .. })

@@ -81,10 +81,22 @@ impl LeafApp {
         } else {
             0.0
         };
-        self.engine.sync_pane_viewports(
+        let changed = self.engine.sync_pane_viewports(
             [content.x, content.y, content.width, content.height],
             progress_strip_height,
             defer_if_cached,
-        )
+        );
+        if changed {
+            tracing::debug!(
+                x = content.x,
+                y = content.y,
+                w = content.width,
+                h = content.height,
+                progress_strip_height,
+                defer_if_cached,
+                "pane viewport bounds changed"
+            );
+        }
+        changed
     }
 }

@@ -142,7 +142,22 @@ impl StoreHandle {
         load_analytics: bool,
     ) -> std::result::Result<(Self, InitialStoreData), String> {
         let initial = match load_initial_sync_with_options(db_path, load_analytics) {
-            Ok(data) => data,
+            Ok(data) => {
+                tracing::info!(
+                    path = %db_path.display(),
+                    docs = data.docs.len(),
+                    yanks = data.yank_ring.len(),
+                    bookmarks = data.bookmarks.len(),
+                    page_dwell = data.page_dwell.len(),
+                    epub_layouts = data.epub_layouts.len(),
+                    workspaces = data.workspaces.len(),
+                    sessions = data.session_history.len(),
+                    frecency = data.command_frecency.len(),
+                    highlights = data.highlights.len(),
+                    "sqlite store loaded"
+                );
+                data
+            }
             Err(err) => {
                 tracing::warn!(path = %db_path.display(), %err, "sqlite initial load failed; continuing with empty state");
                 InitialStoreData::default()
@@ -225,11 +240,11 @@ impl StoreHandle {
                             }
                             // A later debounced SaveDoc flush would overwrite this newer pace with its
                             // older snapshot, so patch the pending doc in place.
-                            if let Some((_, doc)) = pending_docs.get_mut(&file_path)
-                                && let Ok(samples) =
-                                    serde_json::from_str::<Vec<f32>>(&pace_samples_json)
-                            {
-                                doc.pace_samples = samples;
+                            if let Some((_, doc)) = pending_docs.get_mut(&file_path) {
+                                match serde_json::from_str::<Vec<f32>>(&pace_samples_json) {
+                                    Ok(samples) => doc.pace_samples = samples,
+                                    Err(e) => tracing::warn!(%e, path = %file_path.display(), "failed to parse pace_samples_json when patching pending doc"),
+                                }
                             }
                         }
                         Ok(StoreMsg::SaveEpubLayout(layout)) => {
@@ -460,8 +475,10 @@ impl StoreHandle {
 impl Drop for StoreHandle {
     fn drop(&mut self) {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if self.tx.send(StoreMsg::Shutdown(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+        if self.tx.send(StoreMsg::Shutdown(ack_tx)).is_ok()
+            && let Err(e) = ack_rx.recv_timeout(Duration::from_secs(2))
+        {
+            tracing::warn!(%e, "sqlite shutdown ack failed or timed out");
         }
         if let Some(h) = self.handle.take() {
             let deadline = std::time::Instant::now() + Duration::from_secs(6);
@@ -469,7 +486,9 @@ impl Drop for StoreHandle {
                 std::thread::sleep(Duration::from_millis(25));
             }
             if h.is_finished() {
-                let _ = h.join();
+                if h.join().is_err() {
+                    tracing::warn!("sqlite writer thread panicked during shutdown");
+                }
             } else {
                 tracing::error!("sqlite writer did not stop within 6s; detaching");
                 drop(h);
@@ -607,7 +626,14 @@ fn load_initial_sync_with_options(
         })
     })?;
 
-    for item in rows.flatten() {
+    for row in rows {
+        let item = match row {
+            Ok(item) => item,
+            Err(e) => {
+                tracing::warn!(%e, "failed to decode document_state row");
+                continue;
+            }
+        };
         if out.recent_files.len() < 100 {
             out.recent_files.push(RecentFileEntry {
                 path: item.canonical_path.clone(),
@@ -621,8 +647,11 @@ fn load_initial_sync_with_options(
 
     let mut yank_stmt = conn.prepare("SELECT content FROM yank_ring ORDER BY id DESC LIMIT 200")?;
     let y_rows = yank_stmt.query_map([], |row| row.get::<_, String>(0))?;
-    for y in y_rows.flatten() {
-        out.yank_ring.push(y);
+    for row in y_rows {
+        match row {
+            Ok(y) => out.yank_ring.push(y),
+            Err(e) => tracing::warn!(%e, "failed to decode yank_ring row"),
+        }
     }
 
     let mut bookmark_stmt = conn.prepare(
@@ -646,8 +675,11 @@ fn load_initial_sync_with_options(
             updated_at,
         })
     })?;
-    for b in b_rows.flatten() {
-        out.bookmarks.push(b);
+    for row in b_rows {
+        match row {
+            Ok(b) => out.bookmarks.push(b),
+            Err(e) => tracing::warn!(%e, "failed to decode bookmark row"),
+        }
     }
 
     if load_analytics {
@@ -664,132 +696,196 @@ fn load_initial_sync_with_options(
                 last_ts: row.get(4)?,
             })
         })?;
-        for pd in pd_rows.flatten() {
-            out.page_dwell.push(pd);
-        }
-    }
-
-    if let Ok(mut epub_stmt) = conn.prepare(
-        "SELECT canonical_path, file_len, mtime_nanos, config_key, title, page_count, toc_json
-         FROM epub_layout_cache
-         ORDER BY updated_at DESC
-         LIMIT 500",
-    ) && let Ok(e_rows) = epub_stmt.query_map([], |row| {
-        let canonical_path = row_path(row, 0)?;
-        let file_len: i64 = row.get(1)?;
-        let mtime_nanos: String = row.get(2)?;
-        let config_key: String = row.get(3)?;
-        let title: String = row.get(4)?;
-        let page_count = row_page(row, 5)?;
-        let toc_json: String = row.get(6)?;
-        let toc: Vec<TocEntry> = serde_json::from_str(&toc_json).unwrap_or_default();
-        Ok(CachedEpubLayout {
-            canonical_path,
-            file_len: file_len.max(0) as u64,
-            mtime_nanos,
-            config_key,
-            title,
-            page_count,
-            toc,
-        })
-    }) {
-        for layout in e_rows.flatten() {
-            if layout.page_count > 0 {
-                out.epub_layouts
-                    .insert(layout.canonical_path.clone(), layout);
+        for row in pd_rows {
+            match row {
+                Ok(pd) => out.page_dwell.push(pd),
+                Err(e) => tracing::warn!(%e, "failed to decode page_dwell row"),
             }
         }
     }
 
-    if let Ok(mut ws_stmt) = conn.prepare(
+    match conn.prepare(
+        "SELECT canonical_path, file_len, mtime_nanos, config_key, title, page_count, toc_json
+         FROM epub_layout_cache
+         ORDER BY updated_at DESC
+         LIMIT 500",
+    ) {
+        Ok(mut epub_stmt) => match epub_stmt.query_map([], |row| {
+            let canonical_path = row_path(row, 0)?;
+            let file_len: i64 = row.get(1)?;
+            let mtime_nanos: String = row.get(2)?;
+            let config_key: String = row.get(3)?;
+            let title: String = row.get(4)?;
+            let page_count = row_page(row, 5)?;
+            let toc_json: String = row.get(6)?;
+            let toc: Vec<TocEntry> = serde_json::from_str(&toc_json).unwrap_or_else(|e| {
+                tracing::warn!(%e, path = %canonical_path.display(), "corrupt epub toc_json; defaulting to empty");
+                Vec::new()
+            });
+            Ok(CachedEpubLayout {
+                canonical_path,
+                file_len: file_len.max(0) as u64,
+                mtime_nanos,
+                config_key,
+                title,
+                page_count,
+                toc,
+            })
+        }) {
+            Ok(e_rows) => {
+                for row in e_rows {
+                    match row {
+                        Ok(layout) => {
+                            if layout.page_count > 0 {
+                                out.epub_layouts
+                                    .insert(layout.canonical_path.clone(), layout);
+                            }
+                        }
+                        Err(e) => tracing::warn!(%e, "failed to decode epub_layout_cache row"),
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(%e, "failed to query epub_layout_cache"),
+        },
+        Err(e) => tracing::warn!(%e, "failed to prepare epub_layout_cache query"),
+    }
+
+    match conn.prepare(
         "SELECT name, dual, split_ratio, active_is_secondary, primary_path, primary_page, secondary_path, secondary_page, updated_at
          FROM workspaces
          ORDER BY updated_at DESC",
-    ) && let Ok(ws_rows) = ws_stmt.query_map([], |row| {
-        let name: String = row.get(0)?;
-        let dual: i64 = row.get(1)?;
-        let split_ratio: f64 = row.get(2)?;
-        let active_is_secondary: i64 = row.get(3)?;
-        let primary_path = row_opt_path(row, 4)?;
-        let primary_page = row_page(row, 5)?;
-        let secondary_path = row_opt_path(row, 6)?;
-        let secondary_page = row_page(row, 7)?;
-        let updated_at: i64 = row.get(8)?;
-        Ok(WorkspaceRecord {
-            name,
-            dual: dual != 0,
-            split_ratio: (split_ratio as f32).clamp(0.15, 0.85),
-            active_is_secondary: active_is_secondary != 0,
-            primary_path,
-            primary_page,
-            secondary_path,
-            secondary_page,
-            updated_at,
-        })
-    }) {
-        for ws in ws_rows.flatten() {
-            out.workspaces.insert(ws.name.clone(), ws);
-        }
+    ) {
+        Ok(mut ws_stmt) => match ws_stmt.query_map([], |row| {
+            let name: String = row.get(0)?;
+            let dual: i64 = row.get(1)?;
+            let split_ratio: f64 = row.get(2)?;
+            let active_is_secondary: i64 = row.get(3)?;
+            let primary_path = row_opt_path(row, 4)?;
+            let primary_page = row_page(row, 5)?;
+            let secondary_path = row_opt_path(row, 6)?;
+            let secondary_page = row_page(row, 7)?;
+            let updated_at: i64 = row.get(8)?;
+            Ok(WorkspaceRecord {
+                name,
+                dual: dual != 0,
+                split_ratio: (split_ratio as f32).clamp(0.15, 0.85),
+                active_is_secondary: active_is_secondary != 0,
+                primary_path,
+                primary_page,
+                secondary_path,
+                secondary_page,
+                updated_at,
+            })
+        }) {
+            Ok(ws_rows) => {
+                for row in ws_rows {
+                    match row {
+                        Ok(ws) => {
+                            out.workspaces.insert(ws.name.clone(), ws);
+                        }
+                        Err(e) => tracing::warn!(%e, "failed to decode workspace row"),
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(%e, "failed to query workspaces"),
+        },
+        Err(e) => tracing::warn!(%e, "failed to prepare workspaces query"),
     }
 
-    if let Ok(mut s_stmt) = conn.prepare(
+    match conn.prepare(
         "SELECT started_at, ended_at, duration_sec, pages_read
          FROM reading_sessions
          ORDER BY ended_at DESC
          LIMIT 50",
-    ) && let Ok(s_rows) = s_stmt.query_map([], |row| {
-        Ok(SessionRecord {
-            started_at: row.get(0)?,
-            ended_at: row.get(1)?,
-            duration_sec: row.get::<_, i64>(2)?.max(0) as u64,
-            pages_read: row.get::<_, i64>(3)?.max(0) as u32,
-        })
-    }) {
-        out.session_history.extend(s_rows.flatten());
+    ) {
+        Ok(mut s_stmt) => match s_stmt.query_map([], |row| {
+            Ok(SessionRecord {
+                started_at: row.get(0)?,
+                ended_at: row.get(1)?,
+                duration_sec: row.get::<_, i64>(2)?.max(0) as u64,
+                pages_read: row.get::<_, i64>(3)?.max(0) as u32,
+            })
+        }) {
+            Ok(s_rows) => {
+                for row in s_rows {
+                    match row {
+                        Ok(rec) => out.session_history.push(rec),
+                        Err(e) => tracing::warn!(%e, "failed to decode reading_sessions row"),
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(%e, "failed to query reading_sessions"),
+        },
+        Err(e) => tracing::warn!(%e, "failed to prepare reading_sessions query"),
     }
 
-    if let Ok(mut f_stmt) =
-        conn.prepare("SELECT command, count, last_used_at FROM command_frecency")
-        && let Ok(f_rows) = f_stmt.query_map([], |row| {
+    match conn.prepare("SELECT command, count, last_used_at FROM command_frecency") {
+        Ok(mut f_stmt) => match f_stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?.max(0) as u32,
                 row.get::<_, i64>(2)?,
             ))
-        })
-    {
-        for (cmd, count, last_used_at) in f_rows.flatten() {
-            out.command_frecency.insert(cmd, (count, last_used_at));
-        }
+        }) {
+            Ok(f_rows) => {
+                for row in f_rows {
+                    match row {
+                        Ok((cmd, count, last_used_at)) => {
+                            out.command_frecency.insert(cmd, (count, last_used_at));
+                        }
+                        Err(e) => tracing::warn!(%e, "failed to decode command_frecency row"),
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(%e, "failed to query command_frecency"),
+        },
+        Err(e) => tracing::warn!(%e, "failed to prepare command_frecency query"),
     }
 
-    if let Ok(mut h_stmt) = conn.prepare(
+    match conn.prepare(
         "SELECT id, doc_path, page, rects_json, text, note, color, created_at
          FROM highlights
          ORDER BY id ASC",
-    ) && let Ok(h_rows) = h_stmt.query_map([], |row| {
-        let id = row.get::<_, i64>(0)?.max(0) as u64;
-        let doc_path = row_path(row, 1)?;
-        let page = row.get::<_, i64>(2)?.max(0) as u32;
-        let rects_json: String = row.get(3)?;
-        let rects: Vec<[f32; 4]> = serde_json::from_str(&rects_json).unwrap_or_default();
-        let text: String = row.get(4)?;
-        let note: String = row.get(5)?;
-        let color_str: String = row.get(6)?;
-        let color = crate::highlights::HighlightColor::parse(&color_str).unwrap_or_default();
-        let created_at: i64 = row.get(7)?;
-        Ok(crate::highlights::HighlightEntry {
-            id,
-            doc_path,
-            page,
-            rects,
-            text,
-            note,
-            color,
-            created_at,
-        })
-    }) {
-        out.highlights.extend(h_rows.flatten());
+    ) {
+        Ok(mut h_stmt) => match h_stmt.query_map([], |row| {
+            let id = row.get::<_, i64>(0)?.max(0) as u64;
+            let doc_path = row_path(row, 1)?;
+            let page = row.get::<_, i64>(2)?.max(0) as u32;
+            let rects_json: String = row.get(3)?;
+            let rects: Vec<[f32; 4]> = serde_json::from_str(&rects_json).unwrap_or_else(|e| {
+                tracing::warn!(%e, id, path = %doc_path.display(), "corrupt highlight rects_json; defaulting to empty");
+                Vec::new()
+            });
+            let text: String = row.get(4)?;
+            let note: String = row.get(5)?;
+            let color_str: String = row.get(6)?;
+            let color = crate::highlights::HighlightColor::parse(&color_str).unwrap_or_else(|| {
+                tracing::warn!(id, color = %color_str, "unknown stored highlight color; using default");
+                crate::highlights::HighlightColor::default()
+            });
+            let created_at: i64 = row.get(7)?;
+            Ok(crate::highlights::HighlightEntry {
+                id,
+                doc_path,
+                page,
+                rects,
+                text,
+                note,
+                color,
+                created_at,
+            })
+        }) {
+            Ok(h_rows) => {
+                for row in h_rows {
+                    match row {
+                        Ok(h) => out.highlights.push(h),
+                        Err(e) => tracing::warn!(%e, "failed to decode highlight row"),
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(%e, "failed to query highlights"),
+        },
+        Err(e) => tracing::warn!(%e, "failed to prepare highlights query"),
     }
 
     Ok(out)
@@ -864,14 +960,22 @@ fn flush_all_pending(conn: &Connection, pending: &mut HashMap<PathBuf, (Instant,
     if pending.is_empty() {
         return;
     }
-    let started_tx = conn.execute_batch("BEGIN IMMEDIATE").is_ok();
+    let started_tx = match conn.execute_batch("BEGIN IMMEDIATE") {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(%e, "sqlite flush BEGIN IMMEDIATE failed; flushing without transaction");
+            false
+        }
+    };
     for (_, (_, doc)) in pending.drain() {
         if let Err(e) = write_doc_state(conn, &doc) {
             tracing::error!(%e, path = %doc.canonical_path.display(), "sqlite flush write failed");
         }
     }
     if started_tx && let Err(e) = conn.execute_batch("COMMIT") {
-        let _ = conn.execute_batch("ROLLBACK");
+        if let Err(rb) = conn.execute_batch("ROLLBACK") {
+            tracing::warn!(%rb, "sqlite flush ROLLBACK failed");
+        }
         tracing::error!(%e, "sqlite flush COMMIT failed");
     }
 }
@@ -1041,11 +1145,13 @@ fn delete_doc_state_row(conn: &Connection, file_path: &Path) -> rusqlite::Result
     if res.is_ok() {
         // A failed COMMIT must not leave the reused writer connection in an open transaction.
         if let Err(e) = conn.execute_batch("COMMIT;") {
-            let _ = conn.execute_batch("ROLLBACK;");
+            if let Err(rb) = conn.execute_batch("ROLLBACK;") {
+                tracing::warn!(%rb, path = %file_path.display(), "sqlite delete_doc_state ROLLBACK failed");
+            }
             return Err(e);
         }
-    } else {
-        let _ = conn.execute_batch("ROLLBACK;");
+    } else if let Err(rb) = conn.execute_batch("ROLLBACK;") {
+        tracing::warn!(%rb, path = %file_path.display(), "sqlite delete_doc_state ROLLBACK failed");
     }
     res
 }

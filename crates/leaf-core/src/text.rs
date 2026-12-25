@@ -65,7 +65,9 @@ pub fn extract_page_images_from_doc(
     let bh = bounds.height().max(1.0);
     let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
     let dev = mupdf::Device::from_native(probe.clone())?;
-    let _ = page.run(&dev, &mupdf::Matrix::IDENTITY);
+    if let Err(err) = page.run(&dev, &mupdf::Matrix::IDENTITY) {
+        tracing::debug!(mupdf_page = mupdf_page_idx, %err, "image probe page.run failed");
+    }
     drop(dev);
     let mut out: Vec<[f32; 4]> = Vec::new();
     for r in probe.borrow().rects.iter() {
@@ -99,6 +101,12 @@ pub fn extract_page_images_from_doc(
             out.push(norm);
         }
     }
+    tracing::trace!(
+        mupdf_page = mupdf_page_idx,
+        probed = probe.borrow().rects.len(),
+        kept = out.len(),
+        "extracted page image rects"
+    );
     Ok(out)
 }
 
@@ -138,6 +146,11 @@ pub fn extract_page_text_from_doc(
         }
     }
 
+    tracing::trace!(
+        mupdf_page = mupdf_page_idx,
+        chars = chars.len(),
+        "extracted page text"
+    );
     Ok(PageTextData { chars })
 }
 

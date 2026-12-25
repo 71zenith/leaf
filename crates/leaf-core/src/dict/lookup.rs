@@ -293,12 +293,19 @@ impl DictReader {
         if !db_path.exists() {
             return None;
         }
-        let connection = Connection::open_with_flags(
+        let connection = match Connection::open_with_flags(
             db_path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()?;
-        let _ = connection.busy_timeout(std::time::Duration::from_millis(5000));
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(path = %db_path.display(), %e, "failed to open dicts.db read-only");
+                return None;
+            }
+        };
+        if let Err(e) = connection.busy_timeout(std::time::Duration::from_millis(5000)) {
+            tracing::warn!(path = %db_path.display(), %e, "dicts.db busy_timeout setup failed");
+        }
         Some(Self { connection })
     }
 
@@ -363,7 +370,13 @@ impl DictReader {
              JOIN dictionaries d ON t.dict_id = d.id
              WHERE d.enabled = 1 AND t.expression_norm IN ({placeholders})"
         );
-        let mut statement = self.connection.prepare(&sql).ok()?;
+        let mut statement = match self.connection.prepare(&sql) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(%e, "dicts.db term lookup prepare failed");
+                return None;
+            }
+        };
         let params = rusqlite::params_from_iter(unique_norms.iter());
         #[derive(Clone)]
         struct RawRow {
@@ -380,30 +393,41 @@ impl DictReader {
         }
 
         let mut matched_rows: Vec<RawRow> = Vec::new();
-        let iter = statement
-            .query_map(params, |row| {
-                let dict_title: String = row.get(0)?;
-                let priority: i64 = row.get(1)?;
-                let expression: String = row.get(2)?;
-                let expr_norm: String = row.get(3)?;
-                let reading: String = row.get(4)?;
-                let def_tags: String = row.get(5)?;
-                let score: i64 = row.get(6)?;
-                let glossary_text: String = row.get(7)?;
-                Ok((
-                    dict_title,
-                    priority,
-                    expression,
-                    expr_norm,
-                    reading,
-                    def_tags,
-                    score,
-                    glossary_text,
-                ))
-            })
-            .ok()?;
+        let iter = match statement.query_map(params, |row| {
+            let dict_title: String = row.get(0)?;
+            let priority: i64 = row.get(1)?;
+            let expression: String = row.get(2)?;
+            let expr_norm: String = row.get(3)?;
+            let reading: String = row.get(4)?;
+            let def_tags: String = row.get(5)?;
+            let score: i64 = row.get(6)?;
+            let glossary_text: String = row.get(7)?;
+            Ok((
+                dict_title,
+                priority,
+                expression,
+                expr_norm,
+                reading,
+                def_tags,
+                score,
+                glossary_text,
+            ))
+        }) {
+            Ok(iter) => iter,
+            Err(e) => {
+                tracing::warn!(%e, "dicts.db term lookup query failed");
+                return None;
+            }
+        };
 
-        for item in iter.flatten() {
+        for row in iter {
+            let item = match row {
+                Ok(item) => item,
+                Err(e) => {
+                    tracing::warn!(%e, "dicts.db term row decode failed");
+                    continue;
+                }
+            };
             let Some(cand) = best_cand.get(&item.3) else {
                 continue;
             };
@@ -442,31 +466,44 @@ impl DictReader {
                  JOIN dictionaries d ON m.dict_id = d.id
                  WHERE d.enabled = 1 AND m.mode = 'freq' AND m.expression_norm IN ({freq_placeholders})"
             );
-            if let Ok(mut fstmt) = self.connection.prepare(&freq_sql) {
-                let fparams = rusqlite::params_from_iter(matched_norms.iter());
-                if let Ok(frows) = fstmt.query_map(fparams, |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<i64>>(2)?,
-                    ))
-                }) {
-                    for (expression_norm, display_value, rank) in frows.flatten() {
-                        freq_map
-                            .entry(expression_norm)
-                            .and_modify(|prev| {
-                                let better = match (prev.0, rank) {
-                                    (Some(a), Some(b)) => b < a,
-                                    (None, Some(_)) => true,
-                                    _ => false,
+            match self.connection.prepare(&freq_sql) {
+                Ok(mut fstmt) => {
+                    let fparams = rusqlite::params_from_iter(matched_norms.iter());
+                    match fstmt.query_map(fparams, |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<i64>>(2)?,
+                        ))
+                    }) {
+                        Ok(frows) => {
+                            for row in frows {
+                                let (expression_norm, display_value, rank) = match row {
+                                    Ok(v) => v,
+                                    Err(e) => {
+                                        tracing::warn!(%e, "dicts.db term_meta row decode failed");
+                                        continue;
+                                    }
                                 };
-                                if better {
-                                    *prev = (rank, display_value.clone());
-                                }
-                            })
-                            .or_insert((rank, display_value));
+                                freq_map
+                                    .entry(expression_norm)
+                                    .and_modify(|prev| {
+                                        let better = match (prev.0, rank) {
+                                            (Some(a), Some(b)) => b < a,
+                                            (None, Some(_)) => true,
+                                            _ => false,
+                                        };
+                                        if better {
+                                            *prev = (rank, display_value.clone());
+                                        }
+                                    })
+                                    .or_insert((rank, display_value));
+                            }
+                        }
+                        Err(e) => tracing::warn!(%e, "dicts.db term_meta query failed"),
                     }
                 }
+                Err(e) => tracing::warn!(%e, "dicts.db term_meta prepare failed"),
             }
         }
 
@@ -557,6 +594,11 @@ impl DictReader {
             .first()
             .map(|e| e.matched_char_ranges.clone())
             .unwrap_or_default();
+        tracing::trace!(
+            candidates = candidates.len(),
+            entries = entries.len(),
+            "dictionary lookup completed"
+        );
         Some(LookupResult {
             matched_char_ranges: top_ranges,
             entries,

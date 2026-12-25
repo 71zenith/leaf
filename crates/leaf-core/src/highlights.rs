@@ -117,6 +117,7 @@ impl HighlightStore {
         } = new;
         let id = self.next_id;
         self.next_id += 1;
+        let rect_count = rects.len();
         let entry = HighlightEntry {
             id,
             doc_path,
@@ -127,6 +128,14 @@ impl HighlightStore {
             color,
             created_at,
         };
+        tracing::debug!(
+            id,
+            path = %entry.doc_path.display(),
+            page,
+            color = ?color,
+            rect_count,
+            "added highlight"
+        );
         self.entries.push(entry.clone());
         entry
     }
@@ -134,7 +143,9 @@ impl HighlightStore {
     pub fn delete(&mut self, id: u64) -> bool {
         let before = self.entries.len();
         self.entries.retain(|e| e.id != id);
-        self.entries.len() < before
+        let deleted = self.entries.len() < before;
+        tracing::debug!(id, deleted, "deleted highlight");
+        deleted
     }
 
     pub fn remove_last_on_page(&mut self, doc_path: &Path, page: u32) -> Option<HighlightEntry> {
@@ -157,7 +168,16 @@ impl HighlightStore {
             .iter()
             .rposition(|e| e.doc_path == doc_path && e.page == page)?;
         let entry = &mut self.entries[pos];
+        let prev_color = entry.color;
         entry.color = color.unwrap_or_else(|| entry.color.next());
+        tracing::debug!(
+            id = entry.id,
+            path = %doc_path.display(),
+            page,
+            prev_color = ?prev_color,
+            new_color = ?entry.color,
+            "updated highlight color"
+        );
         Some(entry.clone())
     }
 
@@ -222,6 +242,12 @@ impl HighlightStore {
         color: Option<HighlightColor>,
     ) -> String {
         let items = self.for_doc_color(doc_path, color);
+        tracing::debug!(
+            path = %doc_path.display(),
+            color = ?color,
+            count = items.len(),
+            "exported highlights to markdown"
+        );
         let mut out = format!("# {title}\n");
         for entry in items {
             out.push_str(&format!(

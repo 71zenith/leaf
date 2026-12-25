@@ -9,6 +9,7 @@ pub fn time_stretch_mono(samples: &[f32], sample_rate: u32, speed: f32) -> Vec<f
     let speed = if speed.is_finite() {
         speed.clamp(0.5, 2.0)
     } else {
+        tracing::warn!(speed, "non-finite WSOLA speed; defaulting to 1.0");
         1.0
     };
     if (speed - 1.0).abs() < 0.01 {

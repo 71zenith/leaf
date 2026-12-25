@@ -132,10 +132,16 @@ impl DiscordWorker {
         let worker_id = client_id.clone();
         let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         let worker_alive = alive.clone();
-        let handle = thread::Builder::new()
+        let handle = match thread::Builder::new()
             .name("leaf-discord-rpc".to_owned())
             .spawn(move || run_worker(worker_id, rx, worker_alive))
-            .ok()?;
+        {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::error!(%e, "failed to spawn discord RPC thread");
+                return None;
+            }
+        };
 
         Some(Self {
             tx,
@@ -145,24 +151,38 @@ impl DiscordWorker {
     }
 
     pub fn update(&self, payload: PresencePayload) {
-        let _ = self.tx.send(RpcEvent::Update(payload));
+        if self.tx.send(RpcEvent::Update(payload)).is_err() {
+            tracing::debug!("discord worker unavailable; update dropped");
+        }
     }
 
     pub fn clear(&self) {
-        let _ = self.tx.send(RpcEvent::Clear);
+        if self.tx.send(RpcEvent::Clear).is_err() {
+            tracing::debug!("discord worker unavailable; clear dropped");
+        }
     }
 
     pub fn shutdown(&mut self) {
         self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
-        let _ = self.tx.send(RpcEvent::Clear);
+        if self.tx.send(RpcEvent::Clear).is_err() {
+            tracing::debug!("discord worker unavailable; shutdown clear dropped");
+        }
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
-        if self.tx.send(RpcEvent::Shutdown(ack_tx)).is_ok() {
-            let _ = ack_rx.recv_timeout(SHUTDOWN_JOIN_TIMEOUT);
+        match self.tx.send(RpcEvent::Shutdown(ack_tx)) {
+            Ok(()) => {
+                if let Err(e) = ack_rx.recv_timeout(SHUTDOWN_JOIN_TIMEOUT) {
+                    tracing::warn!(%e, "discord worker shutdown ack failed or timed out");
+                }
+            }
+            Err(_) => {
+                tracing::debug!("discord worker already stopped before shutdown");
+            }
         }
         if let Some(h) = self.handle.take()
             && h.is_finished()
+            && h.join().is_err()
         {
-            let _ = h.join();
+            tracing::warn!("discord worker thread panicked");
         }
     }
 }
@@ -197,7 +217,9 @@ fn run_worker(
             Ok(()) => true,
             Err(e) => {
                 tracing::debug!(%e, "discord set_activity failed; dropping IPC handle");
-                let _ = client.close();
+                if let Err(close_err) = client.close() {
+                    tracing::debug!(%close_err, "discord IPC close failed after set_activity error");
+                }
                 false
             }
         }
@@ -232,8 +254,11 @@ fn run_worker(
             let mut c = DiscordIpcClient::new(&client_id);
             match c.connect() {
                 Ok(()) => {
+                    tracing::debug!("discord IPC reconnected");
                     if !alive.load(Ordering::SeqCst) {
-                        let _ = c.close();
+                        if let Err(e) = c.close() {
+                            tracing::debug!(%e, "discord IPC close failed during shutdown abort");
+                        }
                         break;
                     }
                     client = Some(c);
@@ -247,7 +272,8 @@ fn run_worker(
                         pending = Some(payload);
                     }
                 }
-                Err(_) => {
+                Err(e) => {
+                    tracing::debug!(%e, "discord IPC reconnect failed; entering 60s cooldown");
                     last_connect_fail = Some(Instant::now());
                 }
             }
@@ -268,6 +294,7 @@ fn run_worker(
                     let mut c = DiscordIpcClient::new(&client_id);
                     match c.connect() {
                         Ok(()) => {
+                            tracing::debug!("discord IPC connected");
                             client = Some(c);
                             last_connect_fail = None;
                         }
@@ -297,17 +324,25 @@ fn run_worker(
                     && let Err(e) = c.clear_activity()
                 {
                     tracing::debug!(%e, "discord clear_activity failed; dropping IPC handle");
-                    let _ = c.close();
+                    if let Err(close_err) = c.close() {
+                        tracing::debug!(%close_err, "discord IPC close failed after clear_activity error");
+                    }
                     client = None;
                     last_connect_fail = Some(Instant::now());
                 }
             }
             RpcEvent::Shutdown(ack) => {
                 if let Some(mut c) = client.take() {
-                    let _ = c.clear_activity();
-                    let _ = c.close();
+                    if let Err(e) = c.clear_activity() {
+                        tracing::debug!(%e, "discord clear_activity failed during shutdown");
+                    }
+                    if let Err(e) = c.close() {
+                        tracing::debug!(%e, "discord IPC close failed during shutdown");
+                    }
                 }
-                let _ = ack.send(());
+                if ack.send(()).is_err() {
+                    tracing::debug!("discord shutdown ack receiver dropped");
+                }
                 break;
             }
         }

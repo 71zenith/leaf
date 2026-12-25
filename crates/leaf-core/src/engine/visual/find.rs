@@ -97,6 +97,7 @@ impl AppState {
             v.yank_pending = false;
         }
         let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
+            tracing::trace!(?buffer_id, page, "visual text object skipped: no page text");
             return;
         };
         if text.chars.is_empty() {
@@ -145,6 +146,7 @@ impl AppState {
             v.yank_pending = false;
         }
         let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
+            tracing::trace!(?buffer_id, page, "visual text object skipped: no page text");
             return;
         };
         if text.chars.is_empty() {
@@ -195,6 +197,7 @@ impl AppState {
             v.yank_pending = false;
         }
         let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
+            tracing::trace!(?buffer_id, page, "visual text object skipped: no page text");
             return;
         };
         if text.chars.is_empty() {
@@ -262,6 +265,7 @@ impl AppState {
             v.yank_pending = false;
         }
         let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
+            tracing::trace!(?buffer_id, page, "visual text object skipped: no page text");
             return;
         };
         if text.chars.is_empty() {
@@ -413,6 +417,7 @@ impl AppState {
                 .cloned()
         };
         let Some(entry) = entry else {
+            tracing::debug!(register = %register, "visual_jump_mark skipped: mark not set in document");
             self.push_toast(
                 NotifySeverity::Warn,
                 format!("Mark '{register}' not set"),

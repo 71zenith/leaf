@@ -252,7 +252,11 @@ impl TileCache {
     }
 
     pub fn get_cached(&self, id: &TileId) -> Option<&CachedTile> {
-        let entry = self.entries.get(id)?;
+        let Some(entry) = self.entries.get(id) else {
+            tracing::trace!(tile = ?id, "tile cache miss");
+            return None;
+        };
+        tracing::trace!(tile = ?id, "tile cache hit");
         self.bump_recency(id);
         Some(entry)
     }
@@ -266,6 +270,7 @@ impl TileCache {
     ) -> Option<TileId> {
         let exact = TileId::new(buffer_id, reload_epoch, page_idx, target_bucket);
         if self.entries.contains_key(&exact) {
+            tracing::trace!(tile = ?exact, "tile cache exact hit");
             self.bump_recency(&exact);
             return Some(exact);
         }
@@ -279,10 +284,28 @@ impl TileCache {
                 }
             }
         }
-        best.map(|(_, id)| {
-            self.bump_recency(&id);
-            id
-        })
+        match best {
+            Some((dist, id)) => {
+                tracing::trace!(
+                    tile = ?id,
+                    target_bucket,
+                    bucket_dist = dist,
+                    "tile cache nearest-bucket hit"
+                );
+                self.bump_recency(&id);
+                Some(id)
+            }
+            None => {
+                tracing::trace!(
+                    buffer_id = ?buffer_id,
+                    reload_epoch = reload_epoch.0,
+                    page = page_idx,
+                    target_bucket,
+                    "tile cache miss for current epoch"
+                );
+                None
+            }
+        }
     }
 
     /// Prefer the best tile at `reload_epoch`; if none exists yet (during a zero-flicker
@@ -311,7 +334,14 @@ impl TileCache {
                 }
             }
         }
-        best.map(|(_, _, id)| {
+        best.map(|(fallback_epoch, dist, id)| {
+            tracing::trace!(
+                tile = ?id,
+                requested_epoch = reload_epoch.0,
+                fallback_epoch = fallback_epoch.0,
+                bucket_dist = dist,
+                "tile cache epoch-fallback hit"
+            );
             self.bump_recency(&id);
             id
         })
@@ -357,8 +387,21 @@ impl TileCache {
         current_epoch: Option<ReloadEpoch>,
     ) -> TileAcceptance {
         if current_epoch != Some(tile_id.reload_epoch) {
+            tracing::debug!(
+                tile = ?tile_id,
+                current_epoch = ?current_epoch.map(|e| e.0),
+                "rejected stale tile raster"
+            );
             return TileAcceptance::Rejected;
         }
+        tracing::trace!(
+            tile = ?tile_id,
+            width,
+            height,
+            byte_len = rgba.len(),
+            total_bytes = self.total_bytes,
+            "accepted tile raster"
+        );
         self.insert(tile_id, width, height, rgba);
         TileAcceptance::Accepted
     }
@@ -367,6 +410,8 @@ impl TileCache {
         if self.total_bytes <= self.budget_bytes {
             return;
         }
+        let before_bytes = self.total_bytes;
+        let mut evicted_count = 0usize;
         let protected_tiles: HashSet<TileId> = self
             .protected_by_pane
             .borrow()
@@ -395,6 +440,17 @@ impl TileCache {
                 break;
             };
             self.drop_entry(victim);
+            evicted_count += 1;
+        }
+        if evicted_count > 0 {
+            tracing::debug!(
+                evicted_count,
+                before_bytes,
+                after_bytes = self.total_bytes,
+                budget_bytes = self.budget_bytes,
+                remaining_tiles = self.entries.len(),
+                "evicted tiles under budget pressure"
+            );
         }
     }
 
@@ -408,7 +464,12 @@ impl TileCache {
     }
 
     pub fn evict_buffer(&mut self, buffer_id: BufferId) {
+        let before = self.entries.len();
         self.evict_where(|id| id.buffer_id == buffer_id);
+        let evicted = before.saturating_sub(self.entries.len());
+        if evicted > 0 {
+            tracing::debug!(buffer_id = ?buffer_id, evicted, "evicted buffer tiles");
+        }
     }
 
     /// Drop every cached raster of one page (any bucket/epoch): a late measurement
@@ -417,6 +478,7 @@ impl TileCache {
         let Some(victims) = self.by_page.get(&(buffer_id, page_idx)).cloned() else {
             return;
         };
+        tracing::trace!(buffer_id = ?buffer_id, page = page_idx, count = victims.len(), "evicted page tiles");
         for victim in victims {
             self.drop_entry(victim);
         }
@@ -436,13 +498,26 @@ impl TileCache {
         }) else {
             return;
         };
+        if !victims.is_empty() {
+            tracing::trace!(
+                buffer_id = ?buffer_id,
+                page = page_idx,
+                keep_epoch = keep_epoch.0,
+                count = victims.len(),
+                "evicted older-epoch tiles for page"
+            );
+        }
         for victim in victims {
             self.drop_entry(victim);
         }
     }
 
     pub fn evict_all(&mut self) {
+        let evicted = self.entries.len();
         self.evict_where(|_| true);
+        if evicted > 0 {
+            tracing::debug!(evicted, "evicted all tiles from cache");
+        }
     }
 
     pub(crate) fn take_evictions(&mut self) -> Vec<TileId> {

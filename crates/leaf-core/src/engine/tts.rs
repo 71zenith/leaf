@@ -85,6 +85,7 @@ impl AppState {
     /// Set a sleep timer in minutes (`0` clears the timer).
     pub fn tts_set_sleep_minutes(&mut self, minutes: u64) {
         if minutes == 0 {
+            tracing::info!("TTS sleep timer cleared");
             self.tts.sleep_deadline = None;
             self.push_toast(NotifySeverity::Info, "TTS sleep timer", "Cleared");
             return;
@@ -92,6 +93,7 @@ impl AppState {
         let deadline =
             self.clock.now() + std::time::Duration::from_secs(minutes.saturating_mul(60));
         self.tts.sleep_deadline = Some(deadline);
+        tracing::info!(minutes, "TTS sleep timer armed");
         self.push_toast(
             NotifySeverity::Info,
             "TTS sleep timer",
@@ -107,6 +109,7 @@ impl AppState {
         if let Some(deadline) = self.tts.sleep_deadline
             && self.clock.now() >= deadline
         {
+            tracing::info!("TTS sleep timer elapsed; stopping playback");
             self.tts.sleep_deadline = None;
             self.tts_stop();
             self.push_toast(NotifySeverity::Info, "TTS sleep timer", "Playback stopped");
@@ -117,6 +120,7 @@ impl AppState {
 
     fn require_tts_enabled(&mut self) -> bool {
         if !self.config.raw.tts.enabled {
+            tracing::debug!("TTS action ignored: TTS disabled in config");
             self.push_toast(
                 NotifySeverity::Warn,
                 "TTS disabled",
@@ -237,6 +241,14 @@ impl AppState {
         let speed = self.config.raw.tts.speed;
         let model_dir = self.tts_model_dir();
         let count = sentences.len();
+        tracing::info!(
+            scope = scope_label,
+            sentences = count,
+            dest = %dest.display(),
+            voice = %voice,
+            speed,
+            "starting TTS audio export"
+        );
         self.push_toast(
             NotifySeverity::Info,
             "Exporting TTS audio...",
@@ -336,6 +348,16 @@ impl AppState {
             .set_pause_ms(crate::config::constants::TTS_PAUSE_MS);
         self.tts_backend
             .set_prefetch_cap(crate::config::constants::TTS_PREFETCH_SENTENCES);
+        tracing::info!(
+            ?buffer_id,
+            page = sentence.page_idx + 1,
+            sentence_idx = self.tts.sentence_idx,
+            seq,
+            voice = %voice,
+            speed,
+            text_len = sentence.text.len(),
+            "starting TTS sentence playback"
+        );
         self.tts_backend.start_sentence(
             seq,
             sentence.text,
@@ -364,10 +386,12 @@ impl AppState {
         }
         match self.tts.playback {
             TtsPlaybackState::Playing => {
+                tracing::debug!("TTS paused");
                 self.tts.playback = TtsPlaybackState::Paused;
                 self.tts_backend.set_paused(true);
             }
             TtsPlaybackState::Paused => {
+                tracing::debug!("TTS resumed");
                 self.tts.playback = TtsPlaybackState::Playing;
                 self.tts_backend.set_paused(false);
             }
@@ -456,6 +480,7 @@ impl AppState {
 
     pub fn tts_stop(&mut self) {
         if self.tts.playback != TtsPlaybackState::Stopped {
+            tracing::info!(seq = self.tts.seq, "TTS stopped");
             self.tts.playback = TtsPlaybackState::Stopped;
             self.tts.buffer_id = None;
             self.tts.sentences.clear();
@@ -682,23 +707,41 @@ impl AppState {
                 sentence_idx,
             } => {
                 if seq == self.tts.seq {
+                    tracing::debug!(
+                        seq,
+                        page = page_idx + 1,
+                        sentence_idx,
+                        "TTS sentence started"
+                    );
                     self.tts.page_idx = page_idx;
                     self.tts.sentence_idx = sentence_idx;
                     self.tts.playback = TtsPlaybackState::Playing;
+                } else {
+                    tracing::debug!(
+                        seq,
+                        current_seq = self.tts.seq,
+                        "dropping stale TTS SentenceStarted event"
+                    );
                 }
             }
             TtsEvent::SentenceFinished { seq } => {
                 if seq == self.tts.seq && self.tts.playback == TtsPlaybackState::Playing {
+                    tracing::trace!(seq, "TTS sentence finished");
                     if self.tts_check_sleep_timer() {
                         return;
                     }
                     self.tts_step_sentence(true);
+                } else {
+                    tracing::debug!(seq, current_seq = self.tts.seq, state = ?self.tts.playback, "dropping stale TTS SentenceFinished event");
                 }
             }
             TtsEvent::Error { seq, message } => {
                 if seq == self.tts.seq {
+                    tracing::error!(seq, error = %message, "TTS playback error");
                     self.tts_stop();
                     self.push_toast(NotifySeverity::Error, "TTS failed", message);
+                } else {
+                    tracing::debug!(seq, current_seq = self.tts.seq, error = %message, "dropping stale TTS Error event");
                 }
             }
         }

@@ -37,6 +37,13 @@ impl LeafApp {
         cli: leaf_core::cli::CliArgs,
     ) -> (Self, Task<Message>) {
         let (tx, rx) = channel(leaf_core::config::constants::COMPLETION_CAPACITY);
+        tracing::info!(
+            files = cli.files.len(),
+            library = cli.library,
+            zen = cli.zen,
+            no_config = cli.no_config,
+            "LeafApp::boot starting"
+        );
         install_signal_watcher(tx.clone());
         let mut engine = AppState::new(xdg, config, tx);
         let config_source = if cli.no_config {
@@ -81,8 +88,15 @@ impl LeafApp {
         if cli.files.is_empty() && !cli.library {
             engine.restore_last_session();
         }
-        if cli.library && cli.files.is_empty() {
-            engine.open_library_in_active_pane();
+        if cli.library {
+            if cli.files.is_empty() {
+                engine.open_library_in_active_pane();
+            } else {
+                tracing::warn!(
+                    file_count = cli.files.len(),
+                    "--library ignored because file paths were provided"
+                );
+            }
         }
         if cli.zen {
             engine.set_zen_mode(true);
@@ -155,6 +169,12 @@ impl LeafApp {
         };
         // Flush boot-time queued effects (initial toasts) through the single delivery point.
         let boot_flush = app.apply_effects();
+        tracing::info!(
+            win_w,
+            win_h,
+            ipc_enabled = app.ipc_socket_path.is_some(),
+            "LeafApp::boot complete"
+        );
         (app, Task::batch([Task::batch(boot_tasks), boot_flush]))
     }
 
@@ -163,6 +183,7 @@ impl LeafApp {
     #[cfg(feature = "qa-harness")]
     pub(super) fn apply_qa_segment(engine: &mut leaf_core::AppState, raw_cmd: &str) {
         use leaf_core::command::CommandInvocation;
+        tracing::debug!(raw_cmd, "applying QA boot segment");
         if let Some(q) = raw_cmd.strip_prefix("picker.query ") {
             engine.update_picker_query(q.to_owned());
         } else if let Some(q) = raw_cmd.strip_prefix("search ") {
@@ -175,6 +196,7 @@ impl LeafApp {
             let mut parts = raw_cmd.split_whitespace();
             if let Some(name) = parts.next() {
                 if leaf_core::command::CommandRegistry::canonical_name(name).is_none() {
+                    tracing::warn!(name, "unknown QA boot command");
                     engine.push_toast(
                         NotifySeverity::Warn,
                         "Unknown boot command",
@@ -206,8 +228,10 @@ impl LeafApp {
                 if idx == 0 {
                     Self::apply_qa_segment(engine, raw_cmd);
                 } else {
+                    let delay_ms = (idx as u64) * 1500;
+                    tracing::debug!(idx, delay_ms, raw_cmd, "scheduled QA boot segment");
                     boot_tasks.push(delayed_task(
-                        Duration::from_millis((idx as u64) * 1500),
+                        Duration::from_millis(delay_ms),
                         raw_cmd.to_owned(),
                         Message::QaBootSegment,
                     ));
@@ -220,6 +244,7 @@ impl LeafApp {
             && let Ok(ms) = ms_str.parse::<u64>()
         {
             let path = PathBuf::from(out_path);
+            tracing::debug!(ms, path = %path.display(), "scheduled QA screenshot");
             boot_tasks.push(delayed_task(
                 Duration::from_millis(ms),
                 path,

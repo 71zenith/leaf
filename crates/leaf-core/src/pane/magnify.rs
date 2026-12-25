@@ -36,6 +36,13 @@ impl MagnifyState {
         limits: MagnifyLimits,
     ) -> Self {
         // A 0x0 viewport (before first layout) must not pin the lens to the origin corner.
+        if pane_w < 10.0 || pane_h < 10.0 {
+            tracing::debug!(
+                pane_w,
+                pane_h,
+                "magnify viewport too small; falling back to default dimensions"
+            );
+        }
         let (eff_w, eff_h) = (
             if pane_w < 10.0 { 800.0 } else { pane_w },
             if pane_h < 10.0 { 600.0 } else { pane_h },
@@ -93,6 +100,11 @@ impl MagnifyState {
             let dist = (pos.0 - ax).hypot(pos.1 - ay);
             if dist < self.jitter_px {
                 // Ignored jitter must not re-anchor the threshold.
+                tracing::trace!(
+                    dist,
+                    jitter_px = self.jitter_px,
+                    "magnify ignored mouse jitter"
+                );
                 return;
             }
         }
@@ -112,7 +124,14 @@ impl MagnifyState {
         let next = self.zoom_factor + delta;
         let inv = (1.0 / s).round().max(1.0);
         let snapped = (next * inv).round() / inv;
+        let prev = self.zoom_factor;
         self.zoom_factor = snapped.clamp(self.zoom_min, self.zoom_max);
+        tracing::trace!(
+            prev,
+            next = self.zoom_factor,
+            zoom_in,
+            "magnify zoom stepped"
+        );
     }
 
     /// Clamped `[x, y, w, h]` rect inside the active pane bounds.

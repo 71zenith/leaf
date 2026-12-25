@@ -245,6 +245,11 @@ impl AppState {
             return;
         };
         if self.active_pane().buffer_id != Some(sel.version.buffer_id) {
+            tracing::warn!(
+                sel_buffer = ?sel.version.buffer_id,
+                active_buffer = ?self.active_pane().buffer_id,
+                "clearing stale selection belonging to another document"
+            );
             self.selection = None;
             self.refresh_selection_or_search_flag();
             self.push_toast(

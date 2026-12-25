@@ -163,12 +163,14 @@ impl Pane {
     pub fn set_document(&mut self, buffer_id: BufferId) {
         self.buffer_id = Some(buffer_id);
         self.content = PaneContent::Document(buffer_id);
+        tracing::debug!(pane_id = ?self.id, buffer_id = ?buffer_id, "pane set to document");
     }
 
     /// Take the library state out (leaving the pane Empty) so the
     /// engine can park it across a document switch.
     pub fn take_library(&mut self) -> Option<LibraryState> {
         if matches!(self.content, PaneContent::Library(_)) {
+            tracing::trace!(pane_id = ?self.id, "taking library state from pane");
             match std::mem::replace(&mut self.content, PaneContent::Empty) {
                 PaneContent::Library(b) => Some(*b),
                 _ => None,
@@ -182,12 +184,14 @@ impl Pane {
         self.buffer_id = None;
         self.content = PaneContent::Library(Box::new(state));
         self.stop_smooth_scroll();
+        tracing::debug!(pane_id = ?self.id, "pane set to library");
     }
 
     pub fn set_empty(&mut self) {
         self.buffer_id = None;
         self.content = PaneContent::Empty;
         self.stop_smooth_scroll();
+        tracing::debug!(pane_id = ?self.id, "pane set to empty");
     }
 
     pub fn is_library(&self) -> bool {

@@ -9,6 +9,7 @@ const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// Run a thin stdio MCP server that proxies tool calls to a running `leaf --ipc` Unix socket.
 pub fn run_mcp_stdio(socket_path: PathBuf) -> std::io::Result<()> {
+    tracing::info!(socket = %socket_path.display(), "MCP stdio server starting");
     let client = IpcClient::new(socket_path);
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -23,6 +24,7 @@ pub fn run_mcp_stdio(socket_path: PathBuf) -> std::io::Result<()> {
         let msg: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(e) => {
+                tracing::warn!(%e, "MCP JSON parse error");
                 let err = json!({
                     "jsonrpc": "2.0",
                     "id": Value::Null,
@@ -40,6 +42,7 @@ pub fn run_mcp_stdio(socket_path: PathBuf) -> std::io::Result<()> {
         writeln!(out, "{resp}")?;
         out.flush()?;
     }
+    tracing::info!("MCP stdio server reached EOF");
     Ok(())
 }
 
@@ -72,16 +75,20 @@ pub fn handle_mcp_message(client: &IpcClient, msg: &Value) -> Option<Value> {
             "result": { "tools": tool_definitions() }
         })),
         "tools/call" => Some(handle_tool_call(client, id, &params)),
-        other => Some(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": -32601, "message": format!("method not found: {other}") }
-        })),
+        other => {
+            tracing::warn!(method = other, "MCP unknown method");
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32601, "message": format!("method not found: {other}") }
+            }))
+        }
     }
 }
 
 fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
     let Some(name) = params.get("name").and_then(Value::as_str) else {
+        tracing::warn!("MCP tools/call missing tool name");
         return json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -104,6 +111,7 @@ fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
         "leaf_screenshot" => "render.screenshot",
         "leaf_quit" => "app.quit",
         _ => {
+            tracing::warn!(tool = name, "MCP unknown tool");
             return json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -115,9 +123,17 @@ fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
         }
     };
 
+    tracing::debug!(tool = name, rpc_method, "MCP tool call");
+
     match client.call(rpc_method, args) {
         Ok(resp) => {
             if let Some(err) = resp.error {
+                tracing::warn!(
+                    tool = name,
+                    code = err.code,
+                    message = %err.message,
+                    "MCP IPC error response"
+                );
                 json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -133,13 +149,19 @@ fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
                 let mut content = vec![json!({ "type": "text", "text": text })];
                 if name == "leaf_screenshot"
                     && let Some(path) = result_val.get("path").and_then(Value::as_str)
-                    && let Ok(bytes) = std::fs::read(path)
                 {
-                    content.push(json!({
-                        "type": "image",
-                        "data": super::encode_base64(&bytes),
-                        "mimeType": "image/png"
-                    }));
+                    match std::fs::read(path) {
+                        Ok(bytes) => {
+                            content.push(json!({
+                                "type": "image",
+                                "data": super::encode_base64(&bytes),
+                                "mimeType": "image/png"
+                            }));
+                        }
+                        Err(e) => {
+                            tracing::warn!(path, %e, "MCP screenshot read failed");
+                        }
+                    }
                 }
                 json!({
                     "jsonrpc": "2.0",
@@ -148,14 +170,17 @@ fn handle_tool_call(client: &IpcClient, id: Value, params: &Value) -> Value {
                 })
             }
         }
-        Err(err) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "isError": true,
-                "content": [{ "type": "text", "text": format!("failed to reach leaf IPC socket: {err}") }]
-            }
-        }),
+        Err(err) => {
+            tracing::warn!(tool = name, %err, "MCP failed to reach leaf IPC socket");
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "isError": true,
+                    "content": [{ "type": "text", "text": format!("failed to reach leaf IPC socket: {err}") }]
+                }
+            })
+        }
     }
 }
 

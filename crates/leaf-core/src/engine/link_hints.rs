@@ -154,6 +154,12 @@ impl AppState {
             typed: String::new(),
             items,
         });
+        tracing::debug!(
+            ?pane_id,
+            peek_only,
+            count = self.link_hints.as_ref().map_or(0, |h| h.items.len()),
+            "entered link hints mode"
+        );
     }
 
     pub(super) fn on_link_hint_backspace(&mut self) {
@@ -251,7 +257,8 @@ impl AppState {
                         },
                     );
                 });
-            if spawn_result.is_err() {
+            if let Err(err) = spawn_result {
+                tracing::error!(?pane_id, page = page + 1, %err, "failed to spawn image copy thread");
                 self.push_toast(
                     NotifySeverity::Warn,
                     "Image copy failed",

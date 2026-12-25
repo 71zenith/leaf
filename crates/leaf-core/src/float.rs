@@ -419,24 +419,53 @@ pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> 
     );
     if let Some(cached) = EPUB_FOOTNOTE_CACHE.with(|cache| cache.borrow().get(&cache_key).cloned())
     {
+        tracing::trace!(path = %epub_path.display(), uri = raw_uri, "EPUB footnote cache hit");
         return Some(cached);
     }
+    tracing::trace!(path = %epub_path.display(), uri = raw_uri, "EPUB footnote cache miss");
 
-    let file = std::fs::File::open(epub_path).ok()?;
-    let mut archive = ZipArchive::new(file).ok()?;
+    let file = match std::fs::File::open(epub_path) {
+        Ok(f) => f,
+        Err(err) => {
+            tracing::debug!(path = %epub_path.display(), %err, "failed to open EPUB for footnote extraction");
+            return None;
+        }
+    };
+    let mut archive = match ZipArchive::new(file) {
+        Ok(a) => a,
+        Err(err) => {
+            tracing::debug!(path = %epub_path.display(), %err, "failed to read EPUB zip archive for footnote");
+            return None;
+        }
+    };
 
     let clean_target = percent_decode_simple(file_part.trim().trim_start_matches("./"));
     let entry_name = resolve_epub_entry_name(&mut archive, &clean_target)?;
 
     let mut xml_bytes = String::new();
     const MAX_FOOTNOTE_XHTML_BYTES: u64 = 2 * 1024 * 1024;
-    let entry = archive.by_name(&entry_name).ok()?;
-    entry
+    let entry = match archive.by_name(&entry_name) {
+        Ok(e) => e,
+        Err(err) => {
+            tracing::debug!(path = %epub_path.display(), entry = %entry_name, %err, "failed to open EPUB footnote entry");
+            return None;
+        }
+    };
+    if let Err(err) = entry
         .take(MAX_FOOTNOTE_XHTML_BYTES)
         .read_to_string(&mut xml_bytes)
-        .ok()?;
+    {
+        tracing::debug!(path = %epub_path.display(), entry = %entry_name, %err, "failed to read EPUB footnote XHTML");
+        return None;
+    }
 
-    let document = roxmltree::Document::parse(&xml_bytes).ok()?;
+    let document = match roxmltree::Document::parse(&xml_bytes) {
+        Ok(d) => d,
+        Err(err) => {
+            tracing::debug!(path = %epub_path.display(), entry = %entry_name, %err, "failed to parse EPUB footnote XML");
+            return None;
+        }
+    };
     let target_node = document
         .descendants()
         .find(|n| n.attribute("id") == Some(frag_id.as_str()))?;
@@ -462,6 +491,7 @@ pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> 
     EPUB_FOOTNOTE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if cache.len() >= EPUB_FOOTNOTE_CACHE_MAX {
+            tracing::debug!(evicted = cache.len(), "EPUB footnote cache full; clearing");
             cache.clear();
         }
         cache.insert(cache_key, result.clone());
@@ -533,6 +563,10 @@ fn collect_node_text(root: roxmltree::Node<'_, '_>, out: &mut String) {
             Step::Enter(node) => {
                 visits += 1;
                 if visits > MAX_FOOTNOTE_XML_NODES {
+                    tracing::warn!(
+                        max_nodes = MAX_FOOTNOTE_XML_NODES,
+                        "EPUB footnote XML node limit reached; truncating text"
+                    );
                     break;
                 }
                 if node.is_text() {

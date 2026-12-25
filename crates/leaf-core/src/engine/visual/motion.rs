@@ -63,6 +63,12 @@ impl AppState {
                 return false;
             }
         }
+        tracing::warn!(
+            buffer_id = ?visual_state.buffer_id,
+            cap = crate::config::constants::VISUAL_WALK_CAP,
+            ?motion,
+            "visual cross-page walk hit cap without finding text"
+        );
         false
     }
 
@@ -230,6 +236,13 @@ impl AppState {
             }
             if scanned < probe_cap {
                 effective_page = probe;
+            } else {
+                tracing::warn!(
+                    ?buffer_id,
+                    target = target + 1,
+                    probe_cap,
+                    "visual_goto_page text probe hit cap"
+                );
             }
         }
         // Land exactly on the target page's first non-blank char

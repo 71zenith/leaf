@@ -12,6 +12,7 @@ impl AppState {
         match val.parse::<T>() {
             Ok(v) => Some(v),
             Err(_) => {
+                tracing::warn!(key, val, expected, "invalid :set argument");
                 self.push_toast(
                     NotifySeverity::Warn,
                     title,
@@ -33,6 +34,7 @@ impl AppState {
         }
         let key = args[0].as_str();
         let val = args[1].as_str();
+        tracing::info!(key, val, "applying :set option");
         let pane = self.active_pane_mut();
         match key {
             "shader" => match val {
@@ -46,6 +48,7 @@ impl AppState {
                     self.ensure_visible_page_images(self.active_slot);
                 }
                 _ => {
+                    tracing::warn!(key, val, "invalid shader value in :set");
                     self.push_toast(
                         NotifySeverity::Warn,
                         "Invalid shader",
@@ -60,6 +63,7 @@ impl AppState {
                 }
                 "false" | "off" | "0" => pane.overrides.preserve_images = Some(false),
                 _ => {
+                    tracing::warn!(key, val, "invalid preserve_images value in :set");
                     self.push_toast(
                         NotifySeverity::Warn,
                         "Invalid preserve_images",
@@ -77,6 +81,8 @@ impl AppState {
                     pane.overrides.spread = Some(m);
                     pane.anchor.norm_x = 0.0;
                     self.schedule_renders_for_slot(self.active_slot);
+                } else {
+                    tracing::warn!(key, val, "invalid spread value in :set");
                 }
             }
             "direction" => {
@@ -89,6 +95,8 @@ impl AppState {
                     pane.overrides.direction = Some(d);
                     pane.anchor.norm_x = 0.0;
                     self.schedule_renders_for_slot(self.active_slot);
+                } else {
+                    tracing::warn!(key, val, "invalid direction value in :set");
                 }
             }
             "scroll_mode" => {
@@ -100,17 +108,23 @@ impl AppState {
                 if let Some(m) = mode {
                     pane.overrides.scroll_mode = Some(m);
                     self.schedule_renders_for_slot(self.active_slot);
+                } else {
+                    tracing::warn!(key, val, "invalid scroll_mode value in :set");
                 }
             }
             "spread_offset" => {
                 if let Ok(b) = val.parse::<bool>() {
                     pane.overrides.spread_offset = Some(b);
                     self.schedule_renders_for_slot(self.active_slot);
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "zen" | "zen_mode" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.zen_mode = b;
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "smooth_scroll" => {
@@ -119,6 +133,8 @@ impl AppState {
                     if !b {
                         pane.stop_smooth_scroll();
                     }
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "font_family" => {
@@ -187,18 +203,23 @@ impl AppState {
             "search.wrap" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.config.raw.search.wrap = b;
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "search.whole_word" | "whole_word" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.config.raw.search.whole_word = b;
                     self.search_whole_word = b;
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "highlight_color" | "view.highlight_color" => {
                 if let Some(c) = crate::highlights::HighlightColor::parse(val) {
                     self.config.raw.view.highlight_color = c;
                 } else {
+                    tracing::warn!(key, val, "invalid highlight_color in :set");
                     self.push_toast(
                         NotifySeverity::Warn,
                         "Invalid highlight_color",
@@ -209,16 +230,22 @@ impl AppState {
             "show_header" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.config.raw.view.show_header = b;
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "show_statusline" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.config.raw.view.show_statusline = b;
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "show_progress_bar" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.config.raw.view.show_progress_bar = b;
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "crop_margins" => {
@@ -235,12 +262,16 @@ impl AppState {
                     }
                     self.persist_pane_doc_state(self.active_slot);
                     self.stage_visible_gpu_tiles(false);
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "sync_scroll" => {
                 if let Ok(b) = val.parse::<bool>() {
                     self.config.raw.view.sync_scroll = b;
                     self.sync_scroll = b;
+                } else {
+                    tracing::warn!(key, val, "invalid bool value in :set");
                 }
             }
             "dict.ocr_pipe" => {
@@ -248,6 +279,7 @@ impl AppState {
                 self.config.raw.sanitize();
             }
             _ => {
+                tracing::warn!(key, "unknown :set option");
                 self.push_toast(
                     NotifySeverity::Warn,
                     "Unknown option",
@@ -280,6 +312,7 @@ impl AppState {
         };
 
         if self.resolve_pipe_config(&name).is_none() {
+            tracing::warn!(pipe = %name, "unknown sys.pipe requested");
             self.push_toast(
                 NotifySeverity::Error,
                 "Unknown pipe",
@@ -307,6 +340,7 @@ impl AppState {
     pub(super) fn launch_pipe(&mut self, name: &str, temp_crop: Option<PathBuf>) {
         let output_override = self.region_output_override.take();
         let Some(mut cfg) = self.resolve_pipe_config(name) else {
+            tracing::warn!(pipe = %name, "launch_pipe called for unknown pipe");
             return;
         };
         if let Some(ov) = output_override {
@@ -315,6 +349,7 @@ impl AppState {
         let (source_page, file_str, buffer_id) = {
             let pane = self.active_pane();
             let Some(buffer_id) = pane.buffer_id else {
+                tracing::warn!(pipe = %name, "sys.pipe aborted: no open buffer");
                 self.push_toast(
                     NotifySeverity::Warn,
                     "No open buffer",
@@ -348,6 +383,14 @@ impl AppState {
         self.pipe_seq += 1;
         let seq = self.pipe_seq;
         self.active_pipe = Some((name.to_owned(), seq));
+        tracing::info!(
+            pipe = %name,
+            seq,
+            page = source_page + 1,
+            has_region_crop = temp_crop.is_some(),
+            sel_len = tokens.selection.len(),
+            "launching sys.pipe"
+        );
         spawn_pipe_command(
             seq,
             name.to_owned(),

@@ -224,6 +224,7 @@ impl LeafApp {
                 if matches!(ev, WorkerEvent::SignalQuit) {
                     // SIGINT/SIGTERM share the in-app quit path so debounced positions are
                     // flushed before the process dies.
+                    tracing::info!("WorkerEvent::SignalQuit received; flushing and exiting");
                     self.engine.shutdown_flush();
                     return iced::exit();
                 }
@@ -252,6 +253,7 @@ impl LeafApp {
             }
             Message::Event(ev, status) => self.handle_iced_event(ev, status),
             Message::WindowOpened(id) => {
+                tracing::info!(?id, "WindowOpened message received");
                 if let Some(wid) = id {
                     self.window_id = Some(wid);
                 }
@@ -328,6 +330,7 @@ impl LeafApp {
                         }
                         Ok(None) => {}
                         Err(err) => {
+                            tracing::warn!(path = %p.display(), %err, "failed to open file from dialog");
                             self.engine.push_toast(
                                 NotifySeverity::Error,
                                 "Open failed",
@@ -341,6 +344,11 @@ impl LeafApp {
             }
             Message::Timer(kind, seq) => match kind {
                 TimerKind::ResizeSettle => {
+                    tracing::debug!(
+                        seq,
+                        active_seq = self.resize_seq,
+                        "Timer::ResizeSettle fired"
+                    );
                     if seq == self.resize_seq {
                         self.engine.schedule_all_pane_renders();
                         if let Some(pid) = self.engine.page_map().map(|m| m.pane_id) {
@@ -350,18 +358,22 @@ impl LeafApp {
                     self.apply_effects()
                 }
                 TimerKind::WhichKey => {
+                    tracing::trace!(seq, "Timer::WhichKey fired");
                     let _ = self.engine.on_which_key_timer(seq);
                     Task::none()
                 }
                 TimerKind::HoverGrace => {
+                    tracing::trace!(seq, "Timer::HoverGrace fired");
                     self.engine.on_hover_grace_timer(seq);
                     Task::none()
                 }
                 TimerKind::DiscordDebounce => {
+                    tracing::debug!(seq, "Timer::DiscordDebounce fired");
                     self.engine.on_discord_debounce_timer(seq);
                     Task::none()
                 }
                 TimerKind::SearchDebounce => {
+                    tracing::debug!(seq, "Timer::SearchDebounce fired");
                     self.engine.on_search_debounce_timer(seq);
                     Task::none()
                 }
@@ -382,7 +394,13 @@ impl LeafApp {
                 self.resolve_ipc_idle_if_ready();
                 task
             }
-            Message::FontLoaded(_) => Task::none(),
+            Message::FontLoaded(res) => {
+                match res {
+                    Ok(()) => tracing::debug!("custom font loaded into iced"),
+                    Err(err) => tracing::warn!(?err, "failed to load custom font into iced"),
+                }
+                Task::none()
+            }
             Message::HeaderMenuToggle => self.dispatch_command("view.settings_menu"),
             Message::SettingsAction(action) => {
                 let prev_font_path = self.engine.config().raw.theme.font_path.clone();
@@ -411,6 +429,7 @@ impl LeafApp {
             Message::OpenPath(path) => {
                 let slot = self.engine.active_slot();
                 if let Err(err) = self.engine.open_path_in_slot_auto(&path, slot) {
+                    tracing::warn!(path = %path.display(), %err, "failed to open path");
                     self.engine
                         .push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                 }
@@ -503,8 +522,14 @@ impl LeafApp {
             Message::IpcRequest(env) => self.handle_ipc_request(env),
             Message::IpcScreenshotCaptured(seq, shot) => {
                 if let Some((out_path, id, reply)) = self.pending_ipc_screenshots.remove(&seq) {
-                    if let Some(parent) = out_path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
+                    if let Some(parent) = out_path.parent()
+                        && let Err(err) = std::fs::create_dir_all(parent)
+                    {
+                        tracing::warn!(
+                            parent = %parent.display(),
+                            %err,
+                            "failed to create IPC screenshot parent directory"
+                        );
                     }
                     let resp = match leaf_core::buffer::save_rgba_png(
                         &out_path,
@@ -512,19 +537,32 @@ impl LeafApp {
                         shot.size.height,
                         &shot.rgba,
                     ) {
-                        Ok(()) => leaf_core::ipc::IpcResponse::ok(
-                            id,
-                            serde_json::json!({
-                                "ok": true,
-                                "path": out_path.display().to_string(),
-                                "width": shot.size.width,
-                                "height": shot.size.height,
-                            }),
-                        ),
-                        Err(err) => leaf_core::ipc::IpcResponse::err(id, -32603, err.to_string()),
+                        Ok(()) => {
+                            tracing::info!(
+                                path = %out_path.display(),
+                                width = shot.size.width,
+                                height = shot.size.height,
+                                "IPC screenshot saved"
+                            );
+                            leaf_core::ipc::IpcResponse::ok(
+                                id,
+                                serde_json::json!({
+                                    "ok": true,
+                                    "path": out_path.display().to_string(),
+                                    "width": shot.size.width,
+                                    "height": shot.size.height,
+                                }),
+                            )
+                        }
+                        Err(err) => {
+                            tracing::warn!(path = %out_path.display(), %err, "failed to save IPC screenshot");
+                            leaf_core::ipc::IpcResponse::err(id, -32603, err.to_string())
+                        }
                     };
-                    if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take() {
-                        let _ = tx.send(resp);
+                    if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take()
+                        && tx.send(resp).is_err()
+                    {
+                        tracing::warn!(seq, "IPC screenshot reply receiver dropped");
                     }
                 }
                 Task::none()
@@ -536,8 +574,10 @@ impl LeafApp {
                         id,
                         serde_json::json!({ "ok": true, "idle": idle, "timed_out": !idle }),
                     );
-                    if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take() {
-                        let _ = tx.send(resp);
+                    if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take()
+                        && tx.send(resp).is_err()
+                    {
+                        tracing::warn!(seq, "IPC wait_idle reply receiver dropped");
                     }
                 }
                 Task::none()
@@ -559,16 +599,30 @@ impl LeafApp {
             }
             #[cfg(feature = "qa-harness")]
             Message::ScreenshotCaptured(out_path, shot) => {
-                if let Some(parent) = out_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                if let Some(parent) = out_path.parent()
+                    && let Err(err) = std::fs::create_dir_all(parent)
+                {
+                    tracing::warn!(
+                        parent = %parent.display(),
+                        %err,
+                        "failed to create QA screenshot parent directory"
+                    );
                 }
-                if let Err(err) = leaf_core::buffer::save_rgba_png(
+                match leaf_core::buffer::save_rgba_png(
                     &out_path,
                     shot.size.width,
                     shot.size.height,
                     &shot.rgba,
                 ) {
-                    tracing::error!(path = %out_path.display(), %err, "failed to save screenshot");
+                    Ok(()) => tracing::info!(
+                        path = %out_path.display(),
+                        width = shot.size.width,
+                        height = shot.size.height,
+                        "QA screenshot saved"
+                    ),
+                    Err(err) => {
+                        tracing::error!(path = %out_path.display(), %err, "failed to save screenshot");
+                    }
                 }
                 self.engine.shutdown_flush();
                 iced::exit()

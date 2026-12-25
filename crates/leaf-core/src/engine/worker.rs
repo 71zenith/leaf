@@ -20,6 +20,11 @@ impl AppState {
                 // A stale slotmap id yields None, so generation needs no separate check.
                 let current_epoch = self.buffers.get(tile_id.buffer_id).map(|b| b.reload_epoch);
                 if current_epoch != Some(tile_id.reload_epoch) {
+                    tracing::trace!(
+                        ?tile_id,
+                        ?current_epoch,
+                        "dropping rendered tile with stale epoch"
+                    );
                     return;
                 }
                 // Drop rasters rendered against a stale page aspect: the same
@@ -36,6 +41,12 @@ impl AppState {
                                 && (tile_aspect - page_aspect).abs() / page_aspect > 0.05
                         });
                 if aspect_stale {
+                    tracing::debug!(
+                        ?tile_id,
+                        width,
+                        height,
+                        "dropping rendered tile with stale aspect ratio"
+                    );
                     // Suppress the failed tile only while unmeasured (PageMeasured
                     // clears it); after measurement, suppressing would strand a blank page.
                     let unmeasured = self
@@ -60,6 +71,7 @@ impl AppState {
                     .accept(tile_id, width, height, rgba, current_epoch)
                     == TileAcceptance::Rejected
                 {
+                    tracing::trace!(?tile_id, "tile cache rejected rendered tile");
                     return;
                 }
                 self.render_tracker.clear_tile_failure(&tile_id);
@@ -92,6 +104,11 @@ impl AppState {
                 self.render_tracker
                     .finish_measure(page_key, size.measured, self.clock.now());
                 if !size.measured {
+                    tracing::debug!(
+                        ?buffer_id,
+                        page_idx,
+                        "page measure probe returned unmeasured"
+                    );
                     return;
                 }
                 let mut size_changed = false;
@@ -112,6 +129,11 @@ impl AppState {
                     }
                 }
                 if aspect_changed {
+                    tracing::debug!(
+                        ?buffer_id,
+                        page_idx,
+                        "page aspect changed after measure; evicting tiles"
+                    );
                     // Cached rasters were resampled to the old aspect; the same TileId would keep the distortion.
                     self.tiles.evict_page(buffer_id, page_idx as u32);
                 }
@@ -143,6 +165,12 @@ impl AppState {
                 done,
             } => {
                 if search_gen != self.search.generation {
+                    tracing::trace!(
+                        ?buffer_id,
+                        search_gen,
+                        current_gen = self.search.generation,
+                        "dropping stale search progress"
+                    );
                     return;
                 }
                 // A pre-reload scan's hits must never mix into post-reload results (old positions).
@@ -151,9 +179,15 @@ impl AppState {
                     .get(buffer_id)
                     .is_some_and(|b| b.reload_epoch != reload_epoch)
                 {
+                    tracing::trace!(
+                        ?buffer_id,
+                        ?reload_epoch,
+                        "dropping pre-reload search progress"
+                    );
                     return;
                 }
                 if self.search.buffer_id != Some(buffer_id) {
+                    tracing::trace!(?buffer_id, active_search = ?self.search.buffer_id, "dropping search progress for inactive search buffer");
                     return;
                 }
                 // Monotonic within a generation: the panic-path event reports 0 and must not regress M/N.
@@ -230,8 +264,11 @@ impl AppState {
                     }
                 }
             }
-            WorkerEvent::SignalQuit => (),
+            WorkerEvent::SignalQuit => {
+                tracing::debug!("worker signaled quit");
+            }
             WorkerEvent::FileChangedOnDisk(path) => {
+                tracing::debug!(path = %path.display(), "file changed on disk");
                 if let Some(buffer_id) = self.buffers.find_by_canonical_path(&path)
                     && let Some(buffer) = self.buffers.get(buffer_id)
                     && let Some(mailbox) = self.worker_mailbox()
@@ -259,6 +296,7 @@ impl AppState {
                     let newer_pending = mailbox.has_newer_reload(buffer_id, seq);
                     mailbox.finish_reload(buffer_id, seq);
                     if newer_pending {
+                        tracing::debug!(?buffer_id, seq, "dropping superseded reload verification");
                         return;
                     }
                 }
@@ -266,13 +304,26 @@ impl AppState {
                     buffer_generation(b.id) == generation && b.reload_epoch == expected_epoch
                 });
                 if !matches {
+                    tracing::debug!(
+                        ?buffer_id,
+                        ?expected_epoch,
+                        seq,
+                        "dropping stale reload verification"
+                    );
                     return;
                 }
                 let reload_path = self.buffers.get(buffer_id).map(|b| b.path.clone());
                 if let Some(p) = reload_path {
                     self.record_epub_layout_cache(&p, &snapshot);
                 }
+                let pages = snapshot.page_sizes.len();
                 if let Some(new_epoch) = self.buffers.apply_reload_snapshot(buffer_id, snapshot) {
+                    tracing::info!(
+                        ?buffer_id,
+                        ?new_epoch,
+                        pages,
+                        "applied verified buffer reload"
+                    );
                     self.finish_buffer_reload(buffer_id, new_epoch, 0);
                 }
             }
@@ -288,6 +339,7 @@ impl AppState {
                     .get(&pane_id)
                     .is_some_and(|(seq, _, _)| *seq == request_seq);
                 if !matches {
+                    tracing::debug!(?pane_id, path = %path.display(), request_seq, "dropping stale DocumentOpened event");
                     return;
                 }
                 let (_, _, jump_origin) = self
@@ -296,10 +348,12 @@ impl AppState {
                     .expect("checked pending open");
                 let pending_page_spec = self.pending_page_spec_by_pane.remove(&pane_id);
                 let Some(target_slot) = self.slot_for_pane_id(pane_id) else {
+                    tracing::debug!(?pane_id, path = %path.display(), "dropping DocumentOpened for closed pane");
                     return;
                 };
                 match result {
                     Ok(snapshot) => {
+                        tracing::info!(path = %path.display(), ?target_slot, pages = snapshot.page_sizes.len(), "async document opened");
                         self.record_epub_layout_cache(&path, &snapshot);
                         self.attach_snapshot_in_slot(path, snapshot, None, target_slot);
                         if let Some(origin) = jump_origin {
@@ -323,6 +377,7 @@ impl AppState {
                         }
                     }
                     Err(OpenFailure::PasswordRequired) => {
+                        tracing::info!(path = %path.display(), ?target_slot, "async open requires password");
                         self.open_password_picker(
                             path,
                             target_slot,
@@ -331,6 +386,7 @@ impl AppState {
                         );
                     }
                     Err(OpenFailure::Other(err)) => {
+                        tracing::error!(path = %path.display(), ?target_slot, %err, "async document open failed");
                         self.push_toast(NotifySeverity::Error, "Open failed", err);
                     }
                 }
@@ -348,6 +404,7 @@ impl AppState {
                 // Out-of-order completions: an older pipe finishing after a newer one
                 // must not clear the newer pipe's status or overwrite its result card.
                 if seq != 0 && seq <= self.pipe_finished_seq {
+                    tracing::debug!(pipe = %name, seq, finished_seq = self.pipe_finished_seq, "dropping out-of-order PipeFinished event");
                     return;
                 }
                 if seq != 0 {
@@ -365,11 +422,14 @@ impl AppState {
                     .as_ref()
                     .is_some_and(|(_, aseq)| seq < *aseq)
                 {
+                    tracing::debug!(pipe = %name, seq, "dropping superseded PipeFinished event");
                     return;
                 }
                 if let Some(err) = error_msg {
+                    tracing::error!(pipe = %name, seq, %err, "pipe command failed");
                     self.push_toast(NotifySeverity::Error, title, err);
                 } else if let Some(stdout) = stdout_text {
+                    tracing::debug!(pipe = %name, seq, output_mode = %output_mode, stdout_len = stdout.len(), "pipe command finished");
                     match output_mode.as_str() {
                         "toast" => {
                             let summary: String =
@@ -406,10 +466,17 @@ impl AppState {
             } => {
                 // Concurrent reloads may finish out of order: only the newest snapshot applies.
                 if seq < self.library_applied_seq {
+                    tracing::debug!(
+                        ?pane_id,
+                        seq,
+                        applied_seq = self.library_applied_seq,
+                        "dropping out-of-order LibraryLoaded event"
+                    );
                     return;
                 }
                 self.library_applied_seq = seq;
                 if let Some(err) = error {
+                    tracing::warn!(?pane_id, seq, %err, "calibre library query failed");
                     // Transient query failure (locked db, flaky fs): keep the loaded books
                     // instead of wiping every Calibre section for the session.
                     self.push_toast(NotifySeverity::Warn, "Calibre query warning", err);
@@ -423,6 +490,7 @@ impl AppState {
                     }
                     return;
                 }
+                let calibre_count = calibre_books.len();
                 self.last_calibre_books = calibre_books;
                 // Reload invalidates covers + failures so a replaced cover.jpg cannot serve a stale raster.
                 self.invalidate_covers();
@@ -430,6 +498,13 @@ impl AppState {
                     self.last_calibre_books.clone(),
                     &self.saved_docs,
                     &self.analytics,
+                );
+                tracing::info!(
+                    ?pane_id,
+                    seq,
+                    calibre_count,
+                    items = items.len(),
+                    "library loaded"
                 );
                 for pane in self.layout.iter_mut() {
                     if let Some(lib) = pane.library_mut() {
@@ -449,6 +524,11 @@ impl AppState {
                 rgba,
             } => {
                 if generation != self.cover_gen {
+                    tracing::trace!(
+                        generation,
+                        current_gen = self.cover_gen,
+                        "dropping stale CoverReady event"
+                    );
                     return;
                 }
                 let _evicted = self.cover_cache.insert(
@@ -502,6 +582,7 @@ impl AppState {
                             });
                     }
                     Err(err) => {
+                        tracing::error!(?pane_id, %err, "image copy worker failed");
                         self.push_toast(NotifySeverity::Warn, "Image copy failed", err);
                     }
                 }
@@ -515,8 +596,10 @@ impl AppState {
                 error,
             } => {
                 if let Some(err) = error {
+                    tracing::error!(label = %label, %err, "background task failed");
                     self.push_toast(NotifySeverity::Error, format!("{label} failed"), err);
                 } else if let Some(zip_path) = dict_zip {
+                    tracing::info!(label = %label, path = %zip_path.display(), "dictionary archive downloaded; starting import");
                     self.push_toast(
                         NotifySeverity::Ok,
                         format!("{label} downloaded"),
@@ -535,8 +618,10 @@ impl AppState {
                 error,
             } => {
                 if let Some(err) = error {
+                    tracing::error!(url = %url, ?slot, %err, "remote document download failed");
                     self.push_toast(NotifySeverity::Error, "Remote open failed", err);
                 } else if let Err(err) = self.open_path_in_slot_auto(&path, slot) {
+                    tracing::error!(url = %url, path = %path.display(), ?slot, %err, "failed to open downloaded remote document");
                     self.push_toast(
                         NotifySeverity::Error,
                         format!("Failed to open {url}"),
@@ -551,6 +636,7 @@ impl AppState {
                 for res in results {
                     match res {
                         Ok(summary) => {
+                            tracing::info!(title = %summary.title, entries = summary.entry_count, "dictionary imported");
                             self.push_toast(
                                 NotifySeverity::Ok,
                                 "Dictionary imported",
@@ -561,6 +647,7 @@ impl AppState {
                             );
                         }
                         Err(err) => {
+                            tracing::error!(%err, "dictionary import failed");
                             self.push_toast(NotifySeverity::Error, "Dict import failed", err);
                         }
                     }
@@ -578,6 +665,7 @@ impl AppState {
                     .get(version.buffer_id)
                     .is_some_and(|b| b.reload_epoch == version.epoch);
                 if !is_current {
+                    tracing::trace!(?version, page_idx, "dropping stale PageMetadataReady event");
                     return;
                 }
                 let key = crate::buffer::PageKey::new(version, page_idx);

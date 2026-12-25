@@ -85,10 +85,17 @@ impl AppState {
         let origin = (pane.buffer_id, pane.anchor, pane.active_page);
         let (mru_buffers, bookmarks) = self.build_picker_lists();
         let dicts = if source == PickerSource::Dicts {
-            crate::dict::list_dictionaries(&self.xdg.dicts_db()).unwrap_or_default()
+            match crate::dict::list_dictionaries(&self.xdg.dicts_db()) {
+                Ok(list) => list,
+                Err(err) => {
+                    tracing::warn!(%err, "failed to list dictionaries for picker");
+                    Vec::new()
+                }
+            }
         } else {
             Vec::new()
         };
+        tracing::debug!(?source, "opening picker");
         let ctx = self.picker_context(&mru_buffers, &bookmarks, &dicts);
         let mut picker = PickerState::open(source, &ctx, origin);
         if source.is_search() && !self.search.query.is_empty() {
@@ -130,7 +137,13 @@ impl AppState {
         if let Some(picker_ref) = &mut picker {
             let (mru_buffers, bookmarks) = self.build_picker_lists();
             let dicts = if picker_ref.source == PickerSource::Dicts {
-                crate::dict::list_dictionaries(&self.xdg.dicts_db()).unwrap_or_default()
+                match crate::dict::list_dictionaries(&self.xdg.dicts_db()) {
+                    Ok(list) => list,
+                    Err(err) => {
+                        tracing::warn!(%err, "failed to list dictionaries while updating picker");
+                        Vec::new()
+                    }
+                }
             } else {
                 Vec::new()
             };
@@ -385,6 +398,7 @@ impl AppState {
                 if let Some(buffer) = self.buffers.get(buffer_id) {
                     let path = buffer.path.clone();
                     if let Err(err) = self.open_path_in_slot_with_prompt(&path, target_slot, None) {
+                        tracing::error!(path = %path.display(), ?target_slot, %err, "picker buffer switch failed");
                         self.push_toast(
                             NotifySeverity::Error,
                             "Buffer switch failed",
@@ -401,6 +415,7 @@ impl AppState {
             }
             PickerPayload::RecentFile(path) => {
                 if let Err(err) = self.open_path_on_worker_in_slot(&path, target_slot) {
+                    tracing::error!(path = %path.display(), ?target_slot, %err, "picker recent file open failed");
                     self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                 }
             }
@@ -460,12 +475,18 @@ impl AppState {
             }
             PickerPayload::Theme(name) => {
                 self.config.raw.theme.name = name.clone();
-                if let Some(raw) = crate::config::theme::builtin_theme_toml(&name)
-                    && let Ok(parsed) = toml::from_str::<crate::config::Base16ThemeRaw>(raw)
-                {
-                    self.config.raw.theme.palette = parsed.clone();
-                    self.config.palette = crate::config::ThemePalette::from_raw(&parsed);
+                if let Some(raw) = crate::config::theme::builtin_theme_toml(&name) {
+                    match toml::from_str::<crate::config::Base16ThemeRaw>(raw) {
+                        Ok(parsed) => {
+                            self.config.raw.theme.palette = parsed.clone();
+                            self.config.palette = crate::config::ThemePalette::from_raw(&parsed);
+                        }
+                        Err(err) => {
+                            tracing::warn!(theme = %name, %err, "failed to parse builtin theme TOML");
+                        }
+                    }
                 }
+                tracing::info!(theme = %name, "switched theme");
                 self.push_toast(NotifySeverity::Ok, "Theme switched", name);
             }
             PickerPayload::Keymap(inv) => {

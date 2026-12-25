@@ -29,9 +29,20 @@ impl Ord for TotalF64 {
     }
 }
 
+fn parse_doc_format_or_pdf(doc: &SavedDocState) -> DocFormat {
+    parse_doc_format(&doc.format).unwrap_or_else(|| {
+        tracing::warn!(
+            path = %doc.canonical_path.display(),
+            format = %doc.format,
+            "unknown stored document format; defaulting to PDF"
+        );
+        DocFormat::Pdf
+    })
+}
+
 fn progress_for_saved_doc(doc: &SavedDocState, covered_map: &HashMap<PathBuf, [usize; 3]>) -> f32 {
     if doc.total_pages > 0 {
-        let format_slot = match parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf) {
+        let format_slot = match parse_doc_format_or_pdf(doc) {
             DocFormat::Pdf => 0,
             DocFormat::Epub => 1,
             DocFormat::Cbz => 2,
@@ -149,7 +160,7 @@ pub fn build_library_items_and_sections(
         let mut local_indices = Vec::with_capacity(local_docs.len());
         for doc in local_docs {
             let idx = items.len();
-            let fmt = parse_doc_format(&doc.format).unwrap_or(DocFormat::Pdf);
+            let fmt = parse_doc_format_or_pdf(doc);
             let prog = progress_for_saved_doc(doc, &covered_map);
             items.push(LibraryItem::new(
                 local_book_key(&doc.canonical_path),
@@ -171,5 +182,10 @@ pub fn build_library_items_and_sections(
         });
     }
 
+    tracing::debug!(
+        items = items.len(),
+        sections = sections.len(),
+        "built library index"
+    );
     (items, sections)
 }

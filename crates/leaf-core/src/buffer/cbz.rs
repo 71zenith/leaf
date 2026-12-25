@@ -27,13 +27,15 @@ pub(crate) fn remap_page_index(remap: Option<&[usize]>, logical_page: usize) -> 
 /// decoding), mirroring MuPDF's `mucbz.c` order while filtering junk and sorting with `natord`.
 pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
     let mupdf_names = read_mupdf_entry_names(path)?;
-    let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(mupdf_names.len());
+    let total_entries = mupdf_names.len();
+    let mut mupdf_entries: Vec<(Vec<u8>, String)> = Vec::with_capacity(total_entries);
     for raw in mupdf_names {
         let name = String::from_utf8_lossy(&raw).into_owned();
         if has_cbz_image_ext(&name) {
             mupdf_entries.push((raw, name));
         }
     }
+    let image_entries = mupdf_entries.len();
 
     // Mirror MuPDF's `cbz_create_page_list` order so each entry's internal page index is exact.
     mupdf_entries.sort_by(|a, b| mupdf_cbz_strnatcmp_bytes(&a.0, &b.0));
@@ -44,17 +46,34 @@ pub fn build_cbz_page_remap(path: &Path) -> Result<CbzIndex> {
         .map(|(mupdf_page_idx, (raw, name))| (mupdf_page_idx, raw, name))
         .filter(|(_, _, name)| !is_junk_cbz_entry(name))
         .collect();
+    let filtered = image_entries.saturating_sub(clean.len());
 
     clean.sort_by(|a, b| {
         natord::compare_ignore_case(&a.2, &b.2).then_with(|| raw_name_tiebreak(&a.1, &b.1))
     });
 
     if clean.is_empty() {
+        tracing::warn!(
+            path = %path.display(),
+            total_entries,
+            image_entries,
+            filtered,
+            "CBZ archive contains no valid comic image entries"
+        );
         return Err(LeafError::UnsupportedDocument(format!(
             "No comic image entries found in {}",
             path.display()
         )));
     }
+
+    tracing::debug!(
+        path = %path.display(),
+        total_entries,
+        image_entries,
+        filtered,
+        pages = clean.len(),
+        "built CBZ page remap"
+    );
 
     let page_remap: Vec<usize> = clean
         .iter()
@@ -221,11 +240,25 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
     let mut names = Vec::with_capacity((count as usize).min(4096));
     let mut extra = Vec::new();
     reader.seek(SeekFrom::Start(cd_offset))?;
-    for _ in 0..count {
+    for idx in 0..count {
         let mut header = [0u8; 46];
-        if reader.read_exact(&mut header).is_err()
-            || u32::from_le_bytes([header[0], header[1], header[2], header[3]]) != 0x0201_4b50
-        {
+        if let Err(err) = reader.read_exact(&mut header) {
+            tracing::warn!(
+                path = %path.display(),
+                entry_idx = idx,
+                expected = count,
+                %err,
+                "truncated CBZ central directory header; stopping scan"
+            );
+            break;
+        }
+        if u32::from_le_bytes([header[0], header[1], header[2], header[3]]) != 0x0201_4b50 {
+            tracing::warn!(
+                path = %path.display(),
+                entry_idx = idx,
+                expected = count,
+                "unexpected CBZ central directory signature; stopping scan"
+            );
             break;
         }
         let flags = u16::from_le_bytes([header[8], header[9]]);
