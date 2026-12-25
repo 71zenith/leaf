@@ -23,7 +23,7 @@ use crate::theme::{UiTheme, to_iced_color};
 use crate::viewport::{SharedGpuSync, ViewportInteraction};
 use crate::widgets::float::{FloatMessages, FloatViewport, floating_surface_card};
 use crate::widgets::header::{header_bar, pane_top_progress_strip};
-use crate::widgets::library::{LibraryAssets, library_pane_view};
+use crate::widgets::library::{LibraryAssets, LibraryHints, library_pane_view};
 use crate::widgets::notify::notification_stack;
 use crate::widgets::picker::{PickerFrame, PickerMessages, picker_modal};
 use crate::widgets::solid_fill;
@@ -33,6 +33,7 @@ mod boot;
 mod document_view;
 mod effects;
 mod keyboard;
+mod page_map;
 mod panes;
 mod statusline;
 mod theme_build;
@@ -95,6 +96,7 @@ pub enum Message {
     Noop,
     LibraryFocusPane(PaneId),
     LibraryClickItem(PaneId, String),
+    PageMapJump(u32),
     #[cfg(feature = "qa-harness")]
     TakeScreenshot(PathBuf),
     #[cfg(feature = "qa-harness")]
@@ -458,6 +460,10 @@ impl LeafApp {
                 self.focus_pane_by_id(pid);
                 Task::none()
             }
+            Message::PageMapJump(page_idx) => {
+                self.engine.page_map_jump_to(page_idx);
+                self.apply_effects()
+            }
             Message::LibraryClickItem(pid, key) => {
                 self.focus_pane_by_id(pid);
                 self.engine.on_library_item_click(pid, &key);
@@ -615,10 +621,8 @@ impl LeafApp {
                     .height(Length::Fill)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center)
-                    .style(move |_| container::Style {
-                        background: Some(iced::Background::Color(wash)),
-                        border: crate::theme::sharp_border(accent, (hairline * 2.0).max(2.0)),
-                        ..Default::default()
+                    .style(move |_| {
+                        crate::widgets::sharp_card_style(wash, accent, (hairline * 2.0).max(2.0))
                     })
                     ._boxed(),
             );
@@ -714,6 +718,13 @@ impl LeafApp {
                         layers.extend(self.view_link_hint_badges(ui, pane, layout, hints));
                     }
                     if is_active
+                        && self.engine.mode() == InputMode::PageMap
+                        && let Some(map) = self.engine.page_map()
+                        && map.pane_id == pane.id
+                    {
+                        layers.push(self.view_page_map(ui, pane, buffer, map));
+                    }
+                    if is_active
                         && self.engine.mode() == InputMode::Magnify
                         && let Some(magnify) = &self.engine.magnify()
                         && let Some(lens) =
@@ -724,11 +735,12 @@ impl LeafApp {
                     layers
                 }
                 (PaneContent::Library(library), _, _) => {
-                    let lib_hints: Option<std::collections::HashMap<String, String>> = self
+                    let active_hints = self
                         .engine
                         .link_hints()
                         .as_ref()
-                        .filter(|h| h.pane_id == pane.id)
+                        .filter(|h| h.pane_id == pane.id);
+                    let lib_hints: Option<std::collections::HashMap<String, String>> = active_hints
                         .map(|h| {
                             h.matching_items()
                                 .filter_map(|it| {
@@ -738,6 +750,7 @@ impl LeafApp {
                                 })
                                 .collect()
                         });
+                    let typed = active_hints.map_or("", |h| h.typed.as_str());
                     vec![library_pane_view(
                         ui,
                         pane.id,
@@ -746,7 +759,9 @@ impl LeafApp {
                         LibraryAssets {
                             format_priority: &self.engine.config().raw.calibre.format_priority,
                             covers: &self.cover_handles,
-                            hints: lib_hints.as_ref(),
+                            hints: lib_hints
+                                .as_ref()
+                                .map(|labels| LibraryHints { typed, labels }),
                         },
                         Message::LibraryClickItem,
                         Message::LibraryFocusPane(pane.id),

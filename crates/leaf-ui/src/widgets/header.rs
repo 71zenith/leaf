@@ -242,3 +242,27 @@ pub fn pane_top_progress_strip<'a, M: 'a>(
     }
     ._boxed()
 }
+
+/// Compact flat progress bar strip backed by the same `ProgressBarWidget` used
+/// under the pane header (without chapter ticks).
+pub fn simple_progress_bar<'a, M: 'a>(
+    theme: &UiTheme,
+    progress: f32,
+    accent: iced::Color,
+    track: iced::Color,
+) -> Element<'a, M> {
+    ProgressBarWidget {
+        height: theme.progress_bar_height(),
+        hairline: theme.hairline(),
+        has_buffer: true,
+        progress,
+        ticks: Vec::new(),
+        track_color: track,
+        fill_color: accent,
+        tick_past_color: accent,
+        tick_future_color: track,
+        idle_rule_color: track,
+        idle_bg_color: track,
+    }
+    ._boxed()
+}

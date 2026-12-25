@@ -529,7 +529,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
     let row_h = theme.picker_row_height();
 
     let background = to_iced_color(palette.base01);
-    let active_background = to_iced_color(palette.base02);
+    let active_background = theme.selection_bg();
     let border_color = to_iced_color(palette.border_strong);
     let divider_color = to_iced_color(palette.base03);
     let prompt_color = to_iced_color(palette.base06);

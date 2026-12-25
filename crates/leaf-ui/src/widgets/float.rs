@@ -67,11 +67,9 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let palette = &ui.palette;
     let hairline = ui.hairline();
     let font = ui.font();
-    let bold_font = ui.bold_font();
     let background = to_iced_color(palette.base01);
     let border_color = to_iced_color(palette.border_strong);
     let sep_color = to_iced_color(palette.base03);
-    let title_color = to_iced_color(palette.base05);
     let body_color = to_iced_color(palette.base05);
 
     let [float_x, float_y, float_w, float_h] =
@@ -87,60 +85,17 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
         FloatPayload::StatsCard { .. } => Some("j/k q"),
         FloatPayload::PdfLinkPeek { .. } => None,
     };
-    let hint_reserve = header_hint
-        .map(|h| (h.chars().count() + 2) as f32 * ui.char_advance(ui.sizes.caption))
-        .unwrap_or(0.0);
-    let max_header_chars = ((inner_w - SPACING_MD * 2.0 - hint_reserve).max(40.0)
-        / ui.char_advance(ui.sizes.overlay))
-    .floor()
-    .max(8.0) as usize;
-    let header_title = super::truncate_ellipsis(&float_state.title(), max_header_chars);
-    let mut header_row = row![
-        text(header_title)
-            .font(bold_font)
-            .size(ui.sizes.overlay)
-            .color(title_color)
-            .wrapping(text::Wrapping::None)
-            ._boxed(),
-        space::horizontal().width(Length::Fill)._boxed(),
-    ]
-    .align_y(Vertical::Center)
-    .width(Length::Fill);
-    if let Some(hint) = header_hint {
-        header_row = header_row.push(
-            text(hint)
-                .font(font)
-                .size(ui.sizes.caption)
-                .color(to_iced_color(palette.base04))
-                .wrapping(text::Wrapping::None)
-                ._boxed(),
-        );
-    }
-    let header = container(header_row)
-        .width(Length::Fill)
-        .height(Length::Fixed(header_h))
-        .padding([0.0, SPACING_MD])
-        .align_y(Vertical::Center)
-        .clip(true);
+    let header = super::surface_header(
+        ui,
+        &float_state.title(),
+        header_hint,
+        header_h,
+        SPACING_MD,
+        None,
+        inner_w,
+    );
 
     let header_div = super::hairline_h(sep_color, hairline);
-
-    // 2px vertical scroll-position hairline on the right inner edge of overflowing floats.
-    let with_scroll_hairline = |content: Element<'a, M>,
-                                scroll_line: usize,
-                                visible: usize,
-                                total: usize|
-     -> Element<'a, M> {
-        super::with_scroll_hairline(
-            content,
-            scroll_line,
-            visible,
-            total,
-            Length::Fill,
-            to_iced_color(palette.base02),
-            to_iced_color(palette.base04),
-        )
-    };
 
     let body: Element<'a, M> = match &float_state.payload {
         FloatPayload::PdfLinkPeek {
@@ -161,45 +116,37 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             let uv_x = (*norm_x - uv_w * 0.5).clamp(0.0, 1.0 - uv_w);
             let uv_y = (*norm_y - uv_h * 0.5).clamp(0.0, 1.0 - uv_h);
             let frame_rgba = palette.page_frame.to_array();
-            let program = ViewportProgram {
-                pane_id: float_state.pane_id,
-                interactive: false,
-                is_focused: false,
-                over_link: false,
-                is_region_select: false,
-                void_color: palette.base01,
-                dark_paper: palette.dark_paper,
-                dark_ink: palette.base05,
-                sepia_paper: palette.sepia_paper,
-                sepia_ink: palette.sepia_ink,
-                wheel_scroll_px,
-                wheel_zoom_step,
-                pages: vec![DrawPageQuad {
-                    tile_id: peek_tile_id,
-                    rect: Rectangle {
-                        x: 0.0,
-                        y: 0.0,
-                        width: inner_w,
-                        height: body_h,
-                    },
-                    uv_rect: [uv_x, uv_y, uv_w, uv_h],
-                    shader_mode: pane_shader,
-                }],
-                frame_rects: vec![DrawSolidRect {
-                    rect: Rectangle {
-                        x: 0.0,
-                        y: 0.0,
-                        width: inner_w,
-                        height: body_h,
-                    },
-                    color: frame_rgba,
-                    border_color: None,
-                }],
-                overlay_rects: Vec::new(),
+            let mut program = ViewportProgram::from_palette(
+                float_state.pane_id,
+                palette,
+                palette.base01,
                 gpu_sync,
                 modifiers,
-                on_interaction: on_viewport,
-            };
+                on_viewport,
+            );
+            program.wheel_scroll_px = wheel_scroll_px;
+            program.wheel_zoom_step = wheel_zoom_step;
+            program.pages = vec![DrawPageQuad {
+                tile_id: peek_tile_id,
+                rect: Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: inner_w,
+                    height: body_h,
+                },
+                uv_rect: [uv_x, uv_y, uv_w, uv_h],
+                shader_mode: pane_shader,
+            }];
+            program.frame_rects = vec![DrawSolidRect {
+                rect: Rectangle {
+                    x: 0.0,
+                    y: 0.0,
+                    width: inner_w,
+                    height: body_h,
+                },
+                color: frame_rgba,
+                border_color: None,
+            }];
             container(shader(program).width(Length::Fill).height(Length::Fill))
                 .width(Length::Fill)
                 .height(Length::Fixed(body_h))
@@ -213,8 +160,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             jump_target,
             ..
         } => {
-            let start = (*scroll_line).min(lines.len());
-            let end = (start + *visible_lines).min(lines.len());
+            let (start, end) = super::scroll_window(*scroll_line, *visible_lines, lines.len());
             let visible = if lines.is_empty() {
                 if jump_target.is_some() {
                     full_text.clone()
@@ -234,7 +180,15 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             .height(Length::Shrink)
             .padding([SPACING_SM, SPACING_MD])
             ._boxed();
-            with_scroll_hairline(content, *scroll_line, *visible_lines, lines.len())
+            super::with_scroll_hairline(
+                content,
+                *scroll_line,
+                *visible_lines,
+                lines.len(),
+                Length::Fill,
+                to_iced_color(palette.base02),
+                to_iced_color(palette.base04),
+            )
         }
         FloatPayload::SettingsMenu {
             selected,
@@ -365,7 +319,7 @@ fn float_settings_body<'a, M: Clone + 'static>(
     let section_color = to_iced_color(palette.base04);
     let value_color = to_iced_color(palette.base0d);
     let divider_color = to_iced_color(palette.base03);
-    let button_bg = to_iced_color(palette.base02);
+    let button_bg = ui.selection_bg();
     // Selected row uses emphasis (base06), not the blue reserved for values/links.
     let selected_color = to_iced_color(palette.base06);
     let hairline = ui.hairline();
@@ -376,18 +330,8 @@ fn float_settings_body<'a, M: Clone + 'static>(
             .width(Length::Fill)
             ._boxed()
     };
-    let make_section_header = |title: &'static str| {
-        container(
-            text(title)
-                .font(bold_font)
-                .size(ui.sizes.caption)
-                .color(section_color)
-                .wrapping(text::Wrapping::None),
-        )
-        .padding([SPACING_XS, SPACING_MD])
-        .width(Length::Fill)
-        ._boxed()
-    };
+    let make_section_header =
+        |title: &'static str| super::section_label(ui, title, section_color, SPACING_MD);
     let make_btn = make_card_btn;
 
     // Window rows around `selected` so short panes/splits never clip the active row.
@@ -683,9 +627,7 @@ fn float_stats_body<'a, M: Clone + 'static>(
         }
     }
     const VISIBLE: usize = 12;
-    let max_scroll = flat_lines.len().saturating_sub(VISIBLE);
-    let start = (*scroll_line).min(max_scroll);
-    let end = (start + VISIBLE).min(flat_lines.len());
+    let (start, end) = super::scroll_window(*scroll_line, VISIBLE, flat_lines.len());
 
     let mut col = column![].spacing(SPACING_XS).width(Length::Fill);
     for (div_before, header_opt, k, v) in &flat_lines[start..end] {
@@ -810,9 +752,7 @@ fn float_dict_body<'a, M: Clone + 'static>(
         .max(20.0) as usize;
 
     let (lines, _starts) = build_dict_render_lines(result, wrap_cols);
-    let max_scroll = lines.len().saturating_sub(FLOAT_VISIBLE_DICT_LINES);
-    let start = (*scroll_line).min(max_scroll);
-    let end = (start + FLOAT_VISIBLE_DICT_LINES).min(lines.len());
+    let (start, end) = super::scroll_window(*scroll_line, FLOAT_VISIBLE_DICT_LINES, lines.len());
 
     let mut list_column = column![].spacing(3.0).width(Length::Fill);
     for line in &lines[start..end] {

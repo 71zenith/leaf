@@ -1,11 +1,12 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Renderer as _, Shell, renderer};
+use iced::alignment::{Horizontal, Vertical};
 use iced::mouse;
-use iced::widget::{container, row, space};
+use iced::widget::{container, row, space, text};
 use iced::{Background, Color, Element, Event, Length, Rectangle, Size};
 
-use crate::theme::sharp_border;
+use crate::theme::{SPACING_MD, SPACING_XS, UiTheme, sharp_border, to_iced_color};
 
 pub mod float;
 pub mod header;
@@ -126,6 +127,16 @@ pub fn solid_fill(color: Color) -> container::Style {
     }
 }
 
+/// Clamp a scroll offset into `0..total` for a viewport of `visible` rows,
+/// returning `(start, end)` indices.
+#[inline]
+pub fn scroll_window(scroll: usize, visible: usize, total: usize) -> (usize, usize) {
+    let max_scroll = total.saturating_sub(visible);
+    let start = scroll.min(max_scroll);
+    let end = (start + visible).min(total);
+    (start, end)
+}
+
 /// Flat card fill with a sharp (0px-radius) border.
 pub fn sharp_card_style(background: Color, border: Color, width: f32) -> container::Style {
     container::Style {
@@ -133,6 +144,87 @@ pub fn sharp_card_style(background: Color, border: Color, width: f32) -> contain
         border: sharp_border(border, width),
         ..Default::default()
     }
+}
+
+/// Transparent container with a sharp (0px-radius) border.
+pub fn sharp_outline_style(border: Color, width: f32) -> container::Style {
+    container::Style {
+        border: sharp_border(border, width),
+        ..Default::default()
+    }
+}
+
+/// Slim header bar with bold title on the left and optional muted key hint on
+/// the right, shared by floating cards and the page map overlay.
+pub fn surface_header<'a, M: 'a>(
+    ui: &UiTheme,
+    title: &str,
+    hint: Option<&str>,
+    height: f32,
+    pad_h: f32,
+    background: Option<Color>,
+    inner_w: f32,
+) -> Element<'a, M> {
+    let palette = &ui.palette;
+    let hint_reserve = hint
+        .map(|h| (h.chars().count() + 2) as f32 * ui.char_advance(ui.sizes.caption))
+        .unwrap_or(0.0);
+    let max_header_chars = ((inner_w - SPACING_MD * 2.0 - hint_reserve).max(40.0)
+        / ui.char_advance(ui.sizes.overlay))
+    .floor()
+    .max(8.0) as usize;
+    let header_title = truncate_ellipsis(title, max_header_chars);
+    let mut header_row = row![
+        text(header_title)
+            .font(ui.bold_font())
+            .size(ui.sizes.overlay)
+            .color(to_iced_color(palette.base06))
+            .wrapping(text::Wrapping::None)
+            ._boxed(),
+        space::horizontal().width(Length::Fill)._boxed(),
+    ]
+    .align_y(Vertical::Center)
+    .width(Length::Fill);
+    if let Some(h) = hint {
+        header_row = header_row.push(
+            text(h.to_owned())
+                .font(ui.font())
+                .size(ui.sizes.caption)
+                .color(to_iced_color(palette.base04))
+                .wrapping(text::Wrapping::None)
+                ._boxed(),
+        );
+    }
+    let mut c = container(header_row)
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .padding([0.0, pad_h])
+        .align_x(Horizontal::Left)
+        .align_y(Vertical::Center)
+        .clip(true);
+    if let Some(bg) = background {
+        c = c.style(move |_| solid_fill(bg));
+    }
+    c._boxed()
+}
+
+/// Compact bold caption section label with horizontal padding.
+pub fn section_label<'a, M: 'a>(
+    ui: &UiTheme,
+    title: &'static str,
+    color: Color,
+    pad_h: f32,
+) -> Element<'a, M> {
+    container(
+        text(title)
+            .font(ui.bold_font())
+            .size(ui.sizes.caption)
+            .color(color)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([SPACING_XS, pad_h])
+    .width(Length::Fill)
+    ._boxed()
 }
 
 /// Crisp physical `1px` horizontal hairline rule.
@@ -144,31 +236,52 @@ pub fn hairline_h<'a, M: 'a>(color: Color, hairline: f32) -> Element<'a, M> {
         ._boxed()
 }
 
-/// Two-tone sharp progress bar strip with pixel-rounded active fill.
-pub fn progress_bar_strip<'a, M: 'a>(
-    progress: f32,
-    total_w: f32,
-    height: f32,
-    accent: Color,
-    track: Color,
+/// Shared link-hint badge used by both document links and library cards/rows so
+/// colors, typography, padding, and typed-prefix dimming stay identical.
+pub fn link_hint_badge<'a, M: 'a>(
+    ui: &UiTheme,
+    label: &str,
+    typed: &str,
+    is_external: bool,
 ) -> Element<'a, M> {
-    let segment = move |color: Color, width: Length| {
-        container(space::horizontal().height(Length::Fixed(height)))
-            .width(width)
-            .height(Length::Fixed(height))
-            .style(move |_| solid_fill(color))
-    };
-    let fill_w = (total_w.max(0.0) * progress.clamp(0.0, 1.0)).round();
-    if fill_w > 0.0 {
-        row![
-            segment(accent, Length::Fixed(fill_w)),
-            segment(track, Length::Fill),
-        ]
-        .width(Length::Fill)
-        ._boxed()
+    let palette = &ui.palette;
+    let size = ui.sizes.chrome;
+    let hairline = ui.hairline();
+    let background = to_iced_color(palette.base01);
+    let border_color = to_iced_color(if is_external {
+        palette.base0d
     } else {
-        segment(track, Length::Fill)._boxed()
+        palette.base0a
+    });
+    let typed_color = to_iced_color(palette.base04);
+    let badge_height = (size * 1.55).round().max(18.0);
+    let (typed_part, remaining_part) = match label.strip_prefix(typed) {
+        Some(rest) => (typed, rest),
+        None => ("", label),
+    };
+    let mut label_row = row![].align_y(Vertical::Center);
+    if !typed_part.is_empty() {
+        label_row = label_row.push(
+            text(typed_part.to_owned())
+                .font(ui.font())
+                .size(size)
+                .color(typed_color)
+                .wrapping(text::Wrapping::None),
+        );
     }
+    label_row = label_row.push(
+        text(remaining_part.to_owned())
+            .font(ui.bold_font())
+            .size(size)
+            .color(border_color)
+            .wrapping(text::Wrapping::None),
+    );
+    container(label_row)
+        .height(Length::Fixed(badge_height))
+        .padding([0.0, SPACING_XS])
+        .align_y(Vertical::Center)
+        .style(move |_| sharp_card_style(background, border_color, hairline))
+        ._boxed()
 }
 
 struct ClipLayer<'a, M> {

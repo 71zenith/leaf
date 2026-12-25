@@ -134,6 +134,39 @@ pub struct ViewportProgram<M> {
     pub on_interaction: fn(ViewportInteraction) -> M,
 }
 
+impl<M> ViewportProgram<M> {
+    /// Build a non-interactive program pre-populated with palette shader colors.
+    pub fn from_palette(
+        pane_id: PaneId,
+        palette: &leaf_core::config::ThemePalette,
+        void_color: RgbColor,
+        gpu_sync: SharedGpuSync,
+        modifiers: iced::keyboard::Modifiers,
+        on_interaction: fn(ViewportInteraction) -> M,
+    ) -> Self {
+        Self {
+            pane_id,
+            interactive: false,
+            is_focused: false,
+            over_link: false,
+            is_region_select: false,
+            void_color,
+            dark_paper: palette.dark_paper,
+            dark_ink: palette.base05,
+            sepia_paper: palette.sepia_paper,
+            sepia_ink: palette.sepia_ink,
+            wheel_scroll_px: 0.0,
+            wheel_zoom_step: 0.0,
+            pages: Vec::new(),
+            frame_rects: Vec::new(),
+            overlay_rects: Vec::new(),
+            gpu_sync,
+            modifiers,
+            on_interaction,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ViewportState {
     /// Current press began on this unfocused pane (focus-only click), so its release

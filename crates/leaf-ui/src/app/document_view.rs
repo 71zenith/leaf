@@ -2,16 +2,16 @@ use std::sync::Arc;
 
 use iced::advanced::Widget as _;
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{container, row, shader, text};
+use iced::widget::{container, shader};
 use iced::{Element, Length, Padding, Rectangle};
 
 use leaf_core::InputMode;
 use leaf_core::buffer::Buffer;
 use leaf_core::pane::{ComputedLayout, Pane, effective_display_scroll, quantize_zoom_bucket};
 
-use crate::theme::{SPACING_XS, UiTheme, to_iced_color};
+use crate::theme::{SPACING_XS, UiTheme};
 use crate::viewport::{DrawPageQuad, DrawSolidRect, ViewportProgram};
-use crate::widgets::sharp_card_style;
+use crate::widgets::link_hint_badge;
 
 use super::{LeafApp, Message};
 
@@ -26,15 +26,7 @@ impl LeafApp {
         let (viewport_width, viewport_height) = pane.last_viewport;
         let (display_scroll_x, display_scroll_y) =
             effective_display_scroll(pane, layout, viewport_width, viewport_height);
-        let palette = &ui.palette;
-        let font = ui.font();
-        let bold_font = ui.bold_font();
         let size = ui.sizes.chrome;
-        let hairline = ui.hairline();
-        let background = to_iced_color(palette.base01);
-        let internal_accent = to_iced_color(palette.base0a);
-        let external_accent = to_iced_color(palette.base0d);
-        let typed_color = to_iced_color(palette.base04);
         let badge_height = (size * 1.55).round().max(18.0);
         let char_advance = ui.char_advance(size);
 
@@ -42,12 +34,6 @@ impl LeafApp {
         for item in hints.matching_items() {
             let is_external =
                 matches!(item.link.target, leaf_core::buffer::LinkTarget::External(_));
-            let border_color = if is_external {
-                external_accent
-            } else {
-                internal_accent
-            };
-            let remaining_color = border_color;
             // Find page geometry in current layout so hints stay pinned during smooth scroll.
             let Some(page_pos) = layout
                 .rows
@@ -72,33 +58,7 @@ impl LeafApp {
                 (viewport_height - badge_height - SPACING_XS).max(SPACING_XS),
             );
 
-            let (typed_part, remaining_part) = match item.label.strip_prefix(&hints.typed) {
-                Some(rest) => (hints.typed.as_str(), rest),
-                None => ("", item.label.as_str()),
-            };
-            let mut label_row = row![].align_y(Vertical::Center);
-            if !typed_part.is_empty() {
-                label_row = label_row.push(
-                    text(typed_part.to_owned())
-                        .font(font)
-                        .size(size)
-                        .color(typed_color)
-                        .wrapping(text::Wrapping::None),
-                );
-            }
-            label_row = label_row.push(
-                text(remaining_part.to_owned())
-                    .font(bold_font)
-                    .size(size)
-                    .color(remaining_color)
-                    .wrapping(text::Wrapping::None),
-            );
-
-            let badge = container(label_row)
-                .height(Length::Fixed(badge_height))
-                .padding([0.0, SPACING_XS])
-                .align_y(Vertical::Center)
-                .style(move |_| sharp_card_style(background, border_color, hairline));
+            let badge = link_hint_badge(ui, &item.label, &hints.typed, is_external);
 
             layers.push(
                 container(badge)
@@ -468,26 +428,23 @@ impl LeafApp {
                 .as_ref()
                 .is_some_and(|(pid, _)| *pid == pane.id);
 
-        let program = ViewportProgram {
-            pane_id: pane.id,
-            interactive: self.engine.picker().is_none(),
-            is_focused,
-            over_link,
-            is_region_select,
-            void_color: ui.palette.base00,
-            dark_paper: ui.palette.dark_paper,
-            dark_ink: ui.palette.base05,
-            sepia_paper: ui.palette.sepia_paper,
-            sepia_ink: ui.palette.sepia_ink,
-            wheel_scroll_px: self.engine.config().raw.view.wheel_scroll_px,
-            wheel_zoom_step: self.engine.config().raw.view.wheel_zoom_step,
-            pages,
-            frame_rects,
-            overlay_rects,
-            gpu_sync: Arc::clone(&self.gpu_sync),
-            modifiers: self.modifiers,
-            on_interaction: Message::Viewport,
-        };
+        let mut program = ViewportProgram::from_palette(
+            pane.id,
+            &ui.palette,
+            ui.palette.base00,
+            Arc::clone(&self.gpu_sync),
+            self.modifiers,
+            Message::Viewport,
+        );
+        program.interactive = self.engine.picker().is_none();
+        program.is_focused = is_focused;
+        program.over_link = over_link;
+        program.is_region_select = is_region_select;
+        program.wheel_scroll_px = self.engine.config().raw.view.wheel_scroll_px;
+        program.wheel_zoom_step = self.engine.config().raw.view.wheel_zoom_step;
+        program.pages = pages;
+        program.frame_rects = frame_rects;
+        program.overlay_rects = overlay_rects;
 
         shader(program)
             .width(Length::Fill)
@@ -621,44 +578,37 @@ impl LeafApp {
             },
         ));
 
-        let program = ViewportProgram {
-            pane_id: pane.id,
-            interactive: false,
-            is_focused: false,
-            over_link: false,
-            is_region_select: false,
-            void_color: ui.palette.base00,
-            dark_paper: ui.palette.dark_paper,
-            dark_ink: ui.palette.base05,
-            sepia_paper: ui.palette.sepia_paper,
-            sepia_ink: ui.palette.sepia_ink,
-            wheel_scroll_px: self.engine.config().raw.view.wheel_scroll_px,
-            wheel_zoom_step: self.engine.config().raw.view.wheel_zoom_step,
-            pages,
-            frame_rects: vec![DrawSolidRect {
-                rect: Rectangle {
-                    x: draw_x,
-                    y: draw_y,
-                    width: zoomed_width,
-                    height: zoomed_height,
-                },
-                color: ui.palette.page_frame.to_array(),
-                border_color: None,
-            }],
-            overlay_rects: vec![DrawSolidRect {
-                rect: Rectangle {
-                    x: 0.0,
-                    y: 0.0,
-                    width: lens_width,
-                    height: lens_height,
-                },
-                color: [0.0, 0.0, 0.0, 0.0],
-                border_color: Some(ui.palette.base04.to_array()),
-            }],
-            gpu_sync: Arc::clone(&self.gpu_sync),
-            modifiers: self.modifiers,
-            on_interaction: Message::Viewport,
-        };
+        let mut program = ViewportProgram::from_palette(
+            pane.id,
+            &ui.palette,
+            ui.palette.base00,
+            Arc::clone(&self.gpu_sync),
+            self.modifiers,
+            Message::Viewport,
+        );
+        program.wheel_scroll_px = self.engine.config().raw.view.wheel_scroll_px;
+        program.wheel_zoom_step = self.engine.config().raw.view.wheel_zoom_step;
+        program.pages = pages;
+        program.frame_rects = vec![DrawSolidRect {
+            rect: Rectangle {
+                x: draw_x,
+                y: draw_y,
+                width: zoomed_width,
+                height: zoomed_height,
+            },
+            color: ui.palette.page_frame.to_array(),
+            border_color: None,
+        }];
+        program.overlay_rects = vec![DrawSolidRect {
+            rect: Rectangle {
+                x: 0.0,
+                y: 0.0,
+                width: lens_width,
+                height: lens_height,
+            },
+            color: [0.0, 0.0, 0.0, 0.0],
+            border_color: Some(ui.palette.base04.to_array()),
+        }];
 
         let lens_box = container(shader(program).width(Length::Fill).height(Length::Fill))
             .width(Length::Fixed(lens_width))

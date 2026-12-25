@@ -145,4 +145,10 @@ impl UiTheme {
     pub fn float_header_height(&self) -> f32 {
         (self.sizes.overlay * 1.95).round().max(24.0)
     }
+
+    /// Semantic background color for the currently selected row/card across
+    /// Library, Page Map, Picker, and Quick Settings.
+    pub fn selection_bg(&self) -> Color {
+        to_iced_color(self.palette.border_strong)
+    }
 }

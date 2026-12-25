@@ -12,16 +12,20 @@ use leaf_core::library::{
 };
 use leaf_core::pane::PaneId;
 
-use super::solid_fill;
-use crate::theme::{
-    SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, sharp_border, to_iced_color,
-};
+use super::{sharp_card_style, sharp_outline_style, solid_fill};
+use crate::theme::{SPACING_LG, SPACING_MD, SPACING_SM, SPACING_XS, UiTheme, to_iced_color};
+
+/// Active link-hint overlay state for a library pane.
+pub struct LibraryHints<'a> {
+    pub typed: &'a str,
+    pub labels: &'a HashMap<String, String>,
+}
 
 /// Config-derived lookups shared by every library item.
 pub struct LibraryAssets<'a> {
     pub format_priority: &'a [String],
     pub covers: &'a HashMap<String, iced_image::Handle>,
-    pub hints: Option<&'a HashMap<String, String>>,
+    pub hints: Option<LibraryHints<'a>>,
 }
 
 /// One library item as drawn in a grid card or list row.
@@ -30,7 +34,7 @@ struct ItemCard<'a> {
     section_kind: leaf_core::library::SectionKind,
     selected: bool,
     cover_handle: Option<iced_image::Handle>,
-    hint_label: Option<&'a str>,
+    hint: Option<(&'a str, &'a str)>,
 }
 
 /// Resolved colors and hairline width for a list row.
@@ -64,7 +68,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     let hairline = ui.hairline();
     let font = ui.font();
     let void_background = to_iced_color(palette.base00);
-    let selected_background = to_iced_color(palette.base02);
+    let selected_background = ui.selection_bg();
     let divider_color = to_iced_color(palette.base03);
     let accent = to_iced_color(palette.base0d);
     let primary_foreground = to_iced_color(palette.base05);
@@ -181,8 +185,11 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                             let item = &library.all_items[item_idx];
                             let is_selected = selected_key == Some(item.key.as_str());
                             let cover_handle = covers.get(&item.key).cloned();
-                            let hint_label =
-                                hints.and_then(|h| h.get(&item.key).map(String::as_str));
+                            let hint = hints.as_ref().and_then(|h| {
+                                h.labels
+                                    .get(&item.key)
+                                    .map(|label| (label.as_str(), h.typed))
+                            });
                             cards_row = cards_row.push(grid_card(
                                 ui,
                                 pane_id,
@@ -191,7 +198,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                     section_kind: section.kind,
                                     selected: is_selected,
                                     cover_handle,
-                                    hint_label,
+                                    hint,
                                 },
                                 (card_w, cover_h),
                                 format_priority,
@@ -209,8 +216,11 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                             let item = &library.all_items[item_idx];
                             let is_selected = selected_key == Some(item.key.as_str());
                             let cover_handle = covers.get(&item.key).cloned();
-                            let hint_label =
-                                hints.and_then(|h| h.get(&item.key).map(String::as_str));
+                            let hint = hints.as_ref().and_then(|h| {
+                                h.labels
+                                    .get(&item.key)
+                                    .map(|label| (label.as_str(), h.typed))
+                            });
                             content = content.push(list_row(
                                 ui,
                                 pane_id,
@@ -219,7 +229,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
                                     section_kind: section.kind,
                                     selected: is_selected,
                                     cover_handle,
-                                    hint_label,
+                                    hint,
                                 },
                                 (inner_w, label_advance),
                                 format_priority,
@@ -338,7 +348,7 @@ fn grid_card<'a, M: Clone + 'a>(
         section_kind,
         selected,
         cover_handle,
-        hint_label,
+        hint,
     } = card;
     let palette = &ui.palette;
     let hairline = ui.hairline();
@@ -351,11 +361,11 @@ fn grid_card<'a, M: Clone + 'a>(
     let well_background = to_iced_color(palette.base00);
     let divider_color = to_iced_color(palette.base03);
     let placeholder_background = to_iced_color(palette.base01);
-    let footer_background = to_iced_color(if selected {
-        palette.base02
+    let footer_background = if selected {
+        ui.selection_bg()
     } else {
-        palette.base01
-    });
+        to_iced_color(palette.base01)
+    };
     let accent = to_iced_color(palette.base0d);
     let track_background = to_iced_color(palette.base02);
 
@@ -403,8 +413,8 @@ fn grid_card<'a, M: Clone + 'a>(
         ._boxed()
     };
 
-    let well: Element<'a, M> = if let Some(hint) = hint_label {
-        let badge_layer = container(hint_badge(ui, hint, hairline))
+    let well: Element<'a, M> = if let Some((label, typed)) = hint {
+        let badge_layer = container(super::link_hint_badge(ui, label, typed, false))
             .width(Length::Fill)
             .height(Length::Fixed(cover_h))
             .padding(SPACING_XS)
@@ -415,10 +425,9 @@ fn grid_card<'a, M: Clone + 'a>(
             .height(Length::Fixed(cover_h))
             ._boxed()
     } else if item.progress > 0.001 {
-        let prog_strip = container(super::progress_bar_strip(
+        let prog_strip = container(super::header::simple_progress_bar(
+            ui,
             item.progress,
-            card_w - hairline * 2.0,
-            ui.progress_bar_height(),
             accent,
             track_background,
         ))
@@ -480,10 +489,7 @@ fn grid_card<'a, M: Clone + 'a>(
         .width(Length::Fixed(card_w))
         .height(Length::Fixed(cover_h + LIBRARY_CARD_META_H))
         .clip(true)
-        .style(move |_| container::Style {
-            border: sharp_border(border_color, hairline),
-            ..Default::default()
-        });
+        .style(move |_| sharp_outline_style(border_color, hairline));
 
     mouse_area(card)
         .on_press(on_click_item(pane_id, item.key.clone()))
@@ -504,7 +510,7 @@ fn list_row<'a, M: Clone + 'a>(
         section_kind,
         selected,
         cover_handle,
-        hint_label,
+        hint,
     } = card;
     let RowStyle {
         selected_background,
@@ -539,20 +545,13 @@ fn list_row<'a, M: Clone + 'a>(
         .height(Length::Fixed(38.0))
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
-        .style(move |_| container::Style {
-            border: sharp_border(divider_color, hairline),
-            ..Default::default()
-        })
+        .style(move |_| sharp_outline_style(divider_color, hairline))
         ._boxed()
     } else {
         container(space::horizontal().width(Length::Fixed(26.0)))
             .width(Length::Fixed(26.0))
             .height(Length::Fixed(38.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(placeholder_background)),
-                border: sharp_border(divider_color, hairline),
-                ..Default::default()
-            })
+            .style(move |_| sharp_card_style(placeholder_background, divider_color, hairline))
             ._boxed()
     };
 
@@ -614,12 +613,14 @@ fn list_row<'a, M: Clone + 'a>(
         mini_cover,
         space::horizontal().width(Length::Fixed(SPACING_MD)),
     ];
-    if let Some(hint) = hint_label {
-        main_row = main_row.push(hint_badge(ui, hint, hairline)).push(
-            space::horizontal()
-                .width(Length::Fixed(SPACING_SM))
-                ._boxed(),
-        );
+    if let Some((label, typed)) = hint {
+        main_row = main_row
+            .push(super::link_hint_badge(ui, label, typed, false))
+            .push(
+                space::horizontal()
+                    .width(Length::Fixed(SPACING_SM))
+                    ._boxed(),
+            );
     }
     main_row = main_row.push(title_block._boxed());
     if show_vol {
@@ -683,25 +684,6 @@ fn list_row<'a, M: Clone + 'a>(
             .height(Length::Fixed(LIBRARY_LIST_ROW_H)),
     )
     .on_press(on_click_item(pane_id, item.key.clone()))
-    ._boxed()
-}
-
-fn hint_badge<'a, M: 'a>(ui: &UiTheme, hint: &str, hairline: f32) -> Element<'a, M> {
-    let badge_bg = to_iced_color(ui.palette.base0a);
-    let badge_fg = to_iced_color(ui.palette.base00);
-    container(
-        text(hint.to_ascii_uppercase())
-            .font(ui.bold_font())
-            .size(ui.sizes.picker_marginalia())
-            .color(badge_fg)
-            .wrapping(text::Wrapping::None),
-    )
-    .padding([1.0, 5.0])
-    .style(move |_| container::Style {
-        background: Some(Background::Color(badge_bg)),
-        border: sharp_border(badge_fg, hairline),
-        ..Default::default()
-    })
     ._boxed()
 }
 
