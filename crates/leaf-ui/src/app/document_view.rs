@@ -469,7 +469,8 @@ impl LeafApp {
             height: page_height,
         } = page_rect;
         let mut pages = Vec::new();
-        if view.shader == leaf_core::pane::ShaderMode::None
+        if tile_id.is_none()
+            || view.shader == leaf_core::pane::ShaderMode::None
             || !view.preserve_images
             || format == leaf_core::buffer::DocFormat::Cbz
         {

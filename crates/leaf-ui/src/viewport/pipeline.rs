@@ -584,10 +584,14 @@ impl Primitive for ViewportPrimitive {
         );
 
         for page in &self.pages {
-            let rect_x = ((bounds.x + page.rect.x) * scale).round();
-            let rect_y = ((bounds.y + page.rect.y) * scale).round();
-            let rect_w = (page.rect.width * scale).round().max(1.0);
-            let rect_h = (page.rect.height * scale).round().max(1.0);
+            let x0 = ((bounds.x + page.rect.x) * scale).round();
+            let y0 = ((bounds.y + page.rect.y) * scale).round();
+            let x1 = ((bounds.x + page.rect.x + page.rect.width) * scale).round();
+            let y1 = ((bounds.y + page.rect.y + page.rect.height) * scale).round();
+            let rect_x = x0;
+            let rect_y = y0;
+            let rect_w = (x1 - x0).max(1.0);
+            let rect_h = (y1 - y0).max(1.0);
 
             if let Some(tid) = page.tile_id
                 && pipeline.textures.contains_key(&tid)
@@ -605,6 +609,12 @@ impl Primitive for ViewportPrimitive {
                     _pad: [0; 3],
                 };
                 pages.push(pipeline.push_page_call(tid, uniform));
+                continue;
+            }
+
+            // Preserved-image sub-quads have UV sub-rects; never emit a white
+            // placeholder over a dark/sepia page while its tile is not yet resident.
+            if page.uv_rect != [0.0, 0.0, 1.0, 1.0] && page.shader_mode == ShaderMode::None {
                 continue;
             }
 
@@ -629,13 +639,12 @@ impl Primitive for ViewportPrimitive {
         }
 
         for ov in &self.overlay_rects {
-            let overlay_x = (bounds.x + ov.rect.x) * scale;
-            let overlay_y = (bounds.y + ov.rect.y) * scale;
-            let overlay_w = (ov.rect.width * scale).max(1.0);
-            let overlay_h = (ov.rect.height * scale).max(1.0);
-            pipeline.push_solid([overlay_x, overlay_y, overlay_w, overlay_h], ov.color);
+            let rect_phys = frame_phys_rect(bounds, &ov.rect, scale);
+            if ov.color[3] > 0.0 {
+                pipeline.push_solid(rect_phys, ov.color);
+            }
             if let Some(bcol) = ov.border_color {
-                push_perimeter_frame(pipeline, frame_phys_rect(bounds, &ov.rect, scale), bcol);
+                push_perimeter_frame(pipeline, rect_phys, bcol);
             }
         }
         let after_end = pipeline.solid_staging.len() as u32;
