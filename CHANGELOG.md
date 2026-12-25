@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-25
+
+### Added
+- **Unix-socket JSON-RPC IPC (`--ipc [PATH]`, `[general] ipc = false`)**: newline-delimited JSON-RPC 2.0 over a `0600` per-PID socket (`$XDG_RUNTIME_DIR/leaf/ipc-<pid>.sock` + `latest.sock` symlink) with stale-socket cleanup and automatic removal on exit. Supports `ping`, `state.snapshot` (mode, split, `render_idle`, live `window_size`, panes, buffer, library, page map, search, picker, float, toasts, TTS), `command.run`, `input.keys`, `input.pointer` (`move`, `down`, `up`, `click`, `drag`, `wheel`, `leave` with modifiers), `picker.query`, event-driven `render.wait_idle`, `render.screenshot`, and `app.quit`. Destructive/shell commands (`sys.pipe`, `library.delete_local`) are blocked unless `--ipc-allow-unsafe` is passed.
+- **Stdio MCP server (`leaf --mcp`)**: lightweight MCP (`2024-11-05`) proxy over the IPC socket exposing `leaf_ping`, `leaf_get_state`, `leaf_run_command`, `leaf_send_keys`, `leaf_pointer`, `leaf_picker_query`, `leaf_wait_idle`, `leaf_screenshot` (returning inline base64 PNGs), and `leaf_quit`.
+- **Remote CLI control (`leaf --remote <command> [args...]`)**: send registered commands to a running `leaf --ipc` instance from scripts, VimTeX, or Typst workflows.
+- **Deterministic E2E smoke suite (`scripts/e2e.py`, `just e2e`)**: exercises MCP handshake, key chords, picker filtering, split panes, pointer events, `--remote`, `render.wait_idle`, inline screenshot capture, and clean shutdown.
+
 ## [0.9.0] - 2026-12-25
 
 ### Added

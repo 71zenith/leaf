@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/71zenith/leaf/actions/workflows/ci.yml"><img src="https://github.com/71zenith/leaf/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c46b6b?style=flat-square" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/version-0.9.0-6c95b8?style=flat-square" alt="Version: 0.9.0" />
+  <img src="https://img.shields.io/badge/version-0.10.0-6c95b8?style=flat-square" alt="Version: 0.10.0" />
   <img src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-7ea883?style=flat-square" alt="Platform: Linux / Wayland" />
 </p>
 
@@ -27,6 +27,7 @@
 - **Built for real libraries** — Calibre grid/list browser (`SPC f l`), remote `http(s)` URLs, encrypted PDFs, named workspaces, and reading sessions.
 - **Offline Pocket TTS** — local INT8 ONNX synthesis with WSOLA speed (`0.5–2.0×`), per-book resume, sleep timer, and WAV export (`--no-default-features` to omit).
 - **Dictionaries & OCR** — Yomitan lookups (`K`) and external OCR pipes (`SPC o o` / `SPC o d`).
+- **IPC, `--remote`, & MCP** — Unix-socket JSON-RPC (`--ipc`), single-command remote control (`--remote`), and a stdio MCP server (`--mcp`) for automation and E2E testing (`just e2e`).
 
 ## Install
 
