@@ -12,10 +12,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 - **Keymaps picker**: searchable `picker.keymaps` (`SPC k`, `:keymaps`) listing active effective bindings across modes; confirming runs the bound command.
 - **Per-document remembered settings**: persist margin crop (`crop_margins`) alongside zoom, shader, spread, cover offset, scroll mode, direction, smooth scroll, preserve images, and TTS position across all view toggles.
 - **Library picker search & hint mode**: `/` in the Library now opens the unified `PickerSource::Library` search modal (matching title, author, series, volume, and format with live details), `f` enters link-hint mode overlaying Base16 badges on visible book cards and list rows to open them directly, added `library.clear_filter` (`:libclear`), and added a `LIBRARY` header title.
+- **Page map**: thumbnail overview overlay (`view.page_map`, `SPC p`, aliases `:pagemap`, `:pm`, `:thumbs`, also in Quick Settings under `NAVIGATE`) with a responsive grid that fills the viewport, `h/j/k/l`/`C-d`/`C-u`/`g`/`G` navigation, `RET`/click jump, and minimal `MAP` statusline counter.
+
+### Changed
+- **Unified UI & core helpers**: shared `link_hint_badge`, `ViewportProgram::from_palette`, `UiTheme::selection_bg`, `sharp_outline_style`, `surface_header`, `section_label`, `scroll_window`, `simple_progress_bar`, and `library::grid_cols`; split oversized modules (`engine/commands_set.rs`, `pane/layout_tests.rs`, `render/events.rs`, `tts/pocket_model.rs`, `app/boot.rs`, `app/effects.rs`).
 
 ### Fixed
 - **Live session timer**: tick the UI once per second while a reading session is running (or a TTS sleep timer is armed) so the statusline countdown/stopwatch updates without requiring mouse or keyboard input.
-- **Quick Settings**: removed the redundant `Reading stats` row.
+- **Quick Settings**: removed the redundant `Reading stats` row, removed header/inline key hints, and suppressed routine `Info`/`Ok` toasts when adjusting settings from inside the menu.
+- **Border & contrast polish**: padded card/cover borders in Page Map, Library, Picker, and Floats so child backgrounds never paint over the 1px hairline; raised dictionary tag color from `base03` to `base04` and toast title emphasis to `base06`; matched Library card selection highlights to Page Map.
 - **Nix package**: added `sqlite` to the flake's build and runtime inputs so `nix run github:71zenith/leaf` links instead of failing with `mold: fatal: library not found: sqlite3`.
 - **Downloads**: repointed Pocket TTS and the English Yomitan dictionary at working public mirrors (the previous sources returned `401`/`404`).
 
