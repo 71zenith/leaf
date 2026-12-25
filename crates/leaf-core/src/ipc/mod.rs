@@ -1,0 +1,753 @@
+pub mod mcp;
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::command::{CommandInvocation, CommandRegistry};
+use crate::engine::AppState;
+use crate::keymap::{LogicalKey, ModifiersState, NamedKey, RawKeyInput};
+use crate::pane::SplitLayout;
+
+/// Commands blocked over IPC unless `--ipc-allow-unsafe` is passed.
+pub const UNSAFE_IPC_COMMANDS: &[&str] = &["sys.pipe", "library.delete_local"];
+
+/// Directory for default per-PID IPC sockets (`$XDG_RUNTIME_DIR/leaf` or `/tmp/leaf`).
+pub fn default_socket_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("leaf")
+}
+
+/// Default client socket path (`latest.sock` symlink to the most recent `ipc-<pid>.sock`).
+pub fn default_socket_path() -> PathBuf {
+    default_socket_dir().join("latest.sock")
+}
+
+/// Per-PID server socket path so multiple `leaf --ipc` windows can coexist.
+pub fn pid_socket_path() -> PathBuf {
+    default_socket_dir().join(format!("ipc-{}.sock", std::process::id()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpcRequest {
+    #[serde(default = "default_jsonrpc")]
+    pub jsonrpc: String,
+    #[serde(default)]
+    pub id: Value,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpcResponse {
+    pub jsonrpc: String,
+    pub id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<IpcError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IpcError {
+    pub code: i32,
+    pub message: String,
+}
+
+fn default_jsonrpc() -> String {
+    "2.0".to_owned()
+}
+
+impl IpcResponse {
+    pub fn ok(id: Value, result: Value) -> Self {
+        Self {
+            jsonrpc: "2.0".to_owned(),
+            id,
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    pub fn err(id: Value, code: i32, message: impl Into<String>) -> Self {
+        Self {
+            jsonrpc: "2.0".to_owned(),
+            id,
+            result: None,
+            error: Some(IpcError {
+                code,
+                message: message.into(),
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StateSnapshot {
+    pub mode: String,
+    pub split: String,
+    pub render_idle: bool,
+    pub window_size: [f32; 2],
+    pub panes: Vec<PaneSnapshot>,
+    pub buffer: Option<BufferSnapshot>,
+    pub library: Option<LibrarySnapshot>,
+    pub page_map: Option<PageMapSnapshot>,
+    pub search: Option<SearchSnapshot>,
+    pub picker: Option<PickerSnapshot>,
+    pub float: Option<String>,
+    pub toasts: Vec<ToastSnapshot>,
+    pub tts_status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaneSnapshot {
+    pub slot: String,
+    pub active: bool,
+    pub viewport: [f32; 2],
+    pub buffer: Option<BufferSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LibrarySnapshot {
+    pub view_mode: String,
+    pub filter: String,
+    pub total_books: usize,
+    pub visible_books: usize,
+    pub loading: bool,
+    pub selected_key: Option<String>,
+    pub selected_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageMapSnapshot {
+    pub selected_page: usize,
+    pub scroll_row: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchSnapshot {
+    pub query: String,
+    pub hits: usize,
+    pub active_hit: Option<usize>,
+    pub done: bool,
+    pub backward: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BufferSnapshot {
+    pub title: String,
+    pub path: Option<String>,
+    pub kind: String,
+    pub page: usize,
+    pub page_count: usize,
+    pub zoom_mode: String,
+    pub shader: String,
+    pub spread: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PickerSnapshot {
+    pub title: String,
+    pub query: String,
+    pub count: usize,
+    pub selected: usize,
+    pub items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToastSnapshot {
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+}
+
+fn buffer_snapshot(engine: &AppState, pane: &crate::pane::Pane) -> Option<BufferSnapshot> {
+    let view = pane.effective_view();
+    let bid = pane.buffer_id?;
+    let buf = engine.buffers().get(bid)?;
+    Some(BufferSnapshot {
+        title: buf.title.clone(),
+        path: Some(buf.path.display().to_string()),
+        kind: format!("{:?}", buf.format),
+        page: pane.active_page.saturating_add(1) as usize,
+        page_count: buf.page_count(),
+        zoom_mode: format!("{:?}", view.zoom_mode),
+        shader: format!("{:?}", view.shader),
+        spread: format!("{:?}", view.spread),
+    })
+}
+
+/// Capture a deterministic JSON-serializable snapshot of the engine state.
+pub fn snapshot_state(engine: &AppState) -> StateSnapshot {
+    let surfaces = engine.surfaces();
+    let mode = format!("{:?}", engine.mode());
+    let split = match engine.layout() {
+        SplitLayout::Single(_) => "single".to_owned(),
+        SplitLayout::Dual { .. } => "dual".to_owned(),
+    };
+
+    let active_slot = engine.active_slot();
+    let mut panes = Vec::new();
+    for slot in [
+        crate::pane::SplitSlot::Primary,
+        crate::pane::SplitSlot::Secondary,
+    ] {
+        if slot == crate::pane::SplitSlot::Secondary && !engine.layout().is_dual() {
+            continue;
+        }
+        let p = engine.layout().active_pane(slot);
+        panes.push(PaneSnapshot {
+            slot: format!("{slot:?}"),
+            active: slot == active_slot,
+            viewport: [p.last_viewport.0, p.last_viewport.1],
+            buffer: buffer_snapshot(engine, p),
+        });
+    }
+
+    let pane = engine.active_pane();
+    let buffer = buffer_snapshot(engine, pane);
+    let library = pane.library().map(|lib| {
+        let visible_books = lib.visible_sections.iter().map(|s| s.items.len()).sum();
+        let selected_title = lib
+            .selected_key
+            .as_deref()
+            .and_then(|k| lib.all_items.iter().find(|it| it.key == k))
+            .map(|it| it.title().to_owned());
+        LibrarySnapshot {
+            view_mode: format!("{:?}", lib.view_mode),
+            filter: lib.filter_query.clone(),
+            total_books: lib.all_items.len(),
+            visible_books,
+            loading: lib.loading,
+            selected_key: lib.selected_key.clone(),
+            selected_title,
+        }
+    });
+
+    let page_map = engine.page_map().map(|pm| PageMapSnapshot {
+        selected_page: pm.selected_page.saturating_add(1) as usize,
+        scroll_row: pm.scroll_row,
+    });
+
+    let s = engine.search();
+    let search = (!s.query.is_empty()).then(|| SearchSnapshot {
+        query: s.query.clone(),
+        hits: s.hits.len(),
+        active_hit: s.active_hit.map(|i| i + 1),
+        done: s.done,
+        backward: s.backward,
+    });
+
+    let picker = engine.picker().map(|p| {
+        let items = p
+            .candidates
+            .iter()
+            .take(20)
+            .map(|c| c.primary.clone())
+            .collect();
+        PickerSnapshot {
+            title: p.source.title().to_owned(),
+            query: p.query.clone(),
+            count: p.candidates.len(),
+            selected: p.selected,
+            items,
+        }
+    });
+
+    let float = surfaces.float.map(|f| format!("{f:?}"));
+
+    let toasts = engine
+        .toasts()
+        .items()
+        .iter()
+        .map(|t| ToastSnapshot {
+            severity: format!("{:?}", t.severity),
+            title: t.title.clone(),
+            body: t.body.clone(),
+        })
+        .collect();
+
+    let win = &engine.config().raw.window;
+    StateSnapshot {
+        mode,
+        split,
+        render_idle: engine.is_render_idle(),
+        window_size: [win.width, win.height],
+        panes,
+        buffer,
+        library,
+        page_map,
+        search,
+        picker,
+        float,
+        toasts,
+        tts_status: engine.tts_status_label(),
+    }
+}
+
+/// Handle core-level IPC methods on `AppState`.
+/// Returns `None` for UI-only methods (`render.wait_idle`, `render.screenshot`).
+pub fn dispatch_core_rpc(
+    engine: &mut AppState,
+    req: &IpcRequest,
+    allow_unsafe: bool,
+) -> Option<IpcResponse> {
+    match req.method.as_str() {
+        "ping" => Some(IpcResponse::ok(
+            req.id.clone(),
+            json!({
+                "pong": true,
+                "version": env!("CARGO_PKG_VERSION"),
+                "pid": std::process::id(),
+            }),
+        )),
+        "state.snapshot" => {
+            let snap = snapshot_state(engine);
+            match serde_json::to_value(snap) {
+                Ok(v) => Some(IpcResponse::ok(req.id.clone(), v)),
+                Err(e) => Some(IpcResponse::err(req.id.clone(), -32603, e.to_string())),
+            }
+        }
+        "command.run" => {
+            let Some(name) = req.params.get("name").and_then(Value::as_str) else {
+                return Some(IpcResponse::err(
+                    req.id.clone(),
+                    -32602,
+                    "missing string parameter 'name'",
+                ));
+            };
+            let Some(canonical) = CommandRegistry::canonical_name(name) else {
+                return Some(IpcResponse::err(
+                    req.id.clone(),
+                    -32602,
+                    format!("unknown command: {name}"),
+                ));
+            };
+            if !allow_unsafe && UNSAFE_IPC_COMMANDS.contains(&canonical) {
+                return Some(IpcResponse::err(
+                    req.id.clone(),
+                    -32001,
+                    format!(
+                        "command '{canonical}' is disabled over IPC without --ipc-allow-unsafe"
+                    ),
+                ));
+            }
+            let mut args: Vec<String> = Vec::new();
+            if let Some(arr) = req.params.get("args").and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(s) = v.as_str() {
+                        args.push(s.to_owned());
+                    }
+                }
+            } else if let Some(arg) = req.params.get("arg").and_then(Value::as_str)
+                && !arg.is_empty()
+            {
+                args.push(arg.to_owned());
+            }
+            engine.enqueue_command(CommandInvocation::new(canonical).with_args(args));
+            engine.process_commands();
+            Some(IpcResponse::ok(
+                req.id.clone(),
+                json!({ "ok": true, "command": canonical }),
+            ))
+        }
+        "picker.query" => {
+            let Some(query) = req.params.get("query").and_then(Value::as_str) else {
+                return Some(IpcResponse::err(
+                    req.id.clone(),
+                    -32602,
+                    "missing string parameter 'query'",
+                ));
+            };
+            engine.update_picker_query(query.to_owned());
+            Some(IpcResponse::ok(req.id.clone(), json!({ "ok": true })))
+        }
+        "input.keys" => {
+            let Some(keys) = req.params.get("keys").and_then(Value::as_str) else {
+                return Some(IpcResponse::err(
+                    req.id.clone(),
+                    -32602,
+                    "missing string parameter 'keys'",
+                ));
+            };
+            let mut dispatched = 0usize;
+            for tok in keys.split_whitespace() {
+                let Some(raw) = parse_key_token(tok) else {
+                    return Some(IpcResponse::err(
+                        req.id.clone(),
+                        -32602,
+                        format!("invalid key token: {tok}"),
+                    ));
+                };
+                engine.handle_key_press(&raw);
+                dispatched += 1;
+            }
+            Some(IpcResponse::ok(
+                req.id.clone(),
+                json!({ "ok": true, "dispatched": dispatched }),
+            ))
+        }
+        "input.pointer" => Some(dispatch_pointer_rpc(engine, req)),
+        "render.wait_idle" | "render.screenshot" | "app.quit" => None,
+        other => Some(IpcResponse::err(
+            req.id.clone(),
+            -32601,
+            format!("method not found: {other}"),
+        )),
+    }
+}
+
+fn dispatch_pointer_rpc(engine: &mut AppState, req: &IpcRequest) -> IpcResponse {
+    let Some(action) = req.params.get("action").and_then(Value::as_str) else {
+        return IpcResponse::err(req.id.clone(), -32602, "missing string parameter 'action'");
+    };
+    let pane_id = engine.active_pane().id;
+    let x = req.params.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let y = req.params.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let mods = (
+        req.params
+            .get("shift")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        req.params
+            .get("ctrl")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        req.params
+            .get("alt")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    );
+
+    match action {
+        "move" => {
+            engine.on_pane_pointer_moved_with_mods(pane_id, (x, y), mods);
+        }
+        "down" => {
+            engine.on_pane_pointer_down(pane_id, (x, y));
+        }
+        "up" => {
+            engine.on_pane_pointer_up_with_mods(pane_id, (x, y), mods);
+        }
+        "click" => {
+            let button = req
+                .params
+                .get("button")
+                .and_then(Value::as_str)
+                .unwrap_or("left");
+            match button {
+                "left" => {
+                    engine.on_pane_pointer_down(pane_id, (x, y));
+                    engine.on_pane_pointer_up_with_mods(pane_id, (x, y), mods);
+                }
+                "right" => engine.on_pane_right_click(pane_id, (x, y)),
+                "middle" => engine.on_pane_middle_click(pane_id, (x, y)),
+                other => {
+                    return IpcResponse::err(
+                        req.id.clone(),
+                        -32602,
+                        format!("unknown pointer button: {other}"),
+                    );
+                }
+            }
+        }
+        "drag" => {
+            let to_x = req
+                .params
+                .get("to_x")
+                .and_then(Value::as_f64)
+                .unwrap_or(x as f64) as f32;
+            let to_y = req
+                .params
+                .get("to_y")
+                .and_then(Value::as_f64)
+                .unwrap_or(y as f64) as f32;
+            engine.on_pane_pointer_down(pane_id, (x, y));
+            engine.on_pane_pointer_moved_with_mods(pane_id, (to_x, to_y), mods);
+            engine.on_pane_pointer_up_with_mods(pane_id, (to_x, to_y), mods);
+        }
+        "wheel" => {
+            let dx = req.params.get("dx").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let dy = req.params.get("dy").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            if mods.1 {
+                let step = engine.config().raw.view.wheel_zoom_step;
+                let factor = if dy >= 0.0 { step } else { 1.0 / step };
+                engine.handle_wheel_zoom(pane_id, factor, (x, y));
+            } else {
+                engine.handle_wheel_scroll(pane_id, dx, dy);
+            }
+        }
+        "leave" => {
+            engine.on_pointer_left();
+        }
+        other => {
+            return IpcResponse::err(
+                req.id.clone(),
+                -32602,
+                format!("unknown pointer action: {other}"),
+            );
+        }
+    }
+
+    IpcResponse::ok(req.id.clone(), json!({ "ok": true, "action": action }))
+}
+
+/// Parse a canonical chord token (`SPC`, `C-d`, `M-x`, `CR`, `ESC`, `j`, `/`) into `RawKeyInput`.
+pub fn parse_key_token(token: &str) -> Option<RawKeyInput> {
+    let mut modifiers = ModifiersState::default();
+    let mut rest = token;
+    loop {
+        if let Some(r) = rest.strip_prefix("C-") {
+            modifiers.control = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("M-") {
+            modifiers.alt = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("S-") {
+            modifiers.shift = true;
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    let key = match rest {
+        "SPC" | "Space" => LogicalKey::Named(NamedKey::Space),
+        "CR" | "RET" | "Enter" => LogicalKey::Named(NamedKey::Enter),
+        "ESC" | "Esc" | "Escape" => LogicalKey::Named(NamedKey::Escape),
+        "TAB" | "Tab" => LogicalKey::Named(NamedKey::Tab),
+        "BS" | "Backspace" => LogicalKey::Named(NamedKey::Backspace),
+        "DEL" | "Delete" => LogicalKey::Named(NamedKey::Delete),
+        "Up" => LogicalKey::Named(NamedKey::Up),
+        "Down" => LogicalKey::Named(NamedKey::Down),
+        "Left" => LogicalKey::Named(NamedKey::Left),
+        "Right" => LogicalKey::Named(NamedKey::Right),
+        "PageUp" => LogicalKey::Named(NamedKey::PageUp),
+        "PageDown" => LogicalKey::Named(NamedKey::PageDown),
+        "Home" => LogicalKey::Named(NamedKey::Home),
+        "End" => LogicalKey::Named(NamedKey::End),
+        s if s.chars().count() == 1 => {
+            let ch = s.chars().next()?;
+            if ch.is_ascii_uppercase() {
+                modifiers.shift = true;
+            }
+            LogicalKey::Character(s.to_owned())
+        }
+        _ => return None,
+    };
+    Some(RawKeyInput {
+        physical_code: None,
+        key,
+        modifiers,
+        is_repeat: false,
+    })
+}
+
+/// Bind a Unix domain socket at `path` with `0700` parent dir and `0600` socket permissions.
+/// Removes a stale socket file if no server is actively listening on it.
+pub fn bind_ipc_listener(path: &Path) -> std::io::Result<UnixListener> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
+    if path.exists() {
+        if UnixStream::connect(path).is_ok() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AddrInUse,
+                format!(
+                    "another leaf IPC server is already listening on {}",
+                    path.display()
+                ),
+            ));
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    let listener = UnixListener::bind(path)?;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    if path.parent() == Some(default_socket_dir().as_path())
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("ipc-"))
+    {
+        let latest = default_socket_path();
+        let _ = std::fs::remove_file(&latest);
+        let _ = std::os::unix::fs::symlink(path, &latest);
+    }
+    Ok(listener)
+}
+
+/// Remove a bound IPC socket and clean up `latest.sock` if it points to it.
+pub fn cleanup_ipc_socket(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let latest = default_socket_path();
+    if let Ok(target) = std::fs::read_link(&latest)
+        && target == path
+    {
+        let _ = std::fs::remove_file(&latest);
+    }
+}
+
+/// Pure-Rust standard base64 encoder for inline MCP image payloads.
+pub fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Synchronous Unix-socket JSON-RPC client for `leaf --mcp`, CLI tools, and E2E tests.
+pub struct IpcClient {
+    path: PathBuf,
+    timeout: Duration,
+}
+
+impl IpcClient {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            timeout: Duration::from_secs(10),
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn call(&self, method: &str, params: Value) -> std::io::Result<IpcResponse> {
+        let mut stream = UnixStream::connect(&self.path)?;
+        stream.set_read_timeout(Some(self.timeout))?;
+        stream.set_write_timeout(Some(self.timeout))?;
+        let req = IpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(1),
+            method: method.to_owned(),
+            params,
+        };
+        let mut line = serde_json::to_string(&req)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        line.push('\n');
+        stream.write_all(line.as_bytes())?;
+        stream.flush()?;
+
+        let mut reader = BufReader::new(stream);
+        let mut resp_line = String::new();
+        reader.read_line(&mut resp_line)?;
+        serde_json::from_str(&resp_line)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::clock::TestClock;
+    use crate::config::{Config, XdgDirs};
+    use crate::render::RecordingMailbox;
+
+    pub(super) fn test_app() -> AppState {
+        let dir = std::env::temp_dir().join(format!("leaf-ipc-xdg-{}", std::process::id()));
+        let xdg = XdgDirs {
+            config_dir: dir.join("config"),
+            data_dir: dir.join("data"),
+            cache_dir: dir.join("cache"),
+            state_dir: dir.join("state"),
+        };
+        let (tx, _rx) = futures::channel::mpsc::channel(8);
+        AppState::with_parts(
+            xdg,
+            Config::default(),
+            tx,
+            Arc::new(TestClock::new()),
+            Arc::new(RecordingMailbox::default()),
+            None,
+        )
+    }
+
+    #[test]
+    fn parse_key_token_handles_chords_and_specials() {
+        let spc = parse_key_token("SPC").expect("SPC");
+        assert_eq!(spc.key, LogicalKey::Named(NamedKey::Space));
+        assert!(!spc.modifiers.control);
+
+        let cd = parse_key_token("C-d").expect("C-d");
+        assert!(cd.modifiers.control);
+        assert_eq!(cd.key, LogicalKey::Character("d".to_owned()));
+
+        assert!(parse_key_token("invalid_long_token").is_none());
+    }
+
+    #[test]
+    fn unsafe_commands_are_blocked_by_default() {
+        let mut app = test_app();
+        let req = IpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(1),
+            method: "command.run".to_owned(),
+            params: json!({ "name": "library.delete_local" }),
+        };
+        let resp = dispatch_core_rpc(&mut app, &req, false).expect("handled");
+        assert!(resp.error.is_some());
+    }
+
+    #[test]
+    fn pointer_rpc_validates_actions_and_dispatches() {
+        let mut app = test_app();
+        for params in [
+            json!({ "action": "move", "x": 100.0, "y": 120.0, "shift": true }),
+            json!({ "action": "click", "x": 50.0, "y": 60.0, "button": "left" }),
+            json!({ "action": "drag", "x": 10.0, "y": 10.0, "to_x": 80.0, "to_y": 80.0 }),
+            json!({ "action": "wheel", "dy": -48.0 }),
+            json!({ "action": "leave" }),
+        ] {
+            let req = IpcRequest {
+                jsonrpc: "2.0".to_owned(),
+                id: json!(2),
+                method: "input.pointer".to_owned(),
+                params,
+            };
+            let resp = dispatch_core_rpc(&mut app, &req, false).expect("handled");
+            assert!(resp.error.is_none(), "unexpected error: {:?}", resp.error);
+        }
+
+        let bad = IpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(3),
+            method: "input.pointer".to_owned(),
+            params: json!({ "action": "teleport" }),
+        };
+        assert!(
+            dispatch_core_rpc(&mut app, &bad, false)
+                .expect("handled")
+                .error
+                .is_some()
+        );
+    }
+}

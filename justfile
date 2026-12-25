@@ -11,7 +11,7 @@ check:
 fmt:
     nix develop --command cargo fmt --all
 
-# Clean, verify, build fat-LTO stripped release binary, and prune debug
+# Clean, verify, build thin-LTO stripped release binary, and prune debug
 release:
     nix develop --command bash scripts/release.sh
 
@@ -22,6 +22,10 @@ install:
 # Remove build artifacts
 clean:
     nix develop --command cargo clean
+
+# Run deterministic IPC / --remote / --mcp E2E smoke test against the release binary
+e2e:
+    python3 scripts/e2e.py
 
 # Capture a QA harness screenshot (usage: just smoke path/to/doc.pdf out.png)
 smoke file out="/tmp/leaf-smoke.png":

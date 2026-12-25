@@ -206,6 +206,7 @@ pub struct GeneralConfig {
     pub which_key_enabled: bool,
     pub which_key_delay_ms: u64,
     pub toast_position: ToastPosition,
+    pub ipc: bool,
 }
 
 macro_rules! impl_section_defaults {

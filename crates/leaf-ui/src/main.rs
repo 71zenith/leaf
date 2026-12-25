@@ -25,6 +25,39 @@ fn main() -> iced::Result {
             print!("{toml}");
             std::process::exit(0);
         }
+        Ok(CliAction::RunMcp { socket_path }) => {
+            if let Err(err) = leaf_core::ipc::mcp::run_mcp_stdio(socket_path) {
+                eprintln!("leaf-mcp: {err}");
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
+        Ok(CliAction::RunRemote {
+            socket_path,
+            command,
+            args,
+        }) => {
+            let client = leaf_core::ipc::IpcClient::new(socket_path);
+            match client.call(
+                "command.run",
+                serde_json::json!({ "name": command, "args": args }),
+            ) {
+                Ok(resp) => {
+                    if let Some(err) = resp.error {
+                        eprintln!("leaf --remote error {}: {}", err.code, err.message);
+                        std::process::exit(1);
+                    }
+                    if let Ok(text) = serde_json::to_string_pretty(&resp.result) {
+                        println!("{text}");
+                    }
+                    std::process::exit(0);
+                }
+                Err(err) => {
+                    eprintln!("leaf --remote failed: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Ok(CliAction::Run(cli)) => cli,
         Err(err) => {
             eprintln!("error: {err}");

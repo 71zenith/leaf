@@ -32,6 +32,7 @@ use crate::widgets::which_key::which_key_popup;
 mod boot;
 mod document_view;
 mod effects;
+mod ipc_server;
 mod keyboard;
 mod page_map;
 mod panes;
@@ -97,6 +98,9 @@ pub enum Message {
     LibraryFocusPane(PaneId),
     LibraryClickItem(PaneId, String),
     PageMapJump(u32),
+    IpcRequest(ipc_server::IpcEnvelope),
+    IpcScreenshotCaptured(u64, window::Screenshot),
+    IpcWaitIdleReady(u64),
     #[cfg(feature = "qa-harness")]
     TakeScreenshot(PathBuf),
     #[cfg(feature = "qa-harness")]
@@ -113,6 +117,12 @@ pub struct LeafApp {
     /// cannot steal the picker selection.
     last_picker_key_nav: Option<Instant>,
     worker_rx_handle: WorkerStreamHandle,
+    ipc_rx_handle: Option<ipc_server::IpcStreamHandle>,
+    ipc_socket_path: Option<PathBuf>,
+    ipc_allow_unsafe: bool,
+    ipc_seq: u64,
+    pending_ipc_screenshots: HashMap<u64, (PathBuf, serde_json::Value, ipc_server::IpcReplySlot)>,
+    pending_ipc_idle: HashMap<u64, (serde_json::Value, ipc_server::IpcReplySlot)>,
     modifiers: Modifiers,
     window_id: Option<window::Id>,
     window_size: Size,
@@ -183,6 +193,17 @@ impl LeafApp {
         });
 
         let mut subs = vec![worker_sub, events_sub];
+        if let Some(ipc_handle) = &self.ipc_rx_handle {
+            subs.push(Subscription::run_with(ipc_handle.clone(), |handle| {
+                let rx = handle
+                    .receiver
+                    .lock()
+                    .expect("ipc rx lock poisoned")
+                    .take()
+                    .expect("ipc receiver taken twice");
+                futures::StreamExt::map(rx, Message::IpcRequest)
+            }));
+        }
         if self.engine.any_pane_smooth_animating() {
             subs.push(window::frames().map(Message::SmoothScrollFrame));
         }
@@ -225,7 +246,9 @@ impl LeafApp {
                 }
                 self.cover_handles
                     .retain(|k, _| self.engine.cover_cache().contains(k));
-                self.apply_effects()
+                let task = self.apply_effects();
+                self.resolve_ipc_idle_if_ready();
+                task
             }
             Message::Event(ev, status) => self.handle_iced_event(ev, status),
             Message::WindowOpened(id) => {
@@ -352,7 +375,9 @@ impl LeafApp {
                 let still = self.engine.step_smooth_scroll(dt);
                 self.last_anim_instant = if still { Some(now) } else { None };
                 self.engine.stage_visible_gpu_tiles(true);
-                self.apply_effects()
+                let task = self.apply_effects();
+                self.resolve_ipc_idle_if_ready();
+                task
             }
             Message::FontLoaded(_) => Task::none(),
             Message::HeaderMenuToggle => self.dispatch_command("view.settings_menu"),
@@ -471,6 +496,48 @@ impl LeafApp {
                 self.engine.on_library_item_click(pid, &key);
                 self.sync_pane_viewports();
                 self.apply_effects()
+            }
+            Message::IpcRequest(env) => self.handle_ipc_request(env),
+            Message::IpcScreenshotCaptured(seq, shot) => {
+                if let Some((out_path, id, reply)) = self.pending_ipc_screenshots.remove(&seq) {
+                    if let Some(parent) = out_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let resp = match leaf_core::buffer::save_rgba_png(
+                        &out_path,
+                        shot.size.width,
+                        shot.size.height,
+                        &shot.rgba,
+                    ) {
+                        Ok(()) => leaf_core::ipc::IpcResponse::ok(
+                            id,
+                            serde_json::json!({
+                                "ok": true,
+                                "path": out_path.display().to_string(),
+                                "width": shot.size.width,
+                                "height": shot.size.height,
+                            }),
+                        ),
+                        Err(err) => leaf_core::ipc::IpcResponse::err(id, -32603, err.to_string()),
+                    };
+                    if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take() {
+                        let _ = tx.send(resp);
+                    }
+                }
+                Task::none()
+            }
+            Message::IpcWaitIdleReady(seq) => {
+                if let Some((id, reply)) = self.pending_ipc_idle.remove(&seq) {
+                    let idle = self.engine.is_render_idle();
+                    let resp = leaf_core::ipc::IpcResponse::ok(
+                        id,
+                        serde_json::json!({ "ok": true, "idle": idle, "timed_out": !idle }),
+                    );
+                    if let Some(tx) = reply.lock().expect("ipc reply lock poisoned").take() {
+                        let _ = tx.send(resp);
+                    }
+                }
+                Task::none()
             }
             #[cfg(feature = "qa-harness")]
             Message::TakeScreenshot(out_path) => {

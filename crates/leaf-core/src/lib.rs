@@ -11,6 +11,7 @@ pub mod engine;
 pub mod error;
 pub mod float;
 pub mod highlights;
+pub mod ipc;
 pub mod keymap;
 pub mod library;
 pub mod notify;

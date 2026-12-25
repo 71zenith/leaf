@@ -102,6 +102,29 @@ impl LeafApp {
         let iced_theme = build_iced_theme(&engine.config().palette);
         let home_user_color = home_username_color(&engine.config().palette, home_accent_slot);
 
+        let ipc_allow_unsafe = cli.ipc_allow_unsafe;
+        let ipc_socket_path = cli.ipc_socket.clone().or_else(|| {
+            engine
+                .config()
+                .raw
+                .general
+                .ipc
+                .then(leaf_core::ipc::pid_socket_path)
+        });
+        let ipc_rx_handle = ipc_socket_path.as_ref().and_then(|path| {
+            match super::ipc_server::spawn_ipc_server(path.clone()) {
+                Ok(handle) => {
+                    tracing::info!(path = %path.display(), "IPC server listening");
+                    Some(handle)
+                }
+                Err(err) => {
+                    tracing::error!(path = %path.display(), %err, "failed to start IPC server");
+                    engine.push_toast(NotifySeverity::Error, "IPC server failed", err.to_string());
+                    None
+                }
+            }
+        });
+
         let mut app = Self {
             engine,
             gpu_sync,
@@ -111,6 +134,12 @@ impl LeafApp {
                 id: 1,
                 receiver: Arc::new(Mutex::new(Some(rx))),
             },
+            ipc_rx_handle,
+            ipc_socket_path,
+            ipc_allow_unsafe,
+            ipc_seq: 0,
+            pending_ipc_screenshots: HashMap::new(),
+            pending_ipc_idle: HashMap::new(),
             modifiers: Modifiers::empty(),
             window_id: None,
             window_size: Size::new(win_w, win_h),
