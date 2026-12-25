@@ -114,7 +114,7 @@ impl AppState {
         self.library_reload_seq += 1;
         let seq = self.library_reload_seq;
         let tx = self.worker_events_tx.clone();
-        std::thread::spawn(move || {
+        crate::render::pool::spawn_named("leaf-library-reload", move || {
             let (calibre_books, error) = match query_calibre_library(&lib_path) {
                 Ok(books) => (books, None),
                 Err(err) => (Vec::new(), Some(err)),
@@ -184,126 +184,8 @@ impl AppState {
         }
     }
 
-    pub fn is_library_filter_editing(&self) -> bool {
-        self.active_pane()
-            .library()
-            .is_some_and(|l| l.filter_editing)
-    }
-
-    /// Run `edit` on the active library's filter query while editing; a changed
-    /// query re-applies the filter and keeps the cursor visible. Covers refresh either way.
-    fn edit_active_library_filter(&mut self, edit: impl FnOnce(&mut LibraryState) -> bool) {
-        let (pane_id, viewport_w, viewport_h) = {
-            let pane = self.active_pane();
-            (pane.id, pane.last_viewport.0, pane.last_viewport.1)
-        };
-        if let Some(lib) = self.active_pane_mut().library_mut()
-            && lib.filter_editing
-            && edit(lib)
-        {
-            lib.apply_filter();
-            lib.ensure_cursor_visible(viewport_w, viewport_h);
-        }
-        self.refresh_selection_or_search_flag();
-        self.request_visible_covers_for_pane_id(pane_id);
-    }
-
-    pub fn handle_library_filter_char(&mut self, ch: char) {
-        self.edit_active_library_filter(|lib| {
-            lib.filter_query.push(ch);
-            true
-        });
-    }
-
-    pub(super) fn handle_library_filter_backspace(&mut self) {
-        self.edit_active_library_filter(|lib| {
-            lib.filter_query.pop();
-            true
-        });
-    }
-
-    pub(super) fn handle_library_filter_clear(&mut self) {
-        self.edit_active_library_filter(|lib| {
-            if lib.filter_query.is_empty() {
-                false
-            } else {
-                lib.filter_query.clear();
-                true
-            }
-        });
-    }
-
-    pub(super) fn handle_library_filter_delete_word(&mut self) {
-        self.edit_active_library_filter(|lib| {
-            if lib.filter_query.is_empty() {
-                false
-            } else {
-                lib.filter_query = crate::picker::delete_last_word(&lib.filter_query);
-                true
-            }
-        });
-    }
-
-    pub(super) fn handle_library_filter_submit(&mut self) {
-        if let Some(lib) = self.active_pane_mut().library_mut()
-            && lib.filter_editing
-        {
-            lib.filter_editing = false;
-            lib.filter_saved = None;
-            lib.filter_locked = !lib.filter_query.trim().is_empty();
-        }
-        self.refresh_selection_or_search_flag();
-    }
-
-    pub(super) fn handle_library_filter_cancel(&mut self) {
-        let pid = self.active_pane().id;
-        if let Some(lib) = self.active_pane_mut().library_mut() {
-            // Esc reverts to the pre-edit locked filter; only an unedited empty
-            // state clears outright.
-            match lib.filter_saved.take() {
-                Some((query, locked)) if locked || !query.is_empty() => {
-                    lib.filter_query = query;
-                    lib.filter_locked = locked;
-                    lib.filter_editing = false;
-                    lib.apply_filter();
-                }
-                _ => lib.clear_filter(),
-            }
-        }
-        self.refresh_selection_or_search_flag();
-        self.request_visible_covers_for_pane_id(pid);
-    }
-
-    pub fn open_selected_library_item(&mut self, in_split: bool) {
-        let (target_opt, jump_origin_opt) = {
-            let pane = self.active_pane();
-            let Some(lib) = pane.library() else {
-                return;
-            };
-            let Some(item) = lib.selected_item() else {
-                return;
-            };
-            let target = item
-                .open_target(&self.config.raw.calibre.format_priority)
-                .map(|(_, path)| path);
-            let origin = JumpTarget::library(item.key.clone(), lib.scroll_y);
-            (
-                target,
-                Some((origin, item.title().to_owned(), item.is_missing())),
-            )
-        };
-
-        let Some(path) = target_opt else {
-            let msg = if jump_origin_opt.as_ref().is_some_and(|(_, _, miss)| *miss) {
-                "File missing on disk (press dd to remove from Leaf Library)"
-            } else {
-                "No readable PDF/EPUB/CBZ format found for this book"
-            };
-            self.push_toast(NotifySeverity::Warn, "Cannot open item", msg);
-            return;
-        };
-
-        let target_slot = if in_split {
+    fn resolve_library_open_slot(&mut self, in_split: bool) -> SplitSlot {
+        if in_split {
             if !self.layout.is_dual() {
                 self.split_active();
                 SplitSlot::Secondary
@@ -315,29 +197,88 @@ impl AppState {
             }
         } else {
             self.active_slot
-        };
+        }
+    }
 
-        let is_epub = DocFormat::detect(&path).ok() == Some(DocFormat::Epub);
-        let jump_origin = jump_origin_opt.map(|(origin, _, _)| origin);
+    fn open_library_target(
+        &mut self,
+        path: &Path,
+        jump_origin: Option<JumpTarget>,
+        in_split: bool,
+    ) {
+        let target_slot = self.resolve_library_open_slot(in_split);
+        let is_epub = DocFormat::detect(path).ok() == Some(DocFormat::Epub);
         let open_res = if is_epub {
-            self.open_path_on_worker_in_slot_with_jump(&path, target_slot, jump_origin)
+            self.open_path_on_worker_in_slot_with_jump(path, target_slot, jump_origin)
                 .map(|_| ())
         } else {
-            self.open_path_in_slot_with_prompt(&path, target_slot, jump_origin)
+            self.open_path_in_slot_with_prompt(path, target_slot, jump_origin)
                 .map(|_| ())
         };
-
         match open_res {
-            Ok(()) => {
-                if in_split {
-                    self.active_slot = target_slot;
-                    self.after_pane_switch();
-                }
+            Ok(()) if in_split => {
+                self.active_slot = target_slot;
+                self.after_pane_switch();
             }
+            Ok(()) => {}
             Err(err) => {
                 self.push_toast(NotifySeverity::Error, "Open failed", err.to_string());
             }
         }
+    }
+
+    pub fn open_library_item_by_key(&mut self, key: &str, in_split: bool) {
+        if let Some(lib) = self.active_pane_mut().library_mut() {
+            lib.selected_key = Some(key.to_owned());
+            self.open_selected_library_item(in_split);
+            return;
+        }
+        let pid = self.active_pane().id;
+        let target_opt = self
+            .parked_libraries
+            .get(&pid)
+            .or_else(|| self.layout.iter().iter().find_map(|p| p.library()))
+            .and_then(|lib| lib.all_items.iter().find(|it| it.key == key))
+            .and_then(|it| {
+                it.open_target(&self.config.raw.calibre.format_priority)
+                    .map(|(_, path)| path)
+            });
+        let Some(path) = target_opt else {
+            self.push_toast(
+                NotifySeverity::Warn,
+                "Cannot open item",
+                "No readable PDF/EPUB/CBZ format found for this book",
+            );
+            return;
+        };
+        self.open_library_target(&path, None, in_split);
+    }
+
+    pub fn open_selected_library_item(&mut self, in_split: bool) {
+        let (target_opt, origin_opt, is_missing) = {
+            let pane = self.active_pane();
+            let Some(lib) = pane.library() else {
+                return;
+            };
+            let Some(item) = lib.selected_item() else {
+                return;
+            };
+            let target = item
+                .open_target(&self.config.raw.calibre.format_priority)
+                .map(|(_, path)| path);
+            let origin = JumpTarget::library(item.key.clone(), lib.scroll_y);
+            (target, Some(origin), item.is_missing())
+        };
+        let Some(path) = target_opt else {
+            let msg = if is_missing {
+                "File missing on disk (press dd to remove from Leaf Library)"
+            } else {
+                "No readable PDF/EPUB/CBZ format found for this book"
+            };
+            self.push_toast(NotifySeverity::Warn, "Cannot open item", msg);
+            return;
+        };
+        self.open_library_target(&path, origin_opt, in_split);
     }
 
     pub fn delete_selected_local_item(&mut self) {

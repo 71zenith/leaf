@@ -34,7 +34,36 @@ impl AppState {
             highlights: self.highlights.all(),
             dicts,
             workspaces: &self.workspaces,
+            library: self
+                .active_pane()
+                .library()
+                .or_else(|| self.parked_libraries.get(&self.active_pane().id))
+                .or_else(|| self.layout.iter().iter().find_map(|p| p.library())),
         }
+    }
+
+    pub fn open_library_search_picker(&mut self) {
+        let pid = self.active_pane().id;
+        let has_lib = self.active_pane().library().is_some()
+            || self.parked_libraries.contains_key(&pid)
+            || self.layout.iter().iter().any(|p| p.library().is_some());
+        if !has_lib {
+            // Lazily populate a parked LibraryState so searching works from any document.
+            let mut state = LibraryState::from_config(&self.config.raw.calibre);
+            let (items, sections) = build_library_items_and_sections(
+                self.last_calibre_books.clone(),
+                &self.saved_docs,
+                &self.analytics,
+            );
+            state.set_data(items, sections);
+            self.parked_libraries.insert(pid, state);
+            if !self.config.raw.calibre.library_path.trim().is_empty()
+                && self.last_calibre_books.is_empty()
+            {
+                self.reload_library_in_pane(pid);
+            }
+        }
+        self.open_picker(PickerSource::Library);
     }
 
     pub fn open_picker(&mut self, source: PickerSource) {
@@ -446,6 +475,13 @@ impl AppState {
                     self.config.palette = crate::config::ThemePalette::from_raw(&parsed);
                 }
                 self.push_toast(NotifySeverity::Ok, "Theme switched", name);
+            }
+            PickerPayload::Keymap(inv) => {
+                self.enqueue_command(inv);
+                self.process_commands();
+            }
+            PickerPayload::LibraryItem { key } => {
+                self.open_library_item_by_key(&key, secondary_action);
             }
         }
     }

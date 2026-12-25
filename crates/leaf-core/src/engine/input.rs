@@ -1,5 +1,5 @@
 use super::*;
-use crate::keymap::{LogicalKey, NamedKey, OverlayTier, RawKeyInput, RouteOutcome};
+use crate::keymap::{OverlayTier, RawKeyInput, RouteOutcome};
 
 impl AppState {
     /// Route and execute one key press across all surfaces; returns whether the
@@ -7,13 +7,6 @@ impl AppState {
     pub fn handle_key_press(&mut self, raw: &RawKeyInput) -> bool {
         self.analytics_on_input();
         let tier = self.overlay_tier();
-        if matches!(tier, OverlayTier::None)
-            && !self.input_router.ime_preedit_active
-            && self.is_library_filter_editing()
-            && let Some(suppress) = self.handle_library_filter_key(raw)
-        {
-            return suppress;
-        }
         let outcome = self.route_key_press(raw, tier);
         if matches!(outcome, RouteOutcome::DismissFloatAndRepass) {
             self.close_float();
@@ -21,88 +14,6 @@ impl AppState {
             return self.apply_route_outcome(next_outcome);
         }
         self.apply_route_outcome(outcome)
-    }
-
-    /// Returns `Some(suppress_repeat)` when the library filter consumes
-    /// the key, or `None` for navigation arrows that fall through.
-    fn handle_library_filter_key(&mut self, raw: &RawKeyInput) -> Option<bool> {
-        let filter_action = crate::keymap::canonicalize_key(raw).and_then(|tok| {
-            self.config
-                .raw
-                .keymap
-                .picker
-                .get(&tok)
-                .and_then(|v| match v {
-                    crate::config::BindingValue::Command(c) => Some(c.clone()),
-                    crate::config::BindingValue::Detailed { cmd, .. } => cmd.clone(),
-                    crate::config::BindingValue::Chain(_) => None,
-                })
-                .or_else(|| (tok == "Backspace").then(|| "backspace".to_owned()))
-        });
-        match filter_action.as_deref() {
-            Some("cancel") => {
-                self.handle_library_filter_cancel();
-                return Some(true);
-            }
-            Some("confirm") => {
-                self.handle_library_filter_submit();
-                return Some(true);
-            }
-            Some("backspace") => {
-                self.handle_library_filter_backspace();
-                return Some(false);
-            }
-            Some("delete-word") => {
-                self.handle_library_filter_delete_word();
-                return Some(false);
-            }
-            Some("clear-line") => {
-                self.handle_library_filter_clear();
-                return Some(false);
-            }
-            _ => {}
-        }
-        let m = raw.modifiers;
-        let plain = !m.control && !m.alt && !m.logo;
-        let ctrl_only = m.control && !m.alt && !m.logo;
-        match &raw.key {
-            LogicalKey::Named(NamedKey::Escape) if plain => {
-                self.handle_library_filter_cancel();
-                Some(true)
-            }
-            LogicalKey::Named(NamedKey::Enter) if plain => {
-                self.handle_library_filter_submit();
-                Some(true)
-            }
-            LogicalKey::Named(NamedKey::Backspace) if ctrl_only => {
-                self.handle_library_filter_delete_word();
-                Some(false)
-            }
-            LogicalKey::Named(NamedKey::Backspace) if plain => {
-                self.handle_library_filter_backspace();
-                Some(false)
-            }
-            LogicalKey::Named(NamedKey::Space) if plain => {
-                self.handle_library_filter_char(' ');
-                Some(false)
-            }
-            LogicalKey::Character(s) if ctrl_only && s.eq_ignore_ascii_case("u") => {
-                self.handle_library_filter_clear();
-                Some(false)
-            }
-            LogicalKey::Character(s) if ctrl_only && s.eq_ignore_ascii_case("w") => {
-                self.handle_library_filter_delete_word();
-                Some(false)
-            }
-            LogicalKey::Character(s) if plain => {
-                for ch in s.chars() {
-                    self.handle_library_filter_char(ch);
-                }
-                Some(false)
-            }
-            LogicalKey::Named(NamedKey::Up | NamedKey::Down) => None,
-            _ => Some(false),
-        }
     }
 
     fn apply_route_outcome(&mut self, outcome: RouteOutcome) -> bool {

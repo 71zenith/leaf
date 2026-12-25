@@ -3,9 +3,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Matcher, Utf32Str};
-
 mod calibre;
 mod cover;
 mod index;
@@ -315,12 +312,8 @@ pub struct LibraryState {
     pub preferred_column: usize,
     pub scroll_y: f32,
     pub filter_query: String,
-    pub filter_editing: bool,
-    pub filter_locked: bool,
-    /// (query, locked) captured when editing began; Esc restores it.
-    pub filter_saved: Option<(String, bool)>,
     pub loading: bool,
-    key_to_idx: HashMap<String, usize>,
+    pub(crate) key_to_idx: HashMap<String, usize>,
     visible_pos_by_idx: Vec<Option<(usize, usize)>>,
     layout_rev: u64,
     flat_rows_cache: RefCell<Option<CachedFlatRows>>,
@@ -338,9 +331,6 @@ impl LibraryState {
             preferred_column: 0,
             scroll_y: 0.0,
             filter_query: String::new(),
-            filter_editing: false,
-            filter_locked: false,
-            filter_saved: None,
             loading: true,
             key_to_idx: HashMap::new(),
             visible_pos_by_idx: Vec::new(),
@@ -403,11 +393,7 @@ impl LibraryState {
         if self.filter_query.is_empty() {
             None
         } else {
-            Some(format!(
-                "FILTER: \"{}\" ({})",
-                self.filter_query,
-                self.total_visible_items()
-            ))
+            Some(format!("FILTER: \"{}\"", self.filter_query))
         }
     }
 
@@ -417,24 +403,19 @@ impl LibraryState {
             self.visible_sections = self.all_sections.clone();
         } else {
             let filter = ParsedLibraryFilter::parse(q);
-            let pat = (!filter.free_text.is_empty()).then(|| {
-                Pattern::parse(
-                    &filter.free_text,
-                    CaseMatching::Ignore,
-                    Normalization::Smart,
-                )
-            });
-            let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
+            let terms: Vec<String> = filter
+                .free_text
+                .split_whitespace()
+                .map(str::to_lowercase)
+                .collect();
             let mut matched_set: HashSet<usize> = HashSet::new();
-            let mut scratch = Vec::new();
             for (idx, item) in self.all_items.iter().enumerate() {
                 if !filter.matches_structured(item) {
                     continue;
                 }
-                if let Some(pat) = &pat {
-                    scratch.clear();
-                    let u32_hay = Utf32Str::new(&item.search_haystack, &mut scratch);
-                    if pat.score(u32_hay, &mut matcher).is_none() {
+                if !terms.is_empty() {
+                    let hay = item.search_haystack.to_lowercase();
+                    if !terms.iter().all(|t| hay.contains(t.as_str())) {
                         continue;
                     }
                 }
@@ -489,9 +470,6 @@ impl LibraryState {
 
     pub fn clear_filter(&mut self) {
         self.filter_query.clear();
-        self.filter_editing = false;
-        self.filter_locked = false;
-        self.filter_saved = None;
         self.apply_filter();
     }
 
@@ -598,15 +576,13 @@ impl LibraryState {
 
     /// Clamp scroll into range without moving toward cursor (restore at new pane size).
     pub fn clamp_scroll(&mut self, pane_w: f32, pane_h: f32) {
-        let filter_bar_h = if self.filter_editing { 28.0 } else { 0.0 };
-        let eff_h = (pane_h - filter_bar_h).max(40.0);
+        let eff_h = pane_h.max(40.0);
         let max_scroll = (self.total_content_height(pane_w) - eff_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
     }
 
     pub fn ensure_cursor_visible(&mut self, pane_w: f32, pane_h: f32) {
-        let filter_bar_h = if self.filter_editing { 28.0 } else { 0.0 };
-        let eff_h = (pane_h - filter_bar_h).max(40.0);
+        let eff_h = pane_h.max(40.0);
         let cols = self.cols_for_width(pane_w);
         let rows = self.flat_rows(cols);
         let total_h = self.total_content_height(pane_w);
@@ -814,6 +790,41 @@ impl LibraryState {
         }
     }
 
+    /// Keys of items currently visible in the viewport, in render order.
+    pub fn visible_item_keys(&self, pane_w: f32, pane_h: f32) -> Vec<String> {
+        let cols = self.cols_for_width(pane_w);
+        let vis_top = self.scroll_y;
+        let vis_bot = self.scroll_y + pane_h.max(1.0);
+        let mut y_cursor = 6.0f32; // SPACING_SM
+        let mut out = Vec::new();
+        for section in &self.visible_sections {
+            if section.items.is_empty() {
+                continue;
+            }
+            y_cursor += LIBRARY_SECTION_HEADER_H;
+            if self.view_mode == LibraryViewMode::Grid {
+                y_cursor += 6.0;
+            }
+            let row_h = match self.view_mode {
+                LibraryViewMode::Grid => self.grid_card_height() + LIBRARY_CARD_GAP,
+                LibraryViewMode::List => LIBRARY_LIST_ROW_H,
+            };
+            for chunk in section.items.chunks(cols) {
+                let row_top = y_cursor;
+                let row_bot = y_cursor + row_h;
+                y_cursor = row_bot;
+                if row_bot <= vis_top || row_top >= vis_bot {
+                    continue;
+                }
+                for &idx in chunk {
+                    out.push(self.all_items[idx].key.clone());
+                }
+            }
+            y_cursor += 10.0; // SPACING_MD
+        }
+        out
+    }
+
     pub fn scroll_by_wheel(&mut self, dy: f32, pane_w: f32, pane_h: f32) {
         let max_scroll = (self.total_content_height(pane_w) - pane_h).max(0.0);
         self.scroll_y = (self.scroll_y + dy).clamp(0.0, max_scroll);
@@ -988,12 +999,12 @@ pub fn local_book_key(path: &Path) -> String {
 }
 
 #[derive(Debug, Default)]
-struct ParsedLibraryFilter {
+pub(crate) struct ParsedLibraryFilter {
     authors: Vec<String>,
     series: Vec<String>,
     formats: Vec<String>,
     status: Option<LibraryReadStatus>,
-    free_text: String,
+    pub(crate) free_text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1004,7 +1015,7 @@ enum LibraryReadStatus {
 }
 
 impl ParsedLibraryFilter {
-    fn parse(query: &str) -> Self {
+    pub(crate) fn parse(query: &str) -> Self {
         let mut out = Self::default();
         let mut rest = Vec::new();
         for tok in query.split_whitespace() {
@@ -1038,7 +1049,7 @@ impl ParsedLibraryFilter {
         out
     }
 
-    fn matches_structured(&self, item: &LibraryItem) -> bool {
+    pub(crate) fn matches_structured(&self, item: &LibraryItem) -> bool {
         if let Some(status) = self.status {
             let ok = match status {
                 LibraryReadStatus::Unread => item.progress <= 0.001,

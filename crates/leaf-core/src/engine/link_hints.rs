@@ -6,6 +6,52 @@ impl AppState {
             let p = self.active_pane();
             (p.id, p.buffer_id, p.last_viewport.0, p.last_viewport.1)
         };
+        if let Some(lib) = self.active_pane().library() {
+            let keys = lib.visible_item_keys(viewport_w, viewport_h);
+            if keys.is_empty() {
+                self.push_toast(
+                    NotifySeverity::Info,
+                    "No visible books",
+                    "No library items on screen to hint",
+                );
+                return;
+            }
+            let labels =
+                generate_hint_labels_with_alphabet(keys.len(), &self.config.raw.general.hint_chars);
+            let dummy_ver = crate::buffer::BufferVersion::new(
+                BufferId::default(),
+                crate::buffer::ReloadEpoch(0),
+            );
+            let dummy_link = PageLink {
+                rect_norm: [0.0; 4],
+                source_page: 0,
+                target: LinkTarget::Internal {
+                    page_idx: 0,
+                    norm_x: None,
+                    norm_y: None,
+                },
+                uri: String::new(),
+            };
+            let items = keys
+                .into_iter()
+                .zip(labels)
+                .map(|(key, label)| LinkHintItem {
+                    label,
+                    version: dummy_ver,
+                    link: dummy_link.clone(),
+                    pane_rect: [0.0; 4],
+                    image_rect: None,
+                    library_key: Some(key),
+                })
+                .collect();
+            self.link_hints = Some(LinkHintState {
+                pane_id,
+                peek_only: false,
+                typed: String::new(),
+                items,
+            });
+            return;
+        }
         let Some(buffer_id) = buffer_id else {
             self.push_toast(
                 NotifySeverity::Warn,
@@ -98,6 +144,7 @@ impl AppState {
                 link,
                 pane_rect,
                 image_rect,
+                library_key: None,
             })
             .collect();
 
@@ -133,7 +180,13 @@ impl AppState {
         let pane_id = hints.pane_id;
         let peek_only = hints.peek_only;
         let image_rect = matched.image_rect;
+        let library_key = matched.library_key.clone();
         self.exit_submode_to_base();
+
+        if let Some(key) = library_key {
+            self.open_library_item_by_key(&key, false);
+            return;
+        }
 
         if let Some(rect) = image_rect {
             if peek_only {

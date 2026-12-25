@@ -577,17 +577,20 @@ fn handle_key_press_and_wheel_route_picker_and_library_filter_in_core() {
     assert!(app.handle_key_press(&key(LogicalKey::Named(NamedKey::Escape), plain)));
     assert!(app.picker().is_none());
 
-    // Library filter key editing via handle_key_press.
+    // Library filter opens the unified Library search picker modal.
     let _ = cmd(&mut app, "library.open");
     assert!(app.active_pane().is_library());
     let _ = cmd(&mut app, "library.filter");
-    assert!(app.is_library_filter_editing());
+    assert_eq!(
+        app.picker().as_ref().map(|p| p.source),
+        Some(leaf_core::picker::PickerSource::Library)
+    );
     app.handle_key_press(&key(LogicalKey::Character("a".to_owned()), plain));
     app.handle_key_press(&key(LogicalKey::Character("b".to_owned()), plain));
     app.handle_key_press(&key(LogicalKey::Named(NamedKey::Backspace), plain));
     app.handle_key_press(&key(LogicalKey::Character("w".to_owned()), ctrl));
     assert!(app.handle_key_press(&key(LogicalKey::Named(NamedKey::Escape), plain)));
-    assert!(!app.is_library_filter_editing());
+    assert!(app.picker().is_none());
 }
 
 #[test]
