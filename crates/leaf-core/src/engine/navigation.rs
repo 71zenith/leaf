@@ -63,6 +63,7 @@ impl AppState {
                     self.float = None;
                 }
                 self.tiles.clear_pane_protected(active_id);
+                self.after_pane_switch();
                 self.prune_inactive_main_docs();
                 self.schedule_all_pane_renders();
             }

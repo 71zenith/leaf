@@ -310,8 +310,9 @@ pub fn visual_range(
         lo = cursor;
         hi = cursor;
     } else if kind == VisualKind::Line && !text.chars.is_empty() {
-        lo = line_start(text, lo);
-        hi = line_last(text, hi);
+        let last = text.chars.len() - 1;
+        lo = line_start(text, lo.min(last));
+        hi = line_last(text, hi.min(last));
     }
     (lo, hi)
 }

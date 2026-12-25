@@ -125,7 +125,7 @@ pub fn canonicalize_key_parts(key: &LogicalKey, modifiers: &ModifiersState) -> O
         };
         return Some(format!("M-{shift_marker}{norm}"));
     }
-    if shift && matches!(key, LogicalKey::Named(_)) {
+    if shift && named_or_spc {
         return Some(format!("S-{base}"));
     }
 

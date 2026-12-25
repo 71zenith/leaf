@@ -72,7 +72,9 @@ impl AppState {
     }
 
     pub(super) fn finish_region_select(&mut self, pane_id: PaneId, end_pos: (f32, f32)) {
-        if let Some(reg) = &mut self.region_select {
+        if let Some(reg) = &mut self.region_select
+            && reg.pane_id == pane_id
+        {
             reg.cur_pos = Some(end_pos);
         }
         let reg_opt = self.region_select.take();
@@ -87,7 +89,7 @@ impl AppState {
         if w <= 12.0 || h <= 12.0 {
             return;
         }
-        let Some(slot) = self.slot_for_pane_id(pane_id) else {
+        let Some(slot) = self.slot_for_pane_id(reg.pane_id) else {
             return;
         };
         let Some((page_key, nx0, ny0)) = self.page_point_at_pane_pos(slot, (x0, y0)) else {
