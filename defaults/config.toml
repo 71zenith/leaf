@@ -23,7 +23,7 @@ height = 820.0                     # initial window height (px)
 # ------------------------------------------------------------------------------
 
 [theme]
-name = "base16_mono"               # theme name under $XDG_CONFIG_HOME/leaf/themes/
+name = "Dark"                      # theme name under $XDG_CONFIG_HOME/leaf/themes/
 font_family = ""                   # empty = system default monospace font
 font_path = ""                     # optional custom TTF/OTF file path
 
@@ -79,10 +79,10 @@ font_family = ""                   # EPUB reading-font override (empty = publish
 user_css = ""                      # extra CSS appended after the baseline (when enabled)
 
 [render]
-worker_threads = 2                 # MuPDF worker threads (1..4)
-vram_budget_mb = 384               # texture budget (MB)
-ram_budget_mb = 512                # decoded page cache budget (MB)
-prefetch_pages = 12                # adjacent pages prefetched ahead/behind
+worker_threads = 4                 # MuPDF worker threads (1..4)
+vram_budget_mb = 1024              # texture budget (MB)
+ram_budget_mb = 1024               # decoded page cache budget (MB)
+prefetch_pages = 24                # adjacent pages prefetched ahead/behind
 
 # ------------------------------------------------------------------------------
 # Interaction (mouse, search, picker, magnifier)

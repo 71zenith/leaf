@@ -73,7 +73,7 @@ fn backfill_section_defaults(base: &mut toml::Value) {
         &["render"],
         &["calibre"],
         &["discord"],
-        &["analytics"],
+        &["session"],
         &["dict"],
         &["tts"],
         &["mouse"],
@@ -321,7 +321,7 @@ impl EpubConfig {
         if !self.enabled {
             return String::new();
         }
-        let baseline = format!(
+        let mut baseline = format!(
             "@page {{ margin: {margin}pt; }}\n\
              html, body {{\
                background-color: #ffffff !important;\n\
@@ -329,6 +329,15 @@ impl EpubConfig {
              }}\n",
             margin = self.margin.max(0.0),
         );
+        let family = self.font_family.trim();
+        if !family.is_empty() {
+            let escaped = family.replace('\\', "\\\\").replace('"', "\\\"");
+            baseline.push_str(&format!(
+                "body, p, div, span, li, td, th, blockquote, h1, h2, h3, h4, h5, h6 {{\n\
+                   font-family: \"{escaped}\" !important;\n\
+                 }}\n"
+            ));
+        }
         if self.user_css.trim().is_empty() {
             baseline
         } else {
