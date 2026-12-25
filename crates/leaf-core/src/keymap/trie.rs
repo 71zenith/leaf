@@ -112,6 +112,7 @@ pub struct KeyTrie {
     pub normal: TrieNode,
     pub welcome: TrieNode,
     pub magnify: TrieNode,
+    pub page_map: TrieNode,
     pub library: TrieNode,
 }
 
@@ -143,8 +144,9 @@ impl KeyTrie {
         let trie = Self {
             normal: build(g, &cfg.keymap.normal, &cfg.chains),
             welcome: build(g, &cfg.keymap.welcome, &cfg.chains),
-            // Magnify has its own minimal map; the global leader deliberately does not leak in.
+            // Magnify and PageMap have their own minimal maps; the global leader does not leak in.
             magnify: build(&BTreeMap::new(), &cfg.keymap.magnify, &cfg.chains),
+            page_map: build(&BTreeMap::new(), &cfg.keymap.page_map, &cfg.chains),
             library: build(g, &cfg.keymap.library, &cfg.chains),
         };
         trie.warn_shadowed_bindings();
@@ -172,6 +174,7 @@ impl KeyTrie {
             ("normal", &self.normal),
             ("welcome", &self.welcome),
             ("magnify", &self.magnify),
+            ("page_map", &self.page_map),
             ("library", &self.library),
         ] {
             walk(root, &mut Vec::new(), mode);
@@ -191,6 +194,7 @@ impl KeyTrie {
         match mode {
             InputMode::Welcome => &self.welcome,
             InputMode::Magnify => &self.magnify,
+            InputMode::PageMap => &self.page_map,
             InputMode::Library => &self.library,
             _ => &self.normal,
         }
@@ -417,6 +421,7 @@ mod tests {
             normal: root,
             welcome: TrieNode::default(),
             magnify: TrieNode::default(),
+            page_map: TrieNode::default(),
             library: TrieNode::default(),
         }
     }

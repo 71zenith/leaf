@@ -981,6 +981,7 @@ fn keymap_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
         ("welcome", &km.welcome),
         ("library", &km.library),
         ("magnify", &km.magnify),
+        ("page_map", &km.page_map),
         ("picker", &km.picker),
     ];
     let mut out = Vec::new();

@@ -35,6 +35,7 @@ fn section_defaults_match_embedded_toml() {
     assert_matches(&["view"], &ViewConfig::default());
     assert_matches(&["search"], &SearchConfig::default());
     assert_matches(&["magnify"], &MagnifyConfig::default());
+    assert_matches(&["page_map"], &PageMapConfig::default());
     assert_matches(&["picker"], &PickerConfig::default());
     assert_matches(&["window"], &WindowConfig::default());
     assert_matches(&["epub"], &EpubConfig::default());

@@ -4,9 +4,7 @@ use iced::widget::{column, container, mouse_area, row, shader, text};
 use iced::{Element, Length, Rectangle};
 
 use leaf_core::buffer::Buffer;
-use leaf_core::engine::page_map::{
-    PAGE_MAP_GAP, PAGE_MAP_PAD, PAGE_MAP_ZOOM_BUCKET, PageMapGrid, PageMapState,
-};
+use leaf_core::engine::page_map::{PAGE_MAP_ZOOM_BUCKET, PageMapGrid, PageMapState};
 use leaf_core::pane::Pane;
 use leaf_core::render::TileId;
 
@@ -29,7 +27,8 @@ impl LeafApp {
         let font = ui.font();
         let bold_font = ui.bold_font();
         let (pw, ph) = pane.last_viewport;
-        let grid_metrics = PageMapGrid::compute(pw, ph);
+        let pm_cfg = &self.engine.config().raw.page_map;
+        let grid_metrics = PageMapGrid::compute_with_config(pw, ph, pm_cfg);
         let cols = grid_metrics.cols;
         let vis_rows = grid_metrics.rows;
         let cell_w = grid_metrics.cell_w;
@@ -46,16 +45,17 @@ impl LeafApp {
         let view = pane.effective_view();
         let shader_mode = view.shader;
 
-        let start_row = map.scroll_row;
         let total_rows = buffer.page_count().div_ceil(cols.max(1));
+        let max_scroll = total_rows.saturating_sub(vis_rows);
+        let start_row = map.scroll_row.min(max_scroll);
         let end_row = (start_row + vis_rows).min(total_rows);
         let label_h = (ui.sizes.caption * 1.6).ceil().max(18.0);
         let thumb_w = (cell_w - hairline * 2.0).max(20.0);
         let thumb_h = (cell_h - label_h - hairline * 3.0).max(20.0);
 
-        let mut grid = column![].spacing(PAGE_MAP_GAP).width(Length::Fill);
+        let mut grid = column![].spacing(pm_cfg.gap).width(Length::Fill);
         for row_idx in start_row..end_row {
-            let mut r = row![].spacing(PAGE_MAP_GAP);
+            let mut r = row![].spacing(pm_cfg.gap);
             for col_idx in 0..cols {
                 let page_idx = (row_idx * cols + col_idx) as u32;
                 if page_idx >= buffer.page_count() as u32 {
@@ -177,7 +177,7 @@ impl LeafApp {
         let body = container(grid)
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(PAGE_MAP_PAD)
+            .padding(pm_cfg.padding)
             .clip(true);
 
         container(body)

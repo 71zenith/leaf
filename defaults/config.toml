@@ -109,6 +109,11 @@ width = 280.0                      # lens width (px)
 height = 180.0                     # lens height (px)
 nudge_px = 24.0                    # keyboard h/j/k/l reticle step (px)
 
+[page_map]
+card_width = 136.0                 # target thumbnail card width (80..=320 px)
+gap = 14.0                         # gap between thumbnail cards (4..=40 px)
+padding = 24.0                     # outer viewport padding (0..=80 px)
+
 # ------------------------------------------------------------------------------
 # Tools & integrations
 # ------------------------------------------------------------------------------
@@ -127,6 +132,8 @@ speed = 1.0                        # playback speed (0.5..=2.0, pitch-preserving
 volume = 1.0                       # playback volume (0.0..=2.0)
 auto_scroll = true                 # follow spoken sentence across pages
 skip_headers_footers = true        # skip running headers, footers, and page numbers
+stop_at_chapter_end = false        # stop TTS automatically at chapter boundaries
+default_sleep_minutes = 30         # default minutes for tts.sleep when invoked without args (1..=480)
 
 [calibre]
 library_path = ""                  # path to Calibre library directory (empty = disabled)
@@ -291,6 +298,27 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "-" = "magnify.zoom_out"
 "q" = "magnify.exit"
 "SPC m" = "magnify.exit"
+
+[keymap.page_map]
+"h" = "page_map.left"
+"j" = "page_map.down"
+"k" = "page_map.up"
+"l" = "page_map.right"
+"Left" = "page_map.left"
+"Down" = "page_map.down"
+"Up" = "page_map.up"
+"Right" = "page_map.right"
+"C-d" = "page_map.half_page_down"
+"C-u" = "page_map.half_page_up"
+"PageDown" = "page_map.half_page_down"
+"PageUp" = "page_map.half_page_up"
+"g" = "page_map.first"
+"Home" = "page_map.first"
+"G" = "page_map.last"
+"End" = "page_map.last"
+"RET" = "page_map.open"
+"q" = "page_map.exit"
+"SPC p" = "page_map.exit"
 
 [keymap.library]
 "h" = "library.left"

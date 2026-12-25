@@ -64,6 +64,9 @@ impl AppState {
                 if is_library {
                     self.request_visible_covers_for_pane_id(id);
                 }
+                if self.page_map.as_ref().is_some_and(|m| m.pane_id == id) {
+                    self.on_page_map_viewport_resized(id);
+                }
             }
         }
         deferred

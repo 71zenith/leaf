@@ -343,8 +343,11 @@ impl LeafApp {
                 TimerKind::ResizeSettle => {
                     if seq == self.resize_seq {
                         self.engine.schedule_all_pane_renders();
+                        if let Some(pid) = self.engine.page_map().map(|m| m.pane_id) {
+                            self.engine.on_page_map_viewport_resized(pid);
+                        }
                     }
-                    Task::none()
+                    self.apply_effects()
                 }
                 TimerKind::WhichKey => {
                     let _ = self.engine.on_which_key_timer(seq);

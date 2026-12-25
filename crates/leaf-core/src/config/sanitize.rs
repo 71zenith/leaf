@@ -47,6 +47,10 @@ impl ConfigFile {
         clamp!(magnify.height, 80.0, 700.0);
         clamp!(magnify.nudge_px, 1.0, 200.0);
 
+        clamp!(page_map.card_width, 80.0, 320.0);
+        clamp!(page_map.gap, 4.0, 40.0);
+        clamp!(page_map.padding, 0.0, 80.0);
+
         self.epub.font_family = self.epub.font_family.trim().to_owned();
         clamp!(epub.page_width, 100.0, 4000.0);
         clamp!(epub.page_height, 100.0, 4000.0);
@@ -72,6 +76,7 @@ impl ConfigFile {
         }
         clamp!(tts.speed, 0.5, 2.0);
         clamp!(tts.volume, 0.0, 2.0);
+        self.tts.default_sleep_minutes = self.tts.default_sleep_minutes.clamp(1, 480);
 
         clamp_font!(chrome, picker, overlay, caption);
     }

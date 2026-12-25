@@ -463,6 +463,18 @@ impl AppState {
             "magnify.exit" => {
                 self.exit_submode_to_base();
             }
+            cmd @ ("page_map.left"
+            | "page_map.right"
+            | "page_map.up"
+            | "page_map.down"
+            | "page_map.half_page_down"
+            | "page_map.half_page_up"
+            | "page_map.first"
+            | "page_map.last"
+            | "page_map.open"
+            | "page_map.exit") => {
+                self.execute_page_map_command(cmd, count);
+            }
             cmd @ ("magnify.left" | "magnify.right" | "magnify.up" | "magnify.down") => {
                 let n = self.config.raw.magnify.nudge_px;
                 let (dx, dy) = match cmd {
@@ -679,7 +691,13 @@ impl AppState {
                     .first()
                     .and_then(|s| s.parse::<u64>().ok())
                     .or(count.map(|c| c as u64))
-                    .unwrap_or(0);
+                    .unwrap_or_else(|| {
+                        if self.tts.sleep_deadline.is_some() {
+                            0
+                        } else {
+                            self.config.raw.tts.default_sleep_minutes
+                        }
+                    });
                 self.tts_set_sleep_minutes(mins);
             }
             "tts.export" => {

@@ -450,6 +450,7 @@ impl AppState {
         let link_cache_pages = crate::config::constants::LINK_CACHE_PAGES;
 
         let tts_backend = crate::tts::default_tts_backend(worker_events_tx.clone());
+        let tts_stop_at_chapter_end = config.raw.tts.stop_at_chapter_end;
         Self {
             xdg,
             config,
@@ -543,7 +544,10 @@ impl AppState {
             password_request: None,
             dict_reader: None,
             last_dict_scan: None,
-            tts: tts::TtsState::default(),
+            tts: tts::TtsState {
+                stop_at_chapter_end: tts_stop_at_chapter_end,
+                ..tts::TtsState::default()
+            },
             tts_backend,
         }
     }

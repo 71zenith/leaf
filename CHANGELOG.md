@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+### Added
+- **Configurable Page Map**: `[keymap.page_map]` bindings backed by registered `page_map.*` commands (count prefixes, listed in `SPC k`), plus `[page_map]` layout tunables `card_width`, `gap`, and `padding`.
+- **TTS defaults**: `[tts] stop_at_chapter_end` and `default_sleep_minutes` (bare `tts.sleep` toggles a timer of that length).
+
+### Fixed
+- **Page Map resize**: resizing the window with Page Map open no longer blanks the thumbnails; the scroll row is re-anchored and thumbnails re-requested and re-uploaded.
+
 ## [0.10.0] - 2026-12-25
 
 ### Added

@@ -125,6 +125,9 @@ impl AppState {
     }
 
     pub(super) fn schedule_renders_for_pane(&self, pane: &Pane) {
+        if self.page_map.as_ref().is_some_and(|m| m.pane_id == pane.id) {
+            return;
+        }
         self.schedule_renders_for_pane_impl(pane, true);
     }
 

@@ -22,17 +22,23 @@ pub struct PageMapGrid {
 
 impl PageMapGrid {
     pub fn compute(pane_w: f32, pane_h: f32) -> Self {
-        let avail_w = (pane_w - PAGE_MAP_PAD * 2.0).max(64.0);
-        let avail_h = (pane_h - PAGE_MAP_PAD * 2.0).max(96.0);
-        let cols = crate::library::grid_cols(avail_w, PAGE_MAP_TARGET_W, PAGE_MAP_GAP);
-        let cell_w =
-            ((avail_w - PAGE_MAP_GAP * cols.saturating_sub(1) as f32) / cols as f32).max(48.0);
+        Self::compute_with_config(pane_w, pane_h, &crate::config::PageMapConfig::default())
+    }
+
+    pub fn compute_with_config(
+        pane_w: f32,
+        pane_h: f32,
+        cfg: &crate::config::PageMapConfig,
+    ) -> Self {
+        let gap = cfg.gap;
+        let pad = cfg.padding;
+        let avail_w = (pane_w - pad * 2.0).max(64.0);
+        let avail_h = (pane_h - pad * 2.0).max(96.0);
+        let cols = crate::library::grid_cols(avail_w, cfg.card_width, gap);
+        let cell_w = ((avail_w - gap * cols.saturating_sub(1) as f32) / cols as f32).max(48.0);
         let ideal_h = cell_w / PAGE_MAP_CELL_ASPECT;
-        let rows = ((avail_h + PAGE_MAP_GAP) / (ideal_h + PAGE_MAP_GAP))
-            .round()
-            .max(1.0) as usize;
-        let cell_h =
-            ((avail_h - PAGE_MAP_GAP * rows.saturating_sub(1) as f32) / rows as f32).max(64.0);
+        let rows = ((avail_h + gap) / (ideal_h + gap)).round().max(1.0) as usize;
+        let cell_h = ((avail_h - gap * rows.saturating_sub(1) as f32) / rows as f32).max(64.0);
         Self {
             cols,
             rows,
@@ -84,7 +90,7 @@ impl AppState {
             return;
         }
         let (pw, ph) = pane.last_viewport;
-        let grid = PageMapGrid::compute(pw, ph);
+        let grid = PageMapGrid::compute_with_config(pw, ph, &self.config.raw.page_map);
         let mut state = PageMapState {
             pane_id,
             buffer_id,
@@ -104,7 +110,7 @@ impl AppState {
         self.stage_visible_gpu_tiles(false);
     }
 
-    pub(super) fn on_page_map_key(&mut self, token: &str) {
+    pub(super) fn execute_page_map_command(&mut self, cmd: &str, count: Option<u32>) {
         let Some(mut map) = self.page_map.clone() else {
             return;
         };
@@ -118,34 +124,43 @@ impl AppState {
             return;
         }
         let (pw, ph) = self.active_pane().last_viewport;
-        let grid = PageMapGrid::compute(pw, ph);
+        let grid = PageMapGrid::compute_with_config(pw, ph, &self.config.raw.page_map);
         let cols = grid.cols;
         let vis_rows = grid.rows;
         let max_page = page_count.saturating_sub(1);
+        let repeat = count.unwrap_or(1).max(1);
 
-        match token {
-            "RET" | "Enter" => {
+        match cmd {
+            "page_map.open" => {
                 self.page_map_jump_to(map.selected_page);
                 return;
             }
-            "q" => {
+            "page_map.exit" => {
                 self.page_map = None;
                 return;
             }
-            "l" | "Right" => map.selected_page = (map.selected_page + 1).min(max_page),
-            "h" | "Left" => map.selected_page = map.selected_page.saturating_sub(1),
-            "j" | "Down" => map.selected_page = (map.selected_page + cols as u32).min(max_page),
-            "k" | "Up" => map.selected_page = map.selected_page.saturating_sub(cols as u32),
-            "C-d" | "PageDown" => {
-                let jump = (cols * (vis_rows / 2).max(1)) as u32;
-                map.selected_page = (map.selected_page + jump).min(max_page);
+            "page_map.right" => {
+                map.selected_page = map.selected_page.saturating_add(repeat).min(max_page);
             }
-            "C-u" | "PageUp" => {
-                let jump = (cols * (vis_rows / 2).max(1)) as u32;
+            "page_map.left" => map.selected_page = map.selected_page.saturating_sub(repeat),
+            "page_map.down" => {
+                let delta = (cols as u32).saturating_mul(repeat);
+                map.selected_page = map.selected_page.saturating_add(delta).min(max_page);
+            }
+            "page_map.up" => {
+                let delta = (cols as u32).saturating_mul(repeat);
+                map.selected_page = map.selected_page.saturating_sub(delta);
+            }
+            "page_map.half_page_down" => {
+                let jump = ((cols * (vis_rows / 2).max(1)) as u32).saturating_mul(repeat);
+                map.selected_page = map.selected_page.saturating_add(jump).min(max_page);
+            }
+            "page_map.half_page_up" => {
+                let jump = ((cols * (vis_rows / 2).max(1)) as u32).saturating_mul(repeat);
                 map.selected_page = map.selected_page.saturating_sub(jump);
             }
-            "g" | "Home" => map.selected_page = 0,
-            "G" | "End" => map.selected_page = max_page,
+            "page_map.first" => map.selected_page = 0,
+            "page_map.last" => map.selected_page = max_page,
             _ => return,
         }
 
@@ -169,7 +184,7 @@ impl AppState {
             return;
         }
         let (pw, ph) = self.active_pane().last_viewport;
-        let grid = PageMapGrid::compute(pw, ph);
+        let grid = PageMapGrid::compute_with_config(pw, ph, &self.config.raw.page_map);
         let total_rows = page_count.div_ceil(grid.cols.max(1));
         let max_scroll = total_rows.saturating_sub(grid.rows);
         map.scroll_row = if dy_rows > 0 {
@@ -180,6 +195,35 @@ impl AppState {
             map.scroll_row
                 .saturating_sub(dy_rows.unsigned_abs() as usize)
         };
+        self.page_map = Some(map);
+        self.request_page_map_tiles();
+    }
+
+    /// Re-anchor `scroll_row` and queue thumbnail tiles after a pane resize while Page Map is open.
+    pub fn on_page_map_viewport_resized(&mut self, pane_id: PaneId) {
+        let Some(mut map) = self.page_map.clone() else {
+            return;
+        };
+        if map.pane_id != pane_id {
+            return;
+        }
+        let Some(buffer) = self.buffers.get(map.buffer_id) else {
+            return;
+        };
+        let page_count = buffer.page_count();
+        if page_count == 0 {
+            return;
+        }
+        let Some(pane) = self.layout.pane_by_id(pane_id) else {
+            return;
+        };
+        let (pw, ph) = pane.last_viewport;
+        let grid = PageMapGrid::compute_with_config(pw, ph, &self.config.raw.page_map);
+        let total_rows = page_count.div_ceil(grid.cols.max(1));
+        let max_scroll = total_rows.saturating_sub(grid.rows);
+        map.scroll_row = map.scroll_row.min(max_scroll);
+        map.ensure_selected_visible(grid.cols, grid.rows);
+        map.scroll_row = map.scroll_row.min(max_scroll);
         self.page_map = Some(map);
         self.request_page_map_tiles();
     }
@@ -195,7 +239,7 @@ impl AppState {
         let page_count = buffer.page_count() as u32;
         let pane = self.active_pane();
         let (pw, ph) = pane.last_viewport;
-        let grid = PageMapGrid::compute(pw, ph);
+        let grid = PageMapGrid::compute_with_config(pw, ph, &self.config.raw.page_map);
         let cols = grid.cols;
         let vis_rows = grid.rows;
         let start_page = (map.scroll_row * cols) as u32;
@@ -205,16 +249,24 @@ impl AppState {
         let base_h = (grid.cell_h * scale).round().max(90.0);
 
         for page_idx in start_page..end_page {
-            if self
-                .tiles
-                .best_available_cached(
-                    map.buffer_id,
-                    buffer.reload_epoch,
-                    page_idx,
-                    PAGE_MAP_ZOOM_BUCKET,
-                )
-                .is_some()
-            {
+            if let Some(cached_id) = self.tiles.best_available_cached(
+                map.buffer_id,
+                buffer.reload_epoch,
+                page_idx,
+                PAGE_MAP_ZOOM_BUCKET,
+            ) {
+                if !self.gpu_resident_tiles.contains(&cached_id)
+                    && let Some(cached) = self.tiles.get_cached(&cached_id)
+                {
+                    self.gpu_resident_tiles.insert(cached_id);
+                    self.pending_effects
+                        .push(crate::engine::EngineEffect::UploadTile {
+                            tile_id: cached_id,
+                            width: cached.width,
+                            height: cached.height,
+                            rgba: std::sync::Arc::clone(&cached.rgba),
+                        });
+                }
                 continue;
             }
             let size = buffer.page_sizes[page_idx as usize];
@@ -241,5 +293,36 @@ impl AppState {
             };
             self.tile_requests.enqueue_single_visible(job);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_map_grid_scroll_clamps_on_widen() {
+        let narrow = PageMapGrid::compute(600.0, 800.0);
+        let wide = PageMapGrid::compute(1920.0, 1080.0);
+        assert!(wide.cols > narrow.cols);
+
+        let page_count = 100usize;
+        let mut map = PageMapState {
+            pane_id: PaneId::default(),
+            buffer_id: BufferId::default(),
+            selected_page: 95,
+            scroll_row: 0,
+        };
+        map.ensure_selected_visible(narrow.cols, narrow.rows);
+        let narrow_total = page_count.div_ceil(narrow.cols);
+        assert!(map.scroll_row < narrow_total);
+
+        // Widening the window shrinks total_rows; clamping + ensure_selected_visible keeps it valid.
+        let wide_total = page_count.div_ceil(wide.cols);
+        let max_scroll = wide_total.saturating_sub(wide.rows);
+        map.scroll_row = map.scroll_row.min(max_scroll);
+        map.ensure_selected_visible(wide.cols, wide.rows);
+        assert!(map.scroll_row <= max_scroll);
+        assert!(map.scroll_row * wide.cols <= map.selected_page as usize);
     }
 }

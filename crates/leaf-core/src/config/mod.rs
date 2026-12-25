@@ -226,6 +226,7 @@ impl_section_defaults! {
     ViewConfig => &["view"],
     SearchConfig => &["search"],
     MagnifyConfig => &["magnify"],
+    PageMapConfig => &["page_map"],
     PickerConfig => &["picker"],
     WindowConfig => &["window"],
     EpubConfig => &["epub"],
@@ -287,6 +288,13 @@ pub struct MagnifyConfig {
     pub width: f32,
     pub height: f32,
     pub nudge_px: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PageMapConfig {
+    pub card_width: f32,
+    pub gap: f32,
+    pub padding: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -476,6 +484,7 @@ pub struct KeymapConfig {
     pub normal: BTreeMap<String, BindingValue>,
     pub welcome: BTreeMap<String, BindingValue>,
     pub magnify: BTreeMap<String, BindingValue>,
+    pub page_map: BTreeMap<String, BindingValue>,
     pub library: BTreeMap<String, BindingValue>,
 }
 
@@ -533,6 +542,8 @@ pub struct TtsConfig {
     pub volume: f32,
     pub auto_scroll: bool,
     pub skip_headers_footers: bool,
+    pub stop_at_chapter_end: bool,
+    pub default_sleep_minutes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -581,6 +592,7 @@ pub struct ConfigFile {
     pub view: ViewConfig,
     pub search: SearchConfig,
     pub magnify: MagnifyConfig,
+    pub page_map: PageMapConfig,
     pub picker: PickerConfig,
     pub epub: EpubConfig,
     pub render: RenderConfig,
