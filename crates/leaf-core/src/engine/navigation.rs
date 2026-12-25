@@ -198,6 +198,8 @@ impl AppState {
 
     pub fn toggle_crop_margins(&mut self) {
         self.crop_margins = !self.crop_margins;
+        self.active_pane_mut().overrides.crop_margins = Some(self.crop_margins);
+        self.persist_pane_doc_state(self.active_slot);
         if self.crop_margins
             && let Some(buffer_id) = self.active_pane().buffer_id
         {

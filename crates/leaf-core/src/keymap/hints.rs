@@ -13,6 +13,8 @@ pub struct LinkHintItem {
     pub pane_rect: [f32; 4],
     /// Some when this hint targets an image (link is synthetic).
     pub image_rect: Option<[f32; 4]>,
+    /// Some when this hint targets a library item (`f` in Library mode).
+    pub library_key: Option<String>,
 }
 
 #[derive(Debug, Clone)]

@@ -54,6 +54,12 @@ pub struct InputRouter {
     pub has_search_or_selection: bool,
 }
 
+fn single_char(s: &str) -> Option<char> {
+    let mut chars = s.chars();
+    let ch = chars.next()?;
+    chars.next().is_none().then_some(ch)
+}
+
 impl InputRouter {
     pub fn on_unfocused(&mut self) {
         self.ime_preedit_active = false;
@@ -160,16 +166,15 @@ impl InputRouter {
                 InputMode::LinkHints => {
                     if token == "BS" {
                         RouteOutcome::LinkHintBackspace
-                    } else if token.chars().count() == 1 {
+                    } else if let Some(ch) = single_char(&token) {
                         // Any single char: uppercase/digits are legal hint_chars values.
-                        RouteOutcome::LinkHintChar(token.chars().next().unwrap())
+                        RouteOutcome::LinkHintChar(ch)
                     } else {
                         RouteOutcome::Ignored
                     }
                 }
                 InputMode::MarkSet | InputMode::MarkJump => {
-                    if token.chars().count() == 1 {
-                        let ch = token.chars().next().unwrap();
+                    if let Some(ch) = single_char(&token) {
                         RouteOutcome::MarkRegisterKey(ch)
                     } else {
                         // Arrows/BS/etc. are ignored, not a silent cancel.

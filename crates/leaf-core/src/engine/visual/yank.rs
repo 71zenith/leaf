@@ -83,7 +83,10 @@ impl AppState {
                 .is_some_and(|v| v.kind == VisualKind::Line);
         if linewise {
             // Expand to whole lines (zathura visual_yank_selection(lines=true)).
-            let buffer_id = self.visual.as_ref().expect("visual").buffer_id;
+            let Some(v) = self.visual.as_ref() else {
+                return;
+            };
+            let buffer_id = v.buffer_id;
             if let Some(t) = self.ensure_page_text_arc(buffer_id, first.page)
                 && !t.chars.is_empty()
             {

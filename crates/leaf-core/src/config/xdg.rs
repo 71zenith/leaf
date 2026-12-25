@@ -76,6 +76,45 @@ impl XdgDirs {
     }
 }
 
+/// Replace a leading `$HOME` prefix with `~` for display.
+pub fn shorten_home(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if let Ok(home) = env::var("HOME")
+        && !home.is_empty()
+    {
+        let home = home.trim_end_matches('/');
+        if s == home {
+            return "~".to_owned();
+        }
+        if let Some(rest) = s.strip_prefix(home)
+            && rest.starts_with('/')
+        {
+            return format!("~{rest}");
+        }
+    }
+    s.into_owned()
+}
+
+/// Sanitize an arbitrary title/URL segment into a safe filename stem capped at `max_len`.
+pub fn sanitize_filename_stem(raw: &str, max_len: usize) -> String {
+    let stem: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(max_len)
+        .collect();
+    if stem.is_empty() {
+        "leaf".to_owned()
+    } else {
+        stem
+    }
+}
+
 /// Keep at most `keep` log files (`leaf.log` and `leaf.log.*`) in `state_dir`.
 pub fn prune_old_logs(state_dir: &Path, keep: usize) {
     let Ok(rd) = fs::read_dir(state_dir) else {

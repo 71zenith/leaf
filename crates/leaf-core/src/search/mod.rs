@@ -98,7 +98,6 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
 
     for (idx, box_ch) in chars.iter().enumerate() {
         if box_ch.block_idx != prev_block || box_ch.line_idx != prev_line {
-            let same_block = box_ch.block_idx == prev_block;
             let trimmed = hay.trim_end_matches(' ');
             let next_non_ws = chars[idx..]
                 .iter()
@@ -106,7 +105,6 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
                 .map(|c| c.ch);
             // No same-block requirement: text.rs joins across blocks, so search must
             // too, or hyphenated words at block boundaries are unfindable.
-            let _ = same_block;
             // Computed before any pops below borrow `hay` mutably.
             let is_soft_hyphen = is_soft_hyphen_join(trimmed, next_non_ws);
             let keep_hyphen = keep_soft_hyphen(trimmed, next_non_ws);
@@ -305,29 +303,6 @@ pub(crate) fn search_page_with_haystack_opts(
     hits
 }
 
-pub(crate) fn search_page_with_haystack(
-    page_idx: u32,
-    text: &PageTextData,
-    haystack: &PageHaystack,
-    norm_query: &str,
-) -> Vec<SearchHit> {
-    search_page_with_haystack_opts(page_idx, text, haystack, norm_query, false)
-}
-
-/// Search `PageTextData` for normalized `norm_query` with explicit case sensitivity.
-pub fn search_page_with_case(
-    page_idx: u32,
-    text: &PageTextData,
-    norm_query: &str,
-    case_sensitive: bool,
-) -> Vec<SearchHit> {
-    if norm_query.is_empty() || text.chars.is_empty() {
-        return Vec::new();
-    }
-    let haystack = PageHaystack::build(text, case_sensitive);
-    search_page_with_haystack(page_idx, text, &haystack, norm_query)
-}
-
 pub(crate) fn search_cross_page_with_haystack(
     prev_page_idx: u32,
     prev_text: &PageTextData,
@@ -436,31 +411,6 @@ pub(crate) fn search_cross_page_with_haystack(
         }
     }
     hits
-}
-
-/// Cross-page phrase hits: matches starting on `prev` and ending on `cur`
-/// (fixed-layout EPUBs split sentences across pages), trying both space and
-/// concatenated joins. The hit anchors on `prev`, whose rects cover only its segment.
-pub fn search_cross_page_hits(
-    prev_page_idx: u32,
-    prev_text: &PageTextData,
-    cur_text: &PageTextData,
-    norm_query: &str,
-    case_sensitive: bool,
-) -> Vec<SearchHit> {
-    if norm_query.is_empty() || prev_text.chars.is_empty() || cur_text.chars.is_empty() {
-        return Vec::new();
-    }
-    let prev_hay = PageHaystack::build(prev_text, case_sensitive);
-    let cur_hay = PageHaystack::build(cur_text, case_sensitive);
-    search_cross_page_with_haystack(
-        prev_page_idx,
-        prev_text,
-        &prev_hay,
-        cur_text,
-        &cur_hay,
-        norm_query,
-    )
 }
 
 #[derive(Debug)]
@@ -681,8 +631,8 @@ mod tests {
         let empty = PageTextData::default();
         let hay_ci = PageHaystack::build(&empty, false);
         let hay_cs = PageHaystack::build(&empty, true);
-        assert!(search_page_with_haystack(0, &empty, &hay_ci, "test").is_empty());
-        assert!(search_page_with_haystack(0, &empty, &hay_cs, "test").is_empty());
+        assert!(search_page_with_haystack_opts(0, &empty, &hay_ci, "test", false).is_empty());
+        assert!(search_page_with_haystack_opts(0, &empty, &hay_cs, "test", false).is_empty());
         assert!(
             search_cross_page_with_haystack(0, &empty, &hay_ci, &empty, &hay_ci, "test").is_empty()
         );

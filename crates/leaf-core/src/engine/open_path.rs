@@ -5,9 +5,16 @@ impl AppState {
         self.open_path_in_slot(raw_path, self.active_slot)
     }
 
-    /// Open `raw_path` in `slot`: EPUBs go through the worker pool, fixed-layout
-    /// formats open synchronously.
+    /// Open `raw_path` in `slot`: HTTP/HTTPS URLs download into the cache dir
+    /// first, EPUBs go through the worker pool, and fixed-layout formats open
+    /// synchronously.
     pub fn open_path_in_slot_auto(&mut self, raw_path: &Path, slot: SplitSlot) -> Result<()> {
+        if let Some(raw_str) = raw_path.to_str()
+            && crate::engine::downloads::is_remote_url(raw_str)
+        {
+            self.open_remote_url(raw_str.to_owned(), slot);
+            return Ok(());
+        }
         if DocFormat::detect(raw_path).ok() == Some(DocFormat::Epub) {
             self.open_path_on_worker_in_slot(raw_path, slot).map(|_| ())
         } else {
@@ -403,6 +410,7 @@ impl AppState {
                 pane.overrides = Default::default();
             }
         }
+        let remembered_crop = pane.overrides.crop_margins;
         pane.just_jumped = true;
         pane.stop_smooth_scroll();
         let recorded_page = pane.active_page;
@@ -418,7 +426,9 @@ impl AppState {
         {
             self.zen_mode = z;
         }
-        if let Some(crop) = self.config.crop_margins_override_for_path(Some(canonical)) {
+        if let Some(crop) =
+            remembered_crop.or_else(|| self.config.crop_margins_override_for_path(Some(canonical)))
+        {
             self.crop_margins = crop;
         }
         if let Some(sync) = self.config.sync_scroll_override_for_path(Some(canonical)) {

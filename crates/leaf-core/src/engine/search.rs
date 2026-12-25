@@ -130,7 +130,7 @@ impl AppState {
         self.clear_search();
         self.selection = None;
         if let Some(lib) = self.active_pane_mut().library_mut()
-            && (!lib.filter_query.is_empty() || lib.filter_editing || lib.filter_locked)
+            && !lib.filter_query.is_empty()
         {
             let pid = self.active_pane().id;
             if let Some(l) = self.active_pane_mut().library_mut() {
@@ -145,7 +145,7 @@ impl AppState {
         let lib_filter_active = self
             .active_pane()
             .library()
-            .is_some_and(|l| l.filter_locked || !l.filter_query.is_empty());
+            .is_some_and(|l| !l.filter_query.is_empty());
         self.input_router.has_search_or_selection = self.selection.is_some()
             || self.visual.as_ref().is_some_and(|v| v.has_selection())
             || !self.search.query.trim().is_empty()

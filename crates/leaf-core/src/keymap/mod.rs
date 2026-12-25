@@ -9,4 +9,4 @@ pub use canonical::{
 };
 pub use hints::{LinkHintItem, LinkHintState, generate_hint_labels_with_alphabet};
 pub use router::{InputRouter, OverlayTier, RouteOutcome};
-pub use trie::{KeyResolution, KeyResolver, KeyTrie, WhichKeyEntry};
+pub use trie::{KeyResolution, KeyResolver, KeyTrie, WhichKeyEntry, group_hint};

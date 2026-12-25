@@ -224,7 +224,7 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
     for _ in 0..count {
         let mut header = [0u8; 46];
         if reader.read_exact(&mut header).is_err()
-            || u32::from_le_bytes(header[0..4].try_into().unwrap()) != 0x0201_4b50
+            || u32::from_le_bytes([header[0], header[1], header[2], header[3]]) != 0x0201_4b50
         {
             break;
         }

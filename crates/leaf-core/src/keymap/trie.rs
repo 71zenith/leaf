@@ -81,21 +81,29 @@ impl TrieNode {
     }
 }
 
-fn group_label(key: &str) -> String {
+/// Human-friendly group name for a keymap prefix token (`"SPC"`, `"a"`, `"w"`, ...).
+pub fn group_hint(key: &str) -> Option<&'static str> {
     match key {
-        "SPC" => "+leader".to_owned(),
-        "a" => "+audio".to_owned(),
-        "e" => "+session".to_owned(),
-        "h" => "+highlight".to_owned(),
-        "o" => "+ocr".to_owned(),
-        "w" => "+window".to_owned(),
-        "f" => "+file".to_owned(),
-        "t" => "+toggle".to_owned(),
-        "u" => "+ui".to_owned(),
-        "s" => "+search/yank".to_owned(),
-        "q" => "+quit".to_owned(),
-        "g" => "+goto".to_owned(),
-        _ => format!("+{key}"),
+        "SPC" => Some("leader"),
+        "a" => Some("audio"),
+        "e" => Some("session"),
+        "h" => Some("highlight"),
+        "o" => Some("ocr"),
+        "w" => Some("window"),
+        "f" => Some("file"),
+        "t" => Some("toggle"),
+        "u" => Some("ui"),
+        "s" => Some("search/yank"),
+        "q" => Some("quit"),
+        "g" => Some("goto"),
+        _ => None,
+    }
+}
+
+fn group_label(key: &str) -> String {
+    match group_hint(key) {
+        Some(hint) => format!("+{hint}"),
+        None => format!("+{key}"),
     }
 }
 

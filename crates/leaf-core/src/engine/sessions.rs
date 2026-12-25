@@ -157,6 +157,15 @@ impl AppState {
         }
     }
 
+    /// True while a live timer needs a 1-second UI redraw tick (running reading
+    /// session or armed TTS sleep timer).
+    pub fn needs_second_tick(&self) -> bool {
+        self.reading_session
+            .as_ref()
+            .is_some_and(|s| s.paused_at.is_none())
+            || self.tts.sleep_deadline.is_some()
+    }
+
     pub fn session_status_label(&self) -> Option<String> {
         let sess = self.reading_session.as_ref()?;
         if sess.paused_at.is_some() {

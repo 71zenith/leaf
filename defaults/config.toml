@@ -165,10 +165,11 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "'" = { cmd = "mark.jump_prompt", desc = "jump to mark" }
 "SPC SPC" = { cmd = "picker.commands", desc = "command palette" }
 "SPC ," = { cmd = "picker.buffers", desc = "buffers" }
+"SPC k" = { cmd = "picker.keymaps", desc = "keymaps" }
 "SPC b" = { cmd = "picker.annotations", desc = "annotations" }
 "SPC f f" = { cmd = "file.open_dialog", desc = "open file" }
-"SPC f r" = { cmd = "picker.buffers", desc = "recent files" }
 "SPC f l" = { cmd = "library.open", desc = "library" }
+"SPC f s" = { cmd = "library.search", desc = "search library" }
 "SPC s y" = { cmd = "picker.yanks", desc = "yank ring" }
 "SPC e s" = { cmd = "session.toggle", desc = "toggle session" }
 "SPC e p" = { cmd = "session.pause", desc = "pause/resume session" }
@@ -256,6 +257,9 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "SPC a ]" = { cmd = "tts.volume_up", desc = "louder TTS" }
 "SPC a [" = { cmd = "tts.volume_down", desc = "quieter TTS" }
 "SPC a v" = { cmd = "tts.voice", desc = "choose TTS voice" }
+"SPC a g" = { cmd = "tts.resume", desc = "resume saved TTS" }
+"SPC a c" = { cmd = "tts.toggle_chapter_stop", desc = "chapter stop" }
+"SPC a w" = { cmd = "tts.export", desc = "export TTS WAV" }
 "SPC h a" = { cmd = "highlight.add", desc = "highlight selection" }
 "SPC h c" = { cmd = "highlight.set_color", desc = "cycle highlight color" }
 "SPC h d" = { cmd = "highlight.remove", desc = "remove highlight" }
@@ -298,6 +302,7 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "n" = "library.filter_next"
 "N" = "library.filter_prev"
 "RET" = "library.open_selected"
+"f" = { cmd = "link.follow", desc = "hint open book" }
 "C-RET" = "library.open_selected_split"
 "R" = "library.reload"
 "d d" = "library.delete_local"

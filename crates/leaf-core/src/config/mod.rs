@@ -503,7 +503,6 @@ pub struct SessionConfig {
 }
 
 /// Alias for callers still using the `[analytics]` config name.
-pub type AnalyticsConfig = SessionConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -561,7 +560,7 @@ pub struct RuleConfig {
     pub sync_scroll: Option<bool>,
     pub scroll_step_px: Option<f32>,
     pub discord_private: Option<bool>,
-    pub analytics_ignore: Option<bool>,
+    pub session_ignore: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -579,7 +578,6 @@ pub struct ConfigFile {
     pub theme: ThemeConfig,
     pub calibre: CalibreConfig,
     pub discord: DiscordConfig,
-    #[serde(alias = "analytics")]
     pub session: SessionConfig,
     pub dict: DictConfig,
     pub tts: TtsConfig,
@@ -628,7 +626,8 @@ pub struct WindowOverrides {
     pub shader: Option<ShaderMode>,
     pub preserve_images: Option<bool>,
     pub smooth_scroll: Option<bool>,
-    /// Last spoken `(page_idx, sentence_idx)` for resuming TTS on the same page.
+    pub crop_margins: Option<bool>,
+    /// Last spoken `(page_idx, sentence_idx)` for resuming TTS on the same book.
     pub tts_pos: Option<(u32, u32)>,
 }
 
@@ -783,7 +782,7 @@ impl Config {
         if !self.raw.session.enabled {
             return true;
         }
-        if let Some(v) = self.first_rule_field(path, |r| r.analytics_ignore) {
+        if let Some(v) = self.first_rule_field(path, |r| r.session_ignore) {
             return v;
         }
         glob_matches(&self.analytics_ignore_set, path)

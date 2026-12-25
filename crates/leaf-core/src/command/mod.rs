@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
-pub const COMMAND_QUEUE_TICK_CAP: usize = 64;
+const COMMAND_QUEUE_TICK_CAP: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommandInvocation {
@@ -331,7 +331,17 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("library.toggle_view", "Toggle Library Grid / List view"),
     CommandSpec::new("library.zoom_in", "Increase Library grid cover width"),
     CommandSpec::new("library.zoom_out", "Decrease Library grid cover width"),
+    CommandSpec::with_aliases(
+        "library.search",
+        "Search Library books from any pane",
+        &["lsbooks", "books"],
+    ),
     CommandSpec::new("library.filter", "Filter Library items"),
+    CommandSpec::with_aliases(
+        "library.clear_filter",
+        "Clear active Library filter",
+        &["libclear"],
+    ),
     CommandSpec::new("library.filter_next", "Jump to next visible Library item"),
     CommandSpec::new(
         "library.filter_prev",
@@ -430,6 +440,11 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     ),
     CommandSpec::with_aliases("picker.themes", "Switch Base16 color theme", &["theme"]),
     CommandSpec::with_aliases(
+        "picker.keymaps",
+        "Search active keybindings across modes",
+        &["keymaps", "keys", "map"],
+    ),
+    CommandSpec::with_aliases(
         "discord.toggle",
         "Toggle Discord Rich Presence",
         &["discord"],
@@ -481,6 +496,26 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("tts.volume_up", "Increase TTS playback volume"),
     CommandSpec::new("tts.volume_down", "Decrease TTS playback volume"),
     CommandSpec::new("tts.voice", "Choose a built-in TTS voice preset"),
+    CommandSpec::with_aliases(
+        "tts.resume",
+        "Resume TTS from the book's saved position",
+        &["ttsresume"],
+    ),
+    CommandSpec::with_aliases(
+        "tts.toggle_chapter_stop",
+        "Stop TTS automatically at the end of the current chapter",
+        &["ttschapterstop"],
+    ),
+    CommandSpec::with_aliases(
+        "tts.sleep",
+        "Set TTS sleep timer in minutes (0 cancels)",
+        &["sleep"],
+    ),
+    CommandSpec::with_aliases(
+        "tts.export",
+        "Export TTS audio to WAV (page|selection|chapter [path])",
+        &["ttsexport"],
+    ),
     CommandSpec::new(
         "tts.download",
         "Download Pocket TTS INT8 model files into $XDG_DATA_HOME/leaf/tts",
