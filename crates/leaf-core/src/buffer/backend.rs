@@ -396,7 +396,7 @@ pub(crate) fn open_mupdf_document_with_format(
             std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
                 .spawn_scoped(scope, || {
-                    open_doc_with_epub_config(path, format, epub_cfg, passwords)
+                    open_doc_with_password(path, format, epub_cfg, password, passwords)
                         .ok()
                         .map(|reopened_doc| {
                             extract_toc_with_format(&reopened_doc, &page_sizes, page_count, format)

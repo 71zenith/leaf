@@ -270,6 +270,8 @@ fn worker_loop(
     let mut text_cache = WorkerTextCache::with_capacity(limits.text_cache);
     let mut extracted_epub_pages: std::collections::HashSet<(BufferVersion, u32)> =
         std::collections::HashSet::new();
+    let mut extracted_image_pages: std::collections::HashSet<(BufferVersion, u32)> =
+        std::collections::HashSet::new();
     let mut seen_removed_seq = 0u64;
 
     let env = WorkerEnv {
@@ -287,6 +289,7 @@ fn worker_loop(
             display_list_order.retain(|(version, _), _| !removed.contains(&version.buffer_id));
             text_cache.prune_removed(&removed);
             extracted_epub_pages.retain(|(version, _)| !removed.contains(&version.buffer_id));
+            extracted_image_pages.retain(|(version, _)| !removed.contains(&version.buffer_id));
         }
         enum PanicCtx {
             Render(TileId, PaneId),
@@ -382,13 +385,23 @@ fn worker_loop(
                                 if extracted_epub_pages.len() >= 256 {
                                     extracted_epub_pages.clear();
                                 }
+                                if extracted_image_pages.len() >= 256 {
+                                    extracted_image_pages.clear();
+                                }
                                 let is_visible = priority == crate::render::RenderPriority::Visible;
                                 let should_extract_epub_meta =
                                     is_visible && job.format == DocFormat::Epub;
-                                let need_entry =
-                                    extracted_epub_pages.insert((version, tile_id.page_idx));
-                                if need_entry && let Some(entry) = doc_cache.get(&version) {
-                                    let (text, links) = if should_extract_epub_meta {
+                                // Track image extraction and visible EPUB text/link extraction
+                                // separately so prefetched EPUB pages still extract text/links
+                                // once they become visible.
+                                let need_images =
+                                    extracted_image_pages.insert((version, tile_id.page_idx));
+                                let need_epub_meta = should_extract_epub_meta
+                                    && extracted_epub_pages.insert((version, tile_id.page_idx));
+                                if (need_images || need_epub_meta)
+                                    && let Some(entry) = doc_cache.get(&version)
+                                {
+                                    let (text, links) = if need_epub_meta {
                                         (
                                             extract_page_text_from_doc(
                                                 &entry.document,
@@ -405,12 +418,16 @@ fn worker_loop(
                                     } else {
                                         (None, None)
                                     };
-                                    let images = crate::text::extract_page_images_from_doc(
-                                        &entry.document,
-                                        job.mupdf_page_idx,
-                                        crate::config::constants::MIN_HINT_IMAGE_PT,
-                                    )
-                                    .ok();
+                                    let images = if need_images {
+                                        crate::text::extract_page_images_from_doc(
+                                            &entry.document,
+                                            job.mupdf_page_idx,
+                                            crate::config::constants::MIN_HINT_IMAGE_PT,
+                                        )
+                                        .ok()
+                                    } else {
+                                        None
+                                    };
                                     if text.is_some() || links.is_some() || images.is_some() {
                                         send_event(
                                             &tx,
@@ -759,27 +776,30 @@ fn handle_search_job(
                     &page_text,
                     &cur_hay,
                     &norm_query,
+                    job.whole_word,
                 );
                 let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
                 if cross.len() >= remaining {
                     cross.truncate(remaining);
-                    capped = cross.is_empty() && remaining == 0;
+                    capped = true;
                 }
                 batch_hits.extend(cross);
             }
-            let mut page_hits = crate::search::search_page_with_haystack_opts(
-                page_idx as u32,
-                &page_text,
-                &cur_hay,
-                &norm_query,
-                job.whole_word,
-            );
-            let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
-            if page_hits.len() >= remaining {
-                page_hits.truncate(remaining);
-                capped = true;
+            if !capped {
+                let mut page_hits = crate::search::search_page_with_haystack_opts(
+                    page_idx as u32,
+                    &page_text,
+                    &cur_hay,
+                    &norm_query,
+                    job.whole_word,
+                );
+                let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
+                if page_hits.len() >= remaining {
+                    page_hits.truncate(remaining);
+                    capped = true;
+                }
+                batch_hits.extend(page_hits);
             }
-            batch_hits.extend(page_hits);
             // Empty pages (image plates) keep the chain: they add no text, so the
             // previous text page stays the join partner; only an extraction error breaks it.
             if !page_text.chars.is_empty() {
@@ -804,11 +824,12 @@ fn handle_search_job(
                 start_arc,
                 start_hay,
                 &norm_query,
+                job.whole_word,
             );
             let remaining = max_hits.saturating_sub(total_hits_sent + batch_hits.len());
             if cross.len() >= remaining {
                 cross.truncate(remaining);
-                capped = cross.is_empty() && remaining == 0;
+                capped = true;
             }
             batch_hits.extend(cross);
         }
@@ -824,11 +845,12 @@ fn handle_search_job(
             first_hit_flushed = true;
             total_hits_sent += batch_hits.len();
             send_progress(scanned, std::mem::take(&mut batch_hits), false);
-        } else if (step_idx + 1) >= limits.search_throttle_pages as usize
-            && (step_idx + 1) % limits.search_throttle_pages as usize == 0
-        {
-            total_hits_sent += batch_hits.len();
-            send_progress(scanned, std::mem::take(&mut batch_hits), false);
+        } else {
+            let throttle = limits.search_throttle_pages.max(1) as usize;
+            if (step_idx + 1) >= throttle && (step_idx + 1) % throttle == 0 {
+                total_hits_sent += batch_hits.len();
+                send_progress(scanned, std::mem::take(&mut batch_hits), false);
+            }
         }
     }
 

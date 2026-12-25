@@ -310,6 +310,7 @@ pub(crate) fn search_cross_page_with_haystack(
     cur_text: &PageTextData,
     cur_hay: &PageHaystack,
     norm_query: &str,
+    whole_word: bool,
 ) -> Vec<SearchHit> {
     if norm_query.is_empty() || prev_text.chars.is_empty() || cur_text.chars.is_empty() {
         return Vec::new();
@@ -369,6 +370,20 @@ pub(crate) fn search_cross_page_with_haystack(
             from = e_b.max(s_b + 1);
             if !(s_b < sep && e_b > b_start) {
                 continue;
+            }
+            if whole_word {
+                let left_ok = hay_a[..a_offset + s_b]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                let b_end = e_b.saturating_sub(b_start).min(hay_b.len());
+                let right_ok = hay_b[b_end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+                if !left_ok || !right_ok {
+                    continue;
+                }
             }
             let (Some(&c_start), Some(&c_end)) =
                 (map_a.get(a_offset + s_b), map_a.get(a_offset + sep - 1))
@@ -634,7 +649,8 @@ mod tests {
         assert!(search_page_with_haystack_opts(0, &empty, &hay_ci, "test", false).is_empty());
         assert!(search_page_with_haystack_opts(0, &empty, &hay_cs, "test", false).is_empty());
         assert!(
-            search_cross_page_with_haystack(0, &empty, &hay_ci, &empty, &hay_ci, "test").is_empty()
+            search_cross_page_with_haystack(0, &empty, &hay_ci, &empty, &hay_ci, "test", false)
+                .is_empty()
         );
     }
 }
