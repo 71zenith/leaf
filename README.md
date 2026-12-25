@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/71zenith/leaf/actions/workflows/ci.yml"><img src="https://github.com/71zenith/leaf/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c46b6b?style=flat-square" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/version-0.8.0-6c95b8?style=flat-square" alt="Version: 0.8.0" />
+  <img src="https://img.shields.io/badge/version-0.9.0-6c95b8?style=flat-square" alt="Version: 0.9.0" />
   <img src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-7ea883?style=flat-square" alt="Platform: Linux / Wayland" />
 </p>
 
@@ -53,7 +53,7 @@ environment.systemPackages = [
 
 ```sh
 nix develop                                   # or direnv allow
-cargo build --release                         # fat LTO, stripped, opt-level 3
+cargo build --release                         # thin LTO, stripped, opt-level 3
 ./target/release/leaf --print-default-config > ~/.config/leaf/config.toml
 ./target/release/leaf [OPTIONS] [path ...]
 bash scripts/install.sh                       # install binary, .desktop, and icons to ~/.local
@@ -69,20 +69,21 @@ All defaults and tunables live in [`defaults/config.toml`](defaults/config.toml)
 
 | Action | Default | Command |
 | :--- | :--- | :--- |
-| Command palette / Ex | `SPC SPC` / `:` | `picker.commands` / `picker.ex` |
-| Open file / Library / Buffers | `SPC f f` / `SPC f l` / `SPC ,` | `file.open_dialog` / `library.open` / `picker.buffers` |
+| Command palette / Ex / Keymaps | `SPC SPC` / `:` / `SPC k` | `picker.commands` / `picker.ex` / `picker.keymaps` |
+| Open file / Library / Search library / Buffers | `SPC f f` / `SPC f l` / `SPC f s` / `SPC ,` | `file.open_dialog` / `library.open` / `library.search` / `picker.buffers` |
 | Copy path / Reveal folder | `SPC f y` / `SPC f o` | `file.copy_path` / `file.reveal` |
+| Page map / TOC / Link hints | `SPC p` / `SPC t t` / `f` `F` | `view.page_map` / `picker.toc` / `link.follow` `link.peek` |
 | Search / Case / Whole word / Clear | `/` / `SPC s c` / `SPC s w` / `SPC s x` | `picker.search` / `search.*` |
 | Percent jump / Chapters | `<count>%` / `] ]` `[ [` | `nav.goto_percent` / `nav.next_chapter` |
-| Split / Swap / Sync / Diff | `SPC w v` / `x` / `s` / `SPC t v` | `pane.*` / `diff.toggle` |
+| Split / Swap / Sync | `SPC w v` / `x` / `s` | `pane.*` |
 | Save / Load workspace | `SPC w n` / `SPC w l` | `workspace.save` / `picker.workspaces` |
-| Reading session toggle / stats / stop | `SPC e s` / `i` / `x` | `session.*` |
+| Reading session toggle / pause / stats | `SPC e s` / `p` / `i` | `session.*` |
 | Shader / Preserve images / Quick settings | `SPC t d` / `SPC t i` / `SPC t q` | `view.*` |
 | Header / Statusline / Progress bar / Zen | `SPC t h` / `b` / `g` / `z` | `view.toggle_*` |
-| Highlight / Color 1–5 / Cycle / Export | `SPC h a` / `1..5` / `c` / `e` | `highlight.*` |
-| Annotations / Highlights picker | `SPC b` / `SPC h h` | `picker.annotations` / `picker.highlights` |
-| TTS toggle / Selection / Para skip | `SPC a a` / `r` / `}` `{` | `tts.*` |
-| Dictionary / OCR / OCR → dict | `K` / `SPC o` / `SPC d o` | `dict.lookup` / `pipe.ocr` / `dict.ocr` |
+| Highlight add / cycle / remove / export | `SPC h a` / `c` / `d` / `e` | `highlight.*` |
+| Annotations picker | `SPC b` | `picker.annotations` |
+| TTS toggle / Selection / Para skip / Export / Sleep | `SPC a a` / `r` / `j` `k` / `w` / `t` | `tts.*` |
+| Dictionary / OCR / OCR → dict | `K` / `SPC o o` / `SPC o d` | `dict.lookup` / `pipe.ocr` / `dict.ocr` |
 
 ## Development
 
@@ -94,7 +95,7 @@ See [`AGENTS.md`](AGENTS.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.m
 
 ```sh
 just check                                             # fmt + clippy -D warnings + tests + feature matrix
-just release                                           # clean + check + fat-LTO release + prune debug
+just release                                           # clean + check + thin-LTO release + prune debug
 just install                                           # install release binary, .desktop, and icon
 ```
 

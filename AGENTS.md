@@ -22,7 +22,7 @@ nix develop --command bash scripts/check.sh --release  # also builds release
 nix develop --command bash scripts/release.sh          # clean + check + optimized release + prune debug
 ```
 
-Always build in release mode (`--release`) after making changes and clean stale build artifacts (`cargo clean` or `scripts/release.sh`) to keep `target/` minimal. The release profile uses maximum optimization (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`).
+Always build in release mode (`--release`) after making changes and clean stale build artifacts (`cargo clean` or `scripts/release.sh`) to keep `target/` minimal. The release profile uses high optimization (`opt-level = 3`, `lto = "thin"`, `panic = "abort"`, `strip = "symbols"`).
 
 Completion bar: `check: OK` after the final edit. For UI-visible changes, also run a screenshot smoke via `LEAF_BOOT_COMMANDS` / `LEAF_SCREENSHOT_AFTER_MS` (behind the `qa-harness` feature). Update `CHANGELOG.md` for user-visible releases.
 

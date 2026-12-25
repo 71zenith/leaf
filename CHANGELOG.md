@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-25
+
 ### Added
 - **Password decryption**: masked password prompt for encrypted PDFs on open (CLI, dialog, drag-and-drop, library, picker, workspaces), session-only in-memory password cache shared with the worker pool for rendering, search, and reloads, with wrong-password retry and `ESC` cancel.
 - **Remote URL open**: open `http://` and `https://` PDF/EPUB/CBZ URLs directly from the CLI, `:file.open`, or workspaces, cached atomically under `$XDG_CACHE_HOME/leaf/remote/`.
@@ -15,12 +17,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 - **Page map**: thumbnail overview overlay (`view.page_map`, `SPC p`, aliases `:pagemap`, `:pm`, `:thumbs`, also in Quick Settings under `NAVIGATE`) with a responsive grid that fills the viewport, `h/j/k/l`/`C-d`/`C-u`/`g`/`G` navigation, `RET`/click jump, and minimal `MAP` statusline counter.
 
 ### Changed
+- **Theme names**: renamed built-in themes to `Dark`, `Light`, `Gruvbox`, and `Nord` (default `Dark`).
+- **Higher default render budgets**: raised `[render]` defaults to `worker_threads = 4`, `vram_budget_mb = 1024`, `ram_budget_mb = 1024`, and `prefetch_pages = 24`.
+- **SQLite highlights**: migrated highlights from `highlights.json` into the `highlights` table in `state.db` with secondary indexes on hot query columns.
 - **Unified UI & core helpers**: shared `link_hint_badge`, `ViewportProgram::from_palette`, `UiTheme::selection_bg`, `sharp_outline_style`, `surface_header`, `section_label`, `scroll_window`, `simple_progress_bar`, and `library::grid_cols`; split oversized modules (`engine/commands_set.rs`, `pane/layout_tests.rs`, `render/events.rs`, `tts/pocket_model.rs`, `app/boot.rs`, `app/effects.rs`).
 
 ### Fixed
+- **Rendering & fonts**: resolved system fontconfig monospace font when `theme.font_family` is empty, injected `[epub] font_family` CSS override, prevented Dark/Sepia white placeholder flashes for `preserved_image_quads`, snapped spread/overlay edges at fractional HiDPI scales, and switched GPU staging buffer writes to incremental offsets.
+- **TTS, search & reliability**: fixed WSOLA stall at `speed = 0.5`, empty cancelled TTS prefetch caching, TTS sleep-timer toast auto-dismiss, `PocketOnnxBackend` `Drop` cleanup, `whole_word` overlapping & NFD combining-mark search bugs, CBZ corrupt page-0 fallback, `:set scroll_step_px`/`crop_margins`, cross-pane region-select/submode leaks, and Calibre/dictionary `busy_timeout`.
+- **Library & Quick Settings**: added monochrome volume/format badges, clearer progress bars & unread/finished states, single-volume badge cleanup, responsive grid width, `workspace.save` prefilled Ex prompt, removed float key hints, and suppressed routine `Info`/`Ok` toasts when adjusting settings from inside Quick Settings.
 - **Live session timer**: tick the UI once per second while a reading session is running (or a TTS sleep timer is armed) so the statusline countdown/stopwatch updates without requiring mouse or keyboard input.
-- **Quick Settings**: removed the redundant `Reading stats` row, removed header/inline key hints, and suppressed routine `Info`/`Ok` toasts when adjusting settings from inside the menu.
-- **Border & contrast polish**: padded card/cover borders in Page Map, Library, Picker, and Floats so child backgrounds never paint over the 1px hairline; raised dictionary tag color from `base03` to `base04` and toast title emphasis to `base06`; matched Library card selection highlights to Page Map.
 - **Nix package**: added `sqlite` to the flake's build and runtime inputs so `nix run github:71zenith/leaf` links instead of failing with `mold: fatal: library not found: sqlite3`.
 - **Downloads**: repointed Pocket TTS and the English Yomitan dictionary at working public mirrors (the previous sources returned `401`/`404`).
 
