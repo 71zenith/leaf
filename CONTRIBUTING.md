@@ -11,14 +11,16 @@ nix develop   # or `direnv allow`
 ## Workflow
 
 1. Follow the invariants and code standards in [`AGENTS.md`](AGENTS.md) and canonical terms in [`GLOSSARY.md`](GLOSSARY.md).
-2. Keep changes focused and add unit tests or cross-boundary tests in `crates/leaf-core/tests/contracts/`.
-3. Run the verification gate before opening a PR:
+2. Keep changes focused and add thorough subsystem unit tests or cross-boundary tests in `crates/leaf-core/tests/contracts/`.
+3. Log state transitions, IPC/worker activity, and recoverable errors with structured `tracing` (`--log-level`, `--log-stderr`, `$XDG_STATE_HOME/leaf/leaf.log`) — never `println!`/`eprintln!`, and never spawn external commands outside `pipe/mod.rs`.
+4. Run the verification gate before opening a PR:
    ```sh
    nix develop --command cargo fmt --all
-   nix develop --command bash scripts/check.sh
-   nix develop --command bash scripts/release.sh   # clean + check + release build
+   nix develop --command bash scripts/check.sh --fast   # inner-loop check
+   nix develop --command bash scripts/check.sh          # full pre-commit gate
+   nix develop --command bash scripts/release.sh        # incremental release + 4GB target cap
    ```
-4. For UI-visible changes, attach a screenshot captured via `just e2e` or `--ipc` `render.screenshot`.
+5. For UI-visible changes, verify with `just e2e` or capture a screenshot via `--ipc` `render.screenshot`.
 
 ## Comments
 

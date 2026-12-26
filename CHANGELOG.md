@@ -5,12 +5,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-27
+
 ### Added
+- **Auto-Scroll & Auto-Hide Cursor**: continuous auto-scroll (`view.toggle_auto_scroll`, `view.auto_scroll_faster`, `view.auto_scroll_slower`, `[view] auto_scroll_speed_px`) driven cleanly on Wayland, plus idle cursor hiding (`[general] auto_hide_cursor`, `cursor_hide_delay_ms`).
 - **Configurable Page Map**: `[keymap.page_map]` bindings backed by registered `page_map.*` commands (count prefixes, listed in `SPC k`), plus `[page_map]` layout tunables `card_width`, `gap`, and `padding`.
 - **TTS defaults**: `[tts] stop_at_chapter_end` and `default_sleep_minutes` (bare `tts.sleep` toggles a timer of that length).
+- **Structured logging**: comprehensive `tracing` instrumentation across CLI, engine, workers, IPC, persistence, and UI with `--log-level` and `--log-stderr` (writing to `$XDG_STATE_HOME/leaf/leaf.log`).
+- **Incremental build ergonomics**: `[profile.dev.package."*"] debug = 0`, `scripts/check.sh --fast`, incremental `scripts/release.sh` with `cargo-sweep --maxsize 4GB`, and `just sweep`.
+
+### Changed
+- **Zero external font subprocesses**: replaced `fc-match` and `fc-query` with in-process `font-kit` helpers (`font_family_from_bytes`, `resolve_system_monospace_font`); `pipe/mod.rs` is now the only `Command::new` call in the workspace.
+- **Library reuse & module splits**: switched `ipc::encode_base64` to the `base64` crate; extracted `engine/config_reload.rs` and `store/queries.rs`.
 
 ### Fixed
-- **Page Map resize**: resizing the window with Page Map open no longer blanks the thumbnails; the scroll row is re-anchored and thumbnails re-requested and re-uploaded.
+- **PUA ligatures & character-level selection**: expanded Linux Libertine/Libertinus PUA ligatures (`Th`, `tt`, `ck`, `ch`, `ft`, `Qu`, `&`), small caps, and oldstyle digits during text extraction, splitting multi-letter ligature bboxes horizontally so selection, search, snippets, copy, dict, and TTS operate on individual letters.
+- **Smart margin crop (`crop_margins`)**: fixed `[x0, y0, x1, y1]` vs `[u, v, w, h]` UV rect mismatch in the WGSL shader, preserved-image quads, and magnifier; remapped all pointer hit-testing, overlays, link hints, floats, and region select through `crop_uv`; extracted visible PDF page text on workers; queried the cropped zoom bucket; and preserved Light-mode paper placeholders.
+- **Keyboard & navigation**: ignored bare modifier `KeyPressed` events (`Shift`/`Ctrl`/`Alt`) so counts (`5G`, `50%`), chords (`SPC w >`), and Visual operators (`fA`, `ya(`) aren't cleared; enabled zoomed vertical scrolling in `ScrollMode::Paged`; fixed continuous scroll page-boundary dead zones and narrow-row horizontal panning; fixed region-select edge overshoot; wired `:nav.goto` / `:g` to resolve PDF page labels; and carried CLI `--page` across encrypted PDF prompts.
+- **Text, search, dict, TTS & highlights**: fixed Japanese/CJK unspaced dictionary prefix scanning, CJK line-wrap search/yank, CJK fallback font ranking, whole-word search after NFD combining marks, cross-page highlights & trailing-space false concat, `preserve_images` 1-bit `ImageMask` inversion, EPUB `#fragment` / `../` footnotes, TTS pause-vs-`SentenceFinished` stall, `one_shot` click-to-jump, and `e.g.`/`i.e.`/`Ph.D.,` sentence splitting.
+- **UI, IPC, persistence & config**: closed `UNSAFE_IPC_COMMANDS` bypasses via Ex picker/`input.keys`, fixed IPC pointer `ctrl`/`alt` swap, added Ex argument quoting, fixed `[keymap.picker]` `{ unbind = true }`, Library grid subtitle clipping, custom `theme.font_path` & XDG theme picker, async password input focus, live-preview tile staging, Page Map resize/extreme-aspect/close cleanup, Focus session completion toast, `:set` view persistence, `:config.reload` resync, `library.delete_local` in-memory purge, workspace missing-file warnings, watcher rewatch reloads, and SQLite `user_version == 0` migrations.
 
 ## [0.10.0] - 2026-12-25
 

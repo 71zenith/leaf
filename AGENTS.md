@@ -9,7 +9,7 @@
 - **Public `leaf-core` API surface:** `crates/leaf-core/tests/contracts/`.
 - **Releases & user-visible changes:** `CHANGELOG.md`, `scripts/release.sh`, `.github/workflows/release.yml`.
 - **Desktop integration & assets:** `assets/leaf.svg` (`base08`), `assets/leaf.desktop`, `assets/showcase.png`, `scripts/install.sh`.
-- **Task runner:** `justfile` (`check`, `fmt`, `release`, `install`, `clean`, `smoke`).
+- **Task runner:** `justfile` (`check`, `fmt`, `release`, `sweep`, `install`, `clean`, `e2e`).
 
 ## Verify before landing
 
@@ -17,12 +17,13 @@ Run from the repo root inside the nix devshell (bare `cargo` fails):
 
 ```sh
 nix develop --command cargo fmt --all
-nix develop --command bash scripts/check.sh
-nix develop --command bash scripts/check.sh --release  # also builds release
-nix develop --command bash scripts/release.sh          # clean + check + optimized release + prune debug
+nix develop --command bash scripts/check.sh --fast     # inner-loop gate (skips --no-default-features)
+nix develop --command bash scripts/check.sh            # full pre-commit gate
+nix develop --command bash scripts/release.sh          # incremental check + release + cargo-sweep cap (4GB)
+nix develop --command bash scripts/release.sh --clean  # full clean rebuild + prune debug
 ```
 
-Always build in release mode (`--release`) after making changes and clean stale build artifacts (`cargo clean` or `scripts/release.sh`) to keep `target/` minimal. The release profile uses high optimization (`opt-level = 3`, `lto = "thin"`, `panic = "abort"`, `strip = "symbols"`).
+Always build in release mode (`--release`) for releases; `scripts/release.sh` builds incrementally by default and caps `target/` at 4GB via `cargo-sweep` (`just sweep`). The dev profile strips dep debuginfo (`[profile.dev.package."*"] debug = 0`) while keeping line tables for workspace crates. The release profile uses high optimization (`opt-level = 3`, `lto = "thin"`, `panic = "abort"`, `strip = "symbols"`).
 
 Completion bar: `check: OK` after the final edit. For UI-visible changes, also run `just e2e` (which captures a screenshot via `--ipc` `render.screenshot`). Update `CHANGELOG.md` for user-visible releases.
 
@@ -46,6 +47,7 @@ Completion bar: `check: OK` after the final edit. For UI-visible changes, also r
 - **Three test seams only:** `AppState::with_parts` takes `Clock` (`SystemClock` / `TestClock::advance`), `TileRequests` (`WorkerMailbox` / `RecordingMailbox` — `set_pane_requests`, `clear_pane`, `enqueue_single_visible`), and `Option<StoreHandle>` (no store trait). `AppState::new` delegates to it. Read engine time and backoffs through `Clock`, not `Instant::now`.
 - **MuPDF & EPUB:** safe Rust `mupdf` only (no custom C, no bundled OCR; `pipe.ocr` pipes to external argv programs with whole-token substitution only, never shell strings). `.cbz` decodes via MuPDF (`zip` reads only the central directory for natural sort). EPUBs lay out at fixed virtual pages (default `480×680pt`, `36pt` margin); inject only page margin and white-paper CSS so publisher CSS wins. Keep font matching in MuPDF/fontconfig (our loader caches results and fills Linux fallback/CJK hooks only). Re-apply user CSS on the worker context before every EPUB layout.
 - **Config & persistence:** user TOML deep-merges over `defaults/config.toml`; user `[[rules]]` prepend; window overrides survive `:config.reload`. `sys.pipe` substitutes whole argv tokens only. Expand tildes via `config::expand_tilde`.
+- **No shell-outs outside pipes:** `crates/leaf-core/src/pipe/mod.rs` is the only place allowed to spawn `std::process::Command`. Use in-process libraries (`font-kit`, `ureq`, `base64`, `open`, `roxmltree`, etc.) for everything else.
 - **Sessions & workspaces:** reading sessions can auto-start via `[general] auto_start_session = true`; named workspaces persist in SQLite.
 - **TTS (default-on `tts` feature):** `leaf-core::tts` owns the sentence chunker, pure-Rust WSOLA speed stretcher (`0.5..=2.0`), and `TtsBackend` seam (`PocketOnnxBackend` via `ort` `load-dynamic` + `rodio`, or `StubTtsBackend` when `tts` is off). Loads INT8 `model.onnx` + `assets.json` from `$XDG_DATA_HOME/leaf/tts/` (or `[tts] model_dir`); built-in presets only, no silent downloads. `tts.*` commands live under `SPC a` (`SPC r` stays `mode.region_select`).
 
@@ -53,8 +55,9 @@ Completion bar: `check: OK` after the final edit. For UI-visible changes, also r
 
 - **Naming & reuse:** follow `GLOSSARY.md` (one word per concept; avoid synonyms). Reuse existing canonical homes instead of adding duplicates: `config::expand_tilde`, `config` clamp helpers, `keymap::canonicalize_key`, `push_toast`, `apply_effects` drain, `Clock`, `TileRequests`. Keep visibility narrow (`private` < `pub(super)` < `pub(crate)` < `pub`); `pub` commits to `crates/leaf-core/tests/contracts/`.
 - **Module shape:** one responsibility per `snake_case` file; target ≤1200 lines, split past ~1500 along a responsibility seam (avoid fragments under ~100 lines). Spread `impl AppState` across `engine/*.rs` by concern. Keep functions small enough to name in one phrase.
+- **Logging:** use structured `tracing` (`error!`, `warn!`, `info!`, `debug!`, `trace!`) across startup, config, commands, IPC, workers, rendering, persistence, and every recoverable failure path — never `println!`/`eprintln!`. Logs write to `$XDG_STATE_HOME/leaf/leaf.log` (controlled via `--log-level` and `--log-stderr`).
 - **Errors:** handle recoverable failures with `LeafError`/`Result` and toast on the main thread; never cache failures. Restrict `unwrap`/`expect` in production to lock poisoning (`.expect("<name> lock poisoned")`) and stated invariants.
 - **Config:** delegate section defaults via `section_default`; match field names to TOML keys and `:set` names; expose user-relevant tunables with sanitize clamps.
-- **Tests:** unit tests beside pure logic; cross-boundary behaviour in `crates/leaf-core/tests/contracts/`; drive engine tests via `AppState::with_parts`. Ship bugfixes and behaviour changes with a test in the same commit.
+- **Tests:** write thorough subsystem tests (unit tests beside pure logic; cross-boundary behaviour in `crates/leaf-core/tests/contracts/`; drive engine tests via `AppState::with_parts`) so regressions fail naturally under subsystem invariants rather than adding ad-hoc one-off patches.
 - **Comments:** write for the next human, not the model. Explain *why*, never *what*, in one to three lines with one idea each. `///` states the contract and non-obvious invariants; `//` explains a local decision. Delete restatements, history ("used to", "now"), and step-by-step narration — git and `CHANGELOG.md` own history. Keep concrete facts only when they change a decision (units, limits, ordering, external quirks). No commented-out code; tie any `TODO`/`FIXME` to a concrete next step. If it needs more than a short paragraph, move it to a doc, a test, or a better function name.
 - **Commits:** use concise Conventional Commits (`type(scope): summary`, imperative), one concern per commit. Update `AGENTS.md` or `GLOSSARY.md` when a term or hard-to-reverse decision changes.
