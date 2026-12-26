@@ -57,6 +57,23 @@ impl MagnifyState {
             limits.box_min.0.max(limits.box_max.0),
             limits.box_min.1.max(limits.box_max.1),
         );
+        let clamped_box = (
+            box_size.0.clamp(box_min.0, box_max.0),
+            box_size.1.clamp(box_min.1, box_max.1),
+        );
+        // Keep the initial lens fully inside the pane when opened near an edge.
+        let half_w = clamped_box.0 * 0.5;
+        let half_h = clamped_box.1 * 0.5;
+        let cx = if eff_w > clamped_box.0 {
+            pos.0.clamp(half_w, eff_w - half_w)
+        } else {
+            eff_w * 0.5
+        };
+        let cy = if eff_h > clamped_box.1 {
+            pos.1.clamp(half_h, eff_h - half_h)
+        } else {
+            eff_h * 0.5
+        };
         Self {
             zoom_factor: default_zoom.clamp(limits.min_zoom, limits.max_zoom),
             zoom_min: limits.min_zoom,
@@ -64,11 +81,8 @@ impl MagnifyState {
             jitter_px: limits.jitter_px,
             box_min,
             box_max,
-            center_pane_pos: (clamp_to_pane(pos.0, eff_w), clamp_to_pane(pos.1, eff_h)),
-            box_size_px: (
-                box_size.0.clamp(box_min.0, box_max.0),
-                box_size.1.clamp(box_min.1, box_max.1),
-            ),
+            center_pane_pos: (cx, cy),
+            box_size_px: clamped_box,
             keyboard_reticle: false,
             reticle_anchor_mouse: None,
         }

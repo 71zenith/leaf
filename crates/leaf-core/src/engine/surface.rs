@@ -224,7 +224,12 @@ impl AppState {
             }
             EscPlan::ExitSubmode => self.exit_submode_to_base(),
             EscPlan::ClearSelectionOrSearch => self.clear_search_and_selection(),
-            EscPlan::None => {}
+            EscPlan::None => {
+                if self.auto_scroll {
+                    self.stop_auto_scroll();
+                    self.toast_info("Auto-scroll", "OFF");
+                }
+            }
         }
     }
 }

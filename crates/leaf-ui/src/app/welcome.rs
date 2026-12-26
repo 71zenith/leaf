@@ -94,13 +94,14 @@ impl LeafApp {
 
         let welcome_config = &self.engine.config().raw.welcome;
         let mut greeting = row![].align_y(Vertical::Center);
-        if !welcome_config.message.trim().is_empty() {
-            greeting = greeting.push(label(
-                format!("{}, ", welcome_config.message.trim()),
-                font,
-                greeting_size,
-                foreground,
-            ));
+        let trimmed = welcome_config.message.trim();
+        if !trimmed.is_empty() {
+            let text = if welcome_config.show_username {
+                format!("{trimmed}, ")
+            } else {
+                trimmed.to_owned()
+            };
+            greeting = greeting.push(label(text, font, greeting_size, foreground));
         }
         if welcome_config.show_username {
             greeting = greeting.push(label(

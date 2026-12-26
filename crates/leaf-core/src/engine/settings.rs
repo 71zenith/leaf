@@ -77,6 +77,7 @@ impl AppState {
                 .to_owned(),
             ),
             row(None, "smooth", "Smooth scroll", on_off(view.smooth_scroll)),
+            row(None, "auto_scroll", "Auto-scroll", on_off(self.auto_scroll)),
             row(None, "crop", "Crop margins", on_off(self.crop_margins)),
             row(None, "zen", "Zen mode", on_off(self.zen_mode)),
             row(

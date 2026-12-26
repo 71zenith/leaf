@@ -167,6 +167,9 @@ impl LeafApp {
             resize_seq: 0,
             last_anim_instant: None,
             file_hovered: false,
+            cursor_hidden: false,
+            cursor_timer_armed: false,
+            last_cursor_move: None,
         };
         let boot_flush = app.apply_effects();
         tracing::info!(

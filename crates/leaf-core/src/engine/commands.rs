@@ -233,6 +233,12 @@ impl AppState {
                 }
                 self.persist_pane_doc_state(self.active_slot);
             }
+            "view.toggle_auto_scroll" => {
+                self.toggle_auto_scroll();
+                self.refresh_settings_menu();
+            }
+            "view.auto_scroll_faster" => self.adjust_auto_scroll_speed(1.0),
+            "view.auto_scroll_slower" => self.adjust_auto_scroll_speed(-1.0),
             "view.toggle_shader" => {
                 let pane = self.active_pane_mut();
                 pane.overrides.shader = Some(match pane.effective_view().shader {

@@ -60,6 +60,7 @@ pub enum TimerKind {
     HoverGrace,
     DiscordDebounce,
     SearchDebounce,
+    CursorHide,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +130,9 @@ pub struct LeafApp {
     resize_seq: u64,
     last_anim_instant: Option<Instant>,
     file_hovered: bool,
+    cursor_hidden: bool,
+    cursor_timer_armed: bool,
+    last_cursor_move: Option<Instant>,
 }
 
 impl LeafApp {
@@ -198,7 +202,7 @@ impl LeafApp {
                 futures::StreamExt::map(rx, Message::IpcRequest)
             }));
         }
-        if self.engine.any_pane_smooth_animating() {
+        if self.engine.needs_frame_tick() {
             subs.push(window::frames().map(Message::SmoothScrollFrame));
         }
         if self.engine.needs_second_tick() {
@@ -378,6 +382,7 @@ impl LeafApp {
                     self.engine.on_search_debounce_timer(seq);
                     Task::none()
                 }
+                TimerKind::CursorHide => self.on_cursor_hide_timer(),
             },
             Message::SecondTick => {
                 self.engine.tts_check_sleep_timer();
@@ -388,7 +393,9 @@ impl LeafApp {
                     .last_anim_instant
                     .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
                     .unwrap_or(1.0 / 60.0);
-                let still = self.engine.step_smooth_scroll(dt);
+                let smooth_still = self.engine.step_smooth_scroll(dt);
+                let auto_still = self.engine.step_auto_scroll(dt);
+                let still = smooth_still || auto_still;
                 self.last_anim_instant = still.then_some(now);
                 self.engine.stage_visible_gpu_tiles(true);
                 self.flush_with_idle()
@@ -611,6 +618,16 @@ impl LeafApp {
 
         let mut layers: Vec<Element<'_, Message>> = vec![base_column._boxed()];
 
+        if !self.engine.toasts().items().is_empty() {
+            layers.push(notification_stack(
+                ui,
+                self.engine.toasts().items(),
+                self.engine.config().raw.general.toast_position,
+                Message::DismissToast,
+            ));
+        }
+
+        // Draw which-key above passive toasts so leader chords stay legible.
         if self.engine.picker().is_none()
             && let Some((prefix, entries)) = self.engine.input_router().resolver.active_which_key()
         {
@@ -645,15 +662,6 @@ impl LeafApp {
             ));
         }
 
-        if !self.engine.toasts().items().is_empty() {
-            layers.push(notification_stack(
-                ui,
-                self.engine.toasts().items(),
-                self.engine.config().raw.general.toast_position,
-                Message::DismissToast,
-            ));
-        }
-
         if self.file_hovered {
             let accent = to_iced_color(ui.palette.base0d);
             let wash = iced::Color::from_rgba(1.0, 1.0, 1.0, 0.14);
@@ -681,10 +689,13 @@ impl LeafApp {
             );
         }
 
-        stack(layers)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            ._boxed()
+        crate::widgets::cursor_guard(
+            stack(layers)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                ._boxed(),
+            self.cursor_hidden && self.should_hide_cursor(),
+        )
     }
 
     fn view_split_area(&self, ui: &UiTheme) -> Element<'_, Message> {

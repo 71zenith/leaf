@@ -218,6 +218,13 @@ const BUILTIN_COMMANDS: &[CommandSpec] = &[
         &["smooth"],
     ),
     CommandSpec::with_aliases(
+        "view.toggle_auto_scroll",
+        "Toggle hands-free auto-scrolling in continuous mode",
+        &["autoscroll"],
+    ),
+    CommandSpec::new("view.auto_scroll_faster", "Increase auto-scroll speed"),
+    CommandSpec::new("view.auto_scroll_slower", "Decrease auto-scroll speed"),
+    CommandSpec::with_aliases(
         "view.set",
         "Set pane, theme, or epub option (:set key val)",
         &["set"],

@@ -199,6 +199,7 @@ impl super::LeafApp {
                     serde_json::json!([self.window_size.width, self.window_size.height]),
                 );
             }
+            self.refresh_themes();
             self.sync_pane_viewports();
             let task = self.apply_effects();
             let task = self.focus_picker_if_open(task);

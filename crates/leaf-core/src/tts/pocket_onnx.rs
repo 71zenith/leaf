@@ -1,7 +1,8 @@
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender as StdSender};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::mpsc::Sender as AsyncSender;
@@ -37,6 +38,7 @@ pub struct PocketOnnxBackend {
     volume_bits: Arc<AtomicU32>,
     pause_ms: Arc<AtomicU64>,
     prefetch_cap: Arc<AtomicUsize>,
+    active_sink: Arc<Mutex<Option<Arc<rodio::Sink>>>>,
 }
 
 impl PocketOnnxBackend {
@@ -47,11 +49,13 @@ impl PocketOnnxBackend {
         let volume_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let pause_ms = Arc::new(AtomicU64::new(140));
         let prefetch_cap = Arc::new(AtomicUsize::new(3));
+        let active_sink = Arc::new(Mutex::new(None));
         let worker_seq = Arc::clone(&active_seq);
         let worker_paused = Arc::clone(&paused);
         let worker_volume = Arc::clone(&volume_bits);
         let worker_pause_ms = Arc::clone(&pause_ms);
         let worker_prefetch_cap = Arc::clone(&prefetch_cap);
+        let worker_sink = Arc::clone(&active_sink);
 
         crate::render::pool::spawn_named("leaf-tts", move || {
             worker_loop(
@@ -62,6 +66,7 @@ impl PocketOnnxBackend {
                 worker_volume,
                 worker_pause_ms,
                 worker_prefetch_cap,
+                worker_sink,
             )
         });
 
@@ -72,6 +77,7 @@ impl PocketOnnxBackend {
             volume_bits,
             pause_ms,
             prefetch_cap,
+            active_sink,
         }
     }
 }
@@ -87,6 +93,16 @@ impl TtsBackend for PocketOnnxBackend {
     ) {
         self.active_seq.store(seq, Ordering::Release);
         self.paused.store(false, Ordering::Release);
+        if let Some(sink) = self
+            .active_sink
+            .lock()
+            .expect("tts active_sink lock poisoned")
+            .take()
+        {
+            sink.set_volume(0.0);
+            sink.stop();
+            sink.clear();
+        }
         if self
             .cmd_tx
             .send(TtsCommand::Start {
@@ -118,6 +134,18 @@ impl TtsBackend for PocketOnnxBackend {
 
     fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Release);
+        if let Some(sink) = self
+            .active_sink
+            .lock()
+            .expect("tts active_sink lock poisoned")
+            .as_ref()
+        {
+            if paused {
+                sink.pause();
+            } else {
+                sink.play();
+            }
+        }
     }
 
     fn set_volume(&self, volume: f32) {
@@ -128,6 +156,14 @@ impl TtsBackend for PocketOnnxBackend {
             1.0
         };
         self.volume_bits.store(clamped.to_bits(), Ordering::Release);
+        if let Some(sink) = self
+            .active_sink
+            .lock()
+            .expect("tts active_sink lock poisoned")
+            .as_ref()
+        {
+            sink.set_volume(clamped);
+        }
     }
 
     fn set_pause_ms(&self, ms: u64) {
@@ -141,6 +177,16 @@ impl TtsBackend for PocketOnnxBackend {
     fn stop(&self) {
         self.active_seq.store(0, Ordering::Release);
         self.paused.store(false, Ordering::Release);
+        if let Some(sink) = self
+            .active_sink
+            .lock()
+            .expect("tts active_sink lock poisoned")
+            .take()
+        {
+            sink.set_volume(0.0);
+            sink.stop();
+            sink.clear();
+        }
         if self.cmd_tx.send(TtsCommand::Stop).is_err() {
             tracing::warn!("TTS worker unavailable; stop dropped");
         }
@@ -193,10 +239,11 @@ fn worker_loop(
     volume_bits: Arc<AtomicU32>,
     pause_ms: Arc<AtomicU64>,
     prefetch_cap: Arc<AtomicUsize>,
+    active_sink: Arc<Mutex<Option<Arc<rodio::Sink>>>>,
 ) {
     let mut loaded: Option<LoadedModel> = None;
-    let mut prefetched: std::collections::VecDeque<PrefetchedAudio> =
-        std::collections::VecDeque::with_capacity(PREFETCH_QUEUE_CAP);
+    let mut prefetched: VecDeque<PrefetchedAudio> = VecDeque::with_capacity(PREFETCH_QUEUE_CAP);
+    let mut pending_prefetches: VecDeque<(String, String, PathBuf)> = VecDeque::new();
     let mut pending_cmd: Option<TtsCommand> = None;
     // Reuse one audio stream across sentences: reopening PipeWire/PulseAudio/ALSA
     // causes ~100ms gaps and clicks.
@@ -211,21 +258,58 @@ fn worker_loop(
     loop {
         let cmd = match pending_cmd.take() {
             Some(c) => c,
-            None => match cmd_rx.recv() {
+            None => match cmd_rx.try_recv() {
                 Ok(c) => c,
-                Err(_) => break,
+                Err(mpsc::TryRecvError::Empty) => match pending_prefetches.pop_front() {
+                    Some((text, voice, model_dir)) => TtsCommand::Prefetch {
+                        text,
+                        voice,
+                        model_dir,
+                    },
+                    None => match cmd_rx.recv() {
+                        Ok(c) => c,
+                        Err(_) => break,
+                    },
+                },
+                Err(mpsc::TryRecvError::Disconnected) => break,
             },
         };
         match cmd {
             TtsCommand::Stop => {
                 prefetched.clear();
-                audio_stream = None;
+                pending_prefetches.clear();
+                if let Some(sink) = active_sink
+                    .lock()
+                    .expect("tts active_sink lock poisoned")
+                    .take()
+                {
+                    sink.set_volume(0.0);
+                    sink.stop();
+                    sink.clear();
+                }
             }
             TtsCommand::Prefetch {
                 text,
                 voice,
                 model_dir,
             } => {
+                // Always prioritize a waiting Start/Stop over background prefetching.
+                if let Ok(urgent) = cmd_rx.try_recv() {
+                    match urgent {
+                        TtsCommand::Prefetch {
+                            text: pt,
+                            voice: pv,
+                            model_dir: pd,
+                        } => {
+                            pending_prefetches.push_back((pt, pv, pd));
+                        }
+                        other => {
+                            pending_prefetches.push_front((text, voice, model_dir));
+                            pending_cmd = Some(other);
+                            continue;
+                        }
+                    }
+                }
                 if active_seq.load(Ordering::Acquire) == 0 {
                     continue;
                 }
@@ -342,10 +426,12 @@ fn worker_loop(
                         pause_ms: &pause_ms,
                         prefetch_cap: &prefetch_cap,
                         cmd_rx: &cmd_rx,
+                        active_sink: &active_sink,
                     },
                     PlaybackQueue {
                         model,
                         prefetched: &mut prefetched,
+                        pending_prefetches: &mut pending_prefetches,
                         pending_cmd: &mut pending_cmd,
                     },
                 ) {
@@ -373,13 +459,29 @@ struct PlaybackControls<'a> {
     pause_ms: &'a AtomicU64,
     prefetch_cap: &'a AtomicUsize,
     cmd_rx: &'a Receiver<TtsCommand>,
+    active_sink: &'a Mutex<Option<Arc<rodio::Sink>>>,
 }
 
 /// Synthesis state that playback advances while the sink drains.
 struct PlaybackQueue<'a> {
     model: &'a mut LoadedModel,
-    prefetched: &'a mut std::collections::VecDeque<PrefetchedAudio>,
+    prefetched: &'a mut VecDeque<PrefetchedAudio>,
+    pending_prefetches: &'a mut VecDeque<(String, String, PathBuf)>,
     pending_cmd: &'a mut Option<TtsCommand>,
+}
+
+struct ActiveSinkGuard<'a> {
+    slot: &'a Mutex<Option<Arc<rodio::Sink>>>,
+    sink: Arc<rodio::Sink>,
+}
+
+impl Drop for ActiveSinkGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.slot.lock().expect("tts active_sink lock poisoned");
+        if guard.as_ref().is_some_and(|s| Arc::ptr_eq(s, &self.sink)) {
+            *guard = None;
+        }
+    }
 }
 
 fn play_pcm_blocking(
@@ -397,24 +499,43 @@ fn play_pcm_blocking(
         pause_ms,
         prefetch_cap,
         cmd_rx,
+        active_sink,
     } = controls;
     let PlaybackQueue {
         model,
         prefetched,
+        pending_prefetches,
         pending_cmd,
     } = queue;
     if samples.is_empty() {
         return Ok(());
     }
-    let sink = rodio::Sink::connect_new(stream.mixer());
+    let sink = Arc::new(rodio::Sink::connect_new(stream.mixer()));
     sink.set_volume(f32::from_bits(volume_bits.load(Ordering::Acquire)));
+    {
+        let mut guard = active_sink.lock().expect("tts active_sink lock poisoned");
+        if active_seq.load(Ordering::Acquire) != seq {
+            sink.stop();
+            return Ok(());
+        }
+        *guard = Some(Arc::clone(&sink));
+    }
+    let _sink_guard = ActiveSinkGuard {
+        slot: active_sink,
+        sink: Arc::clone(&sink),
+    };
     let source = rodio::buffer::SamplesBuffer::new(1, sample_rate, samples.to_vec());
     sink.append(source);
-    sink.play();
+    if paused.load(Ordering::Acquire) {
+        sink.pause();
+    } else {
+        sink.play();
+    }
 
-    let drain_cmds = |model: &mut LoadedModel,
-                      prefetched: &mut std::collections::VecDeque<PrefetchedAudio>,
-                      pending_cmd: &mut Option<TtsCommand>|
+    // Separate urgent commands (Start/Stop) from Prefetch so we never block
+    // pause/stop/volume behind a burst of consecutive ONNX syntheses.
+    let poll_cmds = |pending_prefetches: &mut VecDeque<(String, String, PathBuf)>,
+                     pending_cmd: &mut Option<TtsCommand>|
      -> bool {
         while let Ok(next_cmd) = cmd_rx.try_recv() {
             match next_cmd {
@@ -423,28 +544,7 @@ fn play_pcm_blocking(
                     voice,
                     model_dir,
                 } => {
-                    if model.model_dir == model_dir
-                        && active_seq.load(Ordering::Acquire) == seq
-                        && !prefetched
-                            .iter()
-                            .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
-                    {
-                        match model.synthesize(&text, &voice, active_seq, seq) {
-                            Ok((pcm, sr))
-                                if active_seq.load(Ordering::Acquire) == seq && !pcm.is_empty() =>
-                            {
-                                push_prefetch(
-                                    prefetched,
-                                    (text, voice, model_dir, pcm, sr),
-                                    prefetch_cap.load(Ordering::Acquire),
-                                );
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                tracing::debug!(%e, seq, "TTS in-playback prefetch synthesis failed")
-                            }
-                        }
-                    }
+                    pending_prefetches.push_back((text, voice, model_dir));
                 }
                 other => {
                     *pending_cmd = Some(other);
@@ -455,9 +555,43 @@ fn play_pcm_blocking(
         false
     };
 
+    let run_one_prefetch =
+        |model: &mut LoadedModel,
+         prefetched: &mut VecDeque<PrefetchedAudio>,
+         pending_prefetches: &mut VecDeque<(String, String, PathBuf)>| {
+            if paused.load(Ordering::Acquire) || active_seq.load(Ordering::Acquire) != seq {
+                return;
+            }
+            let Some((text, voice, model_dir)) = pending_prefetches.pop_front() else {
+                return;
+            };
+            if model.model_dir != model_dir
+                || prefetched
+                    .iter()
+                    .any(|(t, v, d, _, _)| *t == text && *v == voice && *d == model_dir)
+            {
+                return;
+            }
+            match model.synthesize(&text, &voice, active_seq, seq) {
+                Ok((pcm, sr)) if active_seq.load(Ordering::Acquire) == seq && !pcm.is_empty() => {
+                    push_prefetch(
+                        prefetched,
+                        (text, voice, model_dir, pcm, sr),
+                        prefetch_cap.load(Ordering::Acquire),
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::debug!(%e, seq, "TTS in-playback prefetch synthesis failed")
+                }
+            }
+        };
+
     while !sink.empty() {
         if active_seq.load(Ordering::Acquire) != seq {
+            sink.set_volume(0.0);
             sink.stop();
+            sink.clear();
             return Ok(());
         }
         sink.set_volume(f32::from_bits(volume_bits.load(Ordering::Acquire)));
@@ -466,23 +600,32 @@ fn play_pcm_blocking(
         } else {
             sink.play();
         }
-        if drain_cmds(model, prefetched, pending_cmd) {
+        if poll_cmds(pending_prefetches, pending_cmd) {
+            sink.set_volume(0.0);
             sink.stop();
+            sink.clear();
             return Ok(());
         }
-        std::thread::sleep(Duration::from_millis(15));
+        run_one_prefetch(model, prefetched, pending_prefetches);
+        if active_seq.load(Ordering::Acquire) != seq || poll_cmds(pending_prefetches, pending_cmd) {
+            sink.set_volume(0.0);
+            sink.stop();
+            sink.clear();
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(12));
     }
 
     let sentence_pause_ms = pause_ms.load(Ordering::Acquire).min(2000);
     let mut waited_ms = 0u64;
     while waited_ms < sentence_pause_ms {
-        if active_seq.load(Ordering::Acquire) != seq || drain_cmds(model, prefetched, pending_cmd) {
+        if active_seq.load(Ordering::Acquire) != seq || poll_cmds(pending_prefetches, pending_cmd) {
             return Ok(());
         }
         if !paused.load(Ordering::Acquire) {
-            waited_ms += 25;
+            waited_ms += 10;
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(10));
     }
     Ok(())
 }

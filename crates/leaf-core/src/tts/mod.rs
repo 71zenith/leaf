@@ -240,7 +240,138 @@ impl Default for TtsFilterOptions {
 }
 
 fn is_sentence_terminator(ch: char) -> bool {
-    matches!(ch, '.' | '!' | '?' | '。' | '！' | '？')
+    matches!(ch, '.' | '!' | '?' | '…' | '。' | '！' | '？')
+}
+
+fn is_closing_delim(ch: char) -> bool {
+    matches!(
+        ch,
+        '"' | '\'' | '”' | '’' | ')' | ']' | '}' | '»' | '」' | '』' | '）'
+    )
+}
+
+fn has_speakable_content(s: &str) -> bool {
+    s.chars().any(char::is_alphanumeric)
+}
+
+/// Returns true if the text ending with `.` finishes with a common abbreviation
+/// or single uppercase initial (e.g. `Mr.`, `Dr.`, `J.`), so we don't split there.
+fn ends_with_abbreviation(buf: &str) -> bool {
+    let Some(stem) = buf.strip_suffix('.') else {
+        return false;
+    };
+    let word = stem
+        .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '“' | '‘' | '\''))
+        .next()
+        .unwrap_or("");
+    if word.is_empty() {
+        return false;
+    }
+    if word.len() == 1 && word.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+        return true;
+    }
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "mr" | "mrs"
+            | "ms"
+            | "dr"
+            | "prof"
+            | "sr"
+            | "jr"
+            | "st"
+            | "vs"
+            | "etc"
+            | "no"
+            | "vol"
+            | "ch"
+            | "p"
+            | "pp"
+            | "cf"
+            | "al"
+            | "e.g"
+            | "i.e"
+    )
+}
+
+/// Normalize a sentence string for smoother neural TTS synthesis without
+/// mutating the original text or `char_range` used for highlighting.
+pub fn normalize_spoken_text(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '•' | '▪' | '·' | '*'))
+        .trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut i = 0;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            i += 1;
+            continue;
+        }
+        // Collapse ASCII ellipses (`..`, `...`, ...) and Unicode `…` into a smooth
+        // mid-sentence pause (`, `) or clean sentence ending (`.`).
+        if ch == '…' || (ch == '.' && chars.get(i + 1) == Some(&'.')) {
+            while i < chars.len() && matches!(chars[i], '.' | '…') {
+                i += 1;
+            }
+            let mut look = i;
+            while look < chars.len() && chars[look].is_whitespace() {
+                look += 1;
+            }
+            let has_more_words = chars[look..].iter().any(|c| c.is_alphanumeric());
+            if has_more_words {
+                let tail = out.trim_end();
+                let new_len = tail.len();
+                out.truncate(new_len);
+                if !out.is_empty() && !out.ends_with([',', ';', ':', '!', '?', '.']) {
+                    out.push(',');
+                }
+                out.push(' ');
+                i = look;
+            } else {
+                let tail = out.trim_end();
+                let new_len = tail.len();
+                out.truncate(new_len);
+                if !out.ends_with(['.', '!', '?', '。', '！', '？']) {
+                    out.push('.');
+                }
+            }
+            continue;
+        }
+        // Soften em/en dashes between words into a natural pause.
+        if matches!(ch, '—' | '–') {
+            let mut look = i + 1;
+            while look < chars.len() && chars[look].is_whitespace() {
+                look += 1;
+            }
+            let has_prev = out.chars().any(char::is_alphanumeric);
+            let has_more = chars[look..].iter().any(|c| c.is_alphanumeric());
+            if has_prev && has_more {
+                let tail = out.trim_end();
+                let new_len = tail.len();
+                out.truncate(new_len);
+                if !out.is_empty() && !out.ends_with([',', ';', ':', '!', '?', '.']) {
+                    out.push(',');
+                }
+                out.push(' ');
+                i = look;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+
+    out.trim().to_owned()
 }
 
 fn is_roman_numeral(s: &str) -> bool {
@@ -304,31 +435,70 @@ pub fn chunk_plain_text(page_idx: u32, raw: &str) -> Vec<TtsSentence> {
     let mut sentences = Vec::new();
     let chars: Vec<char> = raw.chars().collect();
     let mut buf = String::new();
-    for (idx, &ch) in chars.iter().enumerate() {
+    let mut idx = 0usize;
+    while idx < chars.len() {
+        let ch = chars[idx];
         if ch.is_whitespace() {
             if !buf.is_empty() && !buf.ends_with(' ') {
                 buf.push(' ');
             }
+            idx += 1;
             continue;
         }
         buf.push(ch);
         if is_sentence_terminator(ch) {
-            let next_is_digit = chars.get(idx + 1).is_some_and(char::is_ascii_digit);
-            if !next_is_digit {
-                let trimmed = buf.trim();
-                if !trimmed.is_empty() {
-                    sentences.push(TtsSentence {
-                        page_idx,
-                        char_range: 0..0,
-                        text: trimmed.to_owned(),
-                    });
+            let mut is_ellipsis = ch == '…';
+            let mut end = idx + 1;
+            while end < chars.len() && is_sentence_terminator(chars[end]) {
+                if chars[end] == '.' || chars[end] == '…' {
+                    is_ellipsis = true;
                 }
-                buf.clear();
+                buf.push(chars[end]);
+                end += 1;
             }
+            let next_char = chars.get(end).copied();
+            let next_is_digit =
+                !is_ellipsis && ch == '.' && next_char.is_some_and(|c| c.is_ascii_digit());
+            if next_is_digit {
+                idx = end;
+                continue;
+            }
+            if !is_ellipsis && ch == '.' && end == idx + 1 && ends_with_abbreviation(&buf) {
+                idx = end;
+                continue;
+            }
+            while end < chars.len() && is_closing_delim(chars[end]) {
+                buf.push(chars[end]);
+                end += 1;
+            }
+            if is_ellipsis {
+                let mut look = end;
+                while look < chars.len() && chars[look].is_whitespace() {
+                    look += 1;
+                }
+                if let Some(&after) = chars.get(look)
+                    && (after.is_lowercase() || (buf.len() < 40 && after.is_alphanumeric()))
+                {
+                    idx = end;
+                    continue;
+                }
+            }
+            let trimmed = buf.trim();
+            if has_speakable_content(trimmed) {
+                sentences.push(TtsSentence {
+                    page_idx,
+                    char_range: 0..0,
+                    text: trimmed.to_owned(),
+                });
+            }
+            buf.clear();
+            idx = end;
+            continue;
         }
+        idx += 1;
     }
     let trimmed = buf.trim();
-    if !trimmed.is_empty() {
+    if has_speakable_content(trimmed) {
         sentences.push(TtsSentence {
             page_idx,
             char_range: 0..0,
@@ -368,7 +538,7 @@ pub fn chunk_page_sentences_filtered(
             return;
         };
         let trimmed = buf.trim();
-        if !trimmed.is_empty() && s < end {
+        if has_speakable_content(trimmed) && s < end {
             sentences.push(TtsSentence {
                 page_idx,
                 char_range: s..end,
@@ -444,18 +614,31 @@ pub fn chunk_page_sentences_filtered(
             if break_line {
                 flush(&mut sentences, &mut start, line_start, &mut buf);
             } else if start.is_some() && !buf.ends_with(' ') {
-                buf.push(' ');
+                let first_next = text.chars[line_start..line_end]
+                    .iter()
+                    .find(|c| !c.ch.is_whitespace())
+                    .map(|c| c.ch);
+                if buf.ends_with('-')
+                    && buf.chars().rev().nth(1).is_some_and(|c| c.is_alphabetic())
+                    && first_next.is_some_and(|c| c.is_lowercase())
+                {
+                    buf.pop();
+                } else {
+                    buf.push(' ');
+                }
             }
         }
         prev_block = Some(block_idx);
         prev_line_bounds = has_bounds.then_some((y0, y1));
 
-        for idx in line_start..line_end {
+        let mut idx = line_start;
+        while idx < line_end {
             let ch = text.chars[idx].ch;
             if ch.is_whitespace() {
                 if start.is_some() && !buf.ends_with(' ') {
                     buf.push(' ');
                 }
+                idx += 1;
                 continue;
             }
             if start.is_none() {
@@ -464,20 +647,65 @@ pub fn chunk_page_sentences_filtered(
             buf.push(ch);
 
             if is_sentence_terminator(ch) {
-                // Avoid splitting decimals like "3.14".
-                let next_is_digit = text
-                    .chars
-                    .get(idx + 1)
-                    .is_some_and(|n| n.ch.is_ascii_digit());
-                if !next_is_digit {
-                    flush(&mut sentences, &mut start, idx + 1, &mut buf);
+                let mut is_ellipsis = ch == '…';
+                let mut end = idx + 1;
+                while end < line_end && is_sentence_terminator(text.chars[end].ch) {
+                    if text.chars[end].ch == '.' || text.chars[end].ch == '…' {
+                        is_ellipsis = true;
+                    }
+                    buf.push(text.chars[end].ch);
+                    end += 1;
                 }
+                let next_char = text.chars.get(end).map(|n| n.ch);
+                // Avoid splitting decimals like "3.14".
+                let next_is_digit =
+                    !is_ellipsis && ch == '.' && next_char.is_some_and(|c| c.is_ascii_digit());
+                if next_is_digit {
+                    idx = end;
+                    continue;
+                }
+                // Avoid splitting common abbreviations like "Mr.", "Dr.", or initials like "J.".
+                if !is_ellipsis && ch == '.' && end == idx + 1 && ends_with_abbreviation(&buf) {
+                    idx = end;
+                    continue;
+                }
+                while end < line_end && is_closing_delim(text.chars[end].ch) {
+                    buf.push(text.chars[end].ch);
+                    end += 1;
+                }
+                if is_ellipsis {
+                    let mut look = end;
+                    while look < line_end && text.chars[look].ch.is_whitespace() {
+                        look += 1;
+                    }
+                    let after_on_line = (look < line_end).then(|| text.chars[look].ch);
+                    if let Some(after) = after_on_line {
+                        if after.is_lowercase() || (buf.len() < 40 && after.is_alphanumeric()) {
+                            idx = end;
+                            continue;
+                        }
+                    } else if let Some(next_ch) = text.chars.get(line_end..).and_then(|slice| {
+                        slice
+                            .iter()
+                            .find(|c| c.block_idx == block_idx && !c.ch.is_whitespace())
+                            .map(|c| c.ch)
+                    }) && next_ch.is_lowercase()
+                    {
+                        // Ellipsis wrapped across lines within the same block.
+                        idx = end;
+                        continue;
+                    }
+                }
+                flush(&mut sentences, &mut start, end, &mut buf);
+                idx = end;
+                continue;
             } else if buf.len() >= filter.clause_split_chars.max(60)
                 && matches!(ch, ',' | ';' | ':' | '—' | '–')
             {
                 // Split long sentences at clauses so synthesis starts instead of stalling.
                 flush(&mut sentences, &mut start, idx + 1, &mut buf);
             }
+            idx += 1;
         }
         line_start = line_end;
     }
@@ -649,5 +877,54 @@ mod tests {
         let sents = chunk_page_sentences(0, &page);
         let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(texts, vec!["This sentence wraps onto the next line."]);
+    }
+
+    #[test]
+    fn keeps_ellipses_smooth_and_skips_silent_punctuation_chunks() {
+        let line = "But you know, Nanase-chan... are we really the ones who get to decide that?";
+        let page = page_from(&[line, "...", "* * *", "—", "Wait… what?"]);
+        let sents = chunk_page_sentences(0, &page);
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec![line, "Wait… what?"]);
+
+        let plain = chunk_plain_text(0, line);
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].text, line);
+
+        assert_eq!(
+            normalize_spoken_text(line),
+            "But you know, Nanase-chan, are we really the ones who get to decide that?"
+        );
+        assert_eq!(normalize_spoken_text("I see..."), "I see.");
+        assert_eq!(normalize_spoken_text("Wait… what?"), "Wait, what?");
+        assert_eq!(normalize_spoken_text("Well — yes."), "Well, yes.");
+    }
+
+    #[test]
+    fn keeps_abbreviations_closing_quotes_and_multi_terminators_together() {
+        let page =
+            page_from(&["Mr. Smith met Dr. J. K. Rowling. She said, \"Hello.\" Really?! Yes!!"]);
+        let sents = chunk_page_sentences(0, &page);
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Mr. Smith met Dr. J. K. Rowling.",
+                "She said, \"Hello.\"",
+                "Really?!",
+                "Yes!!",
+            ]
+        );
+    }
+
+    #[test]
+    fn joins_hyphenated_line_wraps_in_same_block() {
+        let page = page_with_lines(&[
+            ("It was an extraor-", 0.20, 0.23, 0, 0),
+            ("dinary evening.", 0.235, 0.265, 0, 1),
+        ]);
+        let sents = chunk_page_sentences(0, &page);
+        let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["It was an extraordinary evening."]);
     }
 }

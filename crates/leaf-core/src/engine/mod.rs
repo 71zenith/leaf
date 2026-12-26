@@ -288,6 +288,7 @@ pub struct AppState {
     last_library_click: Option<(Instant, PaneId, String)>,
     crop_margins: bool,
     sync_scroll: bool,
+    auto_scroll: bool,
     /// Char hit at press time when the press landed on a link, so a later drag
     /// anchors there instead of at the threshold crossing.
     selection_press_anchor: Option<(crate::buffer::PageKey, usize)>,
@@ -573,6 +574,7 @@ impl AppState {
             last_library_click: None,
             crop_margins,
             sync_scroll,
+            auto_scroll: false,
             selection_press_anchor: None,
             pending_open_seq: 0,
             pending_open_by_pane: HashMap::new(),

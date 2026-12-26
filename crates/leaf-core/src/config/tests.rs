@@ -97,7 +97,7 @@ fn non_finite_fallback_comes_from_toml_defaults() {
 fn toast_position_parses_corners_and_rejects_unknown() {
     assert_eq!(
         Config::default().raw.general.toast_position,
-        ToastPosition::TopRight
+        ToastPosition::BottomRight
     );
     for (toml_value, want) in [
         ("top-right", ToastPosition::TopRight),
@@ -110,4 +110,25 @@ fn toast_position_parses_corners_and_rejects_unknown() {
         assert_eq!(cfg.raw.general.toast_position, want);
     }
     assert!(Config::from_toml_str(Some("[general]\ntoast_position = \"middle\"\n"), None).is_err());
+}
+
+#[test]
+fn auto_scroll_and_cursor_hide_defaults_clamp() {
+    let defaults = Config::default();
+    assert!(defaults.raw.general.auto_hide_cursor);
+    assert_eq!(defaults.raw.general.cursor_hide_delay_ms, 2000);
+    assert_eq!(defaults.raw.view.auto_scroll_speed_px, 45.0);
+    assert_eq!(defaults.raw.view.auto_scroll_step_px, 15.0);
+
+    let cfg = Config::from_toml_str(
+        Some(
+            "[general]\ncursor_hide_delay_ms = 999999\n\
+             [view]\nauto_scroll_speed_px = 5000.0\nauto_scroll_step_px = -5.0\n",
+        ),
+        None,
+    )
+    .expect("clamped config parses");
+    assert_eq!(cfg.raw.general.cursor_hide_delay_ms, 60_000);
+    assert_eq!(cfg.raw.view.auto_scroll_speed_px, 1000.0);
+    assert_eq!(cfg.raw.view.auto_scroll_step_px, 1.0);
 }

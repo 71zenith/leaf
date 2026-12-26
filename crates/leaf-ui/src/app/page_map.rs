@@ -71,9 +71,9 @@ impl LeafApp {
                     def_border
                 };
                 let label_color = if is_selected {
-                    accent_fg
-                } else if is_current {
                     emphasis_fg
+                } else if is_current {
+                    accent_fg
                 } else {
                     primary_fg
                 };

@@ -433,3 +433,116 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
             .unwrap_or(mouse::Interaction::None)
     }
 }
+
+struct CursorGuard<'a, M> {
+    inner: Element<'a, M>,
+    hidden: bool,
+}
+
+/// Overrides the reported mouse cursor to `Interaction::Hidden` while auto-hide is active.
+pub fn cursor_guard<'a, M: 'a>(inner: Element<'a, M>, hidden: bool) -> Element<'a, M> {
+    CursorGuard { inner, hidden }._boxed()
+}
+
+impl<'a, M: 'a> widget::Meta for CursorGuard<'a, M> {}
+
+impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for CursorGuard<'a, M> {
+    fn size(&self) -> Size<Length> {
+        self.inner.size()
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
+        self.inner.layout(&mut tree.children[0], renderer, limits);
+        tree.size = tree.children[0].size;
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if let Some((child_layout, _)) = layout.iter(&tree.children).next() {
+            self.inner.draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                child_layout,
+                cursor,
+                viewport,
+            );
+        }
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.inner));
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn widget::Operation,
+    ) {
+        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
+            self.inner
+                .operate(child_tree, child_layout, viewport, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
+            self.inner.update(
+                child_tree,
+                event,
+                child_layout,
+                cursor,
+                renderer,
+                shell,
+                viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        if self.hidden && cursor.is_over(layout.bounds()) {
+            return mouse::Interaction::Hidden;
+        }
+        layout
+            .iter(&tree.children)
+            .next()
+            .map(|(child_layout, _)| {
+                self.inner.mouse_interaction(
+                    &tree.children[0],
+                    child_layout,
+                    cursor,
+                    viewport,
+                    renderer,
+                )
+            })
+            .unwrap_or(mouse::Interaction::None)
+    }
+}

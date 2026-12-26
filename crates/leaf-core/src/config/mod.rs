@@ -182,9 +182,9 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToastPosition {
-    #[default]
     TopRight,
     TopLeft,
+    #[default]
     BottomRight,
     BottomLeft,
 }
@@ -197,6 +197,8 @@ pub struct GeneralConfig {
     pub which_key_delay_ms: u64,
     pub toast_position: ToastPosition,
     pub ipc: bool,
+    pub auto_hide_cursor: bool,
+    pub cursor_hide_delay_ms: u64,
 }
 
 macro_rules! impl_section_defaults {
@@ -231,6 +233,8 @@ pub struct ViewConfig {
     pub show_statusline: bool,
     pub show_progress_bar: bool,
     pub smooth_scroll: bool,
+    pub auto_scroll_speed_px: f32,
+    pub auto_scroll_step_px: f32,
     pub scroll_step_px: f32,
     pub wheel_scroll_px: f32,
     pub half_page_ratio: f32,

@@ -672,3 +672,40 @@ fn config_source_persists_across_reload_and_cli_page_jump() {
     app.set_zen_mode(true);
     assert!(app.zen_mode());
 }
+
+#[test]
+fn auto_scroll_toggles_steps_and_stops_on_manual_scroll_or_escape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut app, _rx) = make_app(&tmp);
+    let pdf = tmp.path().join("autoscroll.pdf");
+    write_text_pdf(&pdf, &["one", "two", "three", "four", "five"]);
+    app.open_path_in_slot(&pdf, SplitSlot::Primary).unwrap();
+    let _ = app.sync_pane_viewports([0.0, 0.0, 600.0, 400.0], 0.0, false);
+
+    assert!(!app.is_auto_scrolling());
+    assert!(!app.needs_frame_tick());
+
+    app.toggle_auto_scroll();
+    assert!(app.is_auto_scrolling());
+    assert!(app.needs_frame_tick());
+
+    let before_y = app.active_pane().anchor.norm_y;
+    assert!(app.step_auto_scroll(0.05));
+    let after_y = app.active_pane().anchor.norm_y;
+    assert!(after_y > before_y);
+
+    app.adjust_auto_scroll_speed(1.0);
+    assert_eq!(app.config().raw.view.auto_scroll_speed_px, 60.0);
+    app.adjust_auto_scroll_speed(-1.0);
+    assert_eq!(app.config().raw.view.auto_scroll_speed_px, 45.0);
+
+    // Manual scroll stops auto-scroll so it doesn't fight the user.
+    app.scroll_pane_by(SplitSlot::Primary, 0.0, 20.0);
+    assert!(!app.is_auto_scrolling());
+
+    // Escape stops auto-scroll when no higher surface owns input.
+    app.toggle_auto_scroll();
+    assert!(app.is_auto_scrolling());
+    app.escape();
+    assert!(!app.is_auto_scrolling());
+}

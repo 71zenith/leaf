@@ -95,6 +95,9 @@ impl LeafApp {
             if self.engine.sync_scroll() && self.engine.layout().is_dual() {
                 scroll_flags.push("SYNC");
             }
+            if self.engine.is_auto_scrolling() {
+                scroll_flags.push("AUTO");
+            }
 
             data.search_counter = (self.engine.search().buffer_id == Some(buffer.id))
                 .then(|| self.engine.search().status_badge())
@@ -107,7 +110,13 @@ impl LeafApp {
             data.format_label = Some(buffer.format.as_str());
             data.scroll_flags = scroll_flags;
             data.shader_label = view.shader.label();
-            data.zoom_label = view.zoom_mode.format_status(layout.scale);
+            let display_scale = if self.engine.crop_margins() {
+                let key = leaf_core::buffer::PageKey::new(buffer.version(), pane.active_page);
+                layout.scale * self.engine.page_crop_scale(&key)
+            } else {
+                layout.scale
+            };
+            data.zoom_label = view.zoom_mode.format_status(display_scale);
             if let Some(map) = self.engine.page_map().filter(|m| m.pane_id == pane.id) {
                 data.physical_page_label =
                     format!("{}/{}", map.selected_page + 1, buffer.page_count());

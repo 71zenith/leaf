@@ -198,6 +198,7 @@ impl AppState {
             "direction" => "view.toggle_direction",
             "scroll_mode" => "view.toggle_scroll_mode",
             "smooth" => "view.toggle_smooth_scroll",
+            "auto_scroll" => "view.toggle_auto_scroll",
             "crop" => "view.toggle_crop",
             "zen" => "view.toggle_zen",
             "highlight_color" => "highlight.set_color",

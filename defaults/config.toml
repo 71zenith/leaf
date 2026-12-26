@@ -12,8 +12,12 @@ which_key_enabled = true           # passive chord hints popup
 which_key_delay_ms = 300           # ms before passive which-key opens (0 = instant)
 
 # Notifications
-toast_position = "top-right"       # "top-right" | "top-left" | "bottom-right" | "bottom-left"
+toast_position = "bottom-right"    # "top-right" | "top-left" | "bottom-right" | "bottom-left"
 ipc = false                        # enable Unix-socket JSON-RPC IPC server on launch
+
+# Cursor
+auto_hide_cursor = true            # hide mouse cursor while reading after inactivity or key press
+cursor_hide_delay_ms = 2000        # idle ms before hiding cursor (0 = hide on key press only)
 
 [window]
 width = 1280.0                     # initial window width (px)
@@ -64,6 +68,8 @@ show_progress_bar = true           # render local progress strip with chapter ti
 
 # Scrolling & zoom
 smooth_scroll = true               # damped smooth scrolling in continuous mode
+auto_scroll_speed_px = 45.0        # hands-free auto-scroll speed (px/sec)
+auto_scroll_step_px = 15.0         # speed increment/decrement step (px/sec)
 scroll_step_px = 64.0              # h/j/k/l scroll distance (px)
 wheel_scroll_px = 48.0             # mouse wheel scroll distance per line (px)
 half_page_ratio = 0.5              # fraction of viewport height for C-d / C-u
@@ -237,6 +243,9 @@ ignore_paths = []                  # glob patterns excluded from session/ETA tra
 "SPC t d" = { cmd = "view.toggle_shader", desc = "cycle shader" }
 "SPC t i" = { cmd = "view.toggle_preserve_images", desc = "preserve images" }
 "SPC t m" = { cmd = "view.toggle_smooth_scroll", desc = "smooth scroll" }
+"SPC t a" = { cmd = "view.toggle_auto_scroll", desc = "auto scroll" }
+"SPC t =" = { cmd = "view.auto_scroll_faster", desc = "faster auto scroll" }
+"SPC t -" = { cmd = "view.auto_scroll_slower", desc = "slower auto scroll" }
 "SPC t s" = { cmd = "view.toggle_spread", desc = "toggle spread" }
 "SPC t o" = { cmd = "view.toggle_spread_offset", desc = "cover offset" }
 "SPC t p" = { cmd = "view.toggle_scroll_mode", desc = "scroll mode" }

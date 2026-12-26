@@ -51,8 +51,58 @@ impl LeafApp {
     /// Pointer left the window or focus: clear hover and start the hover grace timer,
     /// mirroring the engine's move-off-link path.
     pub(super) fn clear_hover_on_pointer_left(&mut self) -> Task<Message> {
+        self.cursor_hidden = false;
         self.engine.on_pointer_left();
         self.apply_effects()
+    }
+
+    pub(super) fn should_hide_cursor(&self) -> bool {
+        let cfg = &self.engine.config().raw.general;
+        if !cfg.auto_hide_cursor {
+            return false;
+        }
+        self.engine.active_pane().buffer_id.is_some()
+            && self.engine.picker().is_none()
+            && self.engine.float().is_none()
+            && self.engine.region_select_state().is_none()
+            && self.engine.page_map().is_none()
+    }
+
+    pub(super) fn arm_cursor_hide_timer(&mut self, delay: Duration) -> Task<Message> {
+        self.cursor_timer_armed = true;
+        delayed_task(delay, 0, |s| {
+            Message::Timer(super::TimerKind::CursorHide, s)
+        })
+    }
+
+    pub(super) fn reveal_cursor_and_arm(&mut self) -> Task<Message> {
+        self.cursor_hidden = false;
+        self.last_cursor_move = Some(std::time::Instant::now());
+        let cfg = &self.engine.config().raw.general;
+        if !cfg.auto_hide_cursor || cfg.cursor_hide_delay_ms == 0 || self.cursor_timer_armed {
+            return Task::none();
+        }
+        self.arm_cursor_hide_timer(Duration::from_millis(cfg.cursor_hide_delay_ms))
+    }
+
+    pub(super) fn on_cursor_hide_timer(&mut self) -> Task<Message> {
+        self.cursor_timer_armed = false;
+        let cfg = &self.engine.config().raw.general;
+        if !cfg.auto_hide_cursor || cfg.cursor_hide_delay_ms == 0 {
+            self.cursor_hidden = false;
+            return Task::none();
+        }
+        let delay = Duration::from_millis(cfg.cursor_hide_delay_ms);
+        if let Some(last) = self.last_cursor_move {
+            let elapsed = last.elapsed();
+            if elapsed < delay {
+                return self.arm_cursor_hide_timer(delay - elapsed);
+            }
+        }
+        if self.should_hide_cursor() {
+            self.cursor_hidden = true;
+        }
+        Task::none()
     }
 
     pub(super) fn handle_iced_event(
@@ -187,12 +237,13 @@ impl LeafApp {
                     if self.engine.handle_key_press(&raw) {
                         self.suppress_repeat(raw.physical_code);
                     }
+                    self.cursor_hidden = self.should_hide_cursor();
                     self.finish_engine_step(prev_font_path)
                 }
             },
             iced::Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 self.cursor_pos = position;
-                Task::none()
+                self.reveal_cursor_and_arm()
             }
             iced::Event::Mouse(mouse::Event::CursorLeft) => self.clear_hover_on_pointer_left(),
             iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -216,6 +267,7 @@ impl LeafApp {
             }
             iced::Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 tracing::trace!(?delta, "global wheel scrolled");
+                let cursor_task = self.reveal_cursor_and_arm();
                 if self.engine.picker().is_some() {
                     let dy_rows = match delta {
                         mouse::ScrollDelta::Lines { y, .. } => -y,
@@ -223,7 +275,7 @@ impl LeafApp {
                     };
                     self.engine.handle_picker_wheel(dy_rows);
                     self.engine.stage_visible_gpu_tiles(false);
-                    return self.apply_effects();
+                    return Task::batch([cursor_task, self.apply_effects()]);
                 }
                 if self.engine.page_map().is_some() {
                     let dy_rows = match delta {
@@ -247,7 +299,7 @@ impl LeafApp {
                         }
                     };
                     self.engine.handle_page_map_wheel(dy_rows);
-                    return self.apply_effects();
+                    return Task::batch([cursor_task, self.apply_effects()]);
                 }
                 let slot = self.slot_at_cursor();
                 let line_height_px = self.engine.config().raw.view.wheel_scroll_px;
@@ -256,7 +308,7 @@ impl LeafApp {
                     mouse::ScrollDelta::Pixels { y, .. } => -y,
                 };
                 self.engine.handle_global_wheel_scroll(slot, dy_px);
-                Task::none()
+                cursor_task
             }
             _ => Task::none(),
         }

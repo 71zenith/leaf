@@ -68,6 +68,7 @@ impl ConfigFile {
         }
 
         clamp_int!(general.which_key_delay_ms, 0, 10_000);
+        clamp_int!(general.cursor_hide_delay_ms, 0, 60_000);
         if self.general.hint_chars.trim().chars().count() < 4 {
             tracing::warn!(
                 key = "general.hint_chars",
@@ -81,6 +82,8 @@ impl ConfigFile {
         clamp!(window.width, 320.0, 7680.0);
         clamp!(window.height, 240.0, 4320.0);
 
+        clamp!(view.auto_scroll_speed_px, 5.0, 1000.0);
+        clamp!(view.auto_scroll_step_px, 1.0, 200.0);
         clamp!(view.scroll_step_px, 1.0, 2000.0);
         clamp!(view.wheel_scroll_px, 1.0, 2000.0);
         clamp!(view.half_page_ratio, 0.1, 1.0);

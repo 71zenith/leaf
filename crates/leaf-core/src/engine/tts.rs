@@ -290,6 +290,56 @@ impl AppState {
         crate::tts::chunk_page_sentences_filtered(page_idx, text, filter)
     }
 
+    fn tts_lookahead_spoken(&mut self, buffer_id: BufferId, max_count: usize) -> Vec<String> {
+        let mut out = Vec::with_capacity(max_count);
+        for next in self.tts.sentences.iter().skip(self.tts.sentence_idx + 1) {
+            if out.len() >= max_count {
+                return out;
+            }
+            let spoken = crate::tts::normalize_spoken_text(&next.text);
+            if !spoken.is_empty() {
+                out.push(spoken);
+            }
+        }
+        if self.tts.one_shot || out.len() >= max_count {
+            return out;
+        }
+        let (page_count, next_chapter_page) = match self.buffers.get(buffer_id) {
+            Some(buf) => {
+                let cur = self.tts.page_idx;
+                let ch = buf
+                    .toc
+                    .iter()
+                    .map(|e| e.page_idx)
+                    .filter(|&p| p > cur)
+                    .min();
+                (buf.page_count(), ch)
+            }
+            None => return out,
+        };
+        let mut next_page = self.tts.page_idx as usize + 1;
+        while next_page < page_count && out.len() < max_count {
+            if self.tts.stop_at_chapter_end
+                && let Some(ch_page) = next_chapter_page
+                && next_page as u32 >= ch_page
+            {
+                break;
+            }
+            let sents = self.load_tts_sentences(buffer_id, next_page as u32);
+            for sent in sents {
+                if out.len() >= max_count {
+                    break;
+                }
+                let spoken = crate::tts::normalize_spoken_text(&sent.text);
+                if !spoken.is_empty() {
+                    out.push(spoken);
+                }
+            }
+            next_page += 1;
+        }
+        out
+    }
+
     fn tts_start_current(&mut self) {
         let Some(buffer_id) = self.tts.buffer_id else {
             return;
@@ -298,6 +348,11 @@ impl AppState {
             self.tts_stop();
             return;
         };
+        let spoken_text = crate::tts::normalize_spoken_text(&sentence.text);
+        if spoken_text.is_empty() {
+            self.tts_step_sentence(true);
+            return;
+        }
         self.tts.seq = self.tts.seq.wrapping_add(1).max(1);
         let seq = self.tts.seq;
         self.tts.playback = TtsPlaybackState::Playing;
@@ -320,23 +375,16 @@ impl AppState {
             .set_pause_ms(crate::config::constants::TTS_PAUSE_MS);
         self.tts_backend
             .set_prefetch_cap(crate::config::constants::TTS_PREFETCH_SENTENCES);
-        tracing::info!(?buffer_id, page = sentence.page_idx + 1, sentence_idx = self.tts.sentence_idx, seq, voice = %voice, speed, text_len = sentence.text.len(), "starting TTS sentence playback");
-        self.tts_backend.start_sentence(
-            seq,
-            sentence.text,
-            voice.clone(),
-            speed,
-            model_dir.clone(),
-        );
-        // Pre-synthesize lookahead sentences so playback doesn't stall on large ones.
-        for lookahead in 1..=crate::config::constants::TTS_PREFETCH_SENTENCES {
-            if let Some(next) = self.tts.sentences.get(self.tts.sentence_idx + lookahead) {
-                self.tts_backend.prefetch_sentence(
-                    next.text.clone(),
-                    voice.clone(),
-                    model_dir.clone(),
-                );
-            }
+        tracing::info!(?buffer_id, page = sentence.page_idx + 1, sentence_idx = self.tts.sentence_idx, seq, voice = %voice, speed, text_len = spoken_text.len(), "starting TTS sentence playback");
+        self.tts_backend
+            .start_sentence(seq, spoken_text, voice.clone(), speed, model_dir.clone());
+        // Pre-synthesize lookahead sentences (including across page boundaries)
+        // so playback stays seamless.
+        for next_text in
+            self.tts_lookahead_spoken(buffer_id, crate::config::constants::TTS_PREFETCH_SENTENCES)
+        {
+            self.tts_backend
+                .prefetch_sentence(next_text, voice.clone(), model_dir.clone());
         }
     }
 
@@ -715,14 +763,18 @@ fn export_sentences_to_wav(
     let mut model = crate::tts::pocket_onnx::load_model(model_dir)?;
     let active = AtomicU64::new(1);
     for (idx, sent) in sentences.iter().enumerate() {
-        let (pcm, sr) = model.synthesize(&sent.text, voice, &active, 1)?;
+        let spoken = crate::tts::normalize_spoken_text(&sent.text);
+        if spoken.is_empty() {
+            continue;
+        }
+        let (pcm, sr) = model.synthesize(&spoken, voice, &active, 1)?;
         sample_rate = sr;
         let stretched = if (speed - 1.0).abs() > 0.01 {
             crate::tts::wsola::time_stretch_mono(&pcm, sr, speed)
         } else {
             pcm
         };
-        if idx > 0 {
+        if idx > 0 && !all_pcm.is_empty() {
             all_pcm.resize(all_pcm.len() + gap_samples(sr), 0.0);
         }
         all_pcm.extend_from_slice(&stretched);

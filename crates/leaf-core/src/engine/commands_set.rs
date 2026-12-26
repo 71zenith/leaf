@@ -134,6 +134,18 @@ impl AppState {
                     }
                 }
             }
+            "auto_hide_cursor" => {
+                if let Some(b) = parse_bool_logged(key, val) {
+                    self.config.raw.general.auto_hide_cursor = b;
+                }
+            }
+            "cursor_hide_delay_ms" => {
+                let Some(v) = self.parse_set_arg(val, key, "Invalid number", "integer") else {
+                    return;
+                };
+                self.config.raw.general.cursor_hide_delay_ms = v;
+                self.config.raw.sanitize();
+            }
             "font_family" => {
                 let family = args[1..].join(" ");
                 if !family.trim().is_empty() {
@@ -152,8 +164,16 @@ impl AppState {
                 self.config.raw.epub.enabled = enabled;
                 self.apply_epub_font_setting();
             }
-            "epub.font_size" | "epub.page_width" | "epub.page_height" | "epub.margin"
-            | "scroll_step_px" | "zoom_step" | "wheel_zoom_step" | "half_page_ratio"
+            "epub.font_size"
+            | "epub.page_width"
+            | "epub.page_height"
+            | "epub.margin"
+            | "scroll_step_px"
+            | "auto_scroll_speed_px"
+            | "auto_scroll_step_px"
+            | "zoom_step"
+            | "wheel_zoom_step"
+            | "half_page_ratio"
             | "wheel_scroll_px" => {
                 let Some(v) = self.parse_set_arg(val, key, "Invalid number", "float") else {
                     return;
@@ -166,6 +186,8 @@ impl AppState {
                     "epub.page_height" => epub.page_height = v,
                     "epub.margin" => epub.margin = v,
                     "scroll_step_px" => view.scroll_step_px = v,
+                    "auto_scroll_speed_px" => view.auto_scroll_speed_px = v,
+                    "auto_scroll_step_px" => view.auto_scroll_step_px = v,
                     "zoom_step" => view.zoom_step = v,
                     "wheel_zoom_step" => view.wheel_zoom_step = v,
                     "half_page_ratio" => view.half_page_ratio = v,

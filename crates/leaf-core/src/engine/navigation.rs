@@ -208,7 +208,14 @@ impl AppState {
         }
         let state = if self.crop_margins { "ON" } else { "OFF" };
         self.toast_info("Margin crop", state);
+        self.schedule_renders_for_slot(self.active_slot);
         self.stage_visible_gpu_tiles(false);
+    }
+
+    /// Horizontal magnification factor introduced by `page_crop_uv` (`1.0` when uncropped).
+    pub fn page_crop_scale(&self, page_key: &crate::buffer::PageKey) -> f32 {
+        let [x0, _, x1, _] = self.page_crop_uv(page_key);
+        1.0 / (x1 - x0).clamp(0.25, 1.0)
     }
 
     /// Normalized UV crop bounds for `page_key` when margin crop is enabled.
@@ -267,22 +274,111 @@ impl AppState {
         self.toast_info("Sync scroll", state);
     }
 
-    pub fn scroll_pane_by(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
-        self.scroll_pane_by_inner(slot, dx, dy);
+    pub fn is_auto_scrolling(&self) -> bool {
+        self.auto_scroll
+    }
+
+    pub fn stop_auto_scroll(&mut self) {
+        self.auto_scroll = false;
+    }
+
+    pub fn toggle_auto_scroll(&mut self) {
+        if self.auto_scroll {
+            self.auto_scroll = false;
+            self.toast_info("Auto-scroll", "OFF");
+            return;
+        }
+        let pane = self.active_pane();
+        if pane.buffer_id.is_none() {
+            self.toast_warn("Auto-scroll", "No document open");
+            return;
+        }
+        if pane.effective_view().scroll_mode != ScrollMode::Continuous {
+            self.toast_warn("Auto-scroll", "Requires continuous scroll mode");
+            return;
+        }
+        self.active_pane_mut().stop_smooth_scroll();
+        self.auto_scroll = true;
+        let speed = self.config.raw.view.auto_scroll_speed_px;
+        self.toast_info("Auto-scroll", format!("{speed:.0} px/s"));
+    }
+
+    pub fn adjust_auto_scroll_speed(&mut self, dir: f32) {
+        let step = self.config.raw.view.auto_scroll_step_px;
+        self.config.raw.view.auto_scroll_speed_px += dir * step;
+        self.config.raw.sanitize();
+        let speed = self.config.raw.view.auto_scroll_speed_px;
+        self.toast_info("Auto-scroll speed", format!("{speed:.0} px/s"));
+    }
+
+    fn auto_scroll_paused(&self) -> bool {
+        self.picker.is_some()
+            || self.page_map.is_some()
+            || self.region_select.is_some()
+            || self.magnify.is_some()
+            || self.active_pane().buffer_id.is_none()
+            || self.active_pane().effective_view().scroll_mode != ScrollMode::Continuous
+    }
+
+    pub fn needs_frame_tick(&self) -> bool {
+        self.any_pane_smooth_animating() || (self.auto_scroll && !self.auto_scroll_paused())
+    }
+
+    pub fn step_auto_scroll(&mut self, dt_secs: f32) -> bool {
+        if !self.auto_scroll {
+            return false;
+        }
+        let pane = self.active_pane();
+        if pane.buffer_id.is_none() || pane.effective_view().scroll_mode != ScrollMode::Continuous {
+            self.auto_scroll = false;
+            return false;
+        }
+        if self.auto_scroll_paused() {
+            return false;
+        }
+        let slot = self.active_slot;
+        let dy = self.config.raw.view.auto_scroll_speed_px * dt_secs.clamp(0.001, 0.05);
+        let moved = self.scroll_pane_by_inner(slot, 0.0, dy, false);
         if self.sync_scroll && self.layout.is_dual() {
             let other = match slot {
                 SplitSlot::Primary => SplitSlot::Secondary,
                 SplitSlot::Secondary => SplitSlot::Primary,
             };
-            self.scroll_pane_by_inner(other, dx, dy);
+            self.scroll_pane_by_inner(other, 0.0, dy, false);
+        }
+        if !moved {
+            self.auto_scroll = false;
+            self.toast_info("Auto-scroll", "Reached end of document");
+            return false;
+        }
+        true
+    }
+
+    pub fn scroll_pane_by(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
+        if self.auto_scroll && (dx.abs() > 0.0 || dy.abs() > 0.0) {
+            self.auto_scroll = false;
+        }
+        self.scroll_pane_by_inner(slot, dx, dy, true);
+        if self.sync_scroll && self.layout.is_dual() {
+            let other = match slot {
+                SplitSlot::Primary => SplitSlot::Secondary,
+                SplitSlot::Secondary => SplitSlot::Primary,
+            };
+            self.scroll_pane_by_inner(other, dx, dy, true);
         }
     }
 
-    fn scroll_pane_by_inner(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
+    fn scroll_pane_by_inner(
+        &mut self,
+        slot: SplitSlot,
+        dx: f32,
+        dy: f32,
+        allow_smooth: bool,
+    ) -> bool {
         let pane_id = self.layout.active_pane(slot).id;
         self.clear_hover_for_pane(pane_id);
         let Some(layout) = self.try_layout_for(slot) else {
-            return;
+            return false;
         };
         let pane = self.layout.active_pane(slot);
         let view = pane.effective_view();
@@ -293,18 +389,20 @@ impl AppState {
         let (max_sx, max_sy) = layout.scroll_limits();
         let new_sx = (layout.scroll_x + dx).clamp(0.0, max_sx);
         let new_sy = (layout.scroll_y + dy).clamp(0.0, max_sy);
+        let moved =
+            (new_sx - layout.scroll_x).abs() > 0.001 || (new_sy - layout.scroll_y).abs() > 0.001;
         let new_anchor = anchor_from_scroll(&layout, view.scroll_mode, new_sx, new_sy);
 
         let pane_mut = self.layout.active_pane_mut(slot);
         pane_mut.anchor = new_anchor;
         pane_mut.just_jumped = false;
         let Some(new_layout) = self.try_layout_for(slot) else {
-            return;
+            return false;
         };
 
         let pane_mut = self.layout.active_pane_mut(slot);
         pane_mut.active_page = new_layout.active_page;
-        if view.smooth_scroll && view.scroll_mode == ScrollMode::Continuous {
+        if allow_smooth && view.smooth_scroll && view.scroll_mode == ScrollMode::Continuous {
             pane_mut.smooth_offset_x =
                 (old_disp_sx - new_layout.scroll_x).clamp(-viewport_w * 2.5, viewport_w * 2.5);
             pane_mut.smooth_offset_y =
@@ -324,9 +422,12 @@ impl AppState {
                     .on_input_at(now, now_unix, self.store.as_ref());
             }
         }
-        self.persist_pane_doc_state(slot);
+        if moved {
+            self.persist_pane_doc_state(slot);
+        }
         self.ensure_visible_page_images(slot);
         self.schedule_renders_for_slot(slot);
+        moved
     }
 
     pub fn any_pane_smooth_animating(&self) -> bool {
@@ -368,6 +469,7 @@ impl AppState {
     }
 
     pub fn turn_row(&mut self, slot: SplitSlot, row_delta: isize) {
+        self.auto_scroll = false;
         self.turn_row_inner(slot, row_delta);
         if self.sync_scroll && self.layout.is_dual() {
             let other = match slot {
