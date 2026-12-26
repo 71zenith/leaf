@@ -941,9 +941,28 @@ fn keymap_candidates(ctx: &PickerContext<'_>) -> Vec<RawCandidate> {
     let mut out = Vec::new();
     for (mode, map) in modes {
         for (chord, val) in map {
-            let Some((cmd, custom_desc, args)) = binding_command(val) else {
+            let Some((raw_cmd, custom_desc, mut args)) = binding_command(val) else {
                 continue;
             };
+            let mapped_cmd = if mode == "picker" {
+                match raw_cmd {
+                    "cancel" => "picker.cancel",
+                    "confirm" | "confirm-split" => "picker.confirm",
+                    "next" | "tab" => "picker.next",
+                    "prev" => "picker.prev",
+                    "clear-line" => "picker.clear_query",
+                    "delete-word" => "picker.delete_word",
+                    other => other,
+                }
+            } else {
+                raw_cmd
+            };
+            let mut parts = mapped_cmd.split_whitespace();
+            let head = parts.next().unwrap_or(mapped_cmd);
+            if args.is_empty() {
+                args = parts.map(str::to_owned).collect();
+            }
+            let cmd = crate::command::CommandRegistry::canonical_name(head).unwrap_or(head);
             let inv = CommandInvocation::new(cmd).with_args(args);
             let desc = custom_desc
                 .filter(|d| !d.trim().is_empty())

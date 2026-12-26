@@ -33,7 +33,8 @@ impl AppState {
                     .buffers
                     .get(tile_id.buffer_id)
                     .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize));
-                let aspect_stale = width.min(height) >= 32
+                let aspect_stale = tile_id.zoom_bucket != super::page_map::PAGE_MAP_ZOOM_BUCKET
+                    && width.min(height) >= 32
                     && page_sz.is_some_and(|sz| {
                         let pa = sz.width / sz.height.max(1.0);
                         let ta = width as f32 / (height as f32).max(1.0);

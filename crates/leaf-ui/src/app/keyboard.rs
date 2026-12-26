@@ -146,7 +146,9 @@ impl LeafApp {
                             Message::Timer(super::TimerKind::ResizeSettle, s)
                         });
                     }
-                    Task::none()
+                    self.engine
+                        .on_page_map_viewport_resized(self.engine.active_pane().id);
+                    self.apply_effects()
                 }
                 window::Event::Rescaled(factor) => {
                     tracing::debug!(factor, "window rescaled");

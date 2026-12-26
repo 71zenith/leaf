@@ -682,3 +682,44 @@ pub(crate) fn init_mupdf_font_loader() {
         mupdf::font_loader::set_font_loader(CachingFontLoader::default());
     });
 }
+
+/// Extract the font family name directly from in-memory TTF/OTF/TTC bytes via `font-kit`.
+pub fn font_family_from_bytes(bytes: &[u8]) -> Option<String> {
+    let font = font_kit::font::Font::from_bytes(Arc::new(bytes.to_vec()), 0).ok()?;
+    let family = font.family_name();
+    let trimmed = family.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Resolve the system fontconfig `monospace` font (Regular + Bold) in-process via `font-kit`.
+pub fn resolve_system_monospace_font() -> Option<(String, Vec<Vec<u8>>)> {
+    use font_kit::family_name::FamilyName;
+    use font_kit::properties::{Properties, Weight};
+
+    fn load_face(props: &Properties) -> Option<(String, Vec<u8>)> {
+        FONT_SOURCE.with(|src| {
+            let handle = src
+                .select_best_match(&[FamilyName::Monospace], props)
+                .ok()?;
+            let font = handle.load().ok()?;
+            let family = font.family_name();
+            let trimmed = family.trim().to_owned();
+            let bytes = font.copy_font_data()?;
+            if trimmed.is_empty() || bytes.is_empty() {
+                return None;
+            }
+            Some((trimmed, (*bytes).clone()))
+        })
+    }
+
+    let (family, regular) = load_face(&Properties::new())?;
+    let mut font_bytes = vec![regular];
+    let bold_props = Properties::new().weight(Weight::BOLD).to_owned();
+    if let Some((_, bold)) = load_face(&bold_props)
+        && bold != font_bytes[0]
+    {
+        font_bytes.push(bold);
+    }
+    tracing::debug!(family = %family, faces = font_bytes.len(), "resolved system monospace font via font-kit");
+    Some((family, font_bytes))
+}

@@ -35,6 +35,7 @@ pub struct SystemMonoFont {
 }
 
 static SYSTEM_MONO_FAMILY: OnceLock<Option<String>> = OnceLock::new();
+static CUSTOM_FONT_FAMILY: OnceLock<Option<String>> = OnceLock::new();
 
 /// Return the cached system monospace family name resolved at startup (if any)
 /// without spawning extra `fc-match` subprocesses or re-reading font files.
@@ -42,57 +43,23 @@ pub fn cached_system_mono_family() -> Option<&'static str> {
     SYSTEM_MONO_FAMILY.get().and_then(|opt| opt.as_deref())
 }
 
-/// Resolve the user's fontconfig `monospace` font (Regular + Bold) so
+/// Return the cached family name for a successfully loaded `theme.font_path`.
+pub fn cached_custom_font_family() -> Option<&'static str> {
+    CUSTOM_FONT_FAMILY.get().and_then(|opt| opt.as_deref())
+}
+
+/// Extract and cache the family name of an explicit `theme.font_path` from its bytes.
+pub fn resolve_custom_font_family(bytes: &[u8]) -> Option<String> {
+    let family = leaf_core::buffer::font_family_from_bytes(bytes)?;
+    let _ = CUSTOM_FONT_FAMILY.set(Some(family.clone()));
+    Some(family)
+}
+
+/// Resolve the user's fontconfig `monospace` font (Regular + Bold) in-process so
 /// `theme.font_family = ""` never falls back to a broken/boxy fontdb guess.
 pub fn resolve_system_monospace() -> Option<SystemMonoFont> {
-    fn query(pattern: &str) -> Option<(String, Vec<u8>)> {
-        let out = match std::process::Command::new("fc-match")
-            .args(["-f", "%{family}\n%{file}\n", pattern])
-            .output()
-        {
-            Ok(out) => out,
-            Err(err) => {
-                tracing::warn!(%err, pattern, "fc-match failed to spawn");
-                return None;
-            }
-        };
-        if !out.status.success() {
-            tracing::warn!(status = %out.status, pattern, "fc-match exited with non-zero status");
-            return None;
-        }
-        let text = match String::from_utf8(out.stdout) {
-            Ok(text) => text,
-            Err(err) => {
-                tracing::warn!(%err, pattern, "fc-match output was not valid UTF-8");
-                return None;
-            }
-        };
-        let mut lines = text.lines();
-        let family = lines.next()?.split(',').next()?.trim().to_owned();
-        let file = lines.next()?.trim();
-        if family.is_empty() || file.is_empty() {
-            tracing::warn!(pattern, "fc-match returned empty family or file path");
-            return None;
-        }
-        let bytes = match std::fs::read(file) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                tracing::warn!(%err, file, pattern, "failed to read font file reported by fc-match");
-                return None;
-            }
-        };
-        Some((family, bytes))
-    }
-
-    let (family, regular) = query("monospace")?;
+    let (family, font_bytes) = leaf_core::buffer::resolve_system_monospace_font()?;
     let _ = SYSTEM_MONO_FAMILY.set(Some(family.clone()));
-    let mut font_bytes = vec![regular];
-    if let Some((_, bold)) = query("monospace:weight=bold")
-        && bold != font_bytes[0]
-    {
-        font_bytes.push(bold);
-    }
-    tracing::debug!(family = %family, faces = font_bytes.len(), "resolved system monospace font");
     Some(SystemMonoFont { family, font_bytes })
 }
 

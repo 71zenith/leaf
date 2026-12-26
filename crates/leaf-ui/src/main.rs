@@ -109,16 +109,24 @@ fn main() -> iced::Result {
         .theme
         .font_path
         .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
         .and_then(load_custom_font_bytes);
+    let custom_family = custom_font_bytes
+        .as_deref()
+        .and_then(crate::theme::resolve_custom_font_family);
     let mut extra_fonts = Vec::new();
-    let effective_family = if config.raw.theme.font_family.trim().is_empty()
-        && custom_font_bytes.is_none()
-        && let Some(sys) = resolve_system_monospace()
-    {
+    // Always resolve system monospace at startup so `:config.reload` can fall back cleanly.
+    let sys_mono = resolve_system_monospace();
+    let effective_family = if !config.raw.theme.font_family.trim().is_empty() {
+        config.raw.theme.font_family.clone()
+    } else if let Some(family) = custom_family {
+        family
+    } else if let Some(sys) = sys_mono {
         extra_fonts.extend(sys.font_bytes);
         sys.family
     } else {
-        config.raw.theme.font_family.clone()
+        String::new()
     };
     let default_font = font_for_family(&effective_family, false);
     if let Some(bytes) = custom_font_bytes {

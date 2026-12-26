@@ -76,6 +76,7 @@ impl AppState {
         if self.page_map.is_some() {
             tracing::debug!("closing page map");
             self.page_map = None;
+            self.schedule_all_pane_renders();
             return;
         }
         let pane = self.active_pane();
@@ -258,7 +259,16 @@ impl AppState {
         let base_w = (grid.cell_w * scale).round().max(64.0);
         let base_h = (grid.cell_h * scale).round().max(90.0);
 
+        let mut jobs = Vec::new();
+        let mut protected = std::collections::HashSet::new();
         for page_idx in start_page..end_page {
+            let tile_id = TileId {
+                buffer_id: map.buffer_id,
+                reload_epoch: buffer.reload_epoch,
+                page_idx,
+                zoom_bucket: PAGE_MAP_ZOOM_BUCKET,
+            };
+            protected.insert(tile_id);
             if let Some(cached_id) = self.tiles.best_available_cached(
                 map.buffer_id,
                 buffer.reload_epoch,
@@ -286,16 +296,10 @@ impl AppState {
             } else {
                 ((base_h * aspect).round().max(1.0) as u32, base_h as u32)
             };
-            let tile_id = TileId {
-                buffer_id: map.buffer_id,
-                reload_epoch: buffer.reload_epoch,
-                page_idx,
-                zoom_bucket: PAGE_MAP_ZOOM_BUCKET,
-            };
             if self.tile_failed_recently(&tile_id) {
                 continue;
             }
-            let job = RenderPageJob {
+            jobs.push(RenderPageJob {
                 pane_id: map.pane_id,
                 tile_id,
                 path: buffer.path.clone(),
@@ -303,9 +307,11 @@ impl AppState {
                 mupdf_page_idx: buffer.mupdf_page_index(page_idx as usize),
                 target_w,
                 target_h,
-            };
-            self.tile_requests.enqueue_single_visible(job);
+            });
         }
+        self.tile_requests
+            .set_pane_requests(map.pane_id, jobs, Vec::new());
+        self.tiles.set_pane_protected(map.pane_id, protected);
     }
 }
 

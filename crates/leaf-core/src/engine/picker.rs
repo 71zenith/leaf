@@ -481,14 +481,22 @@ impl AppState {
             }
             PickerPayload::Theme(name) => {
                 self.config.raw.theme.name = name.clone();
-                if let Some(raw) = crate::config::theme::builtin_theme_toml(&name) {
-                    match toml::from_str::<crate::config::Base16ThemeRaw>(raw) {
+                let user_theme_path = self
+                    .xdg
+                    .config_dir
+                    .join("themes")
+                    .join(format!("{name}.toml"));
+                let theme_raw = std::fs::read_to_string(&user_theme_path)
+                    .ok()
+                    .or_else(|| crate::config::theme::builtin_theme_toml(&name).map(str::to_owned));
+                if let Some(raw) = theme_raw {
+                    match toml::from_str::<crate::config::Base16ThemeRaw>(&raw) {
                         Ok(parsed) => {
                             self.config.raw.theme.palette = parsed.clone();
                             self.config.palette = crate::config::ThemePalette::from_raw(&parsed);
                         }
                         Err(err) => {
-                            tracing::warn!(theme = %name, %err, "failed to parse builtin theme TOML");
+                            tracing::warn!(theme = %name, %err, "failed to parse theme TOML");
                         }
                     }
                 }

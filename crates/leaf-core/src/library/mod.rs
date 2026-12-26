@@ -17,7 +17,7 @@ use crate::config::{CalibreConfig, LibraryViewMode};
 const LIBRARY_PADDING_H: f32 = 24.0;
 pub const LIBRARY_CARD_GAP: f32 = 12.0;
 pub const LIBRARY_SECTION_HEADER_H: f32 = 30.0;
-pub const LIBRARY_CARD_META_H: f32 = 58.0;
+pub const LIBRARY_CARD_META_H: f32 = 68.0;
 pub const LIBRARY_LIST_ROW_H: f32 = 50.0;
 
 /// Number of grid columns that fit inside `avail_w` given `cell_w` and `gap`.

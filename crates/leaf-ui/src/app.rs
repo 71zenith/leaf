@@ -273,6 +273,7 @@ impl LeafApp {
                     let handle = iced_image::Handle::from_rgba(*width, *height, rgba.to_vec());
                     self.cover_handles.insert(item_key.clone(), handle);
                 }
+                let was_picker_open = self.engine.picker().is_some();
                 let opened_ok = matches!(&ev, WorkerEvent::DocumentOpened { result: Ok(_), .. });
                 self.engine.handle_worker_event(ev);
                 if opened_ok {
@@ -281,7 +282,13 @@ impl LeafApp {
                 }
                 self.cover_handles
                     .retain(|k, _| self.engine.cover_cache().contains(k));
-                self.flush_with_idle()
+                let picker_opened = !was_picker_open && self.engine.picker().is_some();
+                let idle_task = self.flush_with_idle();
+                if picker_opened {
+                    self.focus_picker_if_open(idle_task)
+                } else {
+                    idle_task
+                }
             }
             Message::Event(ev, status) => self.handle_iced_event(ev, status),
             Message::WindowOpened(id) => {
@@ -494,6 +501,7 @@ impl LeafApp {
                     return Task::none();
                 }
                 self.engine.edit_picker_query(edit);
+                self.engine.stage_visible_gpu_tiles(false);
                 self.apply_effects()
             }
             Message::PickerIgnoreInput(pasted) => {
@@ -508,6 +516,7 @@ impl LeafApp {
                 }
                 self.engine
                     .edit_picker_query(leaf_core::picker::PickerEdit::Insert(cleaned));
+                self.engine.stage_visible_gpu_tiles(false);
                 self.apply_effects()
             }
             Message::PickerCommand(command) => {

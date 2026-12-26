@@ -49,13 +49,17 @@ impl AppState {
         let pane = self.active_pane_mut();
         match key {
             "shader" => match val {
-                "none" => pane.overrides.shader = Some(ShaderMode::None),
+                "none" => {
+                    pane.overrides.shader = Some(ShaderMode::None);
+                    self.persist_pane_doc_state(self.active_slot);
+                }
                 "dark" | "sepia" => {
                     pane.overrides.shader = Some(if val == "dark" {
                         ShaderMode::Dark
                     } else {
                         ShaderMode::Sepia
                     });
+                    self.persist_pane_doc_state(self.active_slot);
                     self.ensure_visible_page_images(self.active_slot);
                 }
                 _ => {
@@ -69,9 +73,13 @@ impl AppState {
             "preserve_images" => match val {
                 "true" | "on" | "1" => {
                     pane.overrides.preserve_images = Some(true);
+                    self.persist_pane_doc_state(self.active_slot);
                     self.ensure_visible_page_images(self.active_slot);
                 }
-                "false" | "off" | "0" => pane.overrides.preserve_images = Some(false),
+                "false" | "off" | "0" => {
+                    pane.overrides.preserve_images = Some(false);
+                    self.persist_pane_doc_state(self.active_slot);
+                }
                 _ => {
                     tracing::warn!(key, val, "invalid preserve_images value in :set");
                     self.toast_warn(
@@ -88,6 +96,7 @@ impl AppState {
                         SpreadMode::Dual
                     });
                     pane.anchor.norm_x = 0.0;
+                    self.persist_pane_doc_state(self.active_slot);
                     self.schedule_renders_for_slot(self.active_slot);
                 }
                 _ => tracing::warn!(key, val, "invalid spread value in :set"),
@@ -100,6 +109,7 @@ impl AppState {
                         ReadingDirection::Rtl
                     });
                     pane.anchor.norm_x = 0.0;
+                    self.persist_pane_doc_state(self.active_slot);
                     self.schedule_renders_for_slot(self.active_slot);
                 }
                 _ => tracing::warn!(key, val, "invalid direction value in :set"),
@@ -111,6 +121,7 @@ impl AppState {
                     } else {
                         ScrollMode::Paged
                     });
+                    self.persist_pane_doc_state(self.active_slot);
                     self.schedule_renders_for_slot(self.active_slot);
                 }
                 _ => tracing::warn!(key, val, "invalid scroll_mode value in :set"),
@@ -118,6 +129,7 @@ impl AppState {
             "spread_offset" => {
                 if let Some(b) = parse_bool_logged(key, val) {
                     pane.overrides.spread_offset = Some(b);
+                    self.persist_pane_doc_state(self.active_slot);
                     self.schedule_renders_for_slot(self.active_slot);
                 }
             }
@@ -132,6 +144,7 @@ impl AppState {
                     if !b {
                         pane.stop_smooth_scroll();
                     }
+                    self.persist_pane_doc_state(self.active_slot);
                 }
             }
             "auto_hide_cursor" => {

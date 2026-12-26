@@ -1,6 +1,8 @@
 use leaf_core::AppState;
 
-use crate::theme::{UiTheme, build_iced_theme, cached_system_mono_family};
+use crate::theme::{
+    UiTheme, build_iced_theme, cached_custom_font_family, cached_system_mono_family,
+};
 
 use super::LeafApp;
 use super::welcome::home_username_color;
@@ -15,10 +17,12 @@ impl LeafApp {
             .font_path
             .as_deref()
             .is_some_and(|p| !p.trim().is_empty());
-        let font_family = if configured.is_empty() && !has_font_path {
-            cached_system_mono_family().unwrap_or("").to_owned()
-        } else {
+        let font_family = if !configured.is_empty() {
             configured.to_owned()
+        } else if has_font_path && let Some(custom) = cached_custom_font_family() {
+            custom.to_owned()
+        } else {
+            cached_system_mono_family().unwrap_or("").to_owned()
         };
         UiTheme {
             palette: engine.config().palette.clone(),

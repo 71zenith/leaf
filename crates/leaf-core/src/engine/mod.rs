@@ -773,6 +773,10 @@ impl AppState {
             pool.update_epub_config(new_cfg.raw.epub.clone());
         }
         let old_raw = std::mem::replace(&mut self.config, new_cfg).raw;
+        self.search_whole_word = self.config.raw.search.whole_word;
+        self.crop_margins = self.config.raw.view.crop_margins;
+        self.sync_scroll = self.config.raw.view.sync_scroll;
+        self.tts.stop_at_chapter_end = self.config.raw.tts.stop_at_chapter_end;
         self.toasts
             .set_max_items(crate::config::constants::TOAST_MAX_ITEMS);
         crate::buffer::set_epub_font_family(

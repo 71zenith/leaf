@@ -27,7 +27,7 @@ pub(crate) use backend::{
 };
 pub use cbz::build_cbz_page_remap;
 pub(crate) use fonts::prewarm_font_source;
-pub use fonts::set_epub_font_family;
+pub use fonts::{font_family_from_bytes, resolve_system_monospace_font, set_epub_font_family};
 pub use passwords::PasswordStore;
 pub use watcher::DocumentWatcher;
 

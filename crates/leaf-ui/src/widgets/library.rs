@@ -464,19 +464,18 @@ fn grid_card<'a, M: Clone + 'a>(
         sub_chars,
     );
 
-    let meta = container(
-        column![
-            label(line1, font, title_sz, title_color),
-            label(line2, font, title_sz, title_color),
-            label(sub, font, sub_sz, sub_color),
-        ]
-        .spacing(1.0),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .padding(Padding::from([SPACING_XS, SPACING_SM]))
-    .clip(true)
-    .style(move |_| solid_fill(footer_background));
+    let mut meta_col = column![label(line1, font, title_sz, title_color)].spacing(1.0);
+    if !line2.is_empty() {
+        meta_col = meta_col.push(label(line2, font, title_sz, title_color));
+    }
+    meta_col = meta_col.push(label(sub, font, sub_sz, sub_color));
+
+    let meta = container(meta_col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding::from([SPACING_XS, SPACING_SM]))
+        .clip(true)
+        .style(move |_| solid_fill(footer_background));
 
     let meta_divider = super::hairline_h(
         if selected {
