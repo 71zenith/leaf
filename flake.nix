@@ -123,8 +123,9 @@
             # External runtime tools (OCR pipe)
             tesseract
 
-            # Formatting for this flake
+            # Formatting and target-dir pruning for this flake
             alejandra
+            cargo-sweep
             just
           ];
 

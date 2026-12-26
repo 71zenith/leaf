@@ -526,6 +526,7 @@ impl AppState {
             pane_mut.anchor = anchor;
             pane_mut.active_page = active_page;
             pane_mut.just_jumped = false;
+            pane_mut.stop_smooth_scroll();
         }
         // Ensure texts for selection pages inside the viewport are cached
         // so their highlight rects can render.

@@ -656,7 +656,7 @@ pub fn chunk_page_sentences_filtered(
                     buf.push(text.chars[end].ch);
                     end += 1;
                 }
-                let next_char = text.chars.get(end).map(|n| n.ch);
+                let next_char = (end < line_end).then(|| text.chars[end].ch);
                 // Avoid splitting decimals like "3.14".
                 let next_is_digit =
                     !is_ellipsis && ch == '.' && next_char.is_some_and(|c| c.is_ascii_digit());

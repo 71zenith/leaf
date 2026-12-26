@@ -439,41 +439,57 @@ pub fn extract_epub_footnote(epub_path: &Path, raw_uri: &str) -> Option<String> 
         }
     };
 
-    let clean_target = percent_decode_simple(file_part.trim().trim_start_matches("./"));
-    let entry_name = resolve_epub_entry_name(&mut archive, &clean_target)?;
+    let raw_target = percent_decode_simple(file_part.trim());
+    let clean_target: String = raw_target
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+        .collect::<Vec<_>>()
+        .join("/");
 
-    let mut xml_bytes = String::new();
+    let candidate_entries: Vec<String> = if clean_target.is_empty() {
+        archive
+            .file_names()
+            .filter_map(|r| r.ok().map(|s| s.into_owned()))
+            .filter(|n| n.ends_with(".xhtml") || n.ends_with(".html"))
+            .collect()
+    } else {
+        vec![resolve_epub_entry_name(&mut archive, &clean_target)?]
+    };
+
     const MAX_FOOTNOTE_XHTML_BYTES: u64 = 2 * 1024 * 1024;
-    let entry = match archive.by_name(&entry_name) {
-        Ok(e) => e,
-        Err(err) => {
-            tracing::debug!(path = %epub_path.display(), entry = %entry_name, %err, "failed to open EPUB footnote entry");
-            return None;
+    let mut normalized = String::new();
+    for entry_name in candidate_entries {
+        let mut xml_bytes = String::new();
+        let Ok(entry) = archive.by_name(&entry_name) else {
+            continue;
+        };
+        if entry
+            .take(MAX_FOOTNOTE_XHTML_BYTES)
+            .read_to_string(&mut xml_bytes)
+            .is_err()
+        {
+            continue;
         }
-    };
-    if let Err(err) = entry
-        .take(MAX_FOOTNOTE_XHTML_BYTES)
-        .read_to_string(&mut xml_bytes)
-    {
-        tracing::debug!(path = %epub_path.display(), entry = %entry_name, %err, "failed to read EPUB footnote XHTML");
-        return None;
+        if !xml_bytes.contains(frag_id.as_str()) {
+            continue;
+        }
+        let Ok(document) = roxmltree::Document::parse(&xml_bytes) else {
+            continue;
+        };
+        let Some(target_node) = document
+            .descendants()
+            .find(|n| n.attribute("id") == Some(frag_id.as_str()))
+        else {
+            continue;
+        };
+        let container = find_footnote_container(target_node);
+        let mut raw_text = String::new();
+        collect_node_text(container, &mut raw_text);
+        normalized = collapse_footnote_whitespace(&raw_text);
+        if !normalized.is_empty() {
+            break;
+        }
     }
-
-    let document = match roxmltree::Document::parse(&xml_bytes) {
-        Ok(d) => d,
-        Err(err) => {
-            tracing::debug!(path = %epub_path.display(), entry = %entry_name, %err, "failed to parse EPUB footnote XML");
-            return None;
-        }
-    };
-    let target_node = document
-        .descendants()
-        .find(|n| n.attribute("id") == Some(frag_id.as_str()))?;
-
-    let container = find_footnote_container(target_node);
-    let mut raw_text = String::new();
-    collect_node_text(container, &mut raw_text);
-    let normalized = collapse_footnote_whitespace(&raw_text);
     if normalized.is_empty() {
         return None;
     }
@@ -522,7 +538,8 @@ fn resolve_epub_entry_name<R: std::io::Read + std::io::Seek>(
     let suffix = format!("/{target}");
     names
         .iter()
-        .find(|n| n.ends_with(&suffix) || n.ends_with(target))
+        .find(|n| n.ends_with(&suffix))
+        .or_else(|| names.iter().find(|n| n.ends_with(target)))
         .cloned()
 }
 

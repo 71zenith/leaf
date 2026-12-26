@@ -293,8 +293,14 @@ fn worker_loop(
                 voice,
                 model_dir,
             } => {
-                // Always prioritize a waiting Start/Stop over background prefetching.
-                if let Ok(urgent) = cmd_rx.try_recv() {
+                // Capture sequence before draining so a concurrent Start/Stop preempts synthesis.
+                let seq = active_seq.load(Ordering::Acquire);
+                if seq == 0 {
+                    continue;
+                }
+                // Drain queued commands so urgent Start/Stop preempts background prefetching.
+                let mut preempted = false;
+                while let Ok(urgent) = cmd_rx.try_recv() {
                     match urgent {
                         TtsCommand::Prefetch {
                             text: pt,
@@ -304,13 +310,18 @@ fn worker_loop(
                             pending_prefetches.push_back((pt, pv, pd));
                         }
                         other => {
-                            pending_prefetches.push_front((text, voice, model_dir));
+                            pending_prefetches.push_front((
+                                text.clone(),
+                                voice.clone(),
+                                model_dir.clone(),
+                            ));
                             pending_cmd = Some(other);
-                            continue;
+                            preempted = true;
+                            break;
                         }
                     }
                 }
-                if active_seq.load(Ordering::Acquire) == 0 {
+                if preempted {
                     continue;
                 }
                 if prefetched
@@ -328,8 +339,7 @@ fn worker_loop(
                         }
                     }
                 }
-                let seq = active_seq.load(Ordering::Acquire);
-                if seq == 0 {
+                if active_seq.load(Ordering::Acquire) != seq {
                     continue;
                 }
                 if let Some(model) = loaded.as_mut() {

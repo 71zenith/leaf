@@ -152,6 +152,8 @@ impl LeafApp {
                     tracing::debug!(factor, "window rescaled");
                     self.engine.set_scale_factor(factor);
                     self.refresh_themes();
+                    self.sync_pane_viewports();
+                    self.engine.stage_visible_gpu_tiles(false);
                     self.apply_effects()
                 }
                 window::Event::CloseRequested => {
@@ -213,6 +215,24 @@ impl LeafApp {
                 } => {
                     tracing::trace!(?modified_key, ?modifiers, repeat, ?status, "key pressed");
                     self.modifiers = modifiers;
+                    // Bare modifier presses must not reach the key router, or they clear
+                    // pending counts (5G, 50%), chords (SPC w >), and Visual operators (fA, ya().
+                    if matches!(
+                        modified_key,
+                        keyboard::Key::Named(
+                            keyboard::key::Named::Shift
+                                | keyboard::key::Named::Control
+                                | keyboard::key::Named::Alt
+                                | keyboard::key::Named::Super
+                                | keyboard::key::Named::Meta
+                                | keyboard::key::Named::AltGraph
+                                | keyboard::key::Named::CapsLock
+                                | keyboard::key::Named::NumLock
+                                | keyboard::key::Named::ScrollLock
+                        )
+                    ) {
+                        return Task::none();
+                    }
                     // Checked before the Captured early-return: a repeat of the key that just
                     // opened a modal would otherwise land as text in the freshly focused input.
                     if repeat
@@ -308,7 +328,7 @@ impl LeafApp {
                     mouse::ScrollDelta::Pixels { y, .. } => -y,
                 };
                 self.engine.handle_global_wheel_scroll(slot, dy_px);
-                cursor_task
+                Task::batch([cursor_task, self.apply_effects()])
             }
             _ => Task::none(),
         }

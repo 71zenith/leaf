@@ -69,8 +69,17 @@ impl LeafApp {
             };
             let px = page_pos.doc_x - display_scroll_x;
             let py = page_pos.doc_y - display_scroll_y;
-            let link_x = px + item.link.rect_norm[0] * page_pos.width_px;
-            let link_y = py + item.link.rect_norm[1] * page_pos.height_px;
+            let crop_uv = pane
+                .buffer_id
+                .and_then(|id| self.engine.buffers().get(id))
+                .map(|b| self.engine.page_crop_uv(&b.page_key(item.link.source_page)))
+                .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+            let r = leaf_core::engine::AppState::map_norm_rect_through_crop(
+                item.link.rect_norm,
+                crop_uv,
+            );
+            let link_x = px + r[0] * page_pos.width_px;
+            let link_y = py + r[1] * page_pos.height_px;
             let badge_width =
                 (item.label.chars().count() as f32 * char_advance + 2.0 * SPACING_XS).ceil();
             let clamped_x = link_x.clamp(
@@ -115,7 +124,6 @@ impl LeafApp {
         let (display_scroll_x, display_scroll_y) =
             effective_display_scroll(pane, layout, viewport_width, viewport_height);
 
-        let bucket = quantize_zoom_bucket(layout.scale, self.engine.scale_factor());
         let epoch = buffer.reload_epoch;
         let frame_rgba = ui.palette.page_frame.to_array();
         let is_dark = view.shader == leaf_core::pane::ShaderMode::Dark;
@@ -150,13 +158,22 @@ impl LeafApp {
             });
 
             for p in &row.pages {
+                let page_key = buffer.page_key(p.page_idx);
+                let crop_uv = self.engine.page_crop_uv(&page_key);
+                let page_bucket = quantize_zoom_bucket(
+                    layout.scale * self.engine.page_crop_scale(&page_key),
+                    self.engine.scale_factor(),
+                );
                 let tile_id = self
                     .engine
                     .tiles()
                     .best_available_with_epoch_fallback_cached(
-                        buffer.id, epoch, p.page_idx, bucket,
+                        buffer.id,
+                        epoch,
+                        p.page_idx,
+                        page_bucket,
                     );
-                Self::trace_tile("document", buffer, p.page_idx, bucket, tile_id);
+                Self::trace_tile("document", buffer, p.page_idx, page_bucket, tile_id);
                 let page_x = p.doc_x - display_scroll_x;
                 let page_y = p.doc_y - display_scroll_y;
                 let page_rect = Rectangle {
@@ -165,20 +182,22 @@ impl LeafApp {
                     width: p.width_px,
                     height: p.height_px,
                 };
-                let norm_rect = |r: [f32; 4], min_dim: f32| Rectangle {
-                    x: page_x + r[0] * p.width_px,
-                    y: page_y + r[1] * p.height_px,
-                    width: ((r[2] - r[0]) * p.width_px).max(min_dim),
-                    height: ((r[3] - r[1]) * p.height_px).max(min_dim),
+                let norm_rect = |r: [f32; 4], min_dim: f32| {
+                    let mr = leaf_core::engine::AppState::map_norm_rect_through_crop(r, crop_uv);
+                    Rectangle {
+                        x: page_x + mr[0] * p.width_px,
+                        y: page_y + mr[1] * p.height_px,
+                        width: ((mr[2] - mr[0]) * p.width_px).max(min_dim),
+                        height: ((mr[3] - mr[1]) * p.height_px).max(min_dim),
+                    }
                 };
                 let rgba = |c: leaf_core::config::RgbColor, a: f32| [c.r, c.g, c.b, a];
-                let page_key = buffer.page_key(p.page_idx);
-                let crop_uv = self.engine.page_crop_uv(&page_key);
                 pages.push(DrawPageQuad {
                     tile_id,
                     rect: page_rect,
                     uv_rect: crop_uv,
                     shader_mode: view.shader,
+                    skip_placeholder: false,
                 });
 
                 pages.extend(self.preserved_image_quads(
@@ -275,11 +294,12 @@ impl LeafApp {
                     .engine
                     .dict_underline_rects_for_page(pane.id, p.page_idx)
                 {
+                    let mr = leaf_core::engine::AppState::map_norm_rect_through_crop(r, crop_uv);
                     overlay_rects.push(DrawSolidRect {
                         rect: Rectangle {
-                            x: page_x + r[0] * p.width_px,
-                            y: (page_y + r[3] * p.height_px - 2.0).max(page_y),
-                            width: ((r[2] - r[0]) * p.width_px).max(2.0),
+                            x: page_x + mr[0] * p.width_px,
+                            y: (page_y + mr[3] * p.height_px - 2.0).max(page_y),
+                            width: ((mr[2] - mr[0]) * p.width_px).max(2.0),
                             height: 2.0,
                         },
                         color: rgba(selection_rgb, 0.95),
@@ -441,6 +461,7 @@ impl LeafApp {
                 },
                 uv_rect: [vx0, vy0, vx1 - vx0, vy1 - vy0],
                 shader_mode: leaf_core::pane::ShaderMode::None,
+                skip_placeholder: true,
             });
         }
         pages
@@ -517,6 +538,7 @@ impl LeafApp {
             rect: draw_rect,
             uv_rect: crop_uv,
             shader_mode: view.shader,
+            skip_placeholder: false,
         }];
         pages.extend(self.preserved_image_quads(
             tile_id,

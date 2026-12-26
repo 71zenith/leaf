@@ -457,7 +457,7 @@ fn worker_loop(
                                     extracted_image_pages.insert((version, tile_id.page_idx));
                                 let need_epub_meta = priority
                                     == crate::render::RenderPriority::Visible
-                                    && job.format == DocFormat::Epub
+                                    && matches!(job.format, DocFormat::Epub | DocFormat::Pdf)
                                     && extracted_epub_pages.insert((version, tile_id.page_idx));
                                 if (need_images || need_epub_meta)
                                     && let Some(entry) = docs.docs.get(&version)

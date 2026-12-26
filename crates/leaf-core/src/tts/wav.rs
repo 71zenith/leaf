@@ -4,7 +4,9 @@ use std::path::Path;
 /// Encode mono `f32` PCM samples (`[-1.0, 1.0]`) as a 16-bit PCM RIFF/WAVE file.
 pub fn write_mono_wav_16bit(path: &Path, samples: &[f32], sample_rate: u32) -> std::io::Result<()> {
     let mut buf = encode_mono_wav_16bit(samples, sample_rate);
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("wav.part");

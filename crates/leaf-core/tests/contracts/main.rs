@@ -708,4 +708,21 @@ fn auto_scroll_toggles_steps_and_stops_on_manual_scroll_or_escape() {
     assert!(app.is_auto_scrolling());
     app.escape();
     assert!(!app.is_auto_scrolling());
+
+    // Repeated ticks advance smoothly across multiple page boundaries.
+    app.toggle_auto_scroll();
+    app.adjust_auto_scroll_speed(10.0); // 195 px/s
+    let start_page = app.active_pane().active_page;
+    let mut still = true;
+    for _ in 0..400 {
+        if !app.step_auto_scroll(0.05) {
+            still = false;
+            break;
+        }
+    }
+    assert!(
+        app.active_pane().active_page > start_page + 1,
+        "auto-scroll should advance across multiple pages (start={start_page}, end={}, still={still})",
+        app.active_pane().active_page
+    );
 }

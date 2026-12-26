@@ -6,6 +6,7 @@ pub(super) struct ActiveSelection {
     pub(super) page: u32,
     pub(super) text: String,
     pub(super) rects: Vec<[f32; 4]>,
+    pub(super) extra_page_rects: Vec<(u32, Vec<[f32; 4]>)>,
 }
 
 impl AppState {
@@ -22,15 +23,23 @@ impl AppState {
                 return None;
             }
             let rects = self.visual_rects_for_page(buffer_id, first.page);
+            let mut extra_page_rects = Vec::new();
+            for p in (first.page + 1)..=last.page {
+                let pr = self.visual_rects_for_page(buffer_id, p);
+                if !pr.is_empty() {
+                    extra_page_rects.push((p, pr));
+                }
+            }
             Some(ActiveSelection {
                 buffer_id,
                 page: first.page,
                 text,
                 rects,
+                extra_page_rects,
             })
         } else if let Some(sel) = self.selection.clone() {
             let buffer_id = sel.version.buffer_id;
-            let page = sel.ordered().0.0;
+            let ((page, _), (last_page, _)) = sel.ordered();
             let text = self
                 .selection_yank_text(&sel)
                 .filter(|t| !t.trim().is_empty())?;
@@ -39,11 +48,24 @@ impl AppState {
                 .get(buffer_id)
                 .map(|b| self.selection_line_rects(&b.page_key(page)))
                 .unwrap_or_default();
+            let mut extra_page_rects = Vec::new();
+            if let Some(b) = self.buffers.get(buffer_id) {
+                let keys: Vec<_> = ((page + 1)..=last_page)
+                    .map(|p| (p, b.page_key(p)))
+                    .collect();
+                for (p, key) in keys {
+                    let pr = self.selection_line_rects(&key);
+                    if !pr.is_empty() {
+                        extra_page_rects.push((p, pr));
+                    }
+                }
+            }
             Some(ActiveSelection {
                 buffer_id,
                 page,
                 text,
                 rects,
+                extra_page_rects,
             })
         } else {
             None
@@ -106,6 +128,7 @@ impl AppState {
             page,
             text,
             rects,
+            extra_page_rects,
         }) = self.active_selection()
         else {
             self.toast_warn("No selection", "Select text first to highlight it");
@@ -117,7 +140,7 @@ impl AppState {
         let now_unix = self.clock.unix_secs();
         let entry = self.highlights.add_with_color(
             NewHighlight {
-                doc_path,
+                doc_path: doc_path.clone(),
                 page,
                 rects,
                 text,
@@ -134,6 +157,22 @@ impl AppState {
         );
         if let Some(store) = &self.store {
             store.upsert_highlight(entry);
+        }
+        for (extra_page, extra_rects) in extra_page_rects {
+            let cont = self.highlights.add_with_color(
+                NewHighlight {
+                    doc_path: doc_path.clone(),
+                    page: extra_page,
+                    rects: extra_rects,
+                    text: String::new(),
+                    note: String::new(),
+                    color,
+                },
+                now_unix,
+            );
+            if let Some(store) = &self.store {
+                store.upsert_highlight(cont);
+            }
         }
         self.exit_visual();
         self.selection = None;

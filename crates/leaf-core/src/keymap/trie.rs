@@ -213,7 +213,7 @@ fn resolve_binding(
             let chain_key = cmd.strip_prefix("chain:").unwrap_or(cmd);
             if let Some(chain_cmds) = chains.get(chain_key) {
                 let invocations = parse_chain(chain_cmds);
-                return Some((invocations, chain_key.to_owned()));
+                return (!invocations.is_empty()).then_some((invocations, chain_key.to_owned()));
             }
             let invocation = parse_cmd_string(cmd)?;
             let label = invocation.name.clone();

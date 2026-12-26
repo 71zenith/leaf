@@ -163,7 +163,6 @@ impl DiscordWorker {
     }
 
     pub fn shutdown(&mut self) {
-        self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
         if self.tx.send(RpcEvent::Clear).is_err() {
             tracing::debug!("discord worker unavailable; shutdown clear dropped");
         }
@@ -176,6 +175,7 @@ impl DiscordWorker {
             }
             Err(_) => tracing::debug!("discord worker already stopped before shutdown"),
         }
+        self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(h) = self.handle.take()
             && h.is_finished()
             && h.join().is_err()

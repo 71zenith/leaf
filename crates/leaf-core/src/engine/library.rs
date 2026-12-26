@@ -309,6 +309,8 @@ impl AppState {
         self.recent_files.retain(|r| r.path != path);
         self.analytics.remove_doc(&path);
         self.bookmarks.purge_path(&path);
+        self.highlights.purge_path(&path);
+        self.epub_layout_cache.remove(&path);
         if let Some(store) = &self.store {
             store.delete_doc_state(path.clone());
         }
@@ -345,6 +347,7 @@ impl AppState {
                 let _ = library.select_by_key(key, viewport_width, viewport_height);
             }
             if is_double {
+                self.focus_pane(pane_id);
                 self.open_selected_library_item(false);
                 self.stage_visible_gpu_tiles(false);
             } else {

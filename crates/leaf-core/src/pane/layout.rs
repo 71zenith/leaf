@@ -827,18 +827,20 @@ pub fn anchor_from_scroll(
         return ScrollAnchor::default();
     }
 
-    let row = if scroll_mode == ScrollMode::Paged {
-        &layout.rows[0]
+    let (row, next_origin_y) = if scroll_mode == ScrollMode::Paged {
+        (&layout.rows[0], None)
     } else {
-        // Pick the row whose interval covers `scroll_y`, or the first row whose padded bottom > scroll_y.
+        // Pick the last row whose padded origin <= `scroll_y` so `scroll_y >= row_origin_y`
+        // always holds (no upward-scroll dead zone across `page_gap_px`).
         let idx = layout.rows.partition_point(|candidate| {
-            candidate.doc_y + candidate.height_px - CONTINUOUS_TOP_PAD_PX * 0.5 <= scroll_y
+            (candidate.doc_y - CONTINUOUS_TOP_PAD_PX).max(0.0) <= scroll_y
         });
-        layout
+        let row_idx = idx.saturating_sub(1);
+        let next = layout
             .rows
-            .get(idx)
-            .or_else(|| layout.rows.last())
-            .unwrap_or(&layout.rows[0])
+            .get(row_idx + 1)
+            .map(|r| (r.doc_y - CONTINUOUS_TOP_PAD_PX).max(0.0));
+        (&layout.rows[row_idx], next)
     };
 
     let row_origin_y = if scroll_mode == ScrollMode::Continuous {
@@ -846,7 +848,10 @@ pub fn anchor_from_scroll(
     } else {
         row.doc_y
     };
-    let norm_y = normalized_clamped(scroll_y, row_origin_y, row.height_px);
+    let max_norm_y = next_origin_y
+        .map(|next| ((next - row_origin_y) / row.height_px.max(1.0)).max(1.0))
+        .unwrap_or(1.0);
+    let norm_y = ((scroll_y - row_origin_y) / row.height_px.max(1.0)).clamp(0.0, max_norm_y);
     let norm_x = normalized_clamped(scroll_x, row.doc_x, row.width_px);
 
     // Lowest page index in the row, for deterministic spread anchoring.

@@ -312,7 +312,7 @@ impl AppState {
                         pages,
                         "applied verified buffer reload"
                     );
-                    self.finish_buffer_reload(buffer_id, new_epoch, 0);
+                    self.finish_buffer_reload(buffer_id, new_epoch, 0, &HashMap::new());
                 }
             }
             WorkerEvent::DocumentOpened {

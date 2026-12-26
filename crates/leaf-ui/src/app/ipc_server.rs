@@ -201,6 +201,7 @@ impl super::LeafApp {
             }
             self.refresh_themes();
             self.sync_pane_viewports();
+            self.engine.stage_visible_gpu_tiles(false);
             let task = self.apply_effects();
             let task = self.focus_picker_if_open(task);
             env.respond(resp);

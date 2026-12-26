@@ -37,6 +37,7 @@ struct InterceptedInput<'a, M> {
     text_color: iced::Color,
     placeholder_color: iced::Color,
     cursor_color: iced::Color,
+    cursor_text_color: iced::Color,
 }
 
 impl<'a, M> widget::Meta for InterceptedInput<'a, M> {}
@@ -390,7 +391,7 @@ impl<'a, M> InterceptedInput<'a, M> {
             renderer.fill_text(
                 mk_spec(ch.to_string(), f32::INFINITY),
                 iced::Point::new(cursor_x, text_y),
-                iced::Color::from_rgb(0.05, 0.05, 0.05),
+                self.cursor_text_color,
                 clip,
             );
         }
@@ -433,22 +434,28 @@ pub fn match_picker_command(
     modifiers: keyboard::Modifiers,
     bindings: &BTreeMap<String, BindingValue>,
 ) -> Option<CommandInvocation> {
-    if let Some(token) = picker_key_token(key, modifiers)
-        && let Some(action) = picker_action_name(bindings, &token)
-    {
-        return match action.as_str() {
-            "cancel" => Some(CommandInvocation::new("picker.cancel")),
-            "confirm" => Some(picker_confirm(false)),
-            "confirm-split" => Some(picker_confirm(true)),
-            "next" | "tab" => Some(CommandInvocation::new("picker.next")),
-            "prev" => Some(CommandInvocation::new("picker.prev")),
-            "clear-line" => Some(CommandInvocation::new("picker.clear_query")),
-            "delete-word" => Some(CommandInvocation::new("picker.delete_word")),
-            other => {
-                tracing::warn!(token = %token, action = %other, "unknown picker binding action");
-                None
-            }
-        };
+    if let Some(token) = picker_key_token(key, modifiers) {
+        if matches!(
+            bindings.get(&token),
+            Some(BindingValue::Detailed { unbind: true, .. })
+        ) {
+            return None;
+        }
+        if let Some(action) = picker_action_name(bindings, &token) {
+            return match action.as_str() {
+                "cancel" => Some(CommandInvocation::new("picker.cancel")),
+                "confirm" => Some(picker_confirm(false)),
+                "confirm-split" => Some(picker_confirm(true)),
+                "next" | "tab" => Some(CommandInvocation::new("picker.next")),
+                "prev" => Some(CommandInvocation::new("picker.prev")),
+                "clear-line" => Some(CommandInvocation::new("picker.clear_query")),
+                "delete-word" => Some(CommandInvocation::new("picker.delete_word")),
+                other => {
+                    tracing::warn!(token = %token, action = %other, "unknown picker binding action");
+                    None
+                }
+            };
+        }
     }
     // Alt/Super-modified keys belong to the text input, not the picker.
     if modifiers.alt() || modifiers.logo() {
@@ -602,6 +609,7 @@ pub fn picker_modal<'a, M: Clone + 'a>(
         text_color: prompt_color,
         placeholder_color: marginalia_color,
         cursor_color: prompt_color,
+        cursor_text_color: background,
     }
     ._boxed();
 

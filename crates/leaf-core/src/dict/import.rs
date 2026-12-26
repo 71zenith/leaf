@@ -298,7 +298,9 @@ pub fn import_yomitan_zip(
     db_path: &Path,
     zip_path: &Path,
 ) -> std::result::Result<ImportedDictSummary, String> {
-    if let Some(parent) = db_path.parent() {
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create dicts.db parent dir: {e}"))?;
     }

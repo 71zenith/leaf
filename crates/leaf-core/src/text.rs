@@ -43,21 +43,8 @@ pub fn extract_page_images_from_doc(
             self.rects
                 .push(mupdf::Rect::new(0.0, 0.0, 1.0, 1.0).transform(&cmt));
         }
-        fn fill_image_mask(
-            &mut self,
-            _img: &mupdf::Image,
-            cmt: mupdf::Matrix,
-            _colorspace: &mupdf::Colorspace,
-            _samples: &[f32],
-            alpha: f32,
-            _cp: mupdf::ColorParams,
-        ) {
-            if alpha <= 0.0 {
-                return;
-            }
-            self.rects
-                .push(mupdf::Rect::new(0.0, 0.0, 1.0, 1.0).transform(&cmt));
-        }
+        // Intentionally ignore `fill_image_mask`: 1-bit stencil masks are scanned text
+        // or Type 3 bitmap glyphs, not photographs, and must invert in Dark/Sepia mode.
     }
     let page = document.load_page(mupdf_page_idx as i32)?;
     let bounds = page.bounds()?;
@@ -136,12 +123,13 @@ pub fn extract_page_text_from_doc(
                 let y0 = ((rect.y0 - bounds.y0) / bh).clamp(0.0, 1.0);
                 let x1 = ((rect.x1 - bounds.x0) / bw).clamp(x0, 1.0);
                 let y1 = ((rect.y1 - bounds.y0) / bh).clamp(y0, 1.0);
-                chars.push(TextCharBox {
-                    ch: structured_char.ch,
-                    rect_norm: [x0, y0, x1, y1],
-                    block_idx: block_idx as u32,
-                    line_idx: line_idx as u32,
-                });
+                push_char_boxes(
+                    &mut chars,
+                    structured_char.ch,
+                    [x0, y0, x1, y1],
+                    block_idx as u32,
+                    line_idx as u32,
+                );
             }
         }
     }
@@ -220,6 +208,39 @@ pub(crate) fn trim_soft_hyphens(s: &str) -> &str {
     s.trim_end_matches(['-', '\u{00AD}', '\u{2010}'])
 }
 
+fn push_char_boxes(
+    out: &mut Vec<TextCharBox>,
+    ch: char,
+    rect_norm: [f32; 4],
+    block_idx: u32,
+    line_idx: u32,
+) {
+    // Expand ligatures during extraction so selection, search, copy, and TTS
+    // operate on individual letters rather than a single multi-letter glyph box.
+    if let Some(rep) = expand_ligature(ch) {
+        let count = rep.chars().count();
+        let [x0, y0, x1, y1] = rect_norm;
+        let width = x1 - x0;
+        for (i, expanded) in rep.chars().enumerate() {
+            let cx0 = x0 + width * (i as f32 / count as f32);
+            let cx1 = x0 + width * ((i + 1) as f32 / count as f32);
+            out.push(TextCharBox {
+                ch: expanded,
+                rect_norm: [cx0, y0, cx1, y1],
+                block_idx,
+                line_idx,
+            });
+        }
+    } else {
+        out.push(TextCharBox {
+            ch,
+            rect_norm,
+            block_idx,
+            line_idx,
+        });
+    }
+}
+
 fn expand_ligature(ch: char) -> Option<&'static str> {
     match ch {
         '\u{FB00}' => Some("ff"),
@@ -228,6 +249,51 @@ fn expand_ligature(ch: char) -> Option<&'static str> {
         '\u{FB03}' => Some("ffi"),
         '\u{FB04}' => Some("ffl"),
         '\u{FB05}' | '\u{FB06}' => Some("st"),
+        // Linux Libertine / Libertinus PUA discretionary ligatures, small caps, and oldstyle digits.
+        '\u{E039}' => Some("ft"),
+        '\u{E03A}' => Some("ck"),
+        '\u{E03B}' => Some("ch"),
+        '\u{E03C}' => Some("tt"),
+        '\u{E048}' => Some("Qu"),
+        '\u{E049}' => Some("Th"),
+        '\u{E050}' => Some("&"),
+        '\u{E051}' => Some("A"),
+        '\u{E052}' => Some("B"),
+        '\u{E053}' => Some("C"),
+        '\u{E054}' => Some("D"),
+        '\u{E055}' => Some("E"),
+        '\u{E056}' => Some("F"),
+        '\u{E057}' => Some("G"),
+        '\u{E058}' => Some("H"),
+        '\u{E059}' => Some("I"),
+        '\u{E05A}' => Some("J"),
+        '\u{E05B}' => Some("K"),
+        '\u{E05C}' => Some("L"),
+        '\u{E05D}' => Some("M"),
+        '\u{E05E}' => Some("N"),
+        '\u{E05F}' => Some("O"),
+        '\u{E060}' => Some("P"),
+        '\u{E061}' => Some("Q"),
+        '\u{E062}' => Some("R"),
+        '\u{E063}' => Some("S"),
+        '\u{E064}' => Some("T"),
+        '\u{E065}' => Some("U"),
+        '\u{E066}' => Some("V"),
+        '\u{E067}' => Some("W"),
+        '\u{E068}' => Some("X"),
+        '\u{E069}' => Some("Y"),
+        '\u{E06A}' => Some("Z"),
+        '\u{E06D}' => Some("-"),
+        '\u{E118}' => Some("0"),
+        '\u{E119}' => Some("1"),
+        '\u{E11A}' => Some("2"),
+        '\u{E11B}' => Some("3"),
+        '\u{E11C}' => Some("4"),
+        '\u{E11D}' => Some("5"),
+        '\u{E11E}' => Some("6"),
+        '\u{E11F}' => Some("7"),
+        '\u{E120}' => Some("8"),
+        '\u{E121}' => Some("9"),
         _ => None,
     }
 }
@@ -238,7 +304,13 @@ pub fn push_expanded_char(out: &mut String, ch: char, lowercase: bool) {
         // (`to_lowercase` alone never matches a typed "ss").
         out.push_str("ss");
     } else if let Some(rep) = expand_ligature(ch) {
-        out.push_str(rep);
+        if lowercase {
+            for lc in rep.chars().flat_map(char::to_lowercase) {
+                out.push(lc);
+            }
+        } else {
+            out.push_str(rep);
+        }
     } else if lowercase {
         for lc in ch.to_lowercase() {
             out.push(lc);
@@ -369,6 +441,48 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ligature_expansion_splits_bboxes() {
+        let mut chars = Vec::new();
+        push_char_boxes(&mut chars, '\u{FB01}', [0.10, 0.20, 0.30, 0.25], 0, 0);
+        push_char_boxes(&mut chars, '\u{E049}', [0.40, 0.20, 0.60, 0.25], 0, 0);
+        push_char_boxes(&mut chars, 'e', [0.60, 0.20, 0.70, 0.25], 0, 0);
+        assert_eq!(chars.iter().map(|c| c.ch).collect::<String>(), "fiThe");
+        assert!((chars[0].rect_norm[0] - 0.10).abs() < 1e-6);
+        assert!((chars[0].rect_norm[2] - 0.20).abs() < 1e-6);
+        assert!((chars[1].rect_norm[0] - 0.20).abs() < 1e-6);
+        assert!((chars[1].rect_norm[2] - 0.30).abs() < 1e-6);
+        assert!((chars[2].rect_norm[0] - 0.40).abs() < 1e-6);
+        assert!((chars[2].rect_norm[2] - 0.50).abs() < 1e-6);
+        assert!((chars[3].rect_norm[0] - 0.50).abs() < 1e-6);
+        assert!((chars[3].rect_norm[2] - 0.60).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pua_small_caps_and_digits_expand() {
+        let mut out = String::new();
+        for ch in "\u{E05D}\u{E059}\u{E064} \u{E053}\u{E053}\u{E052}\u{E069}\u{E06D}\u{E063}\u{E051}\u{E11C}.\u{E118}".chars() {
+            push_expanded_char(&mut out, ch, false);
+        }
+        assert_eq!(out, "MIT CCBY-SA4.0");
+    }
+
+    #[test]
+    fn pua_ligatures_search_and_normalize() {
+        let mut chars = Vec::new();
+        for (i, ch) in "\u{E049}e Massachuse\u{E03C}s \u{E048}otation"
+            .chars()
+            .enumerate()
+        {
+            let x = i as f32 * 0.02;
+            push_char_boxes(&mut chars, ch, [x, 0.10, x + 0.02, 0.12], 0, 0);
+        }
+        assert_eq!(
+            normalize_selected_text(&chars),
+            "The Massachusetts Quotation"
+        );
+    }
 
     fn bx(
         ch: char,

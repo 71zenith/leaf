@@ -147,13 +147,17 @@ impl AppState {
         let (display_scroll_x, display_scroll_y) =
             crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
         let p = layout.find_page(page_idx)?;
+        let buffer_id = pane.buffer_id?;
+        let buffer = self.buffers.get(buffer_id)?;
+        let crop_uv = self.page_crop_uv(&buffer.page_key(page_idx));
+        let r = Self::map_norm_rect_through_crop(rect_norm, crop_uv);
         let px = p.doc_x - display_scroll_x;
         let py = p.doc_y - display_scroll_y;
         Some([
-            px + rect_norm[0] * p.width_px,
-            py + rect_norm[1] * p.height_px,
-            (rect_norm[2] - rect_norm[0]) * p.width_px,
-            (rect_norm[3] - rect_norm[1]) * p.height_px,
+            px + r[0] * p.width_px,
+            py + r[1] * p.height_px,
+            (r[2] - r[0]) * p.width_px,
+            (r[3] - r[1]) * p.height_px,
         ])
     }
 

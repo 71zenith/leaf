@@ -37,6 +37,7 @@ impl AppState {
             ratio: 0.5,
         };
         self.active_slot = SplitSlot::Secondary;
+        self.after_pane_switch();
         self.schedule_all_pane_renders();
     }
 
@@ -62,6 +63,14 @@ impl AppState {
                 self.pending_open_by_pane.remove(&active_id);
                 self.pending_page_spec_by_pane.remove(&active_id);
                 self.parked_libraries.remove(&active_id);
+                self.last_staged_pages.remove(&active_id);
+                if self
+                    .hovered_link
+                    .as_ref()
+                    .is_some_and(|(pid, _)| *pid == active_id)
+                {
+                    self.hovered_link = None;
+                }
                 if self.float.as_ref().is_some_and(|f| f.pane_id == active_id) {
                     self.float = None;
                 }
@@ -164,6 +173,7 @@ impl AppState {
                 pane.anchor = ScrollAnchor::default();
                 pane.active_page = 0;
                 pane.overrides = Default::default();
+                pane.stop_smooth_scroll();
             }
         }
         for pid in cleared_panes {
@@ -214,11 +224,25 @@ impl AppState {
 
     /// Horizontal magnification factor introduced by `page_crop_uv` (`1.0` when uncropped).
     pub fn page_crop_scale(&self, page_key: &crate::buffer::PageKey) -> f32 {
-        let [x0, _, x1, _] = self.page_crop_uv(page_key);
-        1.0 / (x1 - x0).clamp(0.25, 1.0)
+        let [_, _, cw, _] = self.page_crop_uv(page_key);
+        1.0 / cw.clamp(0.25, 1.0)
     }
 
-    /// Normalized UV crop bounds for `page_key` when margin crop is enabled.
+    /// Map a normalized page-space rect `[x0, y0, x1, y1]` into the cropped
+    /// page-quad coordinate space `[0..1]` for `crop_uv = [u, v, w, h]`.
+    pub fn map_norm_rect_through_crop(rect: [f32; 4], crop_uv: [f32; 4]) -> [f32; 4] {
+        let [cx, cy, cw, ch] = crop_uv;
+        let cw = cw.max(1e-4);
+        let ch = ch.max(1e-4);
+        [
+            ((rect[0] - cx) / cw).clamp(0.0, 1.0),
+            ((rect[1] - cy) / ch).clamp(0.0, 1.0),
+            ((rect[2] - cx) / cw).clamp(0.0, 1.0),
+            ((rect[3] - cy) / ch).clamp(0.0, 1.0),
+        ]
+    }
+
+    /// Normalized UV crop rect `[u, v, w, h]` for `page_key` when margin crop is enabled.
     pub fn page_crop_uv(&self, page_key: &crate::buffer::PageKey) -> [f32; 4] {
         const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
         if !self.crop_margins {
@@ -257,11 +281,30 @@ impl AppState {
             (x1 + 0.02).clamp(0.0, 1.0),
             (y1 + 0.02).clamp(0.0, 1.0),
         );
-        if cx1 - cx0 < 0.25 || cy1 - cy0 < 0.25 {
+        let cw = cx1 - cx0;
+        let ch = cy1 - cy0;
+        if cw < 0.25 || ch < 0.25 {
             FULL
         } else {
-            [cx0, cy0, cx1, cy1]
+            [cx0, cy0, cw, ch]
         }
+    }
+
+    /// In `ScrollMode::Paged`, scroll vertically within a zoomed-in page when there is
+    /// remaining vertical headroom; otherwise turn by `turn_pages` rows.
+    pub(super) fn scroll_or_turn_vertical(&mut self, slot: SplitSlot, dy: f32, turn_pages: isize) {
+        if let Some(layout) = self.try_layout_for(slot) {
+            let viewport_h = self.layout.active_pane(slot).last_viewport.1;
+            let max_scroll_y = (layout.total_height_px - viewport_h).max(0.0);
+            if max_scroll_y > 1.0
+                && ((dy > 0.0 && layout.scroll_y < max_scroll_y - 1.0)
+                    || (dy < 0.0 && layout.scroll_y > 1.0))
+            {
+                self.scroll_pane_by(slot, 0.0, dy);
+                return;
+            }
+        }
+        self.turn_row(slot, turn_pages);
     }
 
     pub fn sync_scroll(&self) -> bool {
@@ -337,7 +380,7 @@ impl AppState {
             return false;
         }
         let slot = self.active_slot;
-        let dy = self.config.raw.view.auto_scroll_speed_px * dt_secs.clamp(0.001, 0.05);
+        let dy = self.config.raw.view.auto_scroll_speed_px * dt_secs.clamp(0.001, 0.1);
         let moved = self.scroll_pane_by_inner(slot, 0.0, dy, false);
         if self.sync_scroll && self.layout.is_dual() {
             let other = match slot {
@@ -747,6 +790,9 @@ impl AppState {
             viewport_h,
             metrics,
         );
+        if !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
         let new_scale = (layout.scale * factor).clamp(metrics.min_zoom, metrics.max_zoom);
         let (cx, cy) = cursor_pane_pos.unwrap_or((viewport_w * 0.5, viewport_h * 0.5));
         let (new_zoom, new_anchor) = zoom_around_cursor_with_metrics(

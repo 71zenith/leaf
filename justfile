@@ -19,6 +19,10 @@ release:
 install:
     bash scripts/install.sh
 
+# Cap target/ at 4GB by pruning oldest unused artifacts (keeps hot incremental cache)
+sweep:
+    nix develop --command cargo sweep --maxsize 4GB
+
 # Remove build artifacts
 clean:
     nix develop --command cargo clean

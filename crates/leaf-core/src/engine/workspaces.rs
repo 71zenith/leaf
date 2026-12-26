@@ -93,7 +93,17 @@ impl AppState {
         }
         if let Some(path) = &ws.primary_path {
             match self.open_path_in_slot_auto(path, SplitSlot::Primary) {
-                Ok(()) => self.jump_to_page(SplitSlot::Primary, ws.primary_page, 0.0, false),
+                Ok(()) => {
+                    let pid = self.layout.active_pane(SplitSlot::Primary).id;
+                    if self.pane_has_pending_open(pid) {
+                        self.set_pending_page_spec(
+                            SplitSlot::Primary,
+                            (ws.primary_page + 1).to_string(),
+                        );
+                    } else {
+                        self.jump_to_page(SplitSlot::Primary, ws.primary_page, 0.0, false);
+                    }
+                }
                 Err(err) => {
                     tracing::warn!(workspace = name, path = %path.display(), %err, "failed to open primary workspace document")
                 }
@@ -103,7 +113,17 @@ impl AppState {
             && let Some(path) = &ws.secondary_path
         {
             match self.open_path_in_slot_auto(path, SplitSlot::Secondary) {
-                Ok(()) => self.jump_to_page(SplitSlot::Secondary, ws.secondary_page, 0.0, false),
+                Ok(()) => {
+                    let pid = self.layout.active_pane(SplitSlot::Secondary).id;
+                    if self.pane_has_pending_open(pid) {
+                        self.set_pending_page_spec(
+                            SplitSlot::Secondary,
+                            (ws.secondary_page + 1).to_string(),
+                        );
+                    } else {
+                        self.jump_to_page(SplitSlot::Secondary, ws.secondary_page, 0.0, false);
+                    }
+                }
                 Err(err) => {
                     tracing::warn!(workspace = name, path = %path.display(), %err, "failed to open secondary workspace document")
                 }
@@ -115,7 +135,9 @@ impl AppState {
             SplitSlot::Primary
         };
         self.after_pane_switch();
-        self.toast_ok("Workspace loaded", format!("\"{name}\""));
+        if notify {
+            self.toast_ok("Workspace loaded", format!("\"{name}\""));
+        }
     }
 
     pub fn workspace_delete(&mut self, raw_name: &str) {

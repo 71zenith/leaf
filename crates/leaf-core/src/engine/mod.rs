@@ -992,7 +992,9 @@ impl AppState {
         }
         self.visual = None;
         self.magnify = None;
-        self.region_select = None;
+        if self.region_select.take().is_some() {
+            self.region_output_override = None;
+        }
         self.link_hints = None;
         self.page_map = None;
         self.mark = None;

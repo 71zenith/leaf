@@ -152,6 +152,26 @@ impl AppState {
         }
     }
 
+    /// Fire the focus-session completion toast as soon as the countdown hits zero,
+    /// even if the user hasn't turned a page.
+    pub fn session_check_target_reached(&mut self) {
+        let now = self.clock.now();
+        let mut just_completed = false;
+        if let Some(sess) = &mut self.reading_session
+            && sess.paused_at.is_none()
+            && let Some(target) = sess.target_secs
+            && !sess.completed_notified
+            && session_elapsed_secs(sess, now) >= target
+        {
+            sess.completed_notified = true;
+            just_completed = true;
+        }
+        if just_completed {
+            tracing::info!("focus reading session target reached");
+            self.toast_ok("Focus session complete", "Target reading time reached");
+        }
+    }
+
     /// True while a live timer needs a 1-second UI redraw tick (running reading
     /// session or armed TTS sleep timer).
     pub fn needs_second_tick(&self) -> bool {

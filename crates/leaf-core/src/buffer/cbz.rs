@@ -225,15 +225,24 @@ fn read_mupdf_entry_names(path: &Path) -> Result<Vec<Vec<u8>>> {
         if u32_at(&mut file, locator_offset)? != 0x0706_4b50 {
             return Err(unsupported(path));
         }
-        let zip64_record_offset = u64_at(&mut file, locator_offset + 8)?;
+        let locator_rec_pos = locator_offset
+            .checked_add(8)
+            .ok_or_else(|| unsupported(path))?;
+        let zip64_record_offset = u64_at(&mut file, locator_rec_pos)?;
         if u32_at(&mut file, zip64_record_offset)? != 0x0606_4b50 {
             return Err(unsupported(path));
         }
         if count == 0xFFFF {
-            count = u64_at(&mut file, zip64_record_offset + 32)?;
+            let count_pos = zip64_record_offset
+                .checked_add(32)
+                .ok_or_else(|| unsupported(path))?;
+            count = u64_at(&mut file, count_pos)?;
         }
         if cd_offset == 0xFFFF_FFFF {
-            cd_offset = u64_at(&mut file, zip64_record_offset + 48)?;
+            let cd_pos = zip64_record_offset
+                .checked_add(48)
+                .ok_or_else(|| unsupported(path))?;
+            cd_offset = u64_at(&mut file, cd_pos)?;
         }
     }
     let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);

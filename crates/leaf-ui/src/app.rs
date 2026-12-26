@@ -72,6 +72,7 @@ pub enum Message {
     OpenDialogResult(Option<PathBuf>),
     Timer(TimerKind, u64),
     SmoothScrollFrame(Instant),
+    AutoScrollTick,
     SecondTick,
     FontLoaded(std::result::Result<(), iced::font::Error>),
     SelectionEdgeTick(leaf_core::pane::PaneId),
@@ -128,7 +129,8 @@ pub struct LeafApp {
     iced_theme: iced::Theme,
     home_user_color: RgbColor,
     resize_seq: u64,
-    last_anim_instant: Option<Instant>,
+    last_smooth_scroll_instant: Option<Instant>,
+    last_auto_scroll_instant: Option<Instant>,
     file_hovered: bool,
     cursor_hidden: bool,
     cursor_timer_armed: bool,
@@ -202,8 +204,16 @@ impl LeafApp {
                 futures::StreamExt::map(rx, Message::IpcRequest)
             }));
         }
-        if self.engine.needs_frame_tick() {
+        if self.engine.any_pane_smooth_animating() {
             subs.push(window::frames().map(Message::SmoothScrollFrame));
+        }
+        if self.engine.is_auto_scrolling() {
+            subs.push(Subscription::run(|| {
+                futures::stream::unfold((), |()| async {
+                    timers::async_sleep(std::time::Duration::from_millis(16)).await;
+                    Some((Message::AutoScrollTick, ()))
+                })
+            }));
         }
         if self.engine.needs_second_tick() {
             subs.push(Subscription::run(|| {
@@ -291,6 +301,7 @@ impl LeafApp {
                     ViewportInteraction::FocusPane(pid) => {
                         if self.engine.picker().is_none() {
                             self.focus_pane_by_id(pid);
+                            return self.apply_effects();
                         }
                         return Task::none();
                     }
@@ -386,17 +397,27 @@ impl LeafApp {
             },
             Message::SecondTick => {
                 self.engine.tts_check_sleep_timer();
+                self.engine.session_check_target_reached();
                 self.apply_effects()
             }
             Message::SmoothScrollFrame(now) => {
                 let dt = self
-                    .last_anim_instant
+                    .last_smooth_scroll_instant
                     .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
                     .unwrap_or(1.0 / 60.0);
-                let smooth_still = self.engine.step_smooth_scroll(dt);
-                let auto_still = self.engine.step_auto_scroll(dt);
-                let still = smooth_still || auto_still;
-                self.last_anim_instant = still.then_some(now);
+                let still = self.engine.step_smooth_scroll(dt);
+                self.last_smooth_scroll_instant = still.then_some(now);
+                self.engine.stage_visible_gpu_tiles(true);
+                self.flush_with_idle()
+            }
+            Message::AutoScrollTick => {
+                let now = Instant::now();
+                let dt = self
+                    .last_auto_scroll_instant
+                    .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+                    .unwrap_or(1.0 / 60.0);
+                let still = self.engine.step_auto_scroll(dt);
+                self.last_auto_scroll_instant = still.then_some(now);
                 self.engine.stage_visible_gpu_tiles(true);
                 self.flush_with_idle()
             }
@@ -435,6 +456,7 @@ impl LeafApp {
                         .push_toast(NotifySeverity::Error, "Open failed", err.to_string());
                 }
                 self.sync_pane_viewports();
+                self.engine.stage_visible_gpu_tiles(false);
                 self.apply_effects()
             }
             Message::StatuslineModeClick => self.dispatch_command("picker.commands"),
@@ -503,7 +525,7 @@ impl LeafApp {
             Message::Noop => Task::none(),
             Message::LibraryFocusPane(pid) => {
                 self.focus_pane_by_id(pid);
-                Task::none()
+                self.apply_effects()
             }
             Message::PageMapJump(page_idx) => {
                 self.engine.page_map_jump_to(page_idx);

@@ -425,7 +425,12 @@ fn row_page(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u32> {
 }
 
 fn row_unit(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<f32> {
-    Ok((row.get::<_, f64>(index)? as f32).clamp(0.0, 1.0))
+    let v = row.get::<_, f64>(index)? as f32;
+    Ok(if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    })
 }
 
 /// Bookmark scope cell: the document path, or empty TEXT for global marks.
@@ -604,7 +609,14 @@ fn load_initial_sync_with_options(
             Ok(WorkspaceRecord {
                 name,
                 dual: dual != 0,
-                split_ratio: (split_ratio as f32).clamp(0.15, 0.85),
+                split_ratio: {
+                    let r = split_ratio as f32;
+                    if r.is_finite() {
+                        r.clamp(0.15, 0.85)
+                    } else {
+                        0.5
+                    }
+                },
                 active_is_secondary: active_is_secondary != 0,
                 primary_path,
                 primary_page,

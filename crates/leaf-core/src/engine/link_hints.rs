@@ -81,22 +81,26 @@ impl AppState {
         );
         let mut candidates: Vec<(PageLink, [f32; 4], Option<[f32; 4]>)> = Vec::new();
         for (page_idx, px, py, page_w, page_h) in visible_pages {
+            let page_key = crate::buffer::PageKey::new(hint_version, page_idx);
+            let crop_uv = self.page_crop_uv(&page_key);
             let links = self.ensure_page_links(buffer_id, page_idx).to_vec();
             for link in links {
-                let lx = px + link.rect_norm[0] * page_w;
-                let ly = py + link.rect_norm[1] * page_h;
-                let lw = ((link.rect_norm[2] - link.rect_norm[0]) * page_w).max(4.0);
-                let lh = ((link.rect_norm[3] - link.rect_norm[1]) * page_h).max(4.0);
+                let r = Self::map_norm_rect_through_crop(link.rect_norm, crop_uv);
+                let lx = px + r[0] * page_w;
+                let ly = py + r[1] * page_h;
+                let lw = ((r[2] - r[0]) * page_w).max(4.0);
+                let lh = ((r[3] - r[1]) * page_h).max(4.0);
                 if lx + lw >= 0.0 && lx <= viewport_w && ly + lh >= 0.0 && ly <= viewport_h {
                     candidates.push((link, [lx, ly, lw, lh], None));
                 }
             }
             if let Some(images) = self.ensure_page_images(buffer_id, page_idx) {
                 for rect in images.iter() {
-                    let lx = px + rect[0] * page_w;
-                    let ly = py + rect[1] * page_h;
-                    let lw = ((rect[2] - rect[0]) * page_w).max(4.0);
-                    let lh = ((rect[3] - rect[1]) * page_h).max(4.0);
+                    let r = Self::map_norm_rect_through_crop(*rect, crop_uv);
+                    let lx = px + r[0] * page_w;
+                    let ly = py + r[1] * page_h;
+                    let lw = ((r[2] - r[0]) * page_w).max(4.0);
+                    let lh = ((r[3] - r[1]) * page_h).max(4.0);
                     if lx + lw >= 0.0 && lx <= viewport_w && ly + lh >= 0.0 && ly <= viewport_h {
                         let synthetic = PageLink {
                             rect_norm: *rect,

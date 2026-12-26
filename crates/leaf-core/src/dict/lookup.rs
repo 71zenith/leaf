@@ -97,16 +97,30 @@ fn strip_outer_punct(s: &str) -> &str {
     s.trim_matches(|c: char| !c.is_alphanumeric())
 }
 
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
 fn extract_raw_word_span(chars: &[char], idx: usize) -> Option<(usize, usize)> {
     if idx >= chars.len() || !is_word_char(chars[idx]) {
         return None;
     }
+    if is_cjk_char(chars[idx]) {
+        return Some((idx, idx + 1));
+    }
     let mut s = idx;
-    while s > 0 && is_word_char(chars[s - 1]) {
+    while s > 0 && is_word_char(chars[s - 1]) && !is_cjk_char(chars[s - 1]) {
         s -= 1;
     }
     let mut e = idx + 1;
-    while e < chars.len() && is_word_char(chars[e]) {
+    while e < chars.len() && is_word_char(chars[e]) && !is_cjk_char(chars[e]) {
         e += 1;
     }
     Some((s, e))
@@ -198,9 +212,14 @@ fn build_scan_tokens(
     };
 
     let (first, mut cursor) = first_token?;
+    let token_limit = if first.surface.chars().next().is_some_and(is_cjk_char) {
+        max_words.max(8)
+    } else {
+        max_words
+    };
     let mut tokens = vec![first];
 
-    while tokens.len() < max_words && cursor < chars.len() {
+    while tokens.len() < token_limit && cursor < chars.len() {
         let mut crossed_sentence_stop = false;
         while cursor < chars.len() && !is_word_char(chars[cursor]) {
             if matches!(chars[cursor], '.' | '!' | '?' | ';' | '\r' | '\n') {
@@ -243,19 +262,28 @@ fn build_scan_tokens(
 
 fn build_candidates(tokens: &[ScanToken], max_words: usize) -> Vec<CandidateQuery> {
     let mut candidates = Vec::new();
-    let max_k = tokens.len().min(max_words);
+    let is_cjk = tokens
+        .first()
+        .and_then(|t| t.surface.chars().next())
+        .is_some_and(is_cjk_char);
+    let sep = if is_cjk { "" } else { " " };
+    let max_k = if is_cjk {
+        tokens.len().min(max_words.max(8))
+    } else {
+        tokens.len().min(max_words)
+    };
     for k in (1..=max_k).rev() {
         let slice = &tokens[..k];
         let expr_norm = slice
             .iter()
             .map(|t| t.norm.as_str())
             .collect::<Vec<_>>()
-            .join(" ");
+            .join(sep);
         let surface = slice
             .iter()
             .map(|t| t.surface.as_str())
             .collect::<Vec<_>>()
-            .join(" ");
+            .join(sep);
         let ranges: Vec<Range<usize>> = slice
             .iter()
             .flat_map(|t| t.ranges.iter().cloned())

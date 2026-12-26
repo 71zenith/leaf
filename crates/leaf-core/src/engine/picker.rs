@@ -448,7 +448,22 @@ impl AppState {
             }
             PickerPayload::Highlight(entry) => {
                 let ny = entry.rects.first().map(|r| r[1]).unwrap_or(0.0);
-                self.jump_to_page(self.active_slot, entry.page, ny, true);
+                let slot = self.active_slot;
+                let same_doc = self
+                    .active_pane()
+                    .buffer_id
+                    .and_then(|id| self.buffers.get(id))
+                    .is_some_and(|b| b.path == entry.doc_path);
+                if same_doc {
+                    self.jump_to_page(slot, entry.page, ny, true);
+                } else if self.open_path_in_slot_auto(&entry.doc_path, slot).is_ok() {
+                    let pane_id = self.layout.active_pane(slot).id;
+                    if self.pane_has_pending_open(pane_id) {
+                        self.set_pending_page_spec(slot, (entry.page + 1).to_string());
+                    } else {
+                        self.jump_to_page(slot, entry.page, ny, true);
+                    }
+                }
             }
             PickerPayload::Dict(title) => {
                 if secondary_action {

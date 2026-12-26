@@ -152,6 +152,14 @@ impl AppState {
                 };
                 let w = (self.config.raw.calibre.card_width + delta).clamp(110.0, 280.0);
                 self.config.raw.calibre.card_width = w;
+                for pane in self.layout.iter_mut() {
+                    if let Some(lib) = pane.library_mut() {
+                        lib.card_width = w;
+                    }
+                }
+                for lib in self.parked_libraries.values_mut() {
+                    lib.card_width = w;
+                }
                 self.toast_info("Library cover size", format!("{w:.0}px"));
             }
             "library.toggle_view" => {
@@ -291,6 +299,7 @@ impl AppState {
                     ZoomMode::FitPage
                 };
                 self.active_pane_mut().overrides.zoom_mode = Some(mode);
+                self.refresh_active_page(self.active_slot);
                 self.schedule_renders_for_slot(self.active_slot);
                 self.persist_pane_doc_state(self.active_slot);
             }
@@ -308,13 +317,12 @@ impl AppState {
             "nav.scroll_down" | "nav.scroll_up" => {
                 let dir: isize = if inv.name == "nav.scroll_down" { 1 } else { -1 };
                 let view = self.active_pane().effective_view();
+                let dy = dir as f32 * view.scroll_step_px * repeat as f32;
                 match view.scroll_mode {
-                    ScrollMode::Paged => self.turn_row(self.active_slot, dir * repeat as isize),
-                    ScrollMode::Continuous => self.scroll_pane_by(
-                        self.active_slot,
-                        0.0,
-                        dir as f32 * view.scroll_step_px * repeat as f32,
-                    ),
+                    ScrollMode::Paged => {
+                        self.scroll_or_turn_vertical(self.active_slot, dy, dir * repeat as isize)
+                    }
+                    ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, dy),
                 }
             }
             "nav.scroll_left" | "nav.scroll_right" => {
@@ -334,13 +342,10 @@ impl AppState {
                 let viewport_h = self.active_pane().last_viewport.1;
                 let view = self.active_pane().effective_view();
                 let n = dir * repeat as isize;
+                let dy = viewport_h * self.config.raw.view.half_page_ratio * n as f32;
                 match view.scroll_mode {
-                    ScrollMode::Paged => self.turn_row(self.active_slot, n),
-                    ScrollMode::Continuous => self.scroll_pane_by(
-                        self.active_slot,
-                        0.0,
-                        viewport_h * self.config.raw.view.half_page_ratio * n as f32,
-                    ),
+                    ScrollMode::Paged => self.scroll_or_turn_vertical(self.active_slot, dy, n),
+                    ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, dy),
                 }
             }
             "nav.next_page" | "nav.prev_page" => {
@@ -363,10 +368,11 @@ impl AppState {
                 }
             }
             "nav.goto" => match inv.args.first() {
-                Some(arg) => match arg.parse::<u32>() {
-                    Ok(p) => self.jump_to_page(self.active_slot, p.saturating_sub(1), 0.0, true),
-                    Err(_) => tracing::warn!(arg = %arg, "nav.goto invalid page number"),
-                },
+                Some(arg) => {
+                    if !self.jump_to_page_spec(arg) {
+                        self.toast_warn("Page not found", format!("No page matching '{arg}'"));
+                    }
+                }
                 None => tracing::warn!("nav.goto called without page argument"),
             },
             "nav.jump_back" => {
@@ -501,13 +507,15 @@ impl AppState {
                     .args
                     .first()
                     .and_then(|raw| raw.trim().trim_end_matches('%').parse::<f32>().ok())
-                    .or_else(|| (repeat > 0).then_some(repeat as f32));
+                    .or_else(|| inv.count.map(|c| c as f32));
                 if let Some(pct) = pct_opt
                     && let Some(buf) = self.active_buffer()
                 {
                     let max_p = buf.page_count().saturating_sub(1);
                     let target = ((pct.clamp(0.0, 100.0) / 100.0) * max_p as f32).round() as u32;
                     self.jump_to_page(self.active_slot, target, 0.0, true);
+                } else if pct_opt.is_none() {
+                    self.toast_warn("Usage", ":nav.goto_percent <0..100>");
                 }
             }
             "dict.ocr" => self.start_ocr_region(true),

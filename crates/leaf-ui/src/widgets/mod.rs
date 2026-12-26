@@ -368,9 +368,12 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for ClipLayer<'a, M> {
         renderer: &iced::Renderer,
         operation: &mut dyn widget::Operation,
     ) {
+        let Some(clipped) = layout.bounds().intersection(viewport) else {
+            return;
+        };
         if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
             self.inner
-                .operate(child_tree, child_layout, viewport, renderer, operation);
+                .operate(child_tree, child_layout, &clipped, renderer, operation);
         }
     }
 
@@ -491,9 +494,12 @@ impl<'a, M: 'a> Widget<M, iced::Theme, iced::Renderer> for CursorGuard<'a, M> {
         renderer: &iced::Renderer,
         operation: &mut dyn widget::Operation,
     ) {
+        let Some(clipped) = layout.bounds().intersection(viewport) else {
+            return;
+        };
         if let Some((child_layout, child_tree)) = layout.iter_mut(&mut tree.children).next() {
             self.inner
-                .operate(child_tree, child_layout, viewport, renderer, operation);
+                .operate(child_tree, child_layout, &clipped, renderer, operation);
         }
     }
 

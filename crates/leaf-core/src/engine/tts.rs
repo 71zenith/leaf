@@ -12,6 +12,7 @@ pub(super) struct TtsState {
     pub(super) one_shot: bool,
     pub(super) stop_at_chapter_end: bool,
     pub(super) sleep_deadline: Option<std::time::Instant>,
+    pub(super) pending_advance_on_resume: bool,
 }
 
 impl AppState {
@@ -242,6 +243,7 @@ impl AppState {
     /// Normalized line-union highlight rects for the spoken sentence on `page_key`.
     pub fn tts_highlight_rects(&self, page_key: &crate::buffer::PageKey) -> Vec<[f32; 4]> {
         if self.tts.playback == TtsPlaybackState::Stopped
+            || self.tts.one_shot
             || self.tts.buffer_id != Some(page_key.version.buffer_id)
             || self.tts.page_idx != page_key.page
         {
@@ -344,15 +346,23 @@ impl AppState {
         let Some(buffer_id) = self.tts.buffer_id else {
             return;
         };
-        let Some(sentence) = self.tts.sentences.get(self.tts.sentence_idx).cloned() else {
-            self.tts_stop();
-            return;
+        // Skip symbol-only/empty normalized sentences iteratively to avoid unbounded recursion.
+        let (sentence, spoken_text) = loop {
+            let Some(s) = self.tts.sentences.get(self.tts.sentence_idx).cloned() else {
+                self.tts_stop();
+                return;
+            };
+            let spoken = crate::tts::normalize_spoken_text(&s.text);
+            if !spoken.is_empty() {
+                break (s, spoken);
+            }
+            if self.tts.sentence_idx + 1 < self.tts.sentences.len() {
+                self.tts.sentence_idx += 1;
+            } else {
+                self.tts_stop();
+                return;
+            }
         };
-        let spoken_text = crate::tts::normalize_spoken_text(&sentence.text);
-        if spoken_text.is_empty() {
-            self.tts_step_sentence(true);
-            return;
-        }
         self.tts.seq = self.tts.seq.wrapping_add(1).max(1);
         let seq = self.tts.seq;
         self.tts.playback = TtsPlaybackState::Playing;
@@ -403,7 +413,11 @@ impl AppState {
             TtsPlaybackState::Paused => {
                 tracing::debug!("TTS resumed");
                 self.tts.playback = TtsPlaybackState::Playing;
-                self.tts_backend.set_paused(false);
+                if std::mem::take(&mut self.tts.pending_advance_on_resume) {
+                    self.tts_step_sentence(true);
+                } else {
+                    self.tts_backend.set_paused(false);
+                }
             }
             TtsPlaybackState::Stopped => {
                 let Some(buffer_id) = self.active_pane().buffer_id else {
@@ -509,7 +523,10 @@ impl AppState {
         if self.tts.playback == TtsPlaybackState::Stopped || self.tts.buffer_id != Some(buffer_id) {
             return false;
         }
-        let sentences = if self.tts.page_idx == page_idx && !self.tts.sentences.is_empty() {
+        let sentences = if !self.tts.one_shot
+            && self.tts.page_idx == page_idx
+            && !self.tts.sentences.is_empty()
+        {
             self.tts.sentences.clone()
         } else {
             self.load_tts_sentences(buffer_id, page_idx)
@@ -728,6 +745,9 @@ impl AppState {
                         return;
                     }
                     self.tts_step_sentence(true);
+                } else if seq == self.tts.seq && self.tts.playback == TtsPlaybackState::Paused {
+                    // Sentence finished while paused; advance immediately on resume.
+                    self.tts.pending_advance_on_resume = true;
                 } else {
                     tracing::debug!(seq, current_seq = self.tts.seq, state = ?self.tts.playback, "dropping stale TTS SentenceFinished event");
                 }

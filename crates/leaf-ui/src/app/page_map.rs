@@ -118,6 +118,7 @@ impl LeafApp {
                     rect: thumb_rect,
                     uv_rect: [0.0, 0.0, 1.0, 1.0],
                     shader_mode,
+                    skip_placeholder: false,
                 }];
                 let page_key = buffer.page_key(page_idx);
                 pages.extend(self.preserved_image_quads(

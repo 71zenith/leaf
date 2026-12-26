@@ -106,13 +106,31 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
         CREATE INDEX IF NOT EXISTS idx_reading_sessions_started_at
             ON reading_sessions(started_at DESC);",
     )?;
+    let existing_version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap_or(0);
+    if existing_version < SCHEMA_VERSION {
+        migrate_document_state(&conn);
+    }
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tracing::debug!(
         path = %path.display(),
+        existing_version,
         schema_version = SCHEMA_VERSION,
         "sqlite connection configured"
     );
     Ok(conn)
+}
+
+fn migrate_document_state(conn: &Connection) {
+    for alter in [
+        "ALTER TABLE document_state ADD COLUMN norm_x REAL NOT NULL DEFAULT 0.0;",
+        "ALTER TABLE document_state ADD COLUMN total_pages INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE document_state ADD COLUMN pace_samples_json TEXT NOT NULL DEFAULT '[]';",
+    ] {
+        // Ignore duplicate-column errors so partial older schemas still migrate cleanly.
+        let _ = conn.execute_batch(alter);
+    }
 }
 
 pub(crate) fn set_busy_timeout(conn: &Connection, label: &str) {

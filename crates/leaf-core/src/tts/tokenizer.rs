@@ -61,10 +61,11 @@ fn skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Result<(), String
         }
         2 => {
             let len = read_varint(data, pos)? as usize;
-            if *pos + len > data.len() {
-                return Err("unexpected EOF in protobuf bytes field".to_owned());
-            }
-            *pos += len;
+            let end = pos
+                .checked_add(len)
+                .filter(|&e| e <= data.len())
+                .ok_or_else(|| "unexpected EOF in protobuf bytes field".to_owned())?;
+            *pos = end;
             Ok(())
         }
         5 => {
@@ -122,12 +123,12 @@ impl SentencePieceTokenizer {
                     match (sp_field, sp_wire) {
                         (1, 2) => {
                             let s_len = read_varint(data, &mut sp_pos)? as usize;
-                            if sp_pos + s_len > end {
-                                return Err("truncated SentencePiece string".to_owned());
-                            }
-                            piece =
-                                String::from_utf8_lossy(&data[sp_pos..sp_pos + s_len]).into_owned();
-                            sp_pos += s_len;
+                            let s_end = sp_pos
+                                .checked_add(s_len)
+                                .filter(|&e| e <= end)
+                                .ok_or_else(|| "truncated SentencePiece string".to_owned())?;
+                            piece = String::from_utf8_lossy(&data[sp_pos..s_end]).into_owned();
+                            sp_pos = s_end;
                         }
                         (2, 5) => {
                             if sp_pos + 4 > end {

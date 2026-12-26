@@ -235,6 +235,7 @@ impl AppState {
             v.pending_find = None;
             v.pending_g = false;
             v.pending_obj_around = None;
+            v.pending_mark = None;
             v.count = None;
             v.flash = None;
         }
@@ -427,9 +428,9 @@ impl AppState {
             }
             "K" => self.lookup_visual_dict(),
             "H" => {
+                // `highlight_add` already exits visual mode when a highlight is created;
+                // do not kick the user out of Caret mode when there is no selection.
                 self.highlight_add(String::new());
-                self.visual = None;
-                self.sync_mode_for_active_pane();
             }
             "y" => self.visual_yank(count, effects),
             "Y" => self.visual_yank_line_end(count, effects),

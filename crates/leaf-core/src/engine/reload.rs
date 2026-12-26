@@ -6,6 +6,7 @@ impl AppState {
         buffer_id: BufferId,
         new_epoch: crate::buffer::ReloadEpoch,
         old_page_count: usize,
+        saved_anchors: &HashMap<PaneId, (u32, f32, f32)>,
     ) {
         let Some(buffer) = self.buffers.get(buffer_id) else {
             tracing::debug!(
@@ -103,9 +104,14 @@ impl AppState {
                 let Some(slot) = self.slot_for_pane_id(pid) else {
                     continue;
                 };
-                let pane = self.layout.active_pane(slot);
-                let (page_x, page_y) = self.page_norm_for_anchor(slot);
-                let frac = (pane.anchor.anchor_page as f32 + page_y) / old_page_count as f32;
+                let (anchor_page, page_x, page_y) =
+                    if let Some(&(old_p, px, py)) = saved_anchors.get(&pid) {
+                        (old_p, px, py)
+                    } else {
+                        let (px, py) = self.page_norm_for_anchor(slot);
+                        (self.layout.active_pane(slot).anchor.anchor_page, px, py)
+                    };
+                let frac = (anchor_page as f32 + page_y) / old_page_count as f32;
                 let f = frac.clamp(0.0, 0.9999) * page_count as f32;
                 let target_p = (f.floor() as u32).min(last_page);
                 let (row_x, row_y) =
@@ -173,6 +179,18 @@ impl AppState {
             let path = buffer.path.clone();
             let old_count = buffer.page_count().max(1);
 
+            let saved_anchors: HashMap<PaneId, (u32, f32, f32)> = self
+                .layout
+                .iter()
+                .into_iter()
+                .filter(|p| p.buffer_id == Some(buffer_id))
+                .filter_map(|p| {
+                    let slot = self.slot_for_pane_id(p.id)?;
+                    let (px, py) = self.page_norm_for_anchor(slot);
+                    Some((p.id, (p.anchor.anchor_page, px, py)))
+                })
+                .collect();
+
             match open_mupdf_document(&path, &epub_cfg, &self.passwords) {
                 Ok((doc, snapshot)) => {
                     tracing::info!(?buffer_id, path = %path.display(), pages = snapshot.page_sizes.len(), "EPUB reflowed");
@@ -180,7 +198,7 @@ impl AppState {
                     {
                         self.main_docs
                             .insert(BufferVersion::new(buffer_id, new_epoch), doc);
-                        self.finish_buffer_reload(buffer_id, new_epoch, old_count);
+                        self.finish_buffer_reload(buffer_id, new_epoch, old_count, &saved_anchors);
                     }
                 }
                 Err(err) => {

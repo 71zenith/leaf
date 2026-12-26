@@ -108,6 +108,8 @@ impl RenderTracker {
             .retain(|key| version_survives_reload(&key.version, buffer_id, new_epoch));
         self.failed_measures
             .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
+        self.failed_tiles
+            .retain(|tid, _| tid.buffer_id != buffer_id || tid.reload_epoch == new_epoch);
     }
 }
 

@@ -62,8 +62,10 @@ pub fn statusline<'a, M: Clone + 'a>(
         page_label
     };
 
+    // Each separator inserts a "·" widget between neighbors, consuming two COUNTER_GAPs + char_advance.
+    let sep_overhead = COUNTER_GAP * 2.0 + char_advance;
     let item_width = |chars: usize, current_gaps: usize| -> f32 {
-        (chars as f32) * char_advance + if current_gaps > 0 { COUNTER_GAP } else { 0.0 }
+        (chars as f32) * char_advance + if current_gaps > 0 { sep_overhead } else { 0.0 }
     };
 
     let mut mandatory_chars = 0usize;
@@ -84,7 +86,7 @@ pub fn statusline<'a, M: Clone + 'a>(
     }
 
     let mut used_px = (mandatory_chars as f32) * char_advance
-        + (mandatory_gaps.saturating_sub(1) as f32) * COUNTER_GAP;
+        + (mandatory_gaps.saturating_sub(1) as f32) * sep_overhead;
 
     // Prioritize search counter (M/N) before TTS, then ETA on narrow panes.
     let mut try_fit = |opt: Option<&String>| -> bool {
@@ -188,7 +190,7 @@ pub fn statusline<'a, M: Clone + 'a>(
     }
 
     let right_px =
-        (right_chars as f32) * char_advance + (right_gaps.saturating_sub(1) as f32) * COUNTER_GAP;
+        (right_chars as f32) * char_advance + (right_gaps.saturating_sub(1) as f32) * sep_overhead;
     let left_budget_px = (window_width - SPACING_MD * 2.0 - right_px - 20.0).max(0.0);
     let mut rem_chars = (left_budget_px / char_advance).floor() as usize;
 

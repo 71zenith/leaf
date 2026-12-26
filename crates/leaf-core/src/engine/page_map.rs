@@ -292,6 +292,9 @@ impl AppState {
                 page_idx,
                 zoom_bucket: PAGE_MAP_ZOOM_BUCKET,
             };
+            if self.tile_failed_recently(&tile_id) {
+                continue;
+            }
             let job = RenderPageJob {
                 pane_id: map.pane_id,
                 tile_id,

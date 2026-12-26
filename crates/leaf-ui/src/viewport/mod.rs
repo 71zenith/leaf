@@ -64,6 +64,7 @@ pub struct DrawPageQuad {
     pub rect: Rectangle,
     pub uv_rect: [f32; 4],
     pub shader_mode: ShaderMode,
+    pub skip_placeholder: bool,
 }
 
 #[derive(Debug, Clone)]

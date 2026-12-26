@@ -110,6 +110,7 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
                 rect: page_rect,
                 uv_rect: [uv_x, uv_y, uv_w, uv_h],
                 shader_mode: viewport.pane_shader,
+                skip_placeholder: false,
             }];
             program.frame_rects = vec![DrawSolidRect {
                 rect: page_rect,

@@ -305,7 +305,9 @@ fn param_f32(params: &Value, key: &str, default: f32) -> f32 {
     params
         .get(key)
         .and_then(Value::as_f64)
-        .map_or(default, |v| v as f32)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite())
+        .unwrap_or(default)
 }
 
 fn param_bool(params: &Value, key: &str) -> bool {
@@ -449,8 +451,8 @@ fn dispatch_pointer_rpc(engine: &mut AppState, req: &IpcRequest) -> Result<Value
     );
     let mods = (
         param_bool(&req.params, "shift"),
-        param_bool(&req.params, "ctrl"),
         param_bool(&req.params, "alt"),
+        param_bool(&req.params, "ctrl"),
     );
 
     tracing::trace!(action, x, y, "IPC pointer action");
@@ -486,7 +488,7 @@ fn dispatch_pointer_rpc(engine: &mut AppState, req: &IpcRequest) -> Result<Value
                 param_f32(&req.params, "dx", 0.0),
                 param_f32(&req.params, "dy", 0.0),
             );
-            if mods.1 {
+            if mods.2 {
                 let step = engine.config().raw.view.wheel_zoom_step;
                 let factor = if dy >= 0.0 { step } else { 1.0 / step };
                 engine.handle_wheel_zoom(pane_id, factor, (x, y));

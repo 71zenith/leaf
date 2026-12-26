@@ -985,7 +985,7 @@ impl ParsedLibraryFilter {
         let mut out = Self::default();
         let mut rest = Vec::new();
         for tok in query.split_whitespace() {
-            let lower = tok.to_ascii_lowercase();
+            let lower = tok.to_lowercase();
             match lower.split_once(':') {
                 Some(("author", v)) if !v.is_empty() => out.authors.push(v.to_owned()),
                 Some(("author", _)) => {}
@@ -1036,7 +1036,7 @@ impl ParsedLibraryFilter {
         }
         if !self.authors.is_empty() {
             let auth = match &item.kind {
-                LibraryItemKind::Calibre { authors, .. } => authors.join(" ").to_ascii_lowercase(),
+                LibraryItemKind::Calibre { authors, .. } => authors.join(" ").to_lowercase(),
                 LibraryItemKind::Local { .. } => return false,
             };
             if !self.authors.iter().all(|a| auth.contains(a.as_str())) {
@@ -1048,7 +1048,7 @@ impl ParsedLibraryFilter {
                 LibraryItemKind::Calibre {
                     series_name: Some(s),
                     ..
-                } => s.to_ascii_lowercase(),
+                } => s.to_lowercase(),
                 _ => String::new(),
             };
             if !self.series.iter().all(|s| series.contains(s.as_str())) {

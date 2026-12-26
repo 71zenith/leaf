@@ -34,9 +34,13 @@ impl AppState {
                 let left = p.doc_x - display_scroll_x;
                 let top = p.doc_y - display_scroll_y;
                 if px >= left && px <= left + p.width_px && py >= top && py <= top + p.height_px {
-                    let nx = ((px - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
-                    let ny = ((py - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
-                    return Some((buffer.page_key(p.page_idx), nx, ny));
+                    let page_key = buffer.page_key(p.page_idx);
+                    let [cx, cy, cw, ch] = self.page_crop_uv(&page_key);
+                    let vx = ((px - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
+                    let vy = ((py - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
+                    let nx = (cx + vx * cw).clamp(0.0, 1.0);
+                    let ny = (cy + vy * ch).clamp(0.0, 1.0);
+                    return Some((page_key, nx, ny));
                 }
             }
         }

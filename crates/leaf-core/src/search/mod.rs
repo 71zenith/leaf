@@ -158,16 +158,16 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
     (hay, byte_to_char_idx)
 }
 
-/// Source chars rendered as a snippet: the original case/ligatures,
-/// whitespace collapsed to single spaces.
+/// Source chars rendered as a snippet: original case, typographic ligatures
+/// expanded to readable ASCII, and whitespace collapsed to single spaces.
 fn snippet_text(chars: &[TextCharBox]) -> String {
-    let mut snippet = String::new();
+    let mut snippet = String::with_capacity(chars.len());
     for char_box in chars {
-        snippet.push(if char_box.ch.is_whitespace() {
-            ' '
+        if char_box.ch.is_whitespace() {
+            snippet.push(' ');
         } else {
-            char_box.ch
-        });
+            crate::text::push_expanded_char(&mut snippet, char_box.ch, false);
+        }
     }
     snippet
 }
@@ -270,7 +270,8 @@ pub(crate) fn search_page_with_haystack_opts(
             let left_ok = start_b == 0
                 || hay[..start_b]
                     .chars()
-                    .next_back()
+                    .rev()
+                    .find(|&c| !unicode_normalization::char::is_combining_mark(c))
                     .is_none_or(|c| !c.is_alphanumeric() && c != '_');
             let right_ok = end_b >= hay.len()
                 || hay[end_b..]
@@ -367,8 +368,9 @@ pub(crate) fn search_cross_page_with_haystack(
             a_tail_start,
         ),
     ];
-    let dehyphenated = trim_soft_hyphens(hay_a.trim_end_matches(' '));
-    if dehyphenated.len() != hay_a.len() && !dehyphenated.is_empty() {
+    let trimmed_a = hay_a.trim_end_matches(' ');
+    let dehyphenated = trim_soft_hyphens(trimmed_a);
+    if dehyphenated.len() != trimmed_a.len() && !dehyphenated.is_empty() {
         let deh_tail_start =
             floor_char_boundary(dehyphenated, dehyphenated.len().saturating_sub(win_len));
         let deh_win = &dehyphenated[deh_tail_start..];
@@ -388,12 +390,21 @@ pub(crate) fn search_cross_page_with_haystack(
                 from = ceil_char_boundary(&combined, s_b + 1);
                 continue;
             }
+            let b_end = e_b.saturating_sub(b_start).min(hay_b.len());
+            if hay_b[b_end..]
+                .chars()
+                .next()
+                .is_some_and(unicode_normalization::char::is_combining_mark)
+            {
+                from = ceil_char_boundary(&combined, s_b + 1);
+                continue;
+            }
             if whole_word {
                 let left_ok = hay_a[..a_offset + s_b]
                     .chars()
-                    .next_back()
+                    .rev()
+                    .find(|&c| !unicode_normalization::char::is_combining_mark(c))
                     .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-                let b_end = e_b.saturating_sub(b_start).min(hay_b.len());
                 let right_ok = hay_b[b_end..]
                     .chars()
                     .next()

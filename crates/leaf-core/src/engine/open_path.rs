@@ -440,12 +440,15 @@ impl AppState {
         {
             self.zen_mode = z;
         }
-        if let Some(crop) =
-            remembered_crop.or_else(|| self.config.crop_margins_override_for_path(Some(canonical)))
+        if slot == self.active_slot
+            && let Some(crop) = remembered_crop
+                .or_else(|| self.config.crop_margins_override_for_path(Some(canonical)))
         {
             self.crop_margins = crop;
         }
-        if let Some(sync) = self.config.sync_scroll_override_for_path(Some(canonical)) {
+        if slot == self.active_slot
+            && let Some(sync) = self.config.sync_scroll_override_for_path(Some(canonical))
+        {
             self.sync_scroll = sync;
         }
 

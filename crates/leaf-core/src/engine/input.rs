@@ -296,9 +296,11 @@ impl AppState {
             let view = self.layout.active_pane(slot).effective_view();
             if view.scroll_mode == ScrollMode::Paged {
                 if dy > 4.0 {
-                    self.turn_row(slot, 1);
+                    self.scroll_or_turn_vertical(slot, dy, 1);
                 } else if dy < -4.0 {
-                    self.turn_row(slot, -1);
+                    self.scroll_or_turn_vertical(slot, dy, -1);
+                } else if dx.abs() > 0.5 {
+                    self.scroll_pane_by(slot, dx, 0.0);
                 }
             } else {
                 self.scroll_pane_by(slot, dx, dy);

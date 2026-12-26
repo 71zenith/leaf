@@ -196,6 +196,10 @@ impl HighlightStore {
         &self.entries
     }
 
+    pub fn purge_path(&mut self, doc_path: &Path) {
+        self.entries.retain(|e| e.doc_path != doc_path);
+    }
+
     pub fn rects_for_page(&self, doc_path: &Path, page: u32) -> Vec<[f32; 4]> {
         self.entries
             .iter()

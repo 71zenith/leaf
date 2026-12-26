@@ -80,6 +80,7 @@ impl AppState {
         {
             reg.cur_pos = Some(end_pos);
         }
+        let output_override = self.region_output_override.take();
         let reg_opt = self.region_select.take();
         self.exit_submode_to_base();
 
@@ -95,36 +96,62 @@ impl AppState {
         let Some(slot) = self.slot_for_pane_id(reg.pane_id) else {
             return;
         };
-        let Some((page_key, nx0, ny0)) = self.page_point_at_pane_pos(slot, (x0, y0)) else {
+        let Some(layout) = self.try_layout_for(slot) else {
             return;
         };
-        let buffer_id = page_key.version.buffer_id;
-        let page_idx = page_key.page;
-        // The far corner can land in the margin or on the next page when the
-        // drag overshoots; shrink it back until it resolves on the start page.
-        let mut end = (x0 + w, y0 + h);
-        let mut resolved: Option<(f32, f32)> = None;
-        for _ in 0..64 {
-            match self.page_point_at_pane_pos(slot, end) {
-                Some((key2, nx, ny))
-                    if key2.version.buffer_id == buffer_id && key2.page == page_idx =>
-                {
-                    resolved = Some((nx, ny));
-                    break;
-                }
-                _ => {
-                    end = (x0 + (end.0 - x0) * 0.95, y0 + (end.1 - y0) * 0.95);
-                }
-            }
-        }
-        let Some((nx1, ny1)) = resolved else {
-            self.toast_warn("Region select", "Drag must start and end on the same page");
+        let pane = self.layout.active_pane(slot);
+        let Some(buffer_id) = pane.buffer_id else {
             return;
         };
-
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
+        let (viewport_w, viewport_h) = pane.last_viewport;
+        let (display_scroll_x, display_scroll_y) =
+            crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
+        let (sx0, sy0, sx1, sy1) = (x0, y0, x0 + w, y0 + h);
+        // Intersect the drag rect against visible pages and pick the page with the
+        // largest overlap, so overshooting any edge clamps cleanly instead of aborting.
+        let mut best: Option<(f32, u32, [f32; 4])> = None;
+        for row in layout.rows.iter() {
+            for p in &row.pages {
+                let left = p.doc_x - display_scroll_x;
+                let top = p.doc_y - display_scroll_y;
+                let right = left + p.width_px;
+                let bottom = top + p.height_px;
+                let ix0 = sx0.max(left);
+                let iy0 = sy0.max(top);
+                let ix1 = sx1.min(right);
+                let iy1 = sy1.min(bottom);
+                let area = (ix1 - ix0).max(0.0) * (iy1 - iy0).max(0.0);
+                if area > best.as_ref().map_or(0.0, |b| b.0) {
+                    let page_key = buffer.page_key(p.page_idx);
+                    let [cx, cy, cw, ch] = self.page_crop_uv(&page_key);
+                    let vx0 = ((ix0 - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
+                    let vy0 = ((iy0 - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
+                    let vx1 = ((ix1 - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
+                    let vy1 = ((iy1 - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
+                    best = Some((
+                        area,
+                        p.page_idx,
+                        [
+                            (cx + vx0 * cw).clamp(0.0, 1.0),
+                            (cy + vy0 * ch).clamp(0.0, 1.0),
+                            (cx + vx1 * cw).clamp(0.0, 1.0),
+                            (cy + vy1 * ch).clamp(0.0, 1.0),
+                        ],
+                    ));
+                }
+            }
+        }
+        let Some((_, page_idx, norm_rect)) = best else {
+            self.toast_warn("Region select", "Selection does not overlap a page");
+            return;
+        };
+        let [nx0, ny0, nx1, ny1] = norm_rect;
+        if (nx1 - nx0) <= 1e-4 || (ny1 - ny0) <= 1e-4 {
+            return;
+        }
         let path = buffer.path.clone();
         let format = buffer.format;
         let mu_idx = buffer.mupdf_page_index(page_idx as usize);
@@ -152,6 +179,7 @@ impl AppState {
                     }
                 });
                 if let Some(pipe_name) = target_pipe {
+                    self.region_output_override = output_override;
                     self.launch_pipe(&pipe_name, Some(crop_path));
                 } else {
                     self.toast_ok("Region captured", crop_path.display().to_string());

@@ -90,8 +90,13 @@ impl<'de> Deserialize<'de> for ZoomMode {
             Obj { manual: f32 },
         }
         match RawZoom::deserialize(deserializer)? {
-            RawZoom::Num(v) => Ok(Self::Manual(v.clamp(0.1, 10.0))),
-            RawZoom::Obj { manual } => Ok(Self::Manual(manual.clamp(0.1, 10.0))),
+            RawZoom::Num(v) if v.is_finite() => Ok(Self::Manual(v.clamp(0.1, 10.0))),
+            RawZoom::Obj { manual } if manual.is_finite() => {
+                Ok(Self::Manual(manual.clamp(0.1, 10.0)))
+            }
+            RawZoom::Num(_) | RawZoom::Obj { .. } => Err(serde::de::Error::custom(
+                "zoom_mode manual value must be finite",
+            )),
             RawZoom::Str(s) => {
                 let t = s.trim().to_ascii_lowercase();
                 match t.as_str() {

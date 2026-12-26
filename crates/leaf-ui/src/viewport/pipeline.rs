@@ -169,6 +169,24 @@ fn uniform_entry(binding: u32, min_size: Option<u64>) -> wgpu::BindGroupLayoutEn
 }
 
 fn upload_tile_rgba(queue: &wgpu::Queue, texture: &wgpu::Texture, rgba: &[u8], w: u32, h: u32) {
+    let Some(bytes_per_row) = w.checked_mul(4) else {
+        tracing::warn!(w, h, "tile upload row width overflow; skipping");
+        return;
+    };
+    let Some(expected) = (bytes_per_row as usize).checked_mul(h as usize) else {
+        tracing::warn!(w, h, "tile upload byte size overflow; skipping");
+        return;
+    };
+    if rgba.len() < expected {
+        tracing::warn!(
+            w,
+            h,
+            got = rgba.len(),
+            expected,
+            "tile upload rgba buffer truncated; skipping"
+        );
+        return;
+    }
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -179,7 +197,7 @@ fn upload_tile_rgba(queue: &wgpu::Queue, texture: &wgpu::Texture, rgba: &[u8], w
         rgba,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(w * 4),
+            bytes_per_row: Some(bytes_per_row),
             rows_per_image: Some(h),
         },
         wgpu::Extent3d {
@@ -698,9 +716,7 @@ impl Primitive for ViewportPrimitive {
                 continue;
             }
 
-            // Preserved-image sub-quads have UV sub-rects; never emit a white
-            // placeholder over a dark/sepia page while its tile is not yet resident.
-            if page.uv_rect != [0.0, 0.0, 1.0, 1.0] && page.shader_mode == ShaderMode::None {
+            if page.skip_placeholder {
                 continue;
             }
 

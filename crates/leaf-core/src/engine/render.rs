@@ -198,14 +198,22 @@ impl AppState {
         if visible_candidates.len() > MAX_VISIBLE_RENDER_JOBS {
             visible_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
-        let mut visible_jobs =
-            Vec::with_capacity(visible_candidates.len().min(MAX_VISIBLE_RENDER_JOBS));
+        let pane_id = pane.id;
+        let visible_pages: Vec<u32> = visible_candidates
+            .into_iter()
+            .take(MAX_VISIBLE_RENDER_JOBS)
+            .map(|(_, page_idx)| page_idx)
+            .collect();
+        let Some(buffer) = self.buffers.get(buffer_id) else {
+            return;
+        };
+        let mut visible_jobs = Vec::with_capacity(visible_pages.len());
         let mut measure_count = 0usize;
-        for (_, page_idx) in visible_candidates.into_iter().take(MAX_VISIBLE_RENDER_JOBS) {
+        for page_idx in visible_pages {
             let render_scale = self.effective_render_scale(buffer, page_idx, layout.scale);
             let render_bucket = quantize_zoom_bucket(render_scale, self.scale_factor);
             let (tile_id, job) =
-                self.make_tile_job(pane.id, buffer, page_idx, render_bucket, render_scale);
+                self.make_tile_job(pane_id, buffer, page_idx, render_bucket, render_scale);
             protected_tiles.insert(tile_id);
             if measure_count < MAX_VISIBLE_MEASURE_JOBS
                 && !buffer.page_sizes[page_idx as usize].measured

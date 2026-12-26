@@ -28,7 +28,10 @@ print_stdout = "warn"
 print_stderr = "warn"
 
 [profile.dev]
-debug = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
 
 [profile.dev.package.mupdf-sys]
 opt-level = 2

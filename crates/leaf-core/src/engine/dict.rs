@@ -182,18 +182,22 @@ impl AppState {
             return;
         };
 
-        let same_span = self.last_dict_scan.as_ref()
-            == Some(&(buffer_id, page_idx, page_span.clone()))
+        let same_span =
+            self.last_dict_scan.as_ref() == Some(&(buffer_id, page_idx, page_span.clone()));
+        if same_span
             && self
                 .float
                 .as_ref()
-                .is_some_and(|f| matches!(f.payload, FloatPayload::Dictionary { .. }));
-        if same_span {
+                .is_some_and(|f| matches!(f.payload, FloatPayload::Dictionary { .. }))
+        {
             if let Some(f) = &mut self.float {
                 f.pointer_over_link = true;
                 self.hover_grace_seq += 1;
                 f.hover_seq = self.hover_grace_seq;
             }
+            return;
+        }
+        if same_span && self.dict_reader.is_none() {
             return;
         }
 

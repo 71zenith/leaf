@@ -257,6 +257,7 @@ impl AppState {
                         self.ensure_page_text(buffer_id, page);
                     }
                     self.persist_pane_doc_state(self.active_slot);
+                    self.schedule_all_pane_renders();
                     self.stage_visible_gpu_tiles(false);
                 }
             }
