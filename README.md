@@ -12,22 +12,22 @@
 </p>
 
 <p align="center">
-  <strong>Keyboard-first Linux reader for PDF, EPUB, and <code>.cbz</code>.</strong><br />
-  Safe Rust <code>mupdf</code> · custom <code>wgpu</code> shader viewport · Base16 monochrome UI · offline ONNX TTS.
+  <strong>Keyboard-driven Linux reader for PDF, EPUB, and CBZ.</strong>
 </p>
 
 <p align="center">
   <img src="assets/showcase.png" alt="leaf screenshot" width="100%" />
 </p>
 
-## Why leaf
+## Features
 
-- **Sharp `wgpu` viewport** — HiDPI tiled rendering, spreads with cover offset, RTL, smart margin crop, auto-scroll, auto-hide cursor, and Dark/Sepia shaders that **preserve embedded images**.
-- **Modal & command-first** — `SPC` leader with `which-key`, Ex commands (`:`), fuzzy pickers, on-canvas link hints (`f`), visual text objects, highlights, and a full-viewport page map (`SPC p`).
-- **Built for real libraries** — Calibre grid/list browser (`SPC f l`), remote `http(s)` URLs, encrypted PDFs, named workspaces, and reading sessions.
-- **Offline Pocket TTS** — local INT8 ONNX synthesis with WSOLA speed (`0.5–2.0×`), per-book resume, sleep timer, and WAV export (`--no-default-features` to omit).
-- **Dictionaries & OCR** — Yomitan lookups (`K`) and external OCR pipes (`SPC o o` / `SPC o d`).
-- **IPC, `--remote`, MCP & logging** — Unix-socket JSON-RPC (`--ipc`), single-command remote control (`--remote`), stdio MCP server (`--mcp`), structured `tracing` logs (`--log-level`, `--log-stderr`, `$XDG_STATE_HOME/leaf/leaf.log`), and E2E testing (`just e2e`).
+- Dark and sepia modes that leave photos and diagrams uninverted.
+- Two-page spreads (with cover offset), right-to-left manga mode, margin cropping, and auto-scroll.
+- Vim-style navigation, `SPC` leader menu, `:` command prompt, link hints (`f`), visual text selection, highlights, and a page thumbnail grid (`SPC p`).
+- Calibre library browser (`SPC f l`), split panes, saved workspaces, reading sessions, remote URLs, and password-protected PDFs.
+- Offline read-aloud with speed control, sleep timer, per-book resume, and WAV export (omit with `--no-default-features`).
+- Pop-up Yomitan dictionary (`K`) and region OCR (`SPC o o`, `SPC o d`).
+- Control a running window from scripts or editors (`--remote`, `--ipc`, `--mcp`).
 
 ## Install
 
@@ -44,39 +44,39 @@ environment.systemPackages = [ inputs.leaf.packages.${pkgs.system}.default ];
 ```
 
 ```sh
-# Build & install from source
+# Build and install from source
 nix develop
 cargo build --release
 bash scripts/install.sh
 ```
 
-Generate a starter config with `leaf --print-default-config > ~/.config/leaf/config.toml` (overrides [`defaults/config.toml`](defaults/config.toml)).
+Write the default config to `~/.config/leaf/config.toml` with `leaf --print-default-config > ~/.config/leaf/config.toml` (user keys merge over [`defaults/config.toml`](defaults/config.toml)).
 
 ## Keybindings
 
-Press `SPC k` in-app for the searchable keymap picker, or `SPC SPC` for the command palette.
+Press `SPC k` for the searchable keymap list, or `SPC SPC` for the command palette.
 
 | Action | Key |
 | :--- | :--- |
-| Command palette / Ex / Keymaps | `SPC SPC` · `:` · `SPC k` |
+| Commands / Prompt / Keymaps | `SPC SPC` · `:` · `SPC k` |
 | Open file / Library / Buffers | `SPC f f` · `SPC f l` · `SPC ,` |
-| Page map / TOC / Link hints | `SPC p` · `SPC t t` · `f` |
+| Page overview / TOC / Link hints | `SPC p` · `SPC t t` · `f` |
 | Search / Highlights / Annotations | `/` · `SPC h a` · `SPC b` |
 | Splits / Workspaces / Sessions | `SPC w v` · `SPC w l` · `SPC e s` |
-| Shader / Quick settings / Zen | `SPC t d` · `SPC t q` · `SPC t z` |
-| TTS / Dictionary / OCR | `SPC a a` · `K` · `SPC o o` |
+| Dark mode / Quick settings / Zen | `SPC t d` · `SPC t q` · `SPC t z` |
+| Read aloud / Dictionary / OCR | `SPC a a` · `K` · `SPC o o` |
 
 ## Development
 
-Split into `leaf-core` (engine, zero UI deps) and `leaf-ui` (`iced` + `wgpu`). See [`AGENTS.md`](AGENTS.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.md`](GLOSSARY.md), and [`CHANGELOG.md`](CHANGELOG.md).
+The workspace is split into `leaf-core` (engine, no UI deps) and `leaf-ui` (`iced` + `wgpu`). See [`AGENTS.md`](AGENTS.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.md`](GLOSSARY.md), and [`CHANGELOG.md`](CHANGELOG.md).
 
 ```sh
-just check     # fmt + clippy -D warnings + tests + feature matrix
-just release   # incremental check + thin-LTO release + 4GB cargo-sweep cap
-just sweep     # cap target/ at 4GB while preserving hot incremental caches
-just e2e       # deterministic IPC / --remote / --mcp E2E smoke test
+just check     # fmt, clippy (-D warnings), tests, and --no-default-features
+just release   # check + release build + 4GB cargo-sweep cap
+just sweep     # cap target/ at 4GB without dropping hot caches
+just e2e       # IPC / --remote / --mcp smoke suite
 ```
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE).

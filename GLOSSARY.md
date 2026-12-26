@@ -42,3 +42,19 @@ _Avoid_: bitmap, texture, page image
 **reload epoch**:
 A monotonically increasing counter for a **buffer** that invalidates stale **tile**s and caches after a file reload.
 _Avoid_: generation, version
+
+**page map**:
+A full-viewport **exclusive surface** displaying page thumbnails for jumping across a **buffer**.
+_Avoid_: thumbnail grid, overview
+
+**workspace**:
+A SQLite-persisted split, **buffer**, and page layout (`_last` is reserved for session restore).
+_Avoid_: layout preset, session snapshot
+
+**reading session**:
+An active stopwatch or countdown tracking elapsed time, unique pages, and reading pace.
+_Avoid_: pomodoro, study timer
+
+**margin crop**:
+A per-page normalized `[u, v, w, h]` UV crop derived from extracted text and image bounds.
+_Avoid_: auto-crop, trim
