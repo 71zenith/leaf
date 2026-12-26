@@ -227,8 +227,7 @@ impl AppState {
                 if remaining == 0 {
                     break;
                 }
-            }
-            if text.chars[last + 1].block_idx != text.chars[last].block_idx {
+            } else if text.chars[last + 1].block_idx != text.chars[last].block_idx {
                 remaining = remaining.saturating_sub(1);
                 if remaining == 0 {
                     break;
@@ -428,6 +427,7 @@ impl AppState {
             .map(|t| crate::pane::visual::visual_index_at(&t, entry.norm_x, entry.norm_y))
             .unwrap_or(0);
         if let Some(vis) = &mut self.visual {
+            vis.yank_pending = false;
             vis.cursor = VisualPos {
                 page: entry.page,
                 idx: target_idx,

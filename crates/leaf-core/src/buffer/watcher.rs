@@ -199,6 +199,14 @@ impl DocumentWatcher {
                                         tracing::info!(dir = %dir.display(), files = n, "rewatch succeeded");
                                         dir_counts.insert(dir.clone(), n);
                                         pending_rewatch.remove(&dir);
+                                        // Schedule reload for watched files recreated while the parent dir was unwatched.
+                                        for path in &watched_files {
+                                            if path.parent() == Some(dir.as_path())
+                                                && path.is_file()
+                                            {
+                                                pending_deadlines.insert(path.clone(), now);
+                                            }
+                                        }
                                         continue;
                                     }
                                     Err(err) => {

@@ -609,8 +609,9 @@ impl RenderMailbox {
             state.cookie_aborted.remove(&job.tile_id);
             return;
         }
+        const MAX_CANCEL_REQUEUES: u32 = 8;
         let attempts = state.cancel_requeues.entry(job.tile_id).or_insert(0);
-        if *attempts >= 3 {
+        if *attempts >= MAX_CANCEL_REQUEUES {
             tracing::warn!(tile = ?job.tile_id, attempts = *attempts, "dropped cancelled render job after max requeue attempts");
             state.cancel_requeues.remove(&job.tile_id);
             state.cookie_aborted.remove(&job.tile_id);
@@ -1106,8 +1107,8 @@ mod tests {
         mb.set_buffer_epoch(buf, ReloadEpoch(1));
         mb.set_pane_requests(pane, vec![job.clone()], vec![]);
 
-        // Initial pop + 3 requeues all succeed.
-        for attempt in 0..3 {
+        // Initial pop + 8 requeues all succeed.
+        for attempt in 0..8 {
             let Some(WorkerJob::RenderPage { job: popped, .. }) = mb.pop_blocking() else {
                 panic!("expected job on attempt {attempt}");
             };
@@ -1115,7 +1116,7 @@ mod tests {
             mb.finish_in_flight_cancelled(popped);
         }
 
-        // 4th pop succeeds, 4th cancel hits the max-attempt cap and drops the job.
+        // 9th pop succeeds, 9th cancel hits the max-attempt cap and drops the job.
         let Some(WorkerJob::RenderPage { job: popped, .. }) = mb.pop_blocking() else {
             panic!("expected job on final attempt");
         };

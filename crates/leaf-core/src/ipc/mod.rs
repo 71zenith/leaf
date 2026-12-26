@@ -378,8 +378,11 @@ fn dispatch_core_result(
                 })
                 .unwrap_or_default();
             tracing::debug!(command = canonical, args = ?args, "IPC executing command");
+            let prev_block = engine.ipc_block_unsafe;
+            engine.ipc_block_unsafe = !allow_unsafe;
             engine.enqueue_command(CommandInvocation::new(canonical).with_args(args));
             engine.process_commands();
+            engine.ipc_block_unsafe = prev_block;
             Ok(Some(json!({ "ok": true, "command": canonical })))
         }
         "picker.query" => {
@@ -389,10 +392,17 @@ fn dispatch_core_result(
         }
         "input.keys" => {
             let keys = req_str(req, "keys")?;
+            let prev_block = engine.ipc_block_unsafe;
+            engine.ipc_block_unsafe = !allow_unsafe;
             let mut dispatched = 0usize;
             for tok in keys.split_whitespace() {
-                let raw = parse_key_token(tok)
-                    .ok_or_else(|| invalid_params(&req.id, format!("invalid key token: {tok}")))?;
+                let raw = match parse_key_token(tok) {
+                    Some(raw) => raw,
+                    None => {
+                        engine.ipc_block_unsafe = prev_block;
+                        return Err(invalid_params(&req.id, format!("invalid key token: {tok}")));
+                    }
+                };
                 if engine.picker().is_some()
                     && let Some(canon) = crate::keymap::canonicalize_key(&raw)
                     && let Some(action) = engine.config().raw.keymap.picker.get(&canon)
@@ -429,6 +439,7 @@ fn dispatch_core_result(
                 engine.handle_key_press(&raw);
                 dispatched += 1;
             }
+            engine.ipc_block_unsafe = prev_block;
             tracing::debug!(keys, dispatched, "IPC dispatched key sequence");
             Ok(Some(json!({ "ok": true, "dispatched": dispatched })))
         }
@@ -747,6 +758,44 @@ mod tests {
         };
         let resp = dispatch_core_rpc(&mut app, &req, false).expect("handled");
         assert!(resp.error.is_some());
+
+        // Indirect execution through the Ex picker must also be blocked without --ipc-allow-unsafe.
+        let open_ex = IpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(2),
+            method: "command.run".to_owned(),
+            params: json!({ "name": "picker.ex" }),
+        };
+        dispatch_core_rpc(&mut app, &open_ex, false).expect("handled");
+        let query = IpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(3),
+            method: "picker.query".to_owned(),
+            params: json!({ "query": "library.delete_local" }),
+        };
+        dispatch_core_rpc(&mut app, &query, false).expect("handled");
+        let confirm = IpcRequest {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(4),
+            method: "command.run".to_owned(),
+            params: json!({ "name": "picker.confirm" }),
+        };
+        dispatch_core_rpc(&mut app, &confirm, false).expect("handled");
+        assert!(
+            app.toasts()
+                .items()
+                .iter()
+                .any(|t| t.title == "IPC blocked" && t.body.contains("library.delete_local"))
+        );
+    }
+
+    #[test]
+    fn encode_base64_matches_standard_rfc4648() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"leaf reader"), "bGVhZiByZWFkZXI=");
     }
 
     #[test]

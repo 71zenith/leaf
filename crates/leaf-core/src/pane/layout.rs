@@ -1,11 +1,9 @@
-use std::cell::RefCell;
-use std::sync::Arc;
-
-use crate::buffer::backend::normalized_clamped;
 use crate::buffer::{Buffer, BufferId, PageSizePt};
 use crate::config::PaneViewSettings;
 use crate::pane::{Pane, ReadingDirection, ScrollAnchor, ScrollMode, SpreadMode, ZoomMode};
 use crate::render::LruCache;
+use std::cell::RefCell;
+use std::sync::Arc;
 
 const LAYOUT_CACHE_CAP: usize = 8;
 
@@ -852,7 +850,9 @@ pub fn anchor_from_scroll(
         .map(|next| ((next - row_origin_y) / row.height_px.max(1.0)).max(1.0))
         .unwrap_or(1.0);
     let norm_y = ((scroll_y - row_origin_y) / row.height_px.max(1.0)).clamp(0.0, max_norm_y);
-    let norm_x = normalized_clamped(scroll_x, row.doc_x, row.width_px);
+    let min_norm_x = -(row.doc_x / row.width_px.max(1.0));
+    let max_norm_x = ((layout.total_width_px - row.doc_x) / row.width_px.max(1.0)).max(1.0);
+    let norm_x = ((scroll_x - row.doc_x) / row.width_px.max(1.0)).clamp(min_norm_x, max_norm_x);
 
     // Lowest page index in the row, for deterministic spread anchoring.
     ScrollAnchor {

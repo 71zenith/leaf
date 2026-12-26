@@ -3,6 +3,56 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use super::{PickerCandidate, PickerContext, PickerPayload, PickerState, score_raw_candidate};
 use crate::buffer::Buffer;
 
+/// Split Ex command arguments respecting single/double quotes and backslash escapes.
+fn split_ex_args(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut in_token = false;
+    for ch in s.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            in_token = true;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            in_token = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                in_token = true;
+            }
+            c if c.is_whitespace() => {
+                if in_token {
+                    out.push(std::mem::take(&mut cur));
+                    in_token = false;
+                }
+            }
+            _ => {
+                cur.push(ch);
+                in_token = true;
+            }
+        }
+    }
+    if in_token {
+        out.push(cur);
+    }
+    out
+}
+
 impl PickerState {
     pub(super) fn filter_ex(&mut self, ctx: &PickerContext<'_>) {
         let query_raw = self.query.trim();
@@ -51,7 +101,7 @@ impl PickerState {
                         record_ex_mru,
                     } = &mut payload
                 {
-                    invocation.args = args_tail.split_whitespace().map(str::to_owned).collect();
+                    invocation.args = split_ex_args(args_tail);
                     *record_ex_mru = Some(recorded.clone());
                     primary = format!("{} {}", invocation.name, args_tail);
                 }
@@ -124,7 +174,7 @@ impl PickerState {
             let mut payload = item.payload.clone();
             let mut primary = item.primary.clone();
             if is_exact && !args_tail.is_empty() {
-                let args: Vec<String> = args_tail.split_whitespace().map(str::to_owned).collect();
+                let args = split_ex_args(args_tail);
                 if let PickerPayload::Command {
                     invocation,
                     record_ex_mru,
@@ -215,4 +265,28 @@ fn resolve_ex_page_jump(token: &str, buffer: Option<&Buffer>) -> Option<PickerCa
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_ex_args;
+
+    #[test]
+    fn split_ex_args_handles_quotes_escapes_and_whitespace() {
+        assert_eq!(split_ex_args("page 42"), vec!["page", "42"]);
+        assert_eq!(
+            split_ex_args(r#""~/My Books/novel.epub""#),
+            vec!["~/My Books/novel.epub"]
+        );
+        assert_eq!(
+            split_ex_args(r#"page "/tmp/my book.wav""#),
+            vec!["page", "/tmp/my book.wav"]
+        );
+        assert_eq!(
+            split_ex_args(r"'single quoted path' plain\ with\ spaces"),
+            vec!["single quoted path", "plain with spaces"]
+        );
+        // Interactive partial quote should preserve the token rather than failing.
+        assert_eq!(split_ex_args(r#""~/My Books/wip"#), vec!["~/My Books/wip"]);
+    }
 }

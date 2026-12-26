@@ -91,6 +91,7 @@ impl AppState {
             self.close_active_pane(&mut effects);
             self.pending_effects.extend(effects);
         }
+        let mut missing_paths: Vec<String> = Vec::new();
         if let Some(path) = &ws.primary_path {
             match self.open_path_in_slot_auto(path, SplitSlot::Primary) {
                 Ok(()) => {
@@ -105,28 +106,34 @@ impl AppState {
                     }
                 }
                 Err(err) => {
-                    tracing::warn!(workspace = name, path = %path.display(), %err, "failed to open primary workspace document")
+                    tracing::warn!(workspace = name, path = %path.display(), %err, "failed to open primary workspace document");
+                    missing_paths.push(path.display().to_string());
                 }
             }
+        } else {
+            self.layout.active_pane_mut(SplitSlot::Primary).buffer_id = None;
         }
-        if ws.dual
-            && let Some(path) = &ws.secondary_path
-        {
-            match self.open_path_in_slot_auto(path, SplitSlot::Secondary) {
-                Ok(()) => {
-                    let pid = self.layout.active_pane(SplitSlot::Secondary).id;
-                    if self.pane_has_pending_open(pid) {
-                        self.set_pending_page_spec(
-                            SplitSlot::Secondary,
-                            (ws.secondary_page + 1).to_string(),
-                        );
-                    } else {
-                        self.jump_to_page(SplitSlot::Secondary, ws.secondary_page, 0.0, false);
+        if ws.dual {
+            if let Some(path) = &ws.secondary_path {
+                match self.open_path_in_slot_auto(path, SplitSlot::Secondary) {
+                    Ok(()) => {
+                        let pid = self.layout.active_pane(SplitSlot::Secondary).id;
+                        if self.pane_has_pending_open(pid) {
+                            self.set_pending_page_spec(
+                                SplitSlot::Secondary,
+                                (ws.secondary_page + 1).to_string(),
+                            );
+                        } else {
+                            self.jump_to_page(SplitSlot::Secondary, ws.secondary_page, 0.0, false);
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(workspace = name, path = %path.display(), %err, "failed to open secondary workspace document");
+                        missing_paths.push(path.display().to_string());
                     }
                 }
-                Err(err) => {
-                    tracing::warn!(workspace = name, path = %path.display(), %err, "failed to open secondary workspace document")
-                }
+            } else {
+                self.layout.active_pane_mut(SplitSlot::Secondary).buffer_id = None;
             }
         }
         self.active_slot = if ws.dual && ws.active_is_secondary {
@@ -136,7 +143,14 @@ impl AppState {
         };
         self.after_pane_switch();
         if notify {
-            self.toast_ok("Workspace loaded", format!("\"{name}\""));
+            if missing_paths.is_empty() {
+                self.toast_ok("Workspace loaded", format!("\"{name}\""));
+            } else {
+                self.toast_warn(
+                    "Workspace partially loaded",
+                    format!("Missing: {}", missing_paths.join(", ")),
+                );
+            }
         }
     }
 

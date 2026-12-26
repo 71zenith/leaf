@@ -254,3 +254,62 @@ fn scroll_limits_and_visible_pages_come_from_the_layout() {
     assert_eq!(layout.scroll_limits(), (200.0, 1040.0));
     assert_eq!(layout.visible_page_indices(), vec![0]);
 }
+
+#[test]
+fn anchor_from_scroll_round_trips_continuously_across_page_gaps() {
+    let buffer = buffer_with_sizes(&[(400.0, 600.0); 4]);
+    let view = test_view(
+        ScrollMode::Continuous,
+        ZoomMode::Manual(1.0),
+        SpreadMode::Single,
+        ReadingDirection::Ltr,
+        false,
+    );
+    let viewport = (500.0, 400.0);
+
+    let initial = compute_layout(&buffer, view, ScrollAnchor::default(), false, viewport);
+    let (_, max_y) = initial.scroll_limits();
+    assert!(max_y > 1000.0);
+
+    // Every scroll position (including across page_gap_px boundaries) must round-trip cleanly.
+    let mut y = 0.0f32;
+    while y <= max_y {
+        let anchor = anchor_from_scroll(&initial, ScrollMode::Continuous, 0.0, y);
+        let recomputed = compute_layout(&buffer, view, anchor, false, viewport);
+        assert!(
+            (recomputed.scroll_y - y).abs() < 0.5,
+            "scroll_y round-trip drifted at y={y}: got {} (anchor={anchor:?})",
+            recomputed.scroll_y
+        );
+        y += 3.0;
+    }
+}
+
+#[test]
+fn anchor_from_scroll_preserves_full_horizontal_pan_on_narrow_anchor_row() {
+    // Cover row (400pt) centered above a wide dual spread (800pt).
+    let buffer = buffer_with_sizes(&[(400.0, 600.0), (400.0, 600.0), (400.0, 600.0)]);
+    let view = test_view(
+        ScrollMode::Continuous,
+        ZoomMode::Manual(1.0),
+        SpreadMode::Dual,
+        ReadingDirection::Ltr,
+        true,
+    );
+    let viewport = (500.0, 800.0);
+
+    let initial = compute_layout(&buffer, view, ScrollAnchor::default(), false, viewport);
+    let (max_x, _) = initial.scroll_limits();
+    assert!(max_x > 250.0);
+    assert!(initial.rows[0].doc_x > 100.0);
+
+    for target_x in [0.0, 25.0, 100.0, initial.rows[0].doc_x, max_x] {
+        let anchor = anchor_from_scroll(&initial, ScrollMode::Continuous, target_x, 0.0);
+        let recomputed = compute_layout(&buffer, view, anchor, false, viewport);
+        assert!(
+            (recomputed.scroll_x - target_x).abs() < 0.5,
+            "scroll_x round-trip failed at x={target_x}: got {} (anchor={anchor:?})",
+            recomputed.scroll_x
+        );
+    }
+}

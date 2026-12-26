@@ -219,6 +219,22 @@ fn crop_margins_and_sync_scroll_contracts() {
     assert_eq!(app.page_crop_uv(&key0), [0.0, 0.0, 1.0, 1.0]);
     let _ = cmd(&mut app, "view.toggle_crop");
     assert!(app.crop_margins());
+    let crop_uv = app.page_crop_uv(&key0);
+    assert!(crop_uv[0] >= 0.0 && crop_uv[1] >= 0.0);
+    assert!(crop_uv[2] > 0.0 && crop_uv[3] > 0.0);
+    assert!(crop_uv[0] + crop_uv[2] <= 1.0001);
+    assert!(crop_uv[1] + crop_uv[3] <= 1.0001);
+    let mapped = AppState::map_norm_rect_through_crop(
+        [
+            crop_uv[0],
+            crop_uv[1],
+            crop_uv[0] + crop_uv[2],
+            crop_uv[1] + crop_uv[3],
+        ],
+        crop_uv,
+    );
+    assert!((mapped[0] - 0.0).abs() < 1e-4 && (mapped[1] - 0.0).abs() < 1e-4);
+    assert!((mapped[2] - 1.0).abs() < 1e-4 && (mapped[3] - 1.0).abs() < 1e-4);
     let _ = cmd(&mut app, "view.toggle_crop");
     assert!(!app.crop_margins());
     assert_eq!(app.page_crop_uv(&key0), [0.0, 0.0, 1.0, 1.0]);

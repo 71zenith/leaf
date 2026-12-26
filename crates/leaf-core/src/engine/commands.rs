@@ -54,6 +54,14 @@ impl AppState {
         inv: CommandInvocation,
         effects: &mut Vec<EngineEffect>,
     ) {
+        if self.ipc_block_unsafe && crate::ipc::UNSAFE_IPC_COMMANDS.contains(&inv.name.as_str()) {
+            tracing::warn!(command = %inv.name, "blocked unsafe command over IPC");
+            self.toast_warn(
+                "IPC blocked",
+                format!("'{}' requires --ipc-allow-unsafe", inv.name),
+            );
+            return;
+        }
         let count = inv.count;
         let repeat = count.unwrap_or(1);
         match inv.name.as_str() {

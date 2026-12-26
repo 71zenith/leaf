@@ -899,5 +899,48 @@ mod tests {
         assert_eq!(word_span_at_char("hello world", 5), None);
         assert_eq!(word_span_at_char("hello world", 6), Some(6..11));
         assert_eq!(word_span_at_char("hello world", 99), None);
+        assert_eq!(word_span_at_char("東京に行く", 0), Some(0..1));
+        assert_eq!(word_span_at_char("東京に行く", 2), Some(2..3));
+    }
+
+    #[test]
+    fn lookup_scan_handles_unspaced_cjk_prefix_matching() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("dicts.db");
+        let zip = dir.path().join("jp.zip");
+        write_yomitan_zip(
+            &zip,
+            "JMdict",
+            &json!([
+                ["東京", "とうきょう", "n", "", 0, ["Tokyo"], 1, ""],
+                ["東", "ひがし", "n", "", 0, ["east"], 2, ""],
+                ["行く", "いく", "v5k-s", "", 0, ["to go"], 3, ""]
+            ]),
+            None,
+        );
+        import_yomitan_zip(&db, &zip).unwrap();
+        let reader = DictReader::open_readonly(&db).unwrap();
+
+        let res = reader
+            .lookup_scan(
+                &ScanWindow {
+                    text: "東京に行く".to_owned(),
+                    target_char_idx: 0,
+                },
+                4,
+            )
+            .expect("should match longest CJK prefix");
+        assert_eq!(res.entries[0].expression, "東京");
+
+        let verb = reader
+            .lookup_scan(
+                &ScanWindow {
+                    text: "東京に行く".to_owned(),
+                    target_char_idx: 3,
+                },
+                4,
+            )
+            .expect("should match mid-sentence CJK word");
+        assert_eq!(verb.entries[0].expression, "行く");
     }
 }

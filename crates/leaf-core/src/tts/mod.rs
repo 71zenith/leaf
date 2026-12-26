@@ -256,10 +256,15 @@ fn has_speakable_content(s: &str) -> bool {
 
 /// Returns true if the text ending with `.` finishes with a common abbreviation
 /// or single uppercase initial (e.g. `Mr.`, `Dr.`, `J.`), so we don't split there.
-fn ends_with_abbreviation(buf: &str) -> bool {
+fn ends_with_abbreviation(buf: &str, next_char: Option<char>) -> bool {
     let Some(stem) = buf.strip_suffix('.') else {
         return false;
     };
+    // A period immediately followed by a letter or comma with no whitespace (e.g. `e.g.`,
+    // `i.e.`, `Ph.D.,`, `Inc.,`, `example.com`) is part of an abbreviation or identifier.
+    if next_char.is_some_and(|c| c.is_ascii_alphabetic() || c == ',') {
+        return true;
+    }
     let word = stem
         .rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '“' | '‘' | '\''))
         .next()
@@ -463,7 +468,11 @@ pub fn chunk_plain_text(page_idx: u32, raw: &str) -> Vec<TtsSentence> {
                 idx = end;
                 continue;
             }
-            if !is_ellipsis && ch == '.' && end == idx + 1 && ends_with_abbreviation(&buf) {
+            if !is_ellipsis
+                && ch == '.'
+                && end == idx + 1
+                && ends_with_abbreviation(&buf, next_char)
+            {
                 idx = end;
                 continue;
             }
@@ -665,7 +674,11 @@ pub fn chunk_page_sentences_filtered(
                     continue;
                 }
                 // Avoid splitting common abbreviations like "Mr.", "Dr.", or initials like "J.".
-                if !is_ellipsis && ch == '.' && end == idx + 1 && ends_with_abbreviation(&buf) {
+                if !is_ellipsis
+                    && ch == '.'
+                    && end == idx + 1
+                    && ends_with_abbreviation(&buf, next_char)
+                {
                     idx = end;
                     continue;
                 }
@@ -902,14 +915,15 @@ mod tests {
 
     #[test]
     fn keeps_abbreviations_closing_quotes_and_multi_terminators_together() {
-        let page =
-            page_from(&["Mr. Smith met Dr. J. K. Rowling. She said, \"Hello.\" Really?! Yes!!"]);
+        let page = page_from(&[
+            "Mr. Smith met Dr. J. K. Rowling, e.g. at example.com (Ph.D., v3.14). She said, \"Hello.\" Really?! Yes!!",
+        ]);
         let sents = chunk_page_sentences(0, &page);
         let texts: Vec<&str> = sents.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(
             texts,
             vec![
-                "Mr. Smith met Dr. J. K. Rowling.",
+                "Mr. Smith met Dr. J. K. Rowling, e.g. at example.com (Ph.D., v3.14).",
                 "She said, \"Hello.\"",
                 "Really?!",
                 "Yes!!",

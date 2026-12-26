@@ -125,9 +125,13 @@ fn build_haystack(chars: &[TextCharBox], case_sensitive: bool) -> (String, Vec<u
                 prev_space = false;
                 joining_hyphen = true;
             } else if !prev_space {
-                hay.push(' ');
-                byte_to_char_idx.push(idx);
-                prev_space = true;
+                let cjk_join = hay.chars().last().is_some_and(crate::text::is_cjk_char)
+                    && crate::text::is_cjk_char(box_ch.ch);
+                if !cjk_join {
+                    hay.push(' ');
+                    byte_to_char_idx.push(idx);
+                    prev_space = true;
+                }
             }
             prev_block = box_ch.block_idx;
             prev_line = box_ch.line_idx;
@@ -682,6 +686,23 @@ impl SearchState {
 mod tests {
     use super::*;
 
+    fn page_from_lines(lines: &[&str]) -> PageTextData {
+        let mut chars = Vec::new();
+        for (line_idx, line) in lines.iter().enumerate() {
+            let y0 = 0.1 + line_idx as f32 * 0.04;
+            for (col, ch) in line.chars().enumerate() {
+                let x0 = 0.1 + col as f32 * 0.015;
+                chars.push(crate::text::TextCharBox {
+                    ch,
+                    rect_norm: [x0, y0, x0 + 0.015, y0 + 0.025],
+                    block_idx: 0,
+                    line_idx: line_idx as u32,
+                });
+            }
+        }
+        PageTextData { chars }
+    }
+
     #[test]
     fn empty_page_haystack_does_not_panic() {
         let empty = PageTextData::default();
@@ -692,6 +713,85 @@ mod tests {
         assert!(
             search_cross_page_with_haystack(0, &empty, &hay_ci, &empty, &hay_ci, "test", false)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn search_case_folding_whole_word_and_diacritics() {
+        let page = page_from_lines(&["The über cafés serve résumé and Cafe."]);
+        let hay_ci = PageHaystack::build(&page, false);
+        let hay_cs = PageHaystack::build(&page, true);
+
+        // Case-insensitive vs case-sensitive matching.
+        assert_eq!(
+            search_page_with_haystack_opts(0, &page, &hay_ci, "cafe", false).len(),
+            1
+        );
+        assert_eq!(
+            search_page_with_haystack_opts(0, &page, &hay_cs, "Cafe", false).len(),
+            1
+        );
+        assert!(search_page_with_haystack_opts(0, &page, &hay_cs, "cafe", false).is_empty());
+
+        // Whole-word boundaries must not split inside accented/NFD words.
+        assert!(search_page_with_haystack_opts(0, &page, &hay_ci, "ber", true).is_empty());
+        assert!(search_page_with_haystack_opts(0, &page, &hay_ci, "s", true).is_empty());
+        assert!(search_page_with_haystack_opts(0, &page, &hay_ci, "sum", true).is_empty());
+        let q_uber = normalize_search_query_with_case("über", false);
+        assert_eq!(
+            search_page_with_haystack_opts(0, &page, &hay_ci, &q_uber, true).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn search_line_wraps_cjk_and_cross_page_boundaries() {
+        let cjk_page = page_from_lines(&["これは日本", "語のテスト"]);
+        let cjk_hay = PageHaystack::build(&cjk_page, false);
+        assert_eq!(
+            search_page_with_haystack_opts(0, &cjk_page, &cjk_hay, "日本語", false).len(),
+            1
+        );
+
+        let p0 = page_from_lines(&["trailing space "]);
+        let p1 = page_from_lines(&["nextword here"]);
+        let h0 = PageHaystack::build(&p0, false);
+        let h1 = PageHaystack::build(&p1, false);
+        assert!(
+            search_cross_page_with_haystack(0, &p0, &h0, &p1, &h1, "spacenextword", false)
+                .is_empty()
+        );
+        assert_eq!(
+            search_cross_page_with_haystack(0, &p0, &h0, &p1, &h1, "space nextword", false).len(),
+            1
+        );
+
+        let ph0 = page_from_lines(&["extraor-"]);
+        let ph1 = page_from_lines(&["dinary"]);
+        let hh0 = PageHaystack::build(&ph0, false);
+        let hh1 = PageHaystack::build(&ph1, false);
+        assert_eq!(
+            search_cross_page_with_haystack(0, &ph0, &hh0, &ph1, &hh1, "extraordinary", false)
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn search_ligatures_and_pua_queries() {
+        let page = page_from_lines(&["The MIT office"]);
+        let hay_ci = PageHaystack::build(&page, false);
+        let q_th = normalize_search_query_with_case("\u{E049}e", false);
+        let q_fi = normalize_search_query_with_case("o\u{FB03}ce", false);
+        assert_eq!(q_th, "the");
+        assert_eq!(q_fi, "office");
+        assert_eq!(
+            search_page_with_haystack_opts(0, &page, &hay_ci, &q_th, true).len(),
+            1
+        );
+        assert_eq!(
+            search_page_with_haystack_opts(0, &page, &hay_ci, &q_fi, true).len(),
+            1
         );
     }
 }

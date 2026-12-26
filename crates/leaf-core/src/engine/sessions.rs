@@ -110,8 +110,8 @@ impl AppState {
                 pages_read: pages as u32,
             };
             self.session_history.insert(0, rec.clone());
-            if self.session_history.len() > 50 {
-                self.session_history.truncate(50);
+            if self.session_history.len() > 5000 {
+                self.session_history.truncate(5000);
             }
             if let Some(store) = &self.store {
                 store.record_session(rec);

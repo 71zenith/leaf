@@ -485,9 +485,19 @@ impl AppState {
 
     pub fn pane_has_pending_open(&self, pane_id: PaneId) -> bool {
         self.pending_open_by_pane.contains_key(&pane_id)
+            || self
+                .password_request
+                .as_ref()
+                .is_some_and(|req| self.layout.active_pane(req.slot).id == pane_id)
     }
 
     pub fn set_pending_page_spec(&mut self, slot: SplitSlot, spec: String) {
+        if let Some(req) = &mut self.password_request
+            && req.slot == slot
+        {
+            req.pending_page_spec = Some(spec);
+            return;
+        }
         let pane_id = self.layout.active_pane(slot).id;
         self.pending_page_spec_by_pane.insert(pane_id, spec);
     }

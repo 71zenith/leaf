@@ -183,6 +183,18 @@ pub fn merge_line_union_rects<'a>(
     rects
 }
 
+/// True for CJK ideographs and kana where wrapped lines join without spaces.
+pub(crate) fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
 /// True when `s` ends with a soft line-break hyphen (`-`, U+00AD, U+2010), the
 /// join point for de-hyphenation in selection text and search haystacks.
 pub(crate) fn ends_with_soft_hyphen(s: &str) -> bool {
@@ -399,9 +411,10 @@ pub fn normalize_selected_text(chars: &[TextCharBox]) -> String {
                     while out.ends_with(' ') {
                         out.pop();
                     }
-                    // Skip the separator when the new line starts with whitespace:
-                    // that char's own space is the separator, not a second one.
-                    if !ch.is_whitespace() && !out.is_empty() && !out.ends_with('\n') {
+                    // Skip the separator when the new line starts with whitespace or
+                    // joins two CJK characters across a line wrap.
+                    let cjk_join = out.chars().last().is_some_and(is_cjk_char) && is_cjk_char(ch);
+                    if !ch.is_whitespace() && !cjk_join && !out.is_empty() && !out.ends_with('\n') {
                         out.push(' ');
                     }
                 }

@@ -694,9 +694,13 @@ impl AppState {
             return;
         }
         let max_words = self.config.raw.dict.max_phrase_words;
+        let target_char_idx = trimmed
+            .chars()
+            .position(|c| c.is_alphanumeric())
+            .unwrap_or(0);
         let window = crate::dict::lookup::ScanWindow {
             text: trimmed.to_owned(),
-            target_char_idx: 0,
+            target_char_idx,
         };
         if self.dict_reader.is_none() {
             tracing::debug!("dict lookup skipped: no dictionaries installed");
@@ -706,11 +710,10 @@ impl AppState {
             );
             return;
         }
-        let Some(result) = self
-            .dict_reader
-            .as_ref()
-            .and_then(|r| r.lookup_scan(&window, max_words))
-        else {
+        let Some(result) = self.dict_reader.as_ref().and_then(|r| {
+            r.lookup_scan(&window, max_words)
+                .or_else(|| r.lookup_term(trimmed))
+        }) else {
             self.toast_info(
                 "No dictionary entry",
                 trimmed.chars().take(60).collect::<String>(),
