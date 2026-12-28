@@ -11,48 +11,93 @@ use leaf_core::render::WorkerEvent;
 
 use super::Message;
 
-/// SIGINT/SIGTERM watcher: a signal(2) handler flips an atomic flag and a poll thread
-/// forwards it as a WorkerEvent so the app flushes state and exits via the normal quit path.
+/// SIGINT/SIGTERM/SIGHUP watcher using a POSIX self-pipe: zero idle polling.
+/// First signal writes one byte to wake the watcher thread, which forwards
+/// `WorkerEvent::SignalQuit` so the app flushes state and exits cleanly.
+/// Second signal while a (possibly hung) flush runs exits immediately via `_exit`.
 static SIGNAL_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SIGNAL_WRITE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
-#[allow(unsafe_code)] // _exit is async-signal-safe; see below
-extern "C" fn leaf_signal_handler(_sig: i32) {
-    // Second signal while a (possibly hung) flush runs: exit immediately via the
-    // async-signal-safe _exit instead of requiring SIGKILL.
+#[allow(unsafe_code)] // Only async-signal-safe syscalls (`write`, `_exit`) are called here.
+extern "C" fn leaf_signal_handler(sig: i32) {
+    unsafe extern "C" {
+        fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
+        fn _exit(status: i32) -> !;
+    }
     if SIGNAL_QUIT.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        unsafe extern "C" {
-            fn _exit(status: i32) -> !;
-        }
-        unsafe { _exit(130) }
+        let code = if sig > 0 && sig < 128 { 128 + sig } else { 130 };
+        unsafe { _exit(code) }
+    }
+    let fd = SIGNAL_WRITE_FD.load(std::sync::atomic::Ordering::SeqCst);
+    if fd >= 0 {
+        let byte: u8 = sig.clamp(0, u8::MAX as i32) as u8;
+        let _ = unsafe { write(fd, (&byte as *const u8).cast(), 1) };
     }
 }
 
-#[allow(unsafe_code)] // SAFETY argument on the block below
+#[allow(unsafe_code)] // SAFETY arguments documented on each block below.
 pub(super) fn install_signal_watcher(tx: futures::channel::mpsc::Sender<WorkerEvent>) {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
-        // SAFETY: signal(2) with a handler that only touches an atomic flag is async-signal-safe.
+        unsafe extern "C" {
+            fn pipe(fds: *mut i32) -> i32;
+            fn read(fd: i32, buf: *mut std::ffi::c_void, count: usize) -> isize;
+            fn close(fd: i32) -> i32;
+            fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+        }
+        let mut fds = [-1i32; 2];
+        // SAFETY: `fds` is a valid writable 2-element i32 buffer.
+        if unsafe { pipe(fds.as_mut_ptr()) } != 0 {
+            tracing::error!("failed to create signal self-pipe; signal flush-and-exit disabled");
+            return;
+        }
+        let (read_fd, write_fd) = (fds[0], fds[1]);
+        SIGNAL_WRITE_FD.store(write_fd, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: `leaf_signal_handler` only touches atomics, `write(2)`, and `_exit(2)`.
         unsafe {
-            unsafe extern "C" {
-                fn signal(signum: i32, handler: usize) -> usize;
-            }
-            signal(2, leaf_signal_handler as *const () as usize); // SIGINT
-            signal(15, leaf_signal_handler as *const () as usize); // SIGTERM
+            signal(1, leaf_signal_handler); // SIGHUP
+            signal(2, leaf_signal_handler); // SIGINT
+            signal(15, leaf_signal_handler); // SIGTERM
         }
         std::thread::Builder::new()
             .name("leaf-signal-watcher".to_owned())
             .spawn(move || {
+                let mut byte = 0u8;
                 loop {
-                    if SIGNAL_QUIT.load(std::sync::atomic::Ordering::SeqCst) {
-                        tracing::info!("signal watcher detected quit signal; forwarding SignalQuit");
+                    // SAFETY: `read_fd` is owned exclusively by this thread; `byte` is valid.
+                    let n = unsafe { read(read_fd, (&mut byte as *mut u8).cast(), 1) };
+                    if n > 0 {
+                        tracing::info!(
+                            sig = byte,
+                            "signal watcher received quit signal; forwarding SignalQuit"
+                        );
                         leaf_core::render::pool::send_event(&tx, WorkerEvent::SignalQuit);
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if n == 0 {
+                        break;
+                    }
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        if SIGNAL_QUIT.load(std::sync::atomic::Ordering::SeqCst) {
+                            leaf_core::render::pool::send_event(&tx, WorkerEvent::SignalQuit);
+                            break;
+                        }
+                        continue;
+                    }
+                    tracing::warn!(%err, "signal self-pipe read failed");
+                    break;
                 }
+                // SAFETY: closing the read end owned by this thread.
+                let _ = unsafe { close(read_fd) };
             })
             .map_err(|e| {
-                tracing::error!(%e, "failed to spawn signal watcher; SIGINT/SIGTERM flush-and-exit disabled");
+                tracing::error!(%e, "failed to spawn signal watcher; signal flush-and-exit disabled");
+                SIGNAL_WRITE_FD.store(-1, std::sync::atomic::Ordering::SeqCst);
+                unsafe {
+                    let _ = close(read_fd);
+                    let _ = close(write_fd);
+                }
             })
             .ok();
     });

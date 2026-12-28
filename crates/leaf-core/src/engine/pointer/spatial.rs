@@ -157,39 +157,39 @@ impl AppState {
         let format = buffer.format;
         let mu_idx = buffer.mupdf_page_index(page_idx as usize);
         let epub_cfg = self.config.raw.epub.clone();
-
-        match rasterize_page_region_png(
-            &path,
-            format,
-            &epub_cfg,
-            &self.passwords,
-            mu_idx,
-            [nx0.min(nx1), ny0.min(ny1), nx0.max(nx1), ny0.max(ny1)],
-            crate::config::constants::REGION_COPY_DPI,
-            crate::config::constants::REGION_COPY_MAX_EDGE,
-        ) {
-            Ok(crop_path) => {
-                tracing::info!(path = %crop_path.display(), page = page_idx + 1, "rasterized region crop PNG");
-                let target_pipe = reg.pipe_name.or_else(|| {
-                    if self.config.raw.pipes.contains_key("ocr") {
-                        Some("ocr".to_owned())
-                    } else if self.config.raw.pipes.len() == 1 {
-                        self.config.raw.pipes.keys().next().cloned()
-                    } else {
-                        None
-                    }
-                });
-                if let Some(pipe_name) = target_pipe {
-                    self.pipe.region_output_override = output_override;
-                    self.launch_pipe(&pipe_name, Some(crop_path));
-                } else {
-                    self.toast_ok("Region captured", crop_path.display().to_string());
-                }
+        let passwords = self.passwords.clone();
+        let target_pipe = reg.pipe_name.or_else(|| {
+            if self.config.raw.pipes.contains_key("ocr") {
+                Some("ocr".to_owned())
+            } else if self.config.raw.pipes.len() == 1 {
+                self.config.raw.pipes.keys().next().cloned()
+            } else {
+                None
             }
-            Err(err) => {
-                tracing::error!(path = %path.display(), page = page_idx + 1, %err, "rasterize_page_region_png failed");
-                self.toast_error("Region crop failed", err.to_string());
-            }
-        }
+        });
+        let rect = [nx0.min(nx1), ny0.min(ny1), nx0.max(nx1), ny0.max(ny1)];
+        let tx = self.worker_events_tx.clone();
+        crate::render::pool::spawn_named("leaf-region-crop", move || {
+            let result = rasterize_page_region_png(
+                &path,
+                format,
+                &epub_cfg,
+                &passwords,
+                mu_idx,
+                rect,
+                crate::config::constants::REGION_COPY_DPI,
+                crate::config::constants::REGION_COPY_MAX_EDGE,
+            )
+            .map_err(|e| e.to_string());
+            crate::render::pool::send_event(
+                &tx,
+                crate::render::WorkerEvent::RegionCropReady {
+                    pipe_name: target_pipe,
+                    output_override,
+                    source_page: page_idx,
+                    result,
+                },
+            );
+        });
     }
 }

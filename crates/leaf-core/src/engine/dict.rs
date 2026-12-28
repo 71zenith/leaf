@@ -595,46 +595,62 @@ impl AppState {
     }
 
     pub(super) fn cmd_toggle_dict(&mut self, title: &str) {
-        let t = title.trim();
+        let t = title.trim().to_owned();
         if t.is_empty() {
             self.toast_warn("Usage: :dict.toggle <title>", "");
             return;
         }
         let db = self.xdg.dicts_db();
-        match toggle_dictionary(&db, t) {
-            Ok(enabled) => {
-                tracing::info!(title = t, enabled, "toggled dictionary");
-                self.reopen_dict_reader();
-                self.toast_ok(
-                    "Dictionary updated",
-                    format!("\"{t}\" {}", if enabled { "enabled" } else { "disabled" }),
-                );
-            }
-            Err(err) => {
-                tracing::warn!(title = t, %err, "failed to toggle dictionary");
-                self.toast_error("Toggle failed", err);
-            }
-        }
+        let tx = self.worker_events_tx.clone();
+        crate::render::pool::spawn_named("leaf-dict-manage", move || {
+            let ev = match toggle_dictionary(&db, &t) {
+                Ok(enabled) => {
+                    tracing::info!(title = %t, enabled, "toggled dictionary");
+                    WorkerEvent::DictUpdated {
+                        title: "Dictionary updated".to_owned(),
+                        message: format!(
+                            "\"{t}\" {}",
+                            if enabled { "enabled" } else { "disabled" }
+                        ),
+                        error: None,
+                    }
+                }
+                Err(err) => WorkerEvent::DictUpdated {
+                    title: "Toggle failed".to_owned(),
+                    message: String::new(),
+                    error: Some(err),
+                },
+            };
+            crate::render::pool::send_event(&tx, ev);
+        });
     }
 
     pub(super) fn cmd_remove_dict(&mut self, title: &str) {
-        let t = title.trim();
+        let t = title.trim().to_owned();
         if t.is_empty() {
             self.toast_warn("Usage: :dict.remove <title>", "");
             return;
         }
         let db = self.xdg.dicts_db();
-        match remove_dictionary(&db, t) {
-            Ok(()) => {
-                tracing::info!(title = t, "removed dictionary");
-                self.reopen_dict_reader();
-                self.toast_ok("Dictionary removed", t.to_owned());
-            }
-            Err(err) => {
-                tracing::warn!(title = t, %err, "failed to remove dictionary");
-                self.toast_error("Remove failed", err);
-            }
-        }
+        let tx = self.worker_events_tx.clone();
+        crate::render::pool::spawn_named("leaf-dict-manage", move || {
+            let ev = match remove_dictionary(&db, &t) {
+                Ok(()) => {
+                    tracing::info!(title = %t, "removed dictionary");
+                    WorkerEvent::DictUpdated {
+                        title: "Dictionary removed".to_owned(),
+                        message: t,
+                        error: None,
+                    }
+                }
+                Err(err) => WorkerEvent::DictUpdated {
+                    title: "Remove failed".to_owned(),
+                    message: String::new(),
+                    error: Some(err),
+                },
+            };
+            crate::render::pool::send_event(&tx, ev);
+        });
     }
 
     pub(super) fn cmd_priority_dict(&mut self, args: &[String]) {
@@ -648,20 +664,25 @@ impl AppState {
         };
         let title = args[..args.len() - 1].join(" ");
         let db = self.xdg.dicts_db();
-        match set_dictionary_priority(&db, &title, prio) {
-            Ok(()) => {
-                tracing::info!(title = %title, priority = prio, "updated dictionary priority");
-                self.reopen_dict_reader();
-                self.toast_ok(
-                    "Priority updated",
-                    format!("\"{title}\" priority set to {prio}"),
-                );
-            }
-            Err(err) => {
-                tracing::warn!(title = %title, priority = prio, %err, "failed to update dictionary priority");
-                self.toast_error("Priority update failed", err);
-            }
-        }
+        let tx = self.worker_events_tx.clone();
+        crate::render::pool::spawn_named("leaf-dict-manage", move || {
+            let ev = match set_dictionary_priority(&db, &title, prio) {
+                Ok(()) => {
+                    tracing::info!(title = %title, priority = prio, "updated dictionary priority");
+                    WorkerEvent::DictUpdated {
+                        title: "Priority updated".to_owned(),
+                        message: format!("\"{title}\" priority set to {prio}"),
+                        error: None,
+                    }
+                }
+                Err(err) => WorkerEvent::DictUpdated {
+                    title: "Priority update failed".to_owned(),
+                    message: String::new(),
+                    error: Some(err),
+                },
+            };
+            crate::render::pool::send_event(&tx, ev);
+        });
     }
 
     /// Enter region-select to OCR a cropped area and feed the text into the

@@ -118,6 +118,17 @@ pub enum WorkerEvent {
     DictImportFinished {
         results: Vec<std::result::Result<ImportedDictSummary, String>>,
     },
+    DictUpdated {
+        title: String,
+        message: String,
+        error: Option<String>,
+    },
+    RegionCropReady {
+        pipe_name: Option<String>,
+        output_override: Option<String>,
+        source_page: u32,
+        result: std::result::Result<PathBuf, String>,
+    },
     /// Off-thread text + links from Worker 0's open EPUB handle, sent right after a
     /// visible tile renders so hover/visual/TTS never lay out the EPUB on the main thread.
     PageMetadataReady {

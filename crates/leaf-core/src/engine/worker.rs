@@ -581,6 +581,39 @@ impl AppState {
                     self.refresh_settings_menu();
                 }
             }
+            WorkerEvent::DictUpdated {
+                title,
+                message,
+                error,
+            } => {
+                if let Some(err) = error {
+                    tracing::warn!(%title, %err, "dictionary update failed");
+                    self.toast_error(title, err);
+                } else {
+                    self.reopen_dict_reader();
+                    self.toast_ok(title, message);
+                }
+            }
+            WorkerEvent::RegionCropReady {
+                pipe_name,
+                output_override,
+                source_page,
+                result,
+            } => match result {
+                Ok(crop_path) => {
+                    tracing::info!(path = %crop_path.display(), page = source_page + 1, "rasterized region crop PNG");
+                    if let Some(pipe) = pipe_name {
+                        self.pipe.region_output_override = output_override;
+                        self.launch_pipe(&pipe, Some(crop_path));
+                    } else {
+                        self.toast_ok("Region captured", crop_path.display().to_string());
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(page = source_page + 1, %err, "rasterize_page_region_png failed");
+                    self.toast_error("Region crop failed", err);
+                }
+            },
             WorkerEvent::RemoteDocumentReady {
                 url,
                 path,
