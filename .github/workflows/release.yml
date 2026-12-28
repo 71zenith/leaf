@@ -28,10 +28,63 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Package Linux tarball
         run: |
-          cargo build --release --locked
-          cp target/release/leaf "leaf-${GITHUB_REF_NAME}-x86_64-linux"
-          sha256sum "leaf-${GITHUB_REF_NAME}-x86_64-linux" > "leaf-${GITHUB_REF_NAME}-x86_64-linux.sha256"
+          PKG="leaf-${GITHUB_REF_NAME}-x86_64-linux"
+          mkdir -p "${PKG}/bin" \
+            "${PKG}/share/applications" \
+            "${PKG}/share/icons/hicolor/scalable/apps" \
+            "${PKG}/share/icons/hicolor/256x256/apps"
+          install -Dm755 target/release/leaf "${PKG}/bin/leaf"
+          install -Dm644 assets/leaf.desktop "${PKG}/share/applications/leaf.desktop"
+          install -Dm644 assets/leaf.svg "${PKG}/share/icons/hicolor/scalable/apps/leaf.svg"
+          if [[ -f assets/leaf.png ]]; then
+            install -Dm644 assets/leaf.png "${PKG}/share/icons/hicolor/256x256/apps/leaf.png"
+          fi
+          for f in README.md CHANGELOG.md LICENSE; do
+            if [[ -f "$f" ]]; then
+              install -Dm644 "$f" "${PKG}/${f}"
+            fi
+          done
+          tar -czf "${PKG}.tar.gz" "${PKG}"
+
+      - name: Build AppImage
+        run: |
+          APPDIR="AppDir"
+          mkdir -p "${APPDIR}/usr/bin" \
+            "${APPDIR}/usr/share/applications" \
+            "${APPDIR}/usr/share/icons/hicolor/scalable/apps" \
+            "${APPDIR}/usr/share/icons/hicolor/256x256/apps"
+          install -Dm755 target/release/leaf "${APPDIR}/usr/bin/leaf"
+          install -Dm644 assets/leaf.desktop "${APPDIR}/leaf.desktop"
+          install -Dm644 assets/leaf.desktop "${APPDIR}/usr/share/applications/leaf.desktop"
+          install -Dm644 assets/leaf.svg "${APPDIR}/leaf.svg"
+          install -Dm644 assets/leaf.svg "${APPDIR}/usr/share/icons/hicolor/scalable/apps/leaf.svg"
+          if [[ -f assets/leaf.png ]]; then
+            install -Dm644 assets/leaf.png "${APPDIR}/leaf.png"
+            install -Dm644 assets/leaf.png "${APPDIR}/usr/share/icons/hicolor/256x256/apps/leaf.png"
+          fi
+          cat <<'EOF' > "${APPDIR}/AppRun"
+          #!/usr/bin/env bash
+          set -euo pipefail
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "${HERE}/usr/bin/leaf" "$@"
+          EOF
+          chmod 755 "${APPDIR}/AppRun"
+
+          curl -fsSL -o appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run "${APPDIR}" "leaf-${GITHUB_REF_NAME}-x86_64.AppImage"
+
+      - name: Generate checksums
+        run: |
+          sha256sum \
+            "leaf-${GITHUB_REF_NAME}-x86_64-linux.tar.gz" \
+            "leaf-${GITHUB_REF_NAME}-x86_64.AppImage" \
+            > SHA256SUMS.txt
 
       - name: Extract changelog notes
         id: notes
@@ -47,5 +100,6 @@ jobs:
         with:
           body_path: release_notes.md
           files: |
-            leaf-${{ github.ref_name }}-x86_64-linux
-            leaf-${{ github.ref_name }}-x86_64-linux.sha256
+            leaf-${{ github.ref_name }}-x86_64-linux.tar.gz
+            leaf-${{ github.ref_name }}-x86_64.AppImage
+            SHA256SUMS.txt
