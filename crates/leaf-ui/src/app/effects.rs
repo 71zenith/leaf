@@ -72,6 +72,11 @@ impl LeafApp {
                     tasks.push(iced::exit());
                 }
                 EngineEffect::OpenFileDialog => {
+                    if self.file_dialog_open {
+                        tracing::debug!("file dialog already open; ignoring duplicate request");
+                        continue;
+                    }
+                    self.file_dialog_open = true;
                     tracing::debug!("opening native file dialog");
                     tasks.push(Task::perform(
                         async move {

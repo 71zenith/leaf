@@ -288,9 +288,7 @@ impl super::LeafApp {
                     if let Ok(canon_tmp) = std::fs::canonicalize(std::env::temp_dir()) {
                         allowed_roots.push(canon_tmp);
                     }
-                    if let Ok(xdg) = leaf_core::config::XdgDirs::ensure_created()
-                        && let Ok(canon_cache) = std::fs::canonicalize(xdg.cache_dir)
-                    {
+                    if let Ok(canon_cache) = std::fs::canonicalize(&self.cache_dir) {
                         allowed_roots.push(canon_cache);
                     }
                     let deepest_canon = out_path

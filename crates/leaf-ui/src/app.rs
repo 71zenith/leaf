@@ -103,6 +103,7 @@ pub enum Message {
     IpcRequest(ipc_server::IpcEnvelope),
     IpcScreenshotCaptured(u64, window::Screenshot),
     IpcWaitIdleReady(u64),
+    ScaleFactorQueried(f32),
 }
 
 pub struct LeafApp {
@@ -116,6 +117,8 @@ pub struct LeafApp {
     ipc_rx_handle: Option<ipc_server::IpcStreamHandle>,
     ipc_socket_path: Option<PathBuf>,
     ipc_allow_unsafe: bool,
+    cache_dir: PathBuf,
+    file_dialog_open: bool,
     ipc_seq: u64,
     pending_ipc_screenshots: HashMap<u64, (PathBuf, serde_json::Value, ipc_server::IpcReplySlot)>,
     pending_ipc_idle: HashMap<u64, (serde_json::Value, ipc_server::IpcReplySlot)>,
@@ -295,6 +298,18 @@ impl LeafApp {
                 tracing::info!(?id, "WindowOpened message received");
                 if let Some(wid) = id {
                     self.window_id = Some(wid);
+                    return iced::window::scale_factor(wid).map(Message::ScaleFactorQueried);
+                }
+                Task::none()
+            }
+            Message::ScaleFactorQueried(factor) => {
+                if (self.engine.scale_factor() - factor).abs() > f32::EPSILON {
+                    tracing::debug!(factor, "initial window scale factor queried");
+                    self.engine.set_scale_factor(factor);
+                    self.refresh_themes();
+                    self.sync_pane_viewports();
+                    self.engine.stage_visible_gpu_tiles(false);
+                    return self.apply_effects();
                 }
                 Task::none()
             }
@@ -347,6 +362,7 @@ impl LeafApp {
                 self.apply_effects()
             }
             Message::OpenDialogResult(Some(p)) => {
+                self.file_dialog_open = false;
                 match self
                     .engine
                     .open_path_on_worker_in_slot(&p, self.engine.active_slot())
@@ -364,7 +380,10 @@ impl LeafApp {
                     }
                 }
             }
-            Message::OpenDialogResult(None) => Task::none(),
+            Message::OpenDialogResult(None) => {
+                self.file_dialog_open = false;
+                Task::none()
+            }
             Message::Timer(kind, seq) => match kind {
                 TimerKind::ResizeSettle => {
                     tracing::debug!(

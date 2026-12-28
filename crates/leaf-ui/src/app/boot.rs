@@ -45,6 +45,7 @@ impl LeafApp {
             "LeafApp::boot starting"
         );
         install_signal_watcher(tx.clone());
+        let cache_dir = xdg.cache_dir.clone();
         let mut engine = AppState::new(xdg, config, tx);
         let config_source = if cli.no_config {
             leaf_core::ConfigSource::NoConfig
@@ -152,6 +153,8 @@ impl LeafApp {
             ipc_rx_handle,
             ipc_socket_path,
             ipc_allow_unsafe,
+            cache_dir,
+            file_dialog_open: false,
             ipc_seq: 0,
             pending_ipc_screenshots: HashMap::new(),
             pending_ipc_idle: HashMap::new(),
