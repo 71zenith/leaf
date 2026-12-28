@@ -223,7 +223,7 @@ pub(crate) fn load_model(model_dir: &Path) -> Result<LoadedModel, String> {
     let tokenizer =
         SentencePieceTokenizer::from_base64(&assets.tokenizer).map_err(|e| e.to_string())?;
 
-    let env = super::shared_ort_env()?;
+    let env = super::shared_ort_env().map_err(|e| e.to_string())?;
     let session = ort::session::Session::builder(env)
         .map_err(|e| format!("ORT session builder failed: {e}"))?
         .with_intra_threads(2)

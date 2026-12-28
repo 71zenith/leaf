@@ -8,7 +8,8 @@ mod pocket_model;
 pub mod pocket_onnx;
 
 #[cfg(feature = "tts")]
-pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment, String> {
+pub(crate) fn shared_ort_env() -> crate::Result<&'static ort::environment::Environment> {
+    use crate::error::LeafError;
     static ENV: std::sync::Mutex<Option<&'static ort::environment::Environment>> =
         std::sync::Mutex::new(None);
     let mut guard = ENV.lock().expect("ORT env lock poisoned");
@@ -19,15 +20,15 @@ pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment,
         Some(dylib) => {
             tracing::info!(dylib = %std::path::Path::new(&dylib).display(), "initializing ORT from ORT_DYLIB_PATH");
             ort::init_from(dylib)
-                .map_err(|e| format!("failed to load ORT dylib: {e}"))?
+                .map_err(|e| LeafError::Tts(format!("failed to load ORT dylib: {e}")))?
                 .build()
-                .map_err(|e| format!("failed to init ORT environment: {e}"))
+                .map_err(|e| LeafError::Tts(format!("failed to init ORT environment: {e}")))
         }
         None => {
             tracing::info!("initializing default ORT environment");
             ort::init()
                 .build()
-                .map_err(|e| format!("failed to init ORT environment: {e}"))
+                .map_err(|e| LeafError::Tts(format!("failed to init ORT environment: {e}")))
         }
     };
     match init_res {
