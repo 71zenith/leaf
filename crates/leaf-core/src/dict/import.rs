@@ -261,12 +261,36 @@ fn read_capped_entry<R: Read>(entry: R, cap: u64, label: &str) -> Result<Vec<u8>
     Ok(bytes)
 }
 
-fn read_bank_json(
+struct CappedReader<R> {
+    inner: R,
+    read: u64,
+    cap: u64,
+}
+
+impl<R: Read> Read for CappedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read = self.read.saturating_add(n as u64);
+        if self.read > self.cap {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "entry exceeds size cap",
+            ));
+        }
+        Ok(n)
+    }
+}
+
+fn stream_bank_json<F>(
     archive: &mut ZipArchive<File>,
     bank_index: usize,
     bank_name: &str,
     total_bank_bytes: &mut u64,
-) -> Result<Vec<Value>> {
+    mut on_row: F,
+) -> Result<()>
+where
+    F: FnMut(Value) -> Result<()>,
+{
     let remaining = MAX_TOTAL_BANK_BYTES.saturating_sub(*total_bank_bytes);
     if remaining == 0 {
         return Err(dict_err("dictionary banks exceed total size cap"));
@@ -275,10 +299,63 @@ fn read_bank_json(
     let entry = archive
         .by_index(bank_index)
         .map_err(|e| dict_err(format!("failed reading {bank_name}: {e}")))?;
-    let bytes = read_capped_entry(entry, entry_cap, bank_name)?;
-    *total_bank_bytes = total_bank_bytes.saturating_add(bytes.len() as u64);
-    serde_json::from_slice(&bytes)
-        .map_err(|e| dict_err(format!("invalid JSON in {bank_name}: {e}")))
+    if entry.size() > entry_cap {
+        return Err(dict_err(format!(
+            "{bank_name} exceeds size cap ({} > {entry_cap} bytes)",
+            entry.size()
+        )));
+    }
+    let mut reader = std::io::BufReader::new(CappedReader {
+        inner: entry,
+        read: 0,
+        cap: entry_cap,
+    });
+
+    struct RowStreamVisitor<'a, F> {
+        on_row: &'a mut F,
+        row_err: &'a mut Option<LeafError>,
+    }
+
+    impl<'de, F> serde::de::Visitor<'de> for RowStreamVisitor<'_, F>
+    where
+        F: FnMut(Value) -> Result<()>,
+    {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a JSON array of Yomitan bank rows")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<(), A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            while let Some(row) = seq.next_element::<Value>()? {
+                if let Err(err) = (self.on_row)(row) {
+                    *self.row_err = Some(err);
+                    return Err(serde::de::Error::custom("row import aborted"));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut row_err: Option<LeafError> = None;
+    {
+        let mut de = serde_json::Deserializer::from_reader(&mut reader);
+        let visitor = RowStreamVisitor {
+            on_row: &mut on_row,
+            row_err: &mut row_err,
+        };
+        if let Err(err) = serde::Deserializer::deserialize_seq(&mut de, visitor) {
+            if let Some(re) = row_err.take() {
+                return Err(re);
+            }
+            return Err(dict_err(format!("invalid JSON in {bank_name}: {err}")));
+        }
+    }
+    *total_bank_bytes = total_bank_bytes.saturating_add(reader.into_inner().read);
+    Ok(())
 }
 
 fn open_writable_dicts(db_path: &Path) -> Result<Connection> {
@@ -409,50 +486,56 @@ pub fn import_yomitan_zip(db_path: &Path, zip_path: &Path) -> Result<ImportedDic
             .map_err(|e| dict_err(format!("prepare terms failed: {e}")))?;
 
         for (bank_idx, bank_name) in &term_banks {
-            let rows = read_bank_json(&mut archive, *bank_idx, bank_name, &mut total_bank_bytes)?;
-            seen_term_rows = seen_term_rows.saturating_add(rows.len());
-            if seen_term_rows > MAX_IMPORTED_ROWS {
-                return Err(dict_err("dictionary exceeds cumulative row cap"));
-            }
-            for row in rows {
-                let Some(arr) = row.as_array() else {
-                    continue;
-                };
-                if arr.len() < 6 {
-                    continue;
-                }
-                let expr = value_as_str(arr.first());
-                let expr_norm = normalize_expression(&expr);
-                if expr_norm.is_empty() {
-                    continue;
-                }
-                let reading = value_as_str(arr.get(1));
-                let def_tags = value_as_str(arr.get(2));
-                let rules = value_as_str(arr.get(3));
-                let score = arr
-                    .get(4)
-                    .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.round() as i64)))
-                    .unwrap_or(0);
-                let glossary_text = arr.get(5).map(flatten_glossary_field).unwrap_or_default();
-                let sequence = arr.get(6).and_then(Value::as_i64).unwrap_or(0);
-                let term_tags = value_as_str(arr.get(7));
+            stream_bank_json(
+                &mut archive,
+                *bank_idx,
+                bank_name,
+                &mut total_bank_bytes,
+                |row| {
+                    seen_term_rows = seen_term_rows.saturating_add(1);
+                    if seen_term_rows > MAX_IMPORTED_ROWS {
+                        return Err(dict_err("dictionary exceeds cumulative row cap"));
+                    }
+                    let Some(arr) = row.as_array() else {
+                        return Ok(());
+                    };
+                    if arr.len() < 6 {
+                        return Ok(());
+                    }
+                    let expr = value_as_str(arr.first());
+                    let expr_norm = normalize_expression(&expr);
+                    if expr_norm.is_empty() {
+                        return Ok(());
+                    }
+                    let reading = value_as_str(arr.get(1));
+                    let def_tags = value_as_str(arr.get(2));
+                    let rules = value_as_str(arr.get(3));
+                    let score = arr
+                        .get(4)
+                        .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f.round() as i64)))
+                        .unwrap_or(0);
+                    let glossary_text = arr.get(5).map(flatten_glossary_field).unwrap_or_default();
+                    let sequence = arr.get(6).and_then(Value::as_i64).unwrap_or(0);
+                    let term_tags = value_as_str(arr.get(7));
 
-                term_statement
-                    .execute(params![
-                        dict_id,
-                        expr,
-                        expr_norm,
-                        reading,
-                        def_tags,
-                        rules,
-                        score,
-                        glossary_text,
-                        sequence,
-                        term_tags,
-                    ])
-                    .map_err(|e| dict_err(format!("term insert failed: {e}")))?;
-                entry_count += 1;
-            }
+                    term_statement
+                        .execute(params![
+                            dict_id,
+                            expr,
+                            expr_norm,
+                            reading,
+                            def_tags,
+                            rules,
+                            score,
+                            glossary_text,
+                            sequence,
+                            term_tags,
+                        ])
+                        .map_err(|e| dict_err(format!("term insert failed: {e}")))?;
+                    entry_count += 1;
+                    Ok(())
+                },
+            )?;
         }
     }
 
@@ -465,32 +548,40 @@ pub fn import_yomitan_zip(db_path: &Path, zip_path: &Path) -> Result<ImportedDic
             )
             .map_err(|e| dict_err(format!("prepare term_meta failed: {e}")))?;
 
+        let mut seen_meta_rows = 0usize;
         for (bank_idx, bank_name) in &meta_banks {
-            let rows = read_bank_json(&mut archive, *bank_idx, bank_name, &mut total_bank_bytes)?;
-            if meta_count + rows.len() > MAX_IMPORTED_ROWS {
-                return Err(dict_err("dictionary meta banks exceed cumulative row cap"));
-            }
-            for row in rows {
-                let Some(arr) = row.as_array() else {
-                    continue;
-                };
-                if arr.len() < 3 {
-                    continue;
-                }
-                if arr.get(1).and_then(Value::as_str) != Some("freq") {
-                    continue;
-                }
-                let expr_norm = normalize_expression(&value_as_str(arr.first()));
-                if expr_norm.is_empty() {
-                    continue;
-                }
-                if let Some((display_value, rank)) = arr.get(2).and_then(extract_freq_meta) {
-                    meta_statement
-                        .execute(params![dict_id, expr_norm, display_value, rank])
-                        .map_err(|e| dict_err(format!("term_meta insert failed: {e}")))?;
-                    meta_count += 1;
-                }
-            }
+            stream_bank_json(
+                &mut archive,
+                *bank_idx,
+                bank_name,
+                &mut total_bank_bytes,
+                |row| {
+                    seen_meta_rows = seen_meta_rows.saturating_add(1);
+                    if seen_meta_rows > MAX_IMPORTED_ROWS {
+                        return Err(dict_err("dictionary meta banks exceed cumulative row cap"));
+                    }
+                    let Some(arr) = row.as_array() else {
+                        return Ok(());
+                    };
+                    if arr.len() < 3 {
+                        return Ok(());
+                    }
+                    if arr.get(1).and_then(Value::as_str) != Some("freq") {
+                        return Ok(());
+                    }
+                    let expr_norm = normalize_expression(&value_as_str(arr.first()));
+                    if expr_norm.is_empty() {
+                        return Ok(());
+                    }
+                    if let Some((display_value, rank)) = arr.get(2).and_then(extract_freq_meta) {
+                        meta_statement
+                            .execute(params![dict_id, expr_norm, display_value, rank])
+                            .map_err(|e| dict_err(format!("term_meta insert failed: {e}")))?;
+                        meta_count += 1;
+                    }
+                    Ok(())
+                },
+            )?;
         }
     }
 

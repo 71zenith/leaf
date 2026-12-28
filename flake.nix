@@ -111,6 +111,9 @@
             clippy
             rustfmt
             rust-analyzer
+            cargo-audit
+            cargo-deny
+            cargo-fuzz
 
             # Build tools probed by build scripts (mupdf-sys runs GNU make,
             # bindgen via libclang, several crates via pkg-config)
