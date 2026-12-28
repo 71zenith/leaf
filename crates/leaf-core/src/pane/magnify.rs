@@ -273,4 +273,25 @@ mod tests {
         assert!(!magnify.keyboard_reticle);
         assert_eq!(magnify.center_pane_pos.0, 509.0);
     }
+
+    #[test]
+    fn lens_rect_handles_ulp_boundary_and_inverted_zoom_limits() {
+        let magnify = MagnifyState::centered_in(
+            256.0,
+            256.0,
+            Some((128.0, 128.0)),
+            2.0,
+            (240.000_02_f32, 240.000_02_f32),
+            MagnifyLimits {
+                min_zoom: 6.0,
+                max_zoom: 1.5,
+                jitter_px: 8.0,
+                box_min: (240.000_02_f32, 240.000_02_f32),
+                box_max: (720.0, 540.0),
+            },
+        );
+        let rect = magnify.lens_rect_in_pane(256.0, 256.0);
+        assert!(rect.iter().all(|v| v.is_finite()));
+        assert!((1.5..=6.0).contains(&magnify.zoom_factor));
+    }
 }

@@ -1076,6 +1076,24 @@ pub fn extract_page_links_from_doc(
 }
 
 pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    if width == 0 || height == 0 {
+        return Err(LeafError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "rgba dimensions must be non-zero",
+        )));
+    }
+    let w_i32 = i32::try_from(width).map_err(|_| {
+        LeafError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "rgba width exceeds i32::MAX",
+        ))
+    })?;
+    let h_i32 = i32::try_from(height).map_err(|_| {
+        LeafError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "rgba height exceeds i32::MAX",
+        ))
+    })?;
     let row_bytes = (width as usize).checked_mul(4).ok_or_else(|| {
         LeafError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1095,7 +1113,7 @@ pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resul
         )));
     }
     let colorspace = Colorspace::device_rgb();
-    let mut pixmap = Pixmap::new_with_w_h(&colorspace, width as i32, height as i32, true)?;
+    let mut pixmap = Pixmap::new_with_w_h(&colorspace, w_i32, h_i32, true)?;
     let stride = pixmap.stride().max(0) as usize;
     let dst = pixmap.samples_mut();
     copy_strided_rows(dst, stride, rgba, row_bytes, row_bytes, height as usize);

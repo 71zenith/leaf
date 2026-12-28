@@ -921,4 +921,19 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&file).expect("read"), b"keep-me");
     }
+
+    #[test]
+    fn read_bounded_line_rejects_oversized_payload() {
+        let payload = vec![b'a'; 128];
+        let mut cursor = std::io::Cursor::new(payload);
+        let mut out = String::new();
+        let err = read_bounded_line(&mut cursor, 64, &mut out).expect_err("must reject long line");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(out.is_empty());
+
+        let mut ok_cursor = std::io::Cursor::new(b"hello\n");
+        let n = read_bounded_line(&mut ok_cursor, 64, &mut out).expect("short line ok");
+        assert_eq!(n, 6);
+        assert_eq!(out, "hello\n");
+    }
 }

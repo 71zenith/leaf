@@ -444,6 +444,8 @@ impl Pipeline for ViewportPipeline {
         }
         self.solid_staging.clear();
         self.page_staging.clear();
+        self.texture_pool.clear();
+        self.texture_pool_count = 0;
         tracing::debug!(
             textures = self.textures.len(),
             pooled = self.texture_pool_count,

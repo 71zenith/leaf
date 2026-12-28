@@ -225,6 +225,7 @@ impl super::LeafApp {
             tracing::debug_span!("ipc.request", method = %env.request.method, id = %env.request.id)
                 .entered();
         tracing::debug!(id = %env.request.id, method = %env.request.method, "handling IPC request");
+        let prev_font_path = self.engine.config().raw.theme.font_path.clone();
         if let Some(mut resp) =
             leaf_core::ipc::dispatch_core_rpc(&mut self.engine, &env.request, self.ipc_allow_unsafe)
         {
@@ -239,11 +240,7 @@ impl super::LeafApp {
                     serde_json::json!([self.window_size.width, self.window_size.height]),
                 );
             }
-            self.refresh_themes();
-            self.sync_pane_viewports();
-            self.engine.stage_visible_gpu_tiles(false);
-            let task = self.apply_effects();
-            let task = self.focus_picker_if_open(task);
+            let task = self.finish_engine_step(prev_font_path);
             env.respond(resp);
             return task;
         }
@@ -284,18 +281,29 @@ impl super::LeafApp {
                 let seq = self.ipc_seq;
                 let out_path = leaf_core::expand_tilde(&PathBuf::from(path_str));
                 if !self.ipc_allow_unsafe {
-                    let is_symlink = std::fs::symlink_metadata(&out_path)
-                        .is_ok_and(|m| m.file_type().is_symlink());
-                    let mut allowed_roots = vec![std::env::temp_dir()];
-                    if let Ok(xdg) = leaf_core::config::XdgDirs::ensure_created() {
-                        allowed_roots.push(xdg.cache_dir);
+                    let has_symlink = out_path.ancestors().any(|anc| {
+                        std::fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink())
+                    });
+                    let mut allowed_roots = Vec::new();
+                    if let Ok(canon_tmp) = std::fs::canonicalize(std::env::temp_dir()) {
+                        allowed_roots.push(canon_tmp);
                     }
+                    if let Ok(xdg) = leaf_core::config::XdgDirs::ensure_created()
+                        && let Ok(canon_cache) = std::fs::canonicalize(xdg.cache_dir)
+                    {
+                        allowed_roots.push(canon_cache);
+                    }
+                    let deepest_canon = out_path
+                        .ancestors()
+                        .find_map(|anc| std::fs::canonicalize(anc).ok());
                     let in_allowed_root = out_path.is_absolute()
                         && !out_path
                             .components()
                             .any(|c| matches!(c, std::path::Component::ParentDir))
-                        && allowed_roots.iter().any(|root| out_path.starts_with(root));
-                    if is_symlink || !in_allowed_root {
+                        && deepest_canon.is_some_and(|canon| {
+                            allowed_roots.iter().any(|root| canon.starts_with(root))
+                        });
+                    if has_symlink || !in_allowed_root {
                         tracing::warn!(
                             path = %out_path.display(),
                             "blocked render.screenshot outside temp/cache dir without --ipc-allow-unsafe"

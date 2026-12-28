@@ -552,12 +552,38 @@ impl LeafApp {
             Message::IpcRequest(env) => self.handle_ipc_request(env),
             Message::IpcScreenshotCaptured(seq, shot) => {
                 if let Some((out_path, id, reply)) = self.pending_ipc_screenshots.remove(&seq) {
+                    const MAX_CONCURRENT_SCREENSHOTS: usize = 4;
+                    static ACTIVE_SCREENSHOTS: std::sync::atomic::AtomicUsize =
+                        std::sync::atomic::AtomicUsize::new(0);
+                    struct ShotGuard;
+                    impl Drop for ShotGuard {
+                        fn drop(&mut self) {
+                            ACTIVE_SCREENSHOTS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                        }
+                    }
+                    if ACTIVE_SCREENSHOTS.fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                        >= MAX_CONCURRENT_SCREENSHOTS
+                    {
+                        ACTIVE_SCREENSHOTS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                        let _ = Self::send_ipc_reply(
+                            reply,
+                            leaf_core::ipc::IpcResponse::err(
+                                id,
+                                -32000,
+                                "too many concurrent screenshot writes",
+                            ),
+                        );
+                        return Task::none();
+                    }
                     let width = shot.size.width;
                     let height = shot.size.height;
                     let rgba = shot.rgba;
-                    std::thread::Builder::new()
+                    let reply_for_err = reply.clone();
+                    let id_for_err = id.clone();
+                    if let Err(err) = std::thread::Builder::new()
                         .name("leaf-ipc-screenshot".to_owned())
                         .spawn(move || {
+                            let _guard = ShotGuard;
                             if let Some(parent) = out_path.parent()
                                 && let Err(err) = std::fs::create_dir_all(parent)
                             {
@@ -567,43 +593,51 @@ impl LeafApp {
                                     "failed to create IPC screenshot parent directory"
                                 );
                             }
-                            let resp =
-                                match leaf_core::buffer::save_rgba_png(&out_path, width, height, &rgba)
-                                {
-                                    Ok(()) => {
-                                        tracing::info!(
-                                            path = %out_path.display(),
-                                            width,
-                                            height,
-                                            "IPC screenshot saved"
-                                        );
-                                        leaf_core::ipc::IpcResponse::ok(
-                                            id,
-                                            serde_json::json!({
-                                                "ok": true,
-                                                "path": out_path.display().to_string(),
-                                                "width": width,
-                                                "height": height,
-                                            }),
-                                        )
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(
-                                            path = %out_path.display(),
-                                            %err,
-                                            "failed to save IPC screenshot"
-                                        );
-                                        leaf_core::ipc::IpcResponse::err(id, -32603, err.to_string())
-                                    }
-                                };
+                            let resp = match leaf_core::buffer::save_rgba_png(
+                                &out_path, width, height, &rgba,
+                            ) {
+                                Ok(()) => {
+                                    tracing::info!(
+                                        path = %out_path.display(),
+                                        width,
+                                        height,
+                                        "IPC screenshot saved"
+                                    );
+                                    leaf_core::ipc::IpcResponse::ok(
+                                        id,
+                                        serde_json::json!({
+                                            "ok": true,
+                                            "path": out_path.display().to_string(),
+                                            "width": width,
+                                            "height": height,
+                                        }),
+                                    )
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        path = %out_path.display(),
+                                        %err,
+                                        "failed to save IPC screenshot"
+                                    );
+                                    leaf_core::ipc::IpcResponse::err(id, -32603, err.to_string())
+                                }
+                            };
                             if !Self::send_ipc_reply(reply, resp) {
                                 tracing::warn!(seq, "IPC screenshot reply receiver dropped");
                             }
                         })
-                        .map_err(|err| {
-                            tracing::error!(seq, %err, "failed to spawn IPC screenshot writer thread");
-                        })
-                        .ok();
+                    {
+                        ACTIVE_SCREENSHOTS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                        tracing::error!(seq, %err, "failed to spawn IPC screenshot writer thread");
+                        let _ = Self::send_ipc_reply(
+                            reply_for_err,
+                            leaf_core::ipc::IpcResponse::err(
+                                id_for_err,
+                                -32603,
+                                format!("failed to spawn screenshot writer: {err}"),
+                            ),
+                        );
+                    }
                 }
                 Task::none()
             }

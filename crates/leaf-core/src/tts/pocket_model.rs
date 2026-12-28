@@ -50,20 +50,29 @@ struct KvCache {
     shape: [usize; 5], // [layers, 2, 1, heads, head_dim]
 }
 
+const MAX_KV_CACHE_ELEMENTS: usize = 64 * 1024 * 1024;
+
 impl KvCache {
-    fn new(layers: usize, heads: usize, head_dim: usize, cap: usize) -> Self {
+    fn new(layers: usize, heads: usize, head_dim: usize, cap: usize) -> Result<Self, String> {
         let entry_size = layers
             .checked_mul(2)
             .and_then(|v| v.checked_mul(heads))
             .and_then(|v| v.checked_mul(head_dim))
-            .unwrap_or(0);
-        let total = cap.checked_mul(entry_size).unwrap_or(0);
-        Self {
+            .ok_or_else(|| "KvCache entry size overflow".to_owned())?;
+        let total = cap
+            .checked_mul(entry_size)
+            .ok_or_else(|| "KvCache total size overflow".to_owned())?;
+        if total > MAX_KV_CACHE_ELEMENTS {
+            return Err(format!(
+                "KvCache size {total} exceeds cap {MAX_KV_CACHE_ELEMENTS}"
+            ));
+        }
+        Ok(Self {
             buf: vec![0.0; total],
             entry_size,
             len: 0,
             shape: [layers, 2, 1, heads, head_dim],
-        }
+        })
     }
 
     fn append(&mut self, values: &[f32]) {
@@ -376,19 +385,28 @@ impl LoadedModel {
                     cond.len()
                 ));
             }
-            let flow_kv = KvCache::new(cfg.flow_layers, cfg.flow_heads, cfg.flow_head_dim, seq + 1);
+            let flow_kv = KvCache::new(
+                cfg.flow_layers,
+                cfg.flow_heads,
+                cfg.flow_head_dim,
+                seq.checked_add(1)
+                    .ok_or_else(|| "flow_kv capacity overflow".to_owned())?,
+            )?;
             let mimi_kv = KvCache::new(
                 cfg.mimi_layers,
                 cfg.mimi_heads,
                 cfg.mimi_head_dim,
                 cfg.mimi_kv_len,
-            );
+            )?;
+            let latent_elems = seq
+                .checked_mul(cfg.latent_dim)
+                .ok_or_else(|| "TTS voice latent overflow".to_owned())?;
             let inputs = step_inputs(
                 &self.input_names,
                 cfg,
                 StepInputs {
                     tokens: vec![0i64; seq],
-                    latent: vec![0.0f32; seq * cfg.latent_dim],
+                    latent: vec![0.0f32; latent_elems],
                     is_bos: vec![0.0f32; seq],
                     cond,
                     gates: &GATE_COND,
@@ -417,8 +435,10 @@ impl LoadedModel {
             self.config.flow_layers,
             self.config.flow_heads,
             self.config.flow_head_dim,
-            length + 256,
-        );
+            length
+                .checked_add(256)
+                .ok_or_else(|| "flow_kv capacity overflow".to_owned())?,
+        )?;
         cache.append(&values);
         Ok((cache, length))
     }
@@ -464,23 +484,29 @@ impl LoadedModel {
 
         let (mut flow_kv, _voice_len) = self.prefilled_voice(voice)?;
         let cfg = &self.config;
-        let mut mimi_kv = KvCache::new(
-            cfg.mimi_layers,
-            cfg.mimi_heads,
-            cfg.mimi_head_dim,
-            cfg.mimi_kv_len + max_frames * cfg.mimi_steps_per_latent,
-        );
+        let mimi_cap = max_frames
+            .checked_mul(cfg.mimi_steps_per_latent)
+            .and_then(|v| v.checked_add(cfg.mimi_kv_len))
+            .ok_or_else(|| "mimi_kv capacity overflow".to_owned())?;
+        let mut mimi_kv =
+            KvCache::new(cfg.mimi_layers, cfg.mimi_heads, cfg.mimi_head_dim, mimi_cap)?;
         let mut mimi_conv = vec![0.0f32; cfg.conv_state_size];
         let mut mimi_offset = 0i64;
 
+        let latent_elems = tok_len
+            .checked_mul(cfg.latent_dim)
+            .ok_or_else(|| "TTS latent buffer overflow".to_owned())?;
+        let cond_elems = tok_len
+            .checked_mul(cfg.model_dim)
+            .ok_or_else(|| "TTS cond buffer overflow".to_owned())?;
         let text_inputs = step_inputs(
             &self.input_names,
             cfg,
             StepInputs {
                 tokens,
-                latent: vec![0.0f32; tok_len * cfg.latent_dim],
+                latent: vec![0.0f32; latent_elems],
                 is_bos: vec![0.0f32; tok_len],
-                cond: vec![0.0f32; tok_len * cfg.model_dim],
+                cond: vec![0.0f32; cond_elems],
                 gates: &GATE_TEXT,
                 noise: vec![0.0f32; cfg.latent_dim],
                 seq_len: tok_len,

@@ -330,6 +330,9 @@ impl LeafApp {
                     self.engine.handle_page_map_wheel(dy_rows);
                     return Task::batch([cursor_task, self.apply_effects()]);
                 }
+                if status == iced::event::Status::Captured {
+                    return cursor_task;
+                }
                 let slot = self.slot_at_cursor();
                 let line_height_px = self.engine.config().raw.view.wheel_scroll_px;
                 let dy_px = match delta {

@@ -132,3 +132,44 @@ fn auto_scroll_and_cursor_hide_defaults_clamp() {
     assert_eq!(cfg.raw.view.auto_scroll_speed_px, 1000.0);
     assert_eq!(cfg.raw.view.auto_scroll_step_px, 1.0);
 }
+
+#[test]
+fn theme_name_rejects_traversal_and_trailing_slash() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let themes = dir.path().join("themes");
+    std::fs::create_dir_all(themes.join("foo")).expect("mkdir");
+    std::fs::write(dir.path().join("evil.toml"), "base00 = \"#ff0000\"\n").expect("write evil");
+    std::fs::write(themes.join("foo/.toml"), "base00 = \"#00ff00\"\n").expect("write nested");
+
+    for bad in ["../evil", "foo/", "foo/.", "", "/tmp/evil"] {
+        let toml = format!("[theme]\nname = \"{bad}\"\n");
+        let cfg = Config::from_toml_str(Some(&toml), Some(dir.path())).expect("config parses");
+        assert_eq!(
+            cfg.raw.theme.palette.base00,
+            Config::default().raw.theme.palette.base00,
+            "theme name {bad:?} must not load external/nested file"
+        );
+    }
+}
+
+#[test]
+fn expand_tilde_strips_extra_leading_slashes() {
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        assert_eq!(
+            expand_tilde(Path::new("~//etc/passwd")),
+            Path::new(&home).join("etc/passwd")
+        );
+        assert_eq!(expand_tilde(Path::new("~/")), Path::new(&home));
+    }
+}
+
+#[test]
+fn epub_user_css_strips_newlines_from_font_family() {
+    let cfg = EpubConfig {
+        font_family: "Serif\"\n} body { color: red; } /*".to_owned(),
+        ..EpubConfig::default()
+    };
+    let css = cfg.build_user_css();
+    assert!(!css.contains("Serif\"\n"));
+    assert!(css.contains("font-family: \"Serif\\\""));
+}

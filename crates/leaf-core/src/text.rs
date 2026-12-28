@@ -50,6 +50,14 @@ pub fn extract_page_images_from_doc(
     let bounds = page.bounds()?;
     let bw = bounds.width().max(1.0);
     let bh = bounds.height().max(1.0);
+    if !bounds.x0.is_finite() || !bounds.y0.is_finite() || !bw.is_finite() || !bh.is_finite() {
+        tracing::warn!(
+            mupdf_page = mupdf_page_idx,
+            ?bounds,
+            "skipping image extraction for non-finite page bounds"
+        );
+        return Ok(Vec::new());
+    }
     let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
     let dev = mupdf::Device::from_native(probe.clone())?;
     if let Err(err) = page.run(&dev, &mupdf::Matrix::IDENTITY) {
@@ -59,6 +67,9 @@ pub fn extract_page_images_from_doc(
     let mut out: Vec<[f32; 4]> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for r in probe.borrow().rects.iter() {
+        if !r.x0.is_finite() || !r.y0.is_finite() || !r.x1.is_finite() || !r.y1.is_finite() {
+            continue;
+        }
         if (r.x1 - r.x0).abs() < min_size_pt && (r.y1 - r.y0).abs() < min_size_pt {
             continue;
         }

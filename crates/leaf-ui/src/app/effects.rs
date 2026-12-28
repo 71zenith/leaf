@@ -25,12 +25,10 @@ impl LeafApp {
     }
 
     pub(super) fn finish_engine_step(&mut self, prev_font_path: Option<String>) -> Task<Message> {
-        self.refresh_themes();
-        self.sync_pane_viewports();
-        self.engine.stage_visible_gpu_tiles(false);
-        let mut task = self.apply_effects();
-        if self.engine.config().raw.theme.font_path != prev_font_path
-            && let Some(bytes) = self
+        let mut font_task = Task::none();
+        if self.engine.config().raw.theme.font_path != prev_font_path {
+            crate::theme::clear_custom_font_family();
+            if let Some(bytes) = self
                 .engine
                 .config()
                 .raw
@@ -38,10 +36,15 @@ impl LeafApp {
                 .font_path
                 .as_deref()
                 .and_then(load_custom_font_bytes)
-        {
-            crate::theme::resolve_custom_font_family(&bytes);
-            task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
+            {
+                crate::theme::resolve_custom_font_family(&bytes);
+                font_task = iced::font::load(bytes).map(Message::FontLoaded);
+            }
         }
+        self.refresh_themes();
+        self.sync_pane_viewports();
+        self.engine.stage_visible_gpu_tiles(false);
+        let task = Task::batch([self.apply_effects(), font_task]);
         self.focus_picker_if_open(task)
     }
 

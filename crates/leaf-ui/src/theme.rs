@@ -51,6 +51,13 @@ pub fn cached_custom_font_family() -> Option<String> {
         .clone()
 }
 
+/// Clear the cached custom font family name when `theme.font_path` changes or fails.
+pub fn clear_custom_font_family() {
+    *CUSTOM_FONT_FAMILY
+        .write()
+        .expect("custom font family lock poisoned") = None;
+}
+
 /// Extract and cache the family name of an explicit `theme.font_path` from its bytes.
 pub fn resolve_custom_font_family(bytes: &[u8]) -> Option<String> {
     let family = leaf_core::buffer::font_family_from_bytes(bytes)?;

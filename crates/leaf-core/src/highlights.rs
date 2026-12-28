@@ -215,7 +215,7 @@ impl HighlightStore {
             .filter(|e| e.doc_path == doc_path)
             .cloned()
             .collect();
-        out.sort_by_key(|e| (e.page, e.id));
+        out.sort_by_key(|e| (e.page, e.created_at, e.id));
         out
     }
 
@@ -258,7 +258,7 @@ impl HighlightStore {
             .filter(|e| e.doc_path == doc_path && color.is_none_or(|c| e.color == c))
             .cloned()
             .collect();
-        out.sort_by_key(|e| (e.page, e.id));
+        out.sort_by_key(|e| (e.page, e.created_at, e.id));
         out
     }
 
@@ -344,5 +344,20 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn same_page_highlights_sort_by_created_at_with_positive_ids() {
+        let mut store = HighlightStore::from_entries(Vec::new());
+        let doc = PathBuf::from("/tmp/order.pdf");
+        let h1 = store.add(doc.clone(), 0, vec![], "first".into(), String::new(), 10);
+        let h2 = store.add(doc.clone(), 0, vec![], "second".into(), String::new(), 20);
+        let h3 = store.add(doc.clone(), 0, vec![], "third".into(), String::new(), 30);
+        assert!(h1.id > 0 && h1.id <= i64::MAX as u64);
+        assert!(h2.id > 0 && h2.id <= i64::MAX as u64);
+        assert!(h3.id > 0 && h3.id <= i64::MAX as u64);
+
+        let ordered: Vec<String> = store.for_doc(&doc).into_iter().map(|e| e.text).collect();
+        assert_eq!(ordered, vec!["first", "second", "third"]);
     }
 }

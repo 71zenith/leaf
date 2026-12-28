@@ -302,4 +302,24 @@ mod tests {
         };
         assert_eq!(tok.encode("hello"), vec![10]);
     }
+
+    #[test]
+    fn sentencepiece_rejects_non_finite_scores() {
+        // ModelProto { pieces: SentencePiece { piece: "a", score: NaN, type: NORMAL } }
+        let mut sp = Vec::new();
+        sp.extend_from_slice(&[0x0a, 0x01, b'a']); // field 1 string "a"
+        sp.push(0x15); // field 2 fixed32
+        sp.extend_from_slice(&f32::NAN.to_le_bytes());
+        sp.extend_from_slice(&[0x18, 0x01]); // field 3 varint NORMAL=1
+
+        let mut proto = Vec::new();
+        proto.push(0x0a); // field 1 length-delimited
+        proto.push(sp.len() as u8);
+        proto.extend_from_slice(&sp);
+
+        let err = SentencePieceTokenizer::from_proto_bytes(&proto)
+            .err()
+            .expect("must reject NaN score");
+        assert!(err.contains("non-finite"), "unexpected err: {err}");
+    }
 }

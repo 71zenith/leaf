@@ -712,15 +712,15 @@ impl Config {
             theme::builtin_theme_toml(&raw.theme.name).unwrap_or(theme::DEFAULT_BASE16_MONO_TOML),
         )?;
         if let Some(dir) = config_dir {
-            let mut comps = Path::new(&raw.theme.name).components();
-            let valid_theme_name = matches!(
-                (comps.next(), comps.next()),
-                (Some(std::path::Component::Normal(_)), None)
-            );
+            let name = raw.theme.name.as_str();
+            let valid_theme_name = !name.is_empty()
+                && name != "."
+                && name != ".."
+                && !name.contains(['/', '\\', '\0']);
             if !valid_theme_name {
                 tracing::warn!(
                     theme = %raw.theme.name,
-                    "ignoring invalid theme name containing path components"
+                    "ignoring invalid theme name"
                 );
             } else {
                 let custom_theme = dir.join("themes").join(format!("{}.toml", raw.theme.name));
