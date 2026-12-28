@@ -86,6 +86,8 @@ impl WorkerDocs {
     }
 
     fn cache_preopened(&mut self, path: &Path, config: EpubConfig, document: Document) {
+        self.preopened
+            .retain(|_, pre| pre.opened_at.elapsed() <= std::time::Duration::from_secs(30));
         if self.preopened.len() >= 4
             && !self.preopened.contains_key(path)
             && let Some(evict_key) = self.preopened.keys().next().cloned()
@@ -110,8 +112,10 @@ impl WorkerDocs {
         path: &Path,
         format: DocFormat,
     ) -> std::result::Result<&mut WorkerDoc, String> {
-        // Drop older reload_epoch handles for this buffer so worker RAM stays bounded.
+        // Drop older reload_epoch handles and expired preopened docs so worker RAM stays bounded.
         self.prune_old_epochs(key);
+        self.preopened
+            .retain(|_, pre| pre.opened_at.elapsed() <= env.limits.preopened_grace);
         // Bound handles: every opened file otherwise keeps a `Document` alive for the process lifetime.
         while self.docs.len() >= env.limits.doc_cache && !self.docs.contains_key(&key) {
             let Some(old) = self.docs.keys().copied().find(|k| *k != key) else {
@@ -979,7 +983,7 @@ fn handle_verify_reload(
         open_mupdf_document_with_format(&job.path, job.format, &epub_config, None, env.passwords)
     {
         docs.cache_preopened(&job.path, epub_config, document);
-        send_event(
+        if !send_event(
             tx,
             WorkerEvent::ReloadVerified {
                 buffer_id: job.buffer_id,
@@ -988,7 +992,9 @@ fn handle_verify_reload(
                 seq: job.seq,
                 snapshot,
             },
-        );
+        ) {
+            env.mailbox.finish_reload(job.buffer_id, job.seq);
+        }
     } else {
         // No event will ever arrive for this job, so unregister it or later verifies
         // look "newer" than a ghost entry. The warn matters: a transient partial write

@@ -526,7 +526,12 @@ impl RenderMailbox {
                 });
             }
 
-            if let Some(job) = state.background_measure.pop_front() {
+            if let Some(pos) = state
+                .background_measure
+                .iter()
+                .position(|job| epub_owner || job.format != DocFormat::Epub)
+                && let Some(job) = state.background_measure.remove(pos)
+            {
                 tracing::trace!(worker = worker_idx, buffer_id = ?job.buffer_id, page = job.logical_page, "dispatched measure job");
                 return Some(WorkerJob::MeasurePage(job));
             }

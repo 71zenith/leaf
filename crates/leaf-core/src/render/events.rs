@@ -145,15 +145,15 @@ pub enum WorkerEvent {
 /// Send one worker event, retrying for capacity (~5s) but never parking forever:
 /// shutdown joins depend on workers progressing, and a disconnected receiver
 /// fails fast. A dropped event self-heals; a hung quit does not.
-pub fn send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) {
+pub fn send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) -> bool {
     let mut tx = tx.clone();
     let mut event = event;
     for _ in 0..1000 {
         match tx.try_send(event) {
-            Ok(()) => return,
+            Ok(()) => return true,
             Err(e) if e.is_disconnected() => {
                 tracing::debug!("worker event channel disconnected; dropping event");
-                return;
+                return false;
             }
             Err(e) => {
                 event = e.into_inner();
@@ -162,6 +162,7 @@ pub fn send_event(tx: &Sender<WorkerEvent>, event: WorkerEvent) {
         }
     }
     tracing::warn!("worker event channel full for ~5s; dropping event");
+    false
 }
 
 /// Single-attempt send for main-thread producers (pipe error paths):

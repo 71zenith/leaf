@@ -56,18 +56,17 @@ impl FontEntry {
     }
 }
 
-type DedupeMap = HashMap<(std::path::PathBuf, u32), FontEntry>;
-static ENTRY_DEDUPE: Mutex<Option<(DedupeMap, usize)>> = Mutex::new(None);
-/// Total retained font bytes across the dedupe cache (collections
-/// are tens of MB each; count-only caps would pin unbounded RAM).
-const ENTRY_DEDUPE_MAX_BYTES: usize = 256 * 1024 * 1024;
+type WeakFontEntry = (String, i32, std::sync::Weak<Vec<u8>>);
+type DedupeMap = HashMap<(std::path::PathBuf, u32), WeakFontEntry>;
+static ENTRY_DEDUPE: Mutex<Option<DedupeMap>> = Mutex::new(None);
 
 fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
     use font_kit::handle::Handle;
     let font_index = match handle {
         Handle::Path { font_index, .. } | Handle::Memory { font_index, .. } => *font_index as i32,
     };
-    // Share file bytes per (path, index): CJK collections are tens of MB and fallback re-asks often.
+    // Share live file bytes per (path, index) via Weak: CJK collections are tens of MB
+    // and fallback re-asks often, while dropped entries release memory immediately.
     if let Handle::Path {
         path,
         font_index: idx,
@@ -76,10 +75,15 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
         let key = (path.clone(), *idx);
         {
             let guard = lock(&ENTRY_DEDUPE, "font entry dedupe lock poisoned");
-            if let Some((map, _)) = guard.as_ref()
-                && let Some(hit) = map.get(&key)
+            if let Some(map) = guard.as_ref()
+                && let Some((family, fidx, weak)) = map.get(&key)
+                && let Some(data) = weak.upgrade()
             {
-                return Some(hit.clone());
+                return Some(FontEntry {
+                    family: family.clone(),
+                    font_index: *fidx,
+                    data,
+                });
             }
         }
         // Load outside the lock (tens of MB): a racing loader may
@@ -97,16 +101,25 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
             data: loaded.copy_font_data()?,
         };
         let mut guard = lock(&ENTRY_DEDUPE, "font entry dedupe lock poisoned");
-        let (map, total_bytes) = guard.get_or_insert_with(|| (HashMap::new(), 0usize));
-        if let Some(hit) = map.get(&key) {
-            return Some(hit.clone());
+        let map = guard.get_or_insert_with(HashMap::new);
+        map.retain(|_, (_, _, w)| w.strong_count() > 0);
+        if let Some((family, fidx, weak)) = map.get(&key)
+            && let Some(data) = weak.upgrade()
+        {
+            return Some(FontEntry {
+                family: family.clone(),
+                font_index: *fidx,
+                data,
+            });
         }
-        if *total_bytes + entry.data.len() <= ENTRY_DEDUPE_MAX_BYTES {
-            *total_bytes += entry.data.len();
-            map.insert(key, entry.clone());
-        } else {
-            tracing::trace!(family = %entry.family, total_bytes = *total_bytes, entry_bytes = entry.data.len(), "font dedupe cache at byte limit; not retaining");
-        }
+        map.insert(
+            key,
+            (
+                entry.family.clone(),
+                entry.font_index,
+                Arc::downgrade(&entry.data),
+            ),
+        );
         return Some(entry);
     }
     let loaded = match handle.load() {
