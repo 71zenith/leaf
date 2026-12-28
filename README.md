@@ -7,8 +7,8 @@
 <p align="center">
   <a href="https://github.com/71zenith/leaf/actions/workflows/ci.yml"><img src="https://github.com/71zenith/leaf/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c46b6b?style=flat-square" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/version-0.11.0-6c95b8?style=flat-square" alt="Version: 0.11.0" />
-  <img src="https://img.shields.io/badge/platform-Linux%20%2F%20Wayland-7ea883?style=flat-square" alt="Platform: Linux / Wayland" />
+  <img src="https://img.shields.io/badge/version-0.11.1-6c95b8?style=flat-square" alt="Version: 0.11.1" />
+  <img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%2F%20X11)-7ea883?style=flat-square" alt="Platform: Linux (Wayland / X11)" />
 </p>
 
 <p align="center">
@@ -51,6 +51,14 @@ bash scripts/install.sh
 ```
 
 Write the default config to `~/.config/leaf/config.toml` with `leaf --print-default-config > ~/.config/leaf/config.toml` (user keys merge over [`defaults/config.toml`](defaults/config.toml)).
+
+Prebuilt Linux tarballs (with desktop entry and icons) and AppImages are published on the [GitHub Releases](https://github.com/71zenith/leaf/releases) page.
+
+## Documentation
+
+- [**Configuration Reference**](docs/config.md) — Every `[section]`, option, default, `[pipes.*]`, and `[[rules]]`.
+- [**Keymaps & Commands**](docs/keymaps.md) — Mode tables, leader chords, unbinding, and picker shortcuts.
+- [**Themes & Typography**](docs/themes.md) — Built-in Base16 themes, custom theme TOML schema, and font overrides.
 
 ## Keybindings
 
