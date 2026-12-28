@@ -11,15 +11,25 @@ permissions:
 jobs:
   build-linux:
     name: Build Linux x86_64 release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
-      - uses: DeterminateSystems/nix-installer-action@main
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libclang-dev clang \
+            libfontconfig1-dev libfreetype6-dev libexpat1-dev \
+            zlib1g-dev libpng-dev libbrotli-dev \
+            libdbus-1-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev libx11-dev
+
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Build release binary
         run: |
-          nix develop --command cargo build --release --locked
+          cargo build --release --locked
           cp target/release/leaf "leaf-${GITHUB_REF_NAME}-x86_64-linux"
           sha256sum "leaf-${GITHUB_REF_NAME}-x86_64-linux" > "leaf-${GITHUB_REF_NAME}-x86_64-linux.sha256"
 

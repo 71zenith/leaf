@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-29
+
+### Security
+- **IPC hardening**: expanded `UNSAFE_IPC_COMMANDS` (`pipe.ocr`, `dict.ocr`, `mode.region_select`, `file.reveal`, `tts.export`, `tts.download`, `dict.download`); propagated `ipc_block_unsafe` into `dispatch_pointer_rpc`, `launch_pipe`, and `open_remote_url`; bounded IPC/MCP lines to 1 MiB (`read_bounded_line`); capped concurrent IPC connections at 16; enforced `0700`/`0600` socket, XDG dir, and SQLite permissions with symlink and UID ownership checks; confined `render.screenshot` without `--ipc-allow-unsafe` to canonicalized temp/cache roots rejecting symlink ancestors.
+- **Untrusted input caps**: lowered Yomitan ZIP bank caps (64 MiB/bank, 1 GiB total), deduplicated ZIP entries by index, and counted all seen rows; added HTTP timeouts, 512 MiB cap, and unique `.part` temp files for downloads; rejected empty, `.`, `..`, `/`, `\`, and `\0` in `theme.name`; fixed `~//` override in `expand_tilde`; stripped `\r`/`\n` in EPUB CSS `font_family`; bounded cover image decoding with atomic writes; required canonicalized Calibre format paths.
+
+### Fixed
+- **Crash & concurrency safety**: guarded non-finite PDF/EPUB/CBZ dimensions, glyph quads, and image probe rects; checked `wgpu` `max_texture_dimension_2d` and validated RGBA slices before reusing/creating GPU textures; rejected zero/`> i32::MAX` dims in `save_rgba_png`; fixed `MagnifyState` ULP clamp and layout/split NaN guards; switched TTS `KvCache::new` to checked fallible allocation, rejected non-finite SentencePiece scores, and tightened WAV RIFF caps; closed the `register_cookie` cancellation race and switched `abort_cookie_ptr` to `AtomicI32`.
+- **State, persistence & UI**: switched highlight IDs to 63-bit BLAKE3-derived IDs while sorting same-page highlights by `(page, created_at, id)`; fixed `workspace_load_inner` empty slots, reload cleanup (`visual_last`, `PdfLinkPeek`), `close_active_buffer` persistence/restore, SQLite writer open error reporting, and `row_unit` bounds; restored `CUSTOM_FONT_FAMILY` clearing/reload across UI and IPC; stopped `WheelScrolled` from scrolling floats on captured events; scaled `Ctrl`+pixel touchpad zoom; fixed float wheel scroll on Welcome/Library, drag-drop wash tint, and magnify crop scale; removed `"LAST"` prefix on Welcome resume row; silenced `panfrost`/`virtio`/`gfxstream` Vulkan ICD probing in `flake.nix`.
+- **Release & packaging**: switched GitHub Release workflow to `ubuntu-22.04` native toolchain (no `/nix/store` ELF interpreter), restored `codegen-units = 1`, and bumped `base64` to `0.23` (removing the duplicate crate).
+
+### Changed
+- **Performance & architecture**: dropped font cache mutex before FreeType load; stopped `DisplayList` LRU thrashing; cleared `texture_pool` in `ViewportPipeline::trim()` and coalesced evicted GPU uploads; offloaded IPC screenshot PNG writes with a concurrency cap of 4; deduped image rects via `HashSet`; added `Config`/`Http`/`Dict`/`Tts` variants to `LeafError`; extracted `PipeState`, `DiscordState`, `DictState`, `PendingOpenState`, and `PointerState` from `AppState`.
+
 ## [0.11.0] - 2026-12-27
 
 ### Added
