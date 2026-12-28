@@ -57,6 +57,7 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
     assets: LibraryAssets<'_>,
     on_click_item: impl Fn(PaneId, String) -> M + Copy + 'a,
     on_focus_pane: M,
+    on_open_file: M,
 ) -> Element<'a, M> {
     let LibraryAssets {
         format_priority,
@@ -95,23 +96,44 @@ pub fn library_pane_view<'a, M: Clone + 'a>(
         .center_y(Length::Fill)
         ._boxed()
     } else if library.visible_sections.is_empty() {
-        let empty_msg = if !library.filter_query.is_empty() {
-            "No matching books — press Esc to clear filter"
-        } else {
-            "No books yet — set [calibre].library_path in config.toml or open a document"
-        };
-        container(
-            text(empty_msg)
+        let content: Element<'a, M> = if !library.filter_query.is_empty() {
+            text("No matching books — press Esc to clear filter")
                 .font(font)
                 .size(ui.sizes.overlay)
-                .color(secondary_foreground),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(SPACING_XS)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        ._boxed()
+                .color(secondary_foreground)
+                ._boxed()
+        } else {
+            let card_bg = to_iced_color(palette.base01);
+            let open_btn = mouse_area(
+                container(
+                    text("Open file…")
+                        .font(ui.bold_font())
+                        .size(ui.sizes.overlay)
+                        .color(accent),
+                )
+                .padding([SPACING_XS, SPACING_SM])
+                .style(move |_| crate::widgets::sharp_card_style(card_bg, accent, hairline)),
+            )
+            .interaction(iced::mouse::Interaction::Pointer)
+            .on_press(on_open_file);
+            column![
+                text("No books yet — set [calibre].library_path in config.toml or open a document")
+                    .font(font)
+                    .size(ui.sizes.overlay)
+                    .color(secondary_foreground),
+                open_btn,
+            ]
+            .spacing(SPACING_SM)
+            .align_x(iced::alignment::Horizontal::Center)
+            ._boxed()
+        };
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(SPACING_XS)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            ._boxed()
     } else {
         let mut content = column![].width(Length::Fill);
         let mut y_cursor = SPACING_SM;

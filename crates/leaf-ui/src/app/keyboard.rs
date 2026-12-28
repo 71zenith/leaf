@@ -307,8 +307,10 @@ impl LeafApp {
                     return Task::batch([cursor_task, self.apply_effects()]);
                 }
                 if self.engine.page_map().is_some() {
+                    const PAGE_MAP_PIXEL_STEP: f32 = 18.0;
                     let dy_rows = match delta {
                         mouse::ScrollDelta::Lines { y, .. } => {
+                            self.page_map_wheel_accum = 0.0;
                             if y > 0.0 {
                                 -1
                             } else if y < 0.0 {
@@ -318,16 +320,19 @@ impl LeafApp {
                             }
                         }
                         mouse::ScrollDelta::Pixels { y, .. } => {
-                            if y > 10.0 {
-                                -1
-                            } else if y < -10.0 {
-                                1
+                            self.page_map_wheel_accum += y;
+                            let steps = (self.page_map_wheel_accum / PAGE_MAP_PIXEL_STEP).trunc();
+                            if steps.abs() >= 1.0 {
+                                self.page_map_wheel_accum -= steps * PAGE_MAP_PIXEL_STEP;
+                                -(steps as i32)
                             } else {
                                 0
                             }
                         }
                     };
-                    self.engine.handle_page_map_wheel(dy_rows);
+                    if dy_rows != 0 {
+                        self.engine.handle_page_map_wheel(dy_rows);
+                    }
                     return Task::batch([cursor_task, self.apply_effects()]);
                 }
                 if status == iced::event::Status::Captured {

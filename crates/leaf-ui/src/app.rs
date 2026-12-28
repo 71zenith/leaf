@@ -82,7 +82,6 @@ pub enum Message {
     DictEntryClick(usize),
     PickerHoverRow(usize),
     OpenTocPicker,
-    OpenPath(PathBuf),
     StatuslineModeClick,
     StatuslineZoomClick,
     StatuslineTtsClick,
@@ -104,6 +103,8 @@ pub enum Message {
     IpcScreenshotCaptured(u64, window::Screenshot),
     IpcWaitIdleReady(u64),
     ScaleFactorQueried(f32),
+    WelcomeAction(PaneId, CommandInvocation),
+    WelcomeOpenPath(PaneId, PathBuf),
 }
 
 pub struct LeafApp {
@@ -138,6 +139,7 @@ pub struct LeafApp {
     cursor_hidden: bool,
     cursor_timer_armed: bool,
     last_cursor_move: Option<Instant>,
+    page_map_wheel_accum: f32,
 }
 
 impl LeafApp {
@@ -477,7 +479,13 @@ impl LeafApp {
                 self.apply_effects()
             }
             Message::OpenTocPicker => self.dispatch_command("picker.toc"),
-            Message::OpenPath(path) => {
+            Message::WelcomeAction(pane_id, command) => {
+                self.focus_pane_by_id(pane_id);
+                self.engine.enqueue_command(command);
+                self.process_engine_commands()
+            }
+            Message::WelcomeOpenPath(pane_id, path) => {
+                self.focus_pane_by_id(pane_id);
                 let slot = self.engine.active_slot();
                 if let Err(err) = self.engine.open_path_in_slot_auto(&path, slot) {
                     tracing::warn!(path = %path.display(), %err, "failed to open path");
@@ -937,6 +945,7 @@ impl LeafApp {
                         },
                         Message::LibraryClickItem,
                         Message::LibraryFocusPane(pane.id),
+                        Message::WelcomeAction(pane.id, CommandInvocation::new("file.open_dialog")),
                     )]
                 }
                 // While an async open is in flight, show void instead of the welcome screen.

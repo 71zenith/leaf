@@ -133,7 +133,7 @@ impl LeafApp {
             if let Some(cmd) = action {
                 mouse_area(container(r).padding([2.0, crate::theme::SPACING_XS]))
                     .interaction(iced::mouse::Interaction::Pointer)
-                    .on_press(Message::PickerCommand(cmd))
+                    .on_press(Message::WelcomeAction(pane_id, cmd))
                     ._boxed()
             } else {
                 container(r)
@@ -174,7 +174,7 @@ impl LeafApp {
             }
             let resume_btn = mouse_area(container(resume_row).padding([4.0, SPACING_SM]))
                 .interaction(iced::mouse::Interaction::Pointer)
-                .on_press(Message::OpenPath(path))
+                .on_press(Message::WelcomeOpenPath(pane_id, path))
                 ._boxed();
             body = body.push(resume_rule);
             body = body.push(resume_btn);

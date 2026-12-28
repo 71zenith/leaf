@@ -174,6 +174,7 @@ impl LeafApp {
             cursor_hidden: false,
             cursor_timer_armed: false,
             last_cursor_move: None,
+            page_map_wheel_accum: 0.0,
         };
         let boot_flush = app.apply_effects();
         tracing::info!(
