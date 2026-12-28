@@ -20,7 +20,7 @@ impl LeafApp {
         let font_family = if !configured.is_empty() {
             configured.to_owned()
         } else if has_font_path && let Some(custom) = cached_custom_font_family() {
-            custom.to_owned()
+            custom
         } else {
             cached_system_mono_family().unwrap_or("").to_owned()
         };

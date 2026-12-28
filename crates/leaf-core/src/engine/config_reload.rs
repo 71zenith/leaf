@@ -1,15 +1,13 @@
 use super::*;
 
 impl AppState {
-    pub fn reload_config(&mut self) -> std::result::Result<(), String> {
+    pub fn reload_config(&mut self) -> crate::Result<()> {
         let new_cfg = match &self.config_source {
-            ConfigSource::Xdg => Config::load_from_xdg(&self.xdg).map_err(|e| {
+            ConfigSource::Xdg => Config::load_from_xdg(&self.xdg).inspect_err(|e| {
                 tracing::error!(err = %e, "failed to reload XDG config");
-                e.to_string()
             })?,
-            ConfigSource::File(path) => Config::load_from_path(path).map_err(|e| {
+            ConfigSource::File(path) => Config::load_from_path(path).inspect_err(|e| {
                 tracing::error!(path = %path.display(), err = %e, "failed to reload config file");
-                e.to_string()
             })?,
             ConfigSource::NoConfig => Config::default(),
         };

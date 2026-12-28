@@ -52,9 +52,14 @@ struct KvCache {
 
 impl KvCache {
     fn new(layers: usize, heads: usize, head_dim: usize, cap: usize) -> Self {
-        let entry_size = layers * 2 * heads * head_dim;
+        let entry_size = layers
+            .checked_mul(2)
+            .and_then(|v| v.checked_mul(heads))
+            .and_then(|v| v.checked_mul(head_dim))
+            .unwrap_or(0);
+        let total = cap.checked_mul(entry_size).unwrap_or(0);
         Self {
-            buf: vec![0.0; cap * entry_size],
+            buf: vec![0.0; total],
             entry_size,
             len: 0,
             shape: [layers, 2, 1, heads, head_dim],
@@ -66,15 +71,20 @@ impl KvCache {
             return;
         }
         let extra = values.len() / self.entry_size;
-        let needed = (self.len + extra) * self.entry_size;
+        let Some(new_len) = self.len.checked_add(extra) else {
+            return;
+        };
+        let Some(needed) = new_len.checked_mul(self.entry_size) else {
+            return;
+        };
         if needed > self.buf.len() {
-            let new_cap = needed.max(self.buf.len() * 2);
+            let new_cap = needed.max(self.buf.len().saturating_mul(2));
             self.buf.resize(new_cap, 0.0);
         }
         let start = self.len * self.entry_size;
         let copy_len = extra * self.entry_size;
         self.buf[start..start + copy_len].copy_from_slice(&values[..copy_len]);
-        self.len += extra;
+        self.len = new_len;
     }
 
     fn window_tensor(&self, fixed_size: Option<usize>) -> Result<Tensor<f32>, String> {

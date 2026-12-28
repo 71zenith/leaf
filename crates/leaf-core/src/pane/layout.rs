@@ -418,7 +418,11 @@ fn resolve_scale_with_metrics(
         }
     };
 
-    raw.clamp(metrics.min_zoom, metrics.max_zoom)
+    if raw.is_finite() {
+        raw.clamp(metrics.min_zoom, metrics.max_zoom)
+    } else {
+        1.0_f32.clamp(metrics.min_zoom, metrics.max_zoom)
+    }
 }
 
 pub fn row_index_for_page(rows: &[SpreadRow], page_idx: u32) -> usize {
@@ -756,7 +760,11 @@ fn compute_layout_uncached(
         viewport_w,
         viewport_h,
     );
-    let scroll_y = raw_scroll_y.clamp(0.0, max_scroll_y);
+    let scroll_y = if raw_scroll_y.is_finite() {
+        raw_scroll_y.clamp(0.0, max_scroll_y)
+    } else {
+        0.0
+    };
 
     // Pan based on total content width, not the anchor row's: a narrow row still pans in a wider book.
     let raw_scroll_x = if total_width_px <= viewport_w {
@@ -764,7 +772,11 @@ fn compute_layout_uncached(
     } else {
         anchor_row_pos.doc_x + anchor.norm_x * anchor_row_pos.width_px
     };
-    let scroll_x = raw_scroll_x.clamp(0.0, max_scroll_x);
+    let scroll_x = if raw_scroll_x.is_finite() {
+        raw_scroll_x.clamp(0.0, max_scroll_x)
+    } else {
+        0.0
+    };
 
     let (active_row, active_page) = if scroll_mode == ScrollMode::Paged {
         let page = pick_active_page(
@@ -959,7 +971,17 @@ fn distance_to_interval(value: f32, start: f32, end: f32) -> f32 {
 
 /// Logical zoom × display scale (HiDPI-clamped), shared by zoom buckets and raster sizing.
 pub(crate) fn effective_raster_scale(logical_scale: f32, scale_factor: f32) -> f32 {
-    logical_scale * scale_factor.clamp(1.0, 3.0)
+    let safe_logical = if logical_scale.is_finite() && logical_scale > 0.0 {
+        logical_scale
+    } else {
+        1.0
+    };
+    let safe_factor = if scale_factor.is_finite() {
+        scale_factor.clamp(1.0, 3.0)
+    } else {
+        1.0
+    };
+    safe_logical * safe_factor
 }
 
 /// Discretize effective physical raster scale into cacheable ZoomBuckets so

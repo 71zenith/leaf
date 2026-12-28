@@ -125,6 +125,20 @@ fn resize_dyn_image_rgba(img: DynamicImage) -> (u32, u32, Arc<[u8]>) {
     (rw, rh, Arc::from(rgba.into_raw()))
 }
 
+const MAX_COVER_IMAGE_DIM: u32 = 16_384;
+const MAX_COVER_IMAGE_ALLOC: u64 = 64 * 1024 * 1024;
+static COVER_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn open_bounded_image(path: &Path) -> Result<DynamicImage, image::ImageError> {
+    let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_COVER_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_COVER_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_COVER_IMAGE_ALLOC);
+    reader.limits(limits);
+    reader.decode()
+}
+
 fn load_cached_cover(
     item_key: &str,
     cached_path: &Path,
@@ -134,7 +148,7 @@ fn load_cached_cover(
     if !cached_path.exists() {
         return None;
     }
-    match image::open(cached_path) {
+    match open_bounded_image(cached_path) {
         Ok(img) => {
             tracing::debug!(key = item_key, path = %cached_path.display(), "{hit_msg}");
             let (width, height, rgba) = resize_dyn_image_rgba(img);
@@ -155,10 +169,26 @@ fn save_cover_cache(covers_dir: &Path, cache_path: &Path, width: u32, height: u3
     if let Some(rgba_img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
         if let Err(e) = std::fs::create_dir_all(covers_dir) {
             tracing::warn!(%e, "cover cache dir creation failed; cover will not persist");
+            return;
         }
         let rgb = DynamicImage::ImageRgba8(rgba_img).to_rgb8();
-        if let Err(e) = rgb.save_with_format(cache_path, ImageFormat::Jpeg) {
+        let seq = COVER_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_path = cache_path.with_file_name(format!(
+            ".{}.{}.{seq}.tmp",
+            cache_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("cover"),
+            std::process::id(),
+        ));
+        if let Err(e) = rgb.save_with_format(&tmp_path, ImageFormat::Jpeg) {
             tracing::warn!(%e, "cover cache save failed");
+            let _ = std::fs::remove_file(&tmp_path);
+            return;
+        }
+        if let Err(e) = std::fs::rename(&tmp_path, cache_path) {
+            tracing::warn!(%e, "cover cache atomic rename failed");
+            let _ = std::fs::remove_file(&tmp_path);
         }
     }
 }
@@ -189,7 +219,7 @@ pub fn load_or_generate_cover(
     if let Some(cpath) = calibre_cover
         && cpath.exists()
     {
-        match image::open(cpath) {
+        match open_bounded_image(cpath) {
             Ok(img) => {
                 let (width, height, rgba) = resize_dyn_image_rgba(img);
                 save_cover_cache(

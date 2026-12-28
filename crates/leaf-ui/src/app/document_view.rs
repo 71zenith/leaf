@@ -505,8 +505,9 @@ impl LeafApp {
         let draw_x = lens_width * 0.5 - nx * zoomed_width;
         let draw_y = lens_height * 0.5 - ny * zoomed_height;
 
+        let page_key = buffer.page_key(target_page.page_idx);
         let magnify_bucket = quantize_zoom_bucket(
-            layout.scale * magnify.zoom_factor,
+            layout.scale * self.engine.page_crop_scale(&page_key) * magnify.zoom_factor,
             self.engine.scale_factor(),
         );
         let tile_id = self

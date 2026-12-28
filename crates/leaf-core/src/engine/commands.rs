@@ -97,7 +97,7 @@ impl AppState {
                 Ok(()) => self.toast_ok("Config reloaded", "Preserved live WindowOverrides"),
                 Err(err) => {
                     tracing::error!(%err, "config.reload command failed");
-                    self.toast_error("Config reload failed", err);
+                    self.toast_error("Config reload failed", err.to_string());
                 }
             },
             "picker.commands" => self.open_picker(PickerSource::Commands { ex: false }),

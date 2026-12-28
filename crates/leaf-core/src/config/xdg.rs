@@ -50,6 +50,17 @@ impl XdgDirs {
         fs::create_dir_all(&dirs.cache_dir)?;
         fs::create_dir_all(dirs.covers_cache_dir())?;
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for private_dir in [&dirs.data_dir, &dirs.state_dir] {
+                if let Err(e) = fs::set_permissions(private_dir, fs::Permissions::from_mode(0o700))
+                {
+                    tracing::warn!(path = %private_dir.display(), %e, "failed to chmod XDG dir to 0700");
+                }
+            }
+        }
+
         Ok(dirs)
     }
 

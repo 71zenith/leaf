@@ -141,6 +141,9 @@ impl SentencePieceTokenizer {
                                 data[sp_pos + 3],
                             ];
                             score = f32::from_le_bytes(arr);
+                            if !score.is_finite() {
+                                return Err("non-finite SentencePiece score".to_owned());
+                            }
                             sp_pos += 4;
                         }
                         (3, 0) => {
@@ -214,16 +217,13 @@ impl SentencePieceTokenizer {
         let mut back: Vec<(usize, Option<i64>)> = vec![(0, None); n + 1];
         dp[0] = 0.0;
 
-        let mut i = 0usize;
-        while i < n {
-            if dp[i].is_infinite() {
-                i += 1;
+        for (i, ch) in normalized.char_indices() {
+            if !dp[i].is_finite() {
                 continue;
             }
-            let ch = normalized[i..].chars().next().expect("valid char boundary");
             let ch_end = i + ch.len_utf8();
 
-            let limit = (i + self.max_piece_bytes).min(n);
+            let limit = i.saturating_add(self.max_piece_bytes).min(n);
             let mut matched_any = false;
             let mut j = ch_end;
             while j <= limit {
@@ -231,7 +231,7 @@ impl SentencePieceTokenizer {
                     && let Some(&(tok_id, score)) = self.pieces.get(&normalized[i..j])
                 {
                     let cand = dp[i] + score;
-                    if cand > dp[j] {
+                    if cand.is_finite() && cand > dp[j] {
                         dp[j] = cand;
                         back[j] = (i, Some(tok_id));
                     }
@@ -246,7 +246,6 @@ impl SentencePieceTokenizer {
                     back[ch_end] = (i, None);
                 }
             }
-            i = ch_end;
         }
 
         let mut rev_tokens = Vec::new();

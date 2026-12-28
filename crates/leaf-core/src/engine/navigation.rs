@@ -60,16 +60,16 @@ impl AppState {
                 };
                 self.layout = SplitLayout::Single(survivor);
                 self.active_slot = SplitSlot::Primary;
-                self.pending_open_by_pane.remove(&active_id);
-                self.pending_page_spec_by_pane.remove(&active_id);
+                self.pending_open.clear_pane(active_id);
                 self.parked_libraries.remove(&active_id);
                 self.last_staged_pages.remove(&active_id);
                 if self
+                    .pointer
                     .hovered_link
                     .as_ref()
                     .is_some_and(|(pid, _)| *pid == active_id)
                 {
-                    self.hovered_link = None;
+                    self.pointer.hovered_link = None;
                 }
                 if self.float.as_ref().is_some_and(|f| f.pane_id == active_id) {
                     self.float = None;
@@ -99,6 +99,7 @@ impl AppState {
         let Some(closed_buffer_id) = self.active_pane().buffer_id else {
             return;
         };
+        self.persist_pane_doc_state(self.active_slot);
         tracing::info!(?closed_buffer_id, "closing active buffer");
         if let Some(removed) = self.buffers.remove(closed_buffer_id)
             && let Some(w) = &self.watcher
@@ -140,13 +141,7 @@ impl AppState {
             self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(closed_buffer_id)
                 || matches!(f.payload, FloatPayload::PdfLinkPeek { buffer_id, .. } if buffer_id == closed_buffer_id)
         }) { self.float = None; }
-        if self
-            .last_dict_scan
-            .as_ref()
-            .is_some_and(|(id, _, _)| *id == closed_buffer_id)
-        {
-            self.last_dict_scan = None;
-        }
+        self.dict.clear_buffer(closed_buffer_id);
         if self.active_pane().buffer_id == Some(closed_buffer_id) {
             // Search hits belong to the closed buffer.
             self.clear_search();
@@ -165,14 +160,31 @@ impl AppState {
                     pane.set_document(replacement_buffer_id);
                     if let Some(buffer) = self.buffers.get(replacement_buffer_id) {
                         pane.base_view = self.config.view_settings_for_path(Some(&buffer.path));
+                        if let Some(saved) = self.saved_docs.get(&buffer.path) {
+                            pane.anchor = ScrollAnchor {
+                                anchor_page: saved.page,
+                                norm_x: saved.norm_x,
+                                norm_y: saved.norm_y,
+                            };
+                            pane.active_page = saved.page;
+                            pane.overrides = saved.overrides;
+                        } else {
+                            pane.anchor = ScrollAnchor::default();
+                            pane.active_page = 0;
+                            pane.overrides = Default::default();
+                        }
+                    } else {
+                        pane.anchor = ScrollAnchor::default();
+                        pane.active_page = 0;
+                        pane.overrides = Default::default();
                     }
                 } else {
                     pane.set_empty();
                     cleared_panes.push(pane.id);
+                    pane.anchor = ScrollAnchor::default();
+                    pane.active_page = 0;
+                    pane.overrides = Default::default();
                 }
-                pane.anchor = ScrollAnchor::default();
-                pane.active_page = 0;
-                pane.overrides = Default::default();
                 pane.stop_smooth_scroll();
             }
         }
@@ -187,11 +199,12 @@ impl AppState {
     /// Drop `pane_id`'s hover peek and its Tier-1 hover float; both describe the pre-scroll position.
     fn clear_hover_for_pane(&mut self, pane_id: PaneId) {
         if self
+            .pointer
             .hovered_link
             .as_ref()
             .is_some_and(|(pid, _)| *pid == pane_id)
         {
-            self.hovered_link = None;
+            self.pointer.hovered_link = None;
         }
         if self
             .float
@@ -891,7 +904,7 @@ impl AppState {
                     // Selection/search from the previous document must not survive
                     // a cross-buffer jump (yank would copy text that is not displayed).
                     self.selection = None;
-                    self.hovered_link = None;
+                    self.pointer.hovered_link = None;
                     if self.search.buffer_id != Some(buffer_id) {
                         self.clear_search();
                     }

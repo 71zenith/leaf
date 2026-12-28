@@ -1011,17 +1011,6 @@ fn handle_render_job(
 ) -> std::result::Result<Option<RenderedTileBytes>, String> {
     let key = BufferVersion::new(job.tile_id.buffer_id, job.tile_id.reload_epoch);
     docs.prune_old_epochs(key);
-    // LRU touch/evict before borrowing the document entry; CBZ pages never record DisplayLists.
-    if job.format != DocFormat::Cbz {
-        let display_list_key = (key, job.mupdf_page_idx);
-        if !docs.list_order.touch(&display_list_key) {
-            for evicted in docs.list_order.insert_evicting(display_list_key, ()) {
-                if let Some(doc_entry) = docs.docs.get_mut(&evicted.0) {
-                    doc_entry.lists.remove(&evicted.1);
-                }
-            }
-        }
-    }
     let WorkerDoc {
         document,
         lists,
@@ -1029,6 +1018,8 @@ fn handle_render_job(
     } = docs.get_or_open(env, key, &job.path, job.format)?;
     let record_display_list =
         job.format != DocFormat::Cbz && !seen_pages.insert(job.mupdf_page_idx);
+    let has_cached_list = lists.get(&job.mupdf_page_idx).is_some_and(Option::is_some);
+    let should_touch_lru = record_display_list || has_cached_list;
     let slot = lists.entry(job.mupdf_page_idx).or_insert(None);
     let mailbox = env.mailbox;
     let tile_id = job.tile_id;
@@ -1055,7 +1046,18 @@ fn handle_render_job(
         should_abort: &abort_check,
         cookie_hook: &cookie_hook,
     };
-    rasterize_mupdf_page_for_format(document, request, hooks, slot)
+    let result = rasterize_mupdf_page_for_format(document, request, hooks, slot)
         .map(|opt| opt.map(|bytes| (job.target_w, job.target_h, bytes)))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    if should_touch_lru && slot.is_some() {
+        let display_list_key = (key, job.mupdf_page_idx);
+        if !docs.list_order.touch(&display_list_key) {
+            for evicted in docs.list_order.insert_evicting(display_list_key, ()) {
+                if let Some(doc_entry) = docs.docs.get_mut(&evicted.0) {
+                    doc_entry.lists.remove(&evicted.1);
+                }
+            }
+        }
+    }
+    result
 }

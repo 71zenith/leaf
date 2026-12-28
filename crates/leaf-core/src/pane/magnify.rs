@@ -74,10 +74,12 @@ impl MagnifyState {
         } else {
             eff_h * 0.5
         };
+        let zoom_min = limits.min_zoom.min(limits.max_zoom);
+        let zoom_max = limits.min_zoom.max(limits.max_zoom);
         Self {
-            zoom_factor: default_zoom.clamp(limits.min_zoom, limits.max_zoom),
-            zoom_min: limits.min_zoom,
-            zoom_max: limits.max_zoom,
+            zoom_factor: default_zoom.clamp(zoom_min, zoom_max),
+            zoom_min,
+            zoom_max,
             jitter_px: limits.jitter_px,
             box_min,
             box_max,
@@ -154,17 +156,17 @@ impl MagnifyState {
         let h = self.box_size_px.1.min((pane_h - 16.0).max(60.0));
         // Clamp the centre first (with box/2 + 8px inset when the pane fits the box),
         // then centre the box on it.
-        let center_x = if pane_w >= w + 16.0 {
-            self.center_pane_pos
-                .0
-                .clamp(8.0 + w * 0.5, pane_w - 8.0 - w * 0.5)
+        let lo_x = 8.0 + w * 0.5;
+        let hi_x = pane_w - 8.0 - w * 0.5;
+        let center_x = if lo_x <= hi_x {
+            self.center_pane_pos.0.clamp(lo_x, hi_x)
         } else {
             clamp_to_pane(self.center_pane_pos.0, pane_w)
         };
-        let center_y = if pane_h >= h + 16.0 {
-            self.center_pane_pos
-                .1
-                .clamp(8.0 + h * 0.5, pane_h - 8.0 - h * 0.5)
+        let lo_y = 8.0 + h * 0.5;
+        let hi_y = pane_h - 8.0 - h * 0.5;
+        let center_y = if lo_y <= hi_y {
+            self.center_pane_pos.1.clamp(lo_y, hi_y)
         } else {
             clamp_to_pane(self.center_pane_pos.1, pane_h)
         };

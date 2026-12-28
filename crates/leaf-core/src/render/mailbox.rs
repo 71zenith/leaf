@@ -550,7 +550,16 @@ impl RenderMailbox {
     pub fn register_cookie(&self, tile_id: TileId, ptr: usize) {
         let mut state = self.lock_state();
         state.cookie_ptrs.insert(tile_id, ptr);
-        state.cookie_aborted.remove(&tile_id);
+        let stale_epoch = state
+            .buffer_epoch
+            .get(&tile_id.buffer_id)
+            .is_some_and(|&epoch| epoch != tile_id.reload_epoch);
+        let unwanted = !state.wanted_by_pane.values().any(|w| w.contains(&tile_id));
+        if state.shutdown || stale_epoch || unwanted {
+            abort_cookie_ptr(&mut state, tile_id);
+        } else {
+            state.cookie_aborted.remove(&tile_id);
+        }
     }
 
     pub fn cookie_was_aborted(&self, tile_id: TileId) -> bool {
@@ -782,7 +791,8 @@ fn abort_cookie_ptr(state: &mut MailboxState, tile_id: TileId) {
         unsafe {
             let inner = *(ptr as *const *mut i32);
             if !inner.is_null() {
-                std::ptr::write_volatile(inner, 1);
+                std::sync::atomic::AtomicI32::from_ptr(inner)
+                    .store(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }

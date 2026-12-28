@@ -57,6 +57,7 @@ pub fn extract_page_images_from_doc(
     }
     drop(dev);
     let mut out: Vec<[f32; 4]> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for r in probe.borrow().rects.iter() {
         if (r.x1 - r.x0).abs() < min_size_pt && (r.y1 - r.y0).abs() < min_size_pt {
             continue;
@@ -76,15 +77,7 @@ pub fn extract_page_images_from_doc(
             (norm[2] * 1000.0) as i32,
             (norm[3] * 1000.0) as i32,
         );
-        let dup = out.iter().any(|o| {
-            (
-                (o[0] * 1000.0) as i32,
-                (o[1] * 1000.0) as i32,
-                (o[2] * 1000.0) as i32,
-                (o[3] * 1000.0) as i32,
-            ) == key
-        });
-        if !dup {
+        if seen.insert(key) {
             out.push(norm);
         }
     }
@@ -106,6 +99,14 @@ pub fn extract_page_text_from_doc(
     let bounds = page.bounds()?;
     let bw = bounds.width().max(1.0);
     let bh = bounds.height().max(1.0);
+    if !bounds.x0.is_finite() || !bounds.y0.is_finite() || !bw.is_finite() || !bh.is_finite() {
+        tracing::warn!(
+            mupdf_page = mupdf_page_idx,
+            ?bounds,
+            "skipping text extraction for non-finite page bounds"
+        );
+        return Ok(PageTextData { chars: Vec::new() });
+    }
 
     let text_page =
         page.to_text_page(TextPageFlags::PRESERVE_WHITESPACE | TextPageFlags::ACCURATE_BBOXES)?;
@@ -119,6 +120,13 @@ pub fn extract_page_text_from_doc(
         for (line_idx, line) in lines.into_iter().enumerate() {
             for structured_char in line.chars {
                 let rect = Rect::from(structured_char.quad);
+                if !rect.x0.is_finite()
+                    || !rect.y0.is_finite()
+                    || !rect.x1.is_finite()
+                    || !rect.y1.is_finite()
+                {
+                    continue;
+                }
                 let x0 = ((rect.x0 - bounds.x0) / bw).clamp(0.0, 1.0);
                 let y0 = ((rect.y0 - bounds.y0) / bh).clamp(0.0, 1.0);
                 let x1 = ((rect.x1 - bounds.x0) / bw).clamp(x0, 1.0);

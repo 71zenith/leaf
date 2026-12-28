@@ -111,7 +111,7 @@ impl AppState {
                 }
             }
         } else {
-            self.layout.active_pane_mut(SplitSlot::Primary).buffer_id = None;
+            self.show_welcome_in_slot(SplitSlot::Primary);
         }
         if ws.dual {
             if let Some(path) = &ws.secondary_path {
@@ -133,7 +133,7 @@ impl AppState {
                     }
                 }
             } else {
-                self.layout.active_pane_mut(SplitSlot::Secondary).buffer_id = None;
+                self.show_welcome_in_slot(SplitSlot::Secondary);
             }
         }
         self.active_slot = if ws.dual && ws.active_is_secondary {

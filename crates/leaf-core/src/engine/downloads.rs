@@ -1,8 +1,13 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use super::*;
 use crate::render::WorkerEvent;
+
+const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const POCKET_TTS_MODEL_URL: &str =
     "https://huggingface.co/thewh1teagle/pocket-tts-onnx/resolve/main/en/model.onnx";
@@ -40,17 +45,38 @@ fn remote_cache_filename(url: &str) -> String {
     format!("{stem}_{hash:016x}.{ext}")
 }
 
-fn download_url_to_file(url: &str, dest: &Path) -> std::result::Result<(), String> {
+fn download_url_to_file(url: &str, dest: &Path) -> crate::Result<()> {
     #[expect(deprecated, reason = "ring TLS provider chosen over aws-lc-rs")]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut resp = ureq::get(url)
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_body(Some(Duration::from_secs(60)))
+        .timeout_global(Some(Duration::from_secs(180)))
+        .build()
+        .into();
+    let mut resp = agent
+        .get(url)
         .call()
-        .map_err(|e| format!("HTTP request failed for {url}: {e}"))?;
-    let mut reader = resp.body_mut().as_reader();
-    let tmp = dest.with_extension("part");
+        .map_err(|e| crate::LeafError::Http(format!("HTTP request failed for {url}: {e}")))?;
+    let mut reader = resp.body_mut().as_reader().take(MAX_DOWNLOAD_BYTES + 1);
+    let seq = DOWNLOAD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.{}.{seq}.part",
+        dest.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download"),
+        std::process::id(),
+    );
+    let tmp = dest.with_file_name(tmp_name);
     let res = (|| -> std::io::Result<()> {
         let mut file = std::fs::File::create(&tmp)?;
-        std::io::copy(&mut reader, &mut file)?;
+        let copied = std::io::copy(&mut reader, &mut file)?;
+        if copied > MAX_DOWNLOAD_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("download exceeds {MAX_DOWNLOAD_BYTES} byte cap"),
+            ));
+        }
         file.flush()?;
         std::fs::rename(&tmp, dest)?;
         Ok(())
@@ -59,12 +85,20 @@ fn download_url_to_file(url: &str, dest: &Path) -> std::result::Result<(), Strin
         tracing::warn!(url, dest = %dest.display(), "download failed; removing partial file");
         let _ = std::fs::remove_file(&tmp);
     }
-    res.map_err(|e| format!("failed to write {}: {e}", dest.display()))
+    res.map_err(|e| crate::LeafError::Http(format!("failed to write {}: {e}", dest.display())))
 }
 
 impl AppState {
     /// Download and open an HTTP/HTTPS document into the cache directory.
     pub fn open_remote_url(&mut self, url: String, slot: SplitSlot) {
+        if self.ipc_block_unsafe {
+            tracing::warn!(url = %url, "blocked remote URL open over IPC");
+            self.toast_warn(
+                "Blocked over IPC",
+                "remote URL open requires --ipc-allow-unsafe",
+            );
+            return;
+        }
         let cache_dir = self.xdg.cache_dir.join("remote");
         if let Err(err) = std::fs::create_dir_all(&cache_dir) {
             tracing::error!(dir = %cache_dir.display(), %err, "failed to create remote cache directory");
@@ -84,7 +118,9 @@ impl AppState {
         self.toast_info("Downloading remote document...", url.clone());
         let tx = self.worker_events_tx.clone();
         crate::render::pool::spawn_named("leaf-remote-open", move || {
-            let err = download_url_to_file(&url, &dest).err();
+            let err = download_url_to_file(&url, &dest)
+                .err()
+                .map(|e| e.to_string());
             crate::render::pool::send_event(
                 &tx,
                 WorkerEvent::RemoteDocumentReady {
@@ -122,7 +158,7 @@ impl AppState {
                 WorkerEvent::TaskFinished {
                     label: "Pocket TTS model".to_owned(),
                     dict_zip: None,
-                    error: res.err(),
+                    error: res.err().map(|e| e.to_string()),
                 },
             );
         });
@@ -161,7 +197,9 @@ impl AppState {
         let label_owned = label.to_owned();
         let tx = self.worker_events_tx.clone();
         crate::render::pool::spawn_named("leaf-dict-download", move || {
-            let err = download_url_to_file(url, &zip_path).err();
+            let err = download_url_to_file(url, &zip_path)
+                .err()
+                .map(|e| e.to_string());
             let dict_zip = if err.is_none() { Some(zip_path) } else { None };
             crate::render::pool::send_event(
                 &tx,

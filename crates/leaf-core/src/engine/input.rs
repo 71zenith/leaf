@@ -264,11 +264,11 @@ impl AppState {
         if self.picker().is_none() {
             return;
         }
-        self.wheel_accum += dy_rows;
-        let steps = self.wheel_accum.trunc();
+        self.pointer.wheel_accum += dy_rows;
+        let steps = self.pointer.wheel_accum.trunc();
         if steps != 0.0 {
             self.move_picker_selection(steps as isize);
-            self.wheel_accum -= steps;
+            self.pointer.wheel_accum -= steps;
         }
     }
 
@@ -279,17 +279,7 @@ impl AppState {
             self.handle_picker_wheel(dy);
             return;
         }
-        if let Some(f) = &self.float
-            && (f.pointer_over_card || (f.tier == FloatTier::Focused && !f.dismiss_on_unhandled()))
-        {
-            let cols = self.dict_wrap_cols_for_float(f);
-            if let Some(f) = &mut self.float {
-                if dy > 0.0 {
-                    f.scroll_by(1, cols);
-                } else if dy < 0.0 {
-                    f.scroll_by(-1, cols);
-                }
-            }
+        if self.try_scroll_float(dy) {
             return;
         }
         if let Some(slot) = self.slot_for_pane_id(pane_id) {
@@ -310,10 +300,33 @@ impl AppState {
         }
     }
 
+    fn try_scroll_float(&mut self, dy: f32) -> bool {
+        if let Some(f) = &self.float
+            && (f.pointer_over_card || (f.tier == FloatTier::Focused && !f.dismiss_on_unhandled()))
+        {
+            let cols = self.dict_wrap_cols_for_float(f);
+            if let Some(f) = &mut self.float {
+                if dy > 0.0 {
+                    f.scroll_by(1, cols);
+                } else if dy < 0.0 {
+                    f.scroll_by(-1, cols);
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     /// Dispatch a global wheel scroll (library pane, pointer outside document
     /// viewport widgets).
     pub fn handle_global_wheel_scroll(&mut self, slot: SplitSlot, dy_px: f32) {
-        if self.picker().is_some() || self.float.is_some() {
+        if self.picker().is_some() {
+            return;
+        }
+        if self.try_scroll_float(dy_px) {
+            return;
+        }
+        if self.float.is_some() {
             return;
         }
         let pane_id = self.layout.active_pane(slot).id;

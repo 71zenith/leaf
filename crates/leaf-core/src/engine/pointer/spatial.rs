@@ -11,7 +11,7 @@ impl AppState {
             self.magnify = Some(MagnifyState::centered_in(
                 viewport_w,
                 viewport_h,
-                cursor_pos.or(self.last_pane_cursor_pos),
+                cursor_pos.or(self.pointer.last_pane_cursor_pos),
                 self.config.raw.magnify.default_zoom,
                 (
                     self.config.raw.magnify.width,
@@ -41,6 +41,7 @@ impl AppState {
         }
         let (viewport_w, viewport_h) = self.active_pane().last_viewport;
         let last_mouse = self
+            .pointer
             .last_pane_cursor_pos
             .unwrap_or((viewport_w * 0.5, viewport_h * 0.5));
         if let Some(mag) = &mut self.magnify {
@@ -80,7 +81,7 @@ impl AppState {
         {
             reg.cur_pos = Some(end_pos);
         }
-        let output_override = self.region_output_override.take();
+        let output_override = self.pipe.region_output_override.take();
         let reg_opt = self.region_select.take();
         self.exit_submode_to_base();
 
@@ -179,7 +180,7 @@ impl AppState {
                     }
                 });
                 if let Some(pipe_name) = target_pipe {
-                    self.region_output_override = output_override;
+                    self.pipe.region_output_override = output_override;
                     self.launch_pipe(&pipe_name, Some(crop_path));
                 } else {
                     self.toast_ok("Region captured", crop_path.display().to_string());

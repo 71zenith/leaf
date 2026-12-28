@@ -12,6 +12,13 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
         tracing::warn!(path = %parent.display(), %e, "failed to create sqlite parent directory");
     }
     let conn = Connection::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            tracing::warn!(path = %path.display(), %e, "failed to chmod sqlite db to 0600");
+        }
+    }
     conn.busy_timeout(Duration::from_millis(5000))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -111,8 +118,8 @@ pub(super) fn open_configured_conn(path: &Path) -> rusqlite::Result<Connection> 
         .unwrap_or(0);
     if existing_version < SCHEMA_VERSION {
         migrate_document_state(&conn);
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
-    conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tracing::debug!(
         path = %path.display(),
         existing_version,

@@ -134,7 +134,11 @@ impl LeafApp {
                     tracing::info!(width = size.width, height = size.height, "window opened");
                     self.window_size = size;
                     self.sync_pane_viewports();
-                    window::oldest().map(Message::WindowOpened)
+                    self.engine.stage_visible_gpu_tiles(false);
+                    Task::batch([
+                        window::oldest().map(Message::WindowOpened),
+                        self.apply_effects(),
+                    ])
                 }
                 window::Event::Resized(size) => {
                     tracing::debug!(width = size.width, height = size.height, "window resized");
@@ -142,9 +146,12 @@ impl LeafApp {
                     if self.sync_pane_viewports_on_resize() {
                         self.resize_seq += 1;
                         let seq = self.resize_seq;
-                        return delayed_task(Duration::from_millis(90), seq, |s| {
-                            Message::Timer(super::TimerKind::ResizeSettle, s)
-                        });
+                        return Task::batch([
+                            self.apply_effects(),
+                            delayed_task(Duration::from_millis(90), seq, |s| {
+                                Message::Timer(super::TimerKind::ResizeSettle, s)
+                            }),
+                        ]);
                     }
                     self.engine
                         .on_page_map_viewport_resized(self.engine.active_pane().id);

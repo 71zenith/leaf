@@ -324,7 +324,8 @@ impl AppState {
                 result,
             } => {
                 if !self
-                    .pending_open_by_pane
+                    .pending_open
+                    .by_pane
                     .get(&pane_id)
                     .is_some_and(|(seq, _, _)| *seq == request_seq)
                 {
@@ -332,10 +333,11 @@ impl AppState {
                     return;
                 }
                 let (_, _, jump_origin) = self
-                    .pending_open_by_pane
+                    .pending_open
+                    .by_pane
                     .remove(&pane_id)
                     .expect("checked pending open");
-                let pending_page_spec = self.pending_page_spec_by_pane.remove(&pane_id);
+                let pending_page_spec = self.pending_open.page_spec_by_pane.remove(&pane_id);
                 let Some(target_slot) = self.slot_for_pane_id(pane_id) else {
                     tracing::debug!(?pane_id, path = %path.display(), "dropping DocumentOpened for closed pane");
                     return;
@@ -391,22 +393,24 @@ impl AppState {
             } => {
                 // Out-of-order completions: an older pipe finishing after a newer one
                 // must not clear the newer pipe's status or overwrite its result card.
-                if seq != 0 && seq <= self.pipe_finished_seq {
-                    tracing::debug!(pipe = %name, seq, finished_seq = self.pipe_finished_seq, "dropping out-of-order PipeFinished event");
+                if seq != 0 && seq <= self.pipe.finished_seq {
+                    tracing::debug!(pipe = %name, seq, finished_seq = self.pipe.finished_seq, "dropping out-of-order PipeFinished event");
                     return;
                 }
                 if seq != 0 {
-                    self.pipe_finished_seq = self.pipe_finished_seq.max(seq);
+                    self.pipe.finished_seq = self.pipe.finished_seq.max(seq);
                 }
                 if self
-                    .active_pipe
+                    .pipe
+                    .active
                     .as_ref()
                     .is_some_and(|(an, aseq)| *aseq == seq && *an == name)
                 {
-                    self.active_pipe = None;
+                    self.pipe.active = None;
                 }
                 if self
-                    .active_pipe
+                    .pipe
+                    .active
                     .as_ref()
                     .is_some_and(|(_, aseq)| seq < *aseq)
                 {

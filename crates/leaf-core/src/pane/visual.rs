@@ -464,6 +464,7 @@ pub fn visual_exclusive_end(text: &PageTextData, pos: usize) -> usize {
     if pos == 0 || text.chars.is_empty() {
         return 0;
     }
+    let pos = pos.min(text.chars.len() - 1);
     if line_start(text, pos) == pos {
         line_last(text, line_start(text, pos - 1))
     } else {

@@ -9,7 +9,13 @@ pub fn write_mono_wav_16bit(path: &Path, samples: &[f32], sample_rate: u32) -> s
     {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("wav.part");
+    static WAV_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = WAV_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        ".{}.{}.{seq}.wav.part",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("audio"),
+        std::process::id(),
+    ));
     let res = (|| -> std::io::Result<()> {
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(&buf)?;
@@ -45,7 +51,7 @@ fn encode_mono_wav_16bit(samples: &[f32], sample_rate: u32) -> Vec<u8> {
         .saturating_mul(num_channels as u32)
         .saturating_mul((bits_per_sample / 8) as u32);
     let block_align: u16 = num_channels * (bits_per_sample / 8);
-    let max_samples = (u32::MAX / 2) as usize;
+    let max_samples = ((u32::MAX - 36) / 2) as usize;
     if samples.len() > max_samples {
         tracing::warn!(
             samples = samples.len(),

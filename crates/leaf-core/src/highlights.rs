@@ -80,8 +80,36 @@ pub struct HighlightStore {
 
 impl HighlightStore {
     pub fn from_entries(entries: Vec<HighlightEntry>) -> Self {
-        let next_id = entries.iter().map(|e| e.id + 1).max().unwrap_or(1);
+        let next_id = entries
+            .iter()
+            .map(|e| e.id.saturating_add(1))
+            .max()
+            .unwrap_or(1);
         Self { entries, next_id }
+    }
+
+    fn allocate_id(&mut self, created_at: i64) -> u64 {
+        let pid = std::process::id();
+        loop {
+            let seq = self.next_id;
+            self.next_id = self.next_id.saturating_add(1);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&pid.to_le_bytes());
+            hasher.update(&seq.to_le_bytes());
+            hasher.update(&created_at.to_le_bytes());
+            hasher.update(&nanos.to_le_bytes());
+            let hash = hasher.finalize();
+            let raw = u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap_or([1; 8]));
+            // Keep bit 63 clear so `id as i64` stays strictly positive in SQLite.
+            let candidate = (raw & i64::MAX as u64).max(1);
+            if !self.entries.iter().any(|e| e.id == candidate) {
+                return candidate;
+            }
+        }
     }
 
     pub fn add(
@@ -115,8 +143,7 @@ impl HighlightStore {
             note,
             color,
         } = new;
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.allocate_id(created_at);
         let rect_count = rects.len();
         let entry = HighlightEntry {
             id,

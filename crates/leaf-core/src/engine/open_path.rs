@@ -84,8 +84,8 @@ impl AppState {
     pub fn open_path_in_slot(&mut self, raw_path: &Path, slot: SplitSlot) -> Result<BufferId> {
         let canonical = Self::canonicalize_open_path(raw_path)?;
         let pane_id = self.layout.active_pane(slot).id;
-        self.pending_open_by_pane.remove(&pane_id);
-        self.pending_page_spec_by_pane.remove(&pane_id);
+        self.pending_open.by_pane.remove(&pane_id);
+        self.pending_open.page_spec_by_pane.remove(&pane_id);
 
         if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
             return Ok(self.attach_existing_buffer_in_slot(&canonical, existing_id, slot));
@@ -106,8 +106,8 @@ impl AppState {
     ) -> Result<Option<BufferId>> {
         let canonical = Self::canonicalize_open_path(raw_path)?;
         let pane_id = self.layout.active_pane(slot).id;
-        self.pending_open_by_pane.remove(&pane_id);
-        let pending_page_spec = self.pending_page_spec_by_pane.remove(&pane_id);
+        self.pending_open.by_pane.remove(&pane_id);
+        let pending_page_spec = self.pending_open.page_spec_by_pane.remove(&pane_id);
 
         let id = if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
             self.attach_existing_buffer_in_slot(&canonical, existing_id, slot)
@@ -236,8 +236,8 @@ impl AppState {
         let canonical = Self::canonicalize_open_path(raw_path)?;
         let pane_id = self.layout.active_pane(slot).id;
         if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
-            self.pending_open_by_pane.remove(&pane_id);
-            self.pending_page_spec_by_pane.remove(&pane_id);
+            self.pending_open.by_pane.remove(&pane_id);
+            self.pending_open.page_spec_by_pane.remove(&pane_id);
             let buffer_id = self.attach_existing_buffer_in_slot(&canonical, existing_id, slot);
             if let Some(origin) = jump_origin {
                 self.layout.active_pane_mut(slot).jumplist.push(origin);
@@ -250,8 +250,8 @@ impl AppState {
             && let Some(snapshot) = self.cached_epub_snapshot(&canonical)
         {
             tracing::debug!(path = %canonical.display(), pages = snapshot.page_sizes.len(), "epub layout cache hit");
-            self.pending_open_by_pane.remove(&pane_id);
-            self.pending_page_spec_by_pane.remove(&pane_id);
+            self.pending_open.by_pane.remove(&pane_id);
+            self.pending_open.page_spec_by_pane.remove(&pane_id);
             let buffer_id = self.attach_snapshot_in_slot(canonical, snapshot, None, slot);
             if let Some(origin) = jump_origin {
                 self.layout.active_pane_mut(slot).jumplist.push(origin);
@@ -261,9 +261,10 @@ impl AppState {
         if format == DocFormat::Epub {
             tracing::debug!(path = %canonical.display(), "epub layout cache miss");
         }
-        self.pending_open_seq = self.pending_open_seq.wrapping_add(1);
-        let req_seq = self.pending_open_seq;
-        self.pending_open_by_pane
+        self.pending_open.seq = self.pending_open.seq.wrapping_add(1);
+        let req_seq = self.pending_open.seq;
+        self.pending_open
+            .by_pane
             .insert(pane_id, (req_seq, canonical.clone(), jump_origin));
         if let Some(mailbox) = self.worker_mailbox() {
             tracing::debug!(path = %canonical.display(), ?format, ?slot, ?pane_id, req_seq, "enqueued async document open");
@@ -287,7 +288,7 @@ impl AppState {
         slot: SplitSlot,
     ) -> BufferId {
         let pid = self.layout.active_pane(slot).id;
-        self.pending_open_by_pane.remove(&pid);
+        self.pending_open.by_pane.remove(&pid);
         self.buffers.touch_mru(existing_id);
         let sibling_state = self
             .layout
@@ -344,7 +345,7 @@ impl AppState {
         // Cancel in-flight async opens so a late completion can't overwrite the
         // welcome screen.
         let pid = self.layout.active_pane(slot).id;
-        self.pending_open_by_pane.remove(&pid);
+        self.pending_open.by_pane.remove(&pid);
         self.clear_pointer_drag_state();
         {
             let pane = self.layout.active_pane_mut(slot);
@@ -359,7 +360,7 @@ impl AppState {
             self.selection = None;
             self.visual = None;
             self.float = None;
-            self.hovered_link = None;
+            self.pointer.hovered_link = None;
             self.sync_mode_for_active_pane();
             self.sync_discord_immediate();
         }
@@ -433,7 +434,7 @@ impl AppState {
             // to drop in-flight batches. Selection goes too (it would yank invisible text).
             self.clear_search();
             self.selection = None;
-            self.hovered_link = None;
+            self.pointer.hovered_link = None;
         }
         if slot == self.active_slot
             && let Some(z) = self.config.zen_override_for_path(Some(canonical))
@@ -484,7 +485,7 @@ impl AppState {
     }
 
     pub fn pane_has_pending_open(&self, pane_id: PaneId) -> bool {
-        self.pending_open_by_pane.contains_key(&pane_id)
+        self.pending_open.by_pane.contains_key(&pane_id)
             || self
                 .password_request
                 .as_ref()
@@ -499,7 +500,7 @@ impl AppState {
             return;
         }
         let pane_id = self.layout.active_pane(slot).id;
-        self.pending_page_spec_by_pane.insert(pane_id, spec);
+        self.pending_open.page_spec_by_pane.insert(pane_id, spec);
     }
 
     /// Cap attach/reload measurement fan-out: the first `measure_max_pages` unmeasured

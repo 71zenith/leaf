@@ -1,9 +1,9 @@
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use super::IpcClient;
+use super::{IpcClient, MAX_IPC_LINE_BYTES, read_bounded_line};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -15,8 +15,9 @@ pub fn run_mcp_stdio(socket_path: PathBuf) -> std::io::Result<()> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
 
-    for line in stdin.lock().lines() {
-        let line = line?;
+    let mut reader = stdin.lock();
+    let mut line = String::new();
+    while read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES, &mut line)? > 0 {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

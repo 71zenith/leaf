@@ -53,6 +53,13 @@ impl AppState {
             self.visual = None;
         }
         if self
+            .visual_last
+            .as_ref()
+            .is_some_and(|v| v.buffer_id == buffer_id)
+        {
+            self.visual_last = None;
+        }
+        if self
             .page_map
             .as_ref()
             .is_some_and(|m| m.buffer_id == buffer_id)
@@ -67,19 +74,14 @@ impl AppState {
             self.link_hints = None;
         }
         if self.float.as_ref().is_some_and(|f| {
-            matches!(f.payload, FloatPayload::Dictionary { .. })
-                && self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(buffer_id)
+            (matches!(f.payload, FloatPayload::Dictionary { .. })
+                && self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(buffer_id))
+                || matches!(f.payload, FloatPayload::PdfLinkPeek { buffer_id: b, .. } if b == buffer_id)
         }) {
             self.float = None;
         }
-        if self
-            .last_dict_scan
-            .as_ref()
-            .is_some_and(|(entry_buffer_id, _, _)| *entry_buffer_id == buffer_id)
-        {
-            self.last_dict_scan = None;
-        }
-        self.hovered_link = None;
+        self.dict.clear_buffer(buffer_id);
+        self.pointer.hovered_link = None;
         if self.active_pane().buffer_id == Some(buffer_id)
             || self.search.buffer_id == Some(buffer_id)
         {

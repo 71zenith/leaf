@@ -430,7 +430,10 @@ impl LeafApp {
             }
             Message::FontLoaded(res) => {
                 match res {
-                    Ok(()) => tracing::debug!("custom font loaded into iced"),
+                    Ok(()) => {
+                        tracing::debug!("custom font loaded into iced");
+                        self.refresh_themes();
+                    }
                     Err(err) => tracing::warn!(?err, "failed to load custom font into iced"),
                 }
                 Task::none()
@@ -549,37 +552,58 @@ impl LeafApp {
             Message::IpcRequest(env) => self.handle_ipc_request(env),
             Message::IpcScreenshotCaptured(seq, shot) => {
                 if let Some((out_path, id, reply)) = self.pending_ipc_screenshots.remove(&seq) {
-                    if let Some(parent) = out_path.parent()
-                        && let Err(err) = std::fs::create_dir_all(parent)
-                    {
-                        tracing::warn!(parent = %parent.display(), %err, "failed to create IPC screenshot parent directory");
-                    }
-                    let resp = match leaf_core::buffer::save_rgba_png(
-                        &out_path,
-                        shot.size.width,
-                        shot.size.height,
-                        &shot.rgba,
-                    ) {
-                        Ok(()) => {
-                            tracing::info!(path = %out_path.display(), width = shot.size.width, height = shot.size.height, "IPC screenshot saved");
-                            leaf_core::ipc::IpcResponse::ok(
-                                id,
-                                serde_json::json!({
-                                    "ok": true,
-                                    "path": out_path.display().to_string(),
-                                    "width": shot.size.width,
-                                    "height": shot.size.height,
-                                }),
-                            )
-                        }
-                        Err(err) => {
-                            tracing::warn!(path = %out_path.display(), %err, "failed to save IPC screenshot");
-                            leaf_core::ipc::IpcResponse::err(id, -32603, err.to_string())
-                        }
-                    };
-                    if !Self::send_ipc_reply(reply, resp) {
-                        tracing::warn!(seq, "IPC screenshot reply receiver dropped");
-                    }
+                    let width = shot.size.width;
+                    let height = shot.size.height;
+                    let rgba = shot.rgba;
+                    std::thread::Builder::new()
+                        .name("leaf-ipc-screenshot".to_owned())
+                        .spawn(move || {
+                            if let Some(parent) = out_path.parent()
+                                && let Err(err) = std::fs::create_dir_all(parent)
+                            {
+                                tracing::warn!(
+                                    parent = %parent.display(),
+                                    %err,
+                                    "failed to create IPC screenshot parent directory"
+                                );
+                            }
+                            let resp =
+                                match leaf_core::buffer::save_rgba_png(&out_path, width, height, &rgba)
+                                {
+                                    Ok(()) => {
+                                        tracing::info!(
+                                            path = %out_path.display(),
+                                            width,
+                                            height,
+                                            "IPC screenshot saved"
+                                        );
+                                        leaf_core::ipc::IpcResponse::ok(
+                                            id,
+                                            serde_json::json!({
+                                                "ok": true,
+                                                "path": out_path.display().to_string(),
+                                                "width": width,
+                                                "height": height,
+                                            }),
+                                        )
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            path = %out_path.display(),
+                                            %err,
+                                            "failed to save IPC screenshot"
+                                        );
+                                        leaf_core::ipc::IpcResponse::err(id, -32603, err.to_string())
+                                    }
+                                };
+                            if !Self::send_ipc_reply(reply, resp) {
+                                tracing::warn!(seq, "IPC screenshot reply receiver dropped");
+                            }
+                        })
+                        .map_err(|err| {
+                            tracing::error!(seq, %err, "failed to spawn IPC screenshot writer thread");
+                        })
+                        .ok();
                 }
                 Task::none()
             }
@@ -695,7 +719,7 @@ impl LeafApp {
 
         if self.file_hovered {
             let accent = to_iced_color(ui.palette.base0d);
-            let wash = iced::Color::from_rgba(1.0, 1.0, 1.0, 0.14);
+            let wash = iced::Color { a: 0.14, ..accent };
             let card_bg = to_iced_color(ui.palette.base01);
             let fg = to_iced_color(ui.palette.base06);
             let hairline = ui.hairline();

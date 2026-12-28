@@ -52,7 +52,7 @@ fn progress_for_saved_doc(doc: &SavedDocState, covered_map: &HashMap<PathBuf, [u
         {
             return (counts[format_slot] as f32 / doc.total_pages as f32).clamp(0.0, 1.0);
         }
-        if doc.page + 1 >= doc.total_pages {
+        if doc.page.saturating_add(1) >= doc.total_pages {
             1.0
         } else {
             (doc.page as f32 / doc.total_pages as f32).clamp(0.0, 1.0)

@@ -221,10 +221,23 @@ pub(crate) fn open_doc_with_password(
             ctx.set_user_css(&css)?;
         }
         let mut document = authenticate_document(Document::open(path)?, path, password, passwords)?;
-        let width = epub_cfg.page_width.max(100.0);
-        let height = epub_cfg.page_height.max(100.0);
-        document.layout(width, height, epub_cfg.font_size)?;
-        tracing::debug!(path = %path.display(), width, height, font_size = epub_cfg.font_size, "laid out EPUB document");
+        let width = if epub_cfg.page_width.is_finite() {
+            epub_cfg.page_width.clamp(100.0, 10_000.0)
+        } else {
+            480.0
+        };
+        let height = if epub_cfg.page_height.is_finite() {
+            epub_cfg.page_height.clamp(100.0, 10_000.0)
+        } else {
+            680.0
+        };
+        let font_size = if epub_cfg.font_size.is_finite() {
+            epub_cfg.font_size.clamp(4.0, 200.0)
+        } else {
+            12.0
+        };
+        document.layout(width, height, font_size)?;
+        tracing::debug!(path = %path.display(), width, height, font_size, "laid out EPUB document");
         Ok(document)
     } else {
         authenticate_document(Document::open(path)?, path, password, passwords)
@@ -511,12 +524,25 @@ fn load_page_with_bounds(
     Ok((page, bounds))
 }
 
+const MAX_PAGE_SIZE_PT: f32 = 100_000.0;
+
+fn sanitize_page_dim_pt(dim: f32, fallback: f32) -> f32 {
+    if dim.is_finite() && dim > 0.0 {
+        dim.clamp(1.0, MAX_PAGE_SIZE_PT)
+    } else {
+        fallback
+    }
+}
+
 /// Page size from loaded page bounds (PDF pages and fixed-layout EPUB pages alike).
 fn measure_loaded_page_size(document: &Document, page_idx: usize) -> Result<PageSizePt> {
     let (_, bounds) = load_page_with_bounds(document, page_idx)?;
+    let fallback = PageSizePt::default();
+    let raw_w = bounds.width();
+    let raw_h = bounds.height();
     Ok(PageSizePt {
-        width: bounds.width().max(1.0),
-        height: bounds.height().max(1.0),
+        width: sanitize_page_dim_pt(raw_w, fallback.width),
+        height: sanitize_page_dim_pt(raw_h, fallback.height),
         measured: true,
     })
 }
@@ -538,8 +564,10 @@ fn measure_cbz_page_size(document: &Document, mupdf_page_idx: usize) -> Result<P
     }
 
     let (page, raw_bounds) = load_page_with_bounds(document, mupdf_page_idx)?;
-    if raw_bounds.width() <= 0.0 || raw_bounds.height() <= 0.0 {
-        // Empty bounds: no trustworthy size, so stay unmeasured for lazy retry.
+    let raw_bw = raw_bounds.width();
+    let raw_bh = raw_bounds.height();
+    if !raw_bw.is_finite() || !raw_bh.is_finite() || raw_bw <= 0.0 || raw_bh <= 0.0 {
+        // Empty or non-finite bounds: no trustworthy size, so stay unmeasured for lazy retry.
         return Ok(PageSizePt::default());
     }
     let probe = Rc::new(RefCell::new(ImageProbeDevice::default()));
@@ -571,9 +599,10 @@ fn measure_cbz_page_size(document: &Document, mupdf_page_idx: usize) -> Result<P
         )
     };
     // Normalize all CBZ pages to uniform virtual 144 DPI (72 / 144 = 0.5).
+    let fallback = PageSizePt::default();
     Ok(PageSizePt {
-        width: (effective_width as f32 * 0.5).max(1.0),
-        height: (effective_height as f32 * 0.5).max(1.0),
+        width: sanitize_page_dim_pt(effective_width as f32 * 0.5, fallback.width),
+        height: sanitize_page_dim_pt(effective_height as f32 * 0.5, fallback.height),
         measured: true,
     })
 }
@@ -1047,18 +1076,28 @@ pub fn extract_page_links_from_doc(
 }
 
 pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-    let colorspace = Colorspace::device_rgb();
-    let mut pixmap = Pixmap::new_with_w_h(&colorspace, width as i32, height as i32, true)?;
-    let expected = (width as usize) * (height as usize) * 4;
-    let stride = pixmap.stride().max(0) as usize;
-    let row_bytes = (width as usize) * 4;
-    let dst = pixmap.samples_mut();
+    let row_bytes = (width as usize).checked_mul(4).ok_or_else(|| {
+        LeafError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "rgba row width overflow",
+        ))
+    })?;
+    let expected = row_bytes.checked_mul(height as usize).ok_or_else(|| {
+        LeafError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "rgba buffer size overflow",
+        ))
+    })?;
     if rgba.len() < expected {
         return Err(LeafError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("rgba buffer too short: {} < {expected}", rgba.len()),
         )));
     }
+    let colorspace = Colorspace::device_rgb();
+    let mut pixmap = Pixmap::new_with_w_h(&colorspace, width as i32, height as i32, true)?;
+    let stride = pixmap.stride().max(0) as usize;
+    let dst = pixmap.samples_mut();
     copy_strided_rows(dst, stride, rgba, row_bytes, row_bytes, height as usize);
     let path_str = path.to_string_lossy();
     pixmap.save_as(path_str.as_ref(), ImageFormat::PNG)?;

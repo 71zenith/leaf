@@ -117,7 +117,7 @@ impl AppState {
             return;
         }
         let dismiss_dict_hover = |engine: &mut Self, effs: &mut Vec<EngineEffect>| {
-            engine.last_dict_scan = None;
+            engine.dict.last_scan = None;
             if let Some(f) = &mut engine.float
                 && f.tier == FloatTier::Hover
                 && matches!(f.payload, FloatPayload::Dictionary { .. })
@@ -183,7 +183,7 @@ impl AppState {
         };
 
         let same_span =
-            self.last_dict_scan.as_ref() == Some(&(buffer_id, page_idx, page_span.clone()));
+            self.dict.last_scan.as_ref() == Some(&(buffer_id, page_idx, page_span.clone()));
         if same_span
             && self
                 .float
@@ -197,13 +197,13 @@ impl AppState {
             }
             return;
         }
-        if same_span && self.dict_reader.is_none() {
+        if same_span && self.dict.reader.is_none() {
             return;
         }
 
-        self.last_dict_scan = Some((buffer_id, page_idx, page_span));
+        self.dict.last_scan = Some((buffer_id, page_idx, page_span));
         let max_words = self.config.raw.dict.max_phrase_words;
-        if self.dict_reader.is_none() {
+        if self.dict.reader.is_none() {
             tracing::debug!("dict lookup skipped: no dictionaries installed");
             self.toast_info(
                 "No dictionaries installed",
@@ -212,7 +212,8 @@ impl AppState {
             return;
         }
         let Some(result) = self
-            .dict_reader
+            .dict
+            .reader
             .as_ref()
             .and_then(|r| r.lookup_scan(&window, max_words))
         else {
@@ -380,7 +381,7 @@ impl AppState {
         pane_id: PaneId,
     ) {
         let max_words = self.config.raw.dict.max_phrase_words;
-        let Some(reader) = &self.dict_reader else {
+        let Some(reader) = &self.dict.reader else {
             self.toast_warn(
                 "No dictionaries installed",
                 "Import a Yomitan v3 .zip with :dict.import <path>",
@@ -533,7 +534,7 @@ impl AppState {
             self.toast_warn("Usage: :dict <term>", "Enter a word or phrase");
             return;
         }
-        let Some(reader) = &self.dict_reader else {
+        let Some(reader) = &self.dict.reader else {
             self.toast_warn(
                 "No dictionaries installed",
                 "Import a Yomitan v3 .zip with :dict.import <path>",
@@ -551,7 +552,7 @@ impl AppState {
         let float_height = crate::config::constants::DICT_FLOAT_MAX_HEIGHT;
         // A manual lookup is not the hover-scanned span: clear the scan marker or a
         // later hover of the old word would treat this float as that word's card.
-        self.last_dict_scan = None;
+        self.dict.last_scan = None;
         self.install_dict_float(
             pane_id,
             [
@@ -586,9 +587,9 @@ impl AppState {
     }
 
     pub(super) fn reopen_dict_reader(&mut self) {
-        self.dict_reader = DictReader::open_readonly(&self.xdg.dicts_db());
+        self.dict.reader = DictReader::open_readonly(&self.xdg.dicts_db());
         tracing::debug!(
-            available = self.dict_reader.is_some(),
+            available = self.dict.reader.is_some(),
             "reopened dictionary reader"
         );
     }
@@ -674,7 +675,7 @@ impl AppState {
             );
             return;
         }
-        self.region_output_override = Some("dict".to_owned());
+        self.pipe.region_output_override = Some("dict".to_owned());
         self.enter_region_select(Some(pipe_name));
         self.toast_info(
             "OCR -> Dictionary",
@@ -702,7 +703,7 @@ impl AppState {
             text: trimmed.to_owned(),
             target_char_idx,
         };
-        if self.dict_reader.is_none() {
+        if self.dict.reader.is_none() {
             tracing::debug!("dict lookup skipped: no dictionaries installed");
             self.toast_info(
                 "No dictionaries installed",
@@ -710,7 +711,7 @@ impl AppState {
             );
             return;
         }
-        let Some(result) = self.dict_reader.as_ref().and_then(|r| {
+        let Some(result) = self.dict.reader.as_ref().and_then(|r| {
             r.lookup_scan(&window, max_words)
                 .or_else(|| r.lookup_term(trimmed))
         }) else {

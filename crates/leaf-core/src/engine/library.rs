@@ -77,8 +77,7 @@ impl AppState {
             pane.set_library(state);
             pane.id
         };
-        self.pending_open_by_pane.remove(&pane_id);
-        self.pending_page_spec_by_pane.remove(&pane_id);
+        self.pending_open.clear_pane(pane_id);
         self.clear_pane_render_state(pane_id);
         if slot == self.active_slot {
             self.after_pane_switch();
@@ -336,10 +335,14 @@ impl AppState {
     /// via the injected `Clock`).
     pub fn on_library_item_click(&mut self, pane_id: PaneId, key: &str) {
         let now = self.clock.now();
-        let is_double = self.last_library_click.as_ref().is_some_and(|(t, p, k)| {
-            *p == pane_id && k == key && now.duration_since(*t) <= Duration::from_millis(380)
-        });
-        self.last_library_click = Some((now, pane_id, key.to_owned()));
+        let is_double = self
+            .pointer
+            .last_library_click
+            .as_ref()
+            .is_some_and(|(t, p, k)| {
+                *p == pane_id && k == key && now.duration_since(*t) <= Duration::from_millis(380)
+            });
+        self.pointer.last_library_click = Some((now, pane_id, key.to_owned()));
 
         if let Some(slot) = self.slot_for_pane_id(pane_id) {
             let (viewport_width, viewport_height) = self.layout.active_pane(slot).last_viewport;

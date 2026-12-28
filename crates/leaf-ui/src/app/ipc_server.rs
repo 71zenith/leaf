@@ -1,11 +1,24 @@
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use futures::channel::mpsc as async_mpsc;
-use leaf_core::ipc::{IpcRequest, IpcResponse, bind_ipc_listener};
+use leaf_core::ipc::{
+    IpcRequest, IpcResponse, MAX_IPC_LINE_BYTES, bind_ipc_listener, read_bounded_line,
+};
+
+const MAX_CONCURRENT_IPC_CONNS: usize = 16;
+
+struct ConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub type IpcReplySlot = Arc<Mutex<Option<mpsc::Sender<IpcResponse>>>>;
 
@@ -42,6 +55,7 @@ pub fn spawn_ipc_server(socket_path: PathBuf) -> std::io::Result<IpcStreamHandle
     let listener = bind_ipc_listener(&socket_path)?;
     let (tx, rx) = async_mpsc::channel::<IpcEnvelope>(64);
 
+    let active_conns = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("leaf-ipc-server".to_owned())
         .spawn(move || {
@@ -53,11 +67,21 @@ pub fn spawn_ipc_server(socket_path: PathBuf) -> std::io::Result<IpcStreamHandle
                         break;
                     }
                 };
+                if active_conns.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_IPC_CONNS {
+                    active_conns.fetch_sub(1, Ordering::AcqRel);
+                    tracing::warn!(
+                        limit = MAX_CONCURRENT_IPC_CONNS,
+                        "dropping IPC connection: concurrency limit reached"
+                    );
+                    continue;
+                }
+                let guard = ConnGuard(Arc::clone(&active_conns));
                 tracing::debug!("IPC client connected");
                 let mut tx = tx.clone();
                 if let Err(err) = std::thread::Builder::new()
                     .name("leaf-ipc-conn".to_owned())
                     .spawn(move || {
+                        let _guard = guard;
                         if let Err(err) = stream.set_read_timeout(Some(Duration::from_secs(15))) {
                             tracing::warn!(%err, "failed to set IPC read timeout");
                         }
@@ -71,15 +95,31 @@ pub fn spawn_ipc_server(socket_path: PathBuf) -> std::io::Result<IpcStreamHandle
                                 return;
                             }
                         };
-                        let reader = BufReader::new(stream);
-                        for line in reader.lines() {
-                            let line = match line {
-                                Ok(line) => line,
+                        let mut reader = BufReader::new(stream);
+                        let mut line = String::new();
+                        loop {
+                            match read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES, &mut line) {
+                                Ok(0) => break,
+                                Ok(_) => {}
+                                Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                                    tracing::warn!(%err, "IPC request exceeded max line size");
+                                    let resp = IpcResponse::err(
+                                        serde_json::Value::Null,
+                                        -32600,
+                                        err.to_string(),
+                                    );
+                                    if let Ok(mut out) = serde_json::to_string(&resp) {
+                                        out.push('\n');
+                                        let _ = writer.write_all(out.as_bytes());
+                                        let _ = writer.flush();
+                                    }
+                                    break;
+                                }
                                 Err(err) => {
                                     tracing::debug!(%err, "IPC read error; closing connection");
                                     break;
                                 }
-                            };
+                            }
                             let trimmed = line.trim();
                             if trimmed.is_empty() {
                                 continue;
@@ -100,7 +140,7 @@ pub fn spawn_ipc_server(socket_path: PathBuf) -> std::io::Result<IpcStreamHandle
                                         tracing::warn!(%id, "IPC UI channel closed");
                                         IpcResponse::err(id, -32603, "leaf UI channel closed")
                                     } else {
-                                        match reply_rx.recv_timeout(Duration::from_secs(15)) {
+                                        match reply_rx.recv_timeout(Duration::from_secs(20)) {
                                             Ok(r) => r,
                                             Err(_) => {
                                                 tracing::warn!(%id, "IPC request timed out waiting for UI");
@@ -243,6 +283,31 @@ impl super::LeafApp {
                 self.ipc_seq = self.ipc_seq.wrapping_add(1);
                 let seq = self.ipc_seq;
                 let out_path = leaf_core::expand_tilde(&PathBuf::from(path_str));
+                if !self.ipc_allow_unsafe {
+                    let is_symlink = std::fs::symlink_metadata(&out_path)
+                        .is_ok_and(|m| m.file_type().is_symlink());
+                    let mut allowed_roots = vec![std::env::temp_dir()];
+                    if let Ok(xdg) = leaf_core::config::XdgDirs::ensure_created() {
+                        allowed_roots.push(xdg.cache_dir);
+                    }
+                    let in_allowed_root = out_path.is_absolute()
+                        && !out_path
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir))
+                        && allowed_roots.iter().any(|root| out_path.starts_with(root));
+                    if is_symlink || !in_allowed_root {
+                        tracing::warn!(
+                            path = %out_path.display(),
+                            "blocked render.screenshot outside temp/cache dir without --ipc-allow-unsafe"
+                        );
+                        env.respond(IpcResponse::err(
+                            env.request.id.clone(),
+                            -32001,
+                            "screenshot path outside temp/cache dir requires --ipc-allow-unsafe",
+                        ));
+                        return iced::Task::none();
+                    }
+                }
                 self.pending_ipc_screenshots
                     .insert(seq, (out_path, env.request.id.clone(), env.reply.clone()));
                 iced::window::screenshot(wid)
@@ -262,7 +327,7 @@ impl super::LeafApp {
                     .get("timeout_ms")
                     .and_then(serde_json::Value::as_u64)
                     .unwrap_or(3_000)
-                    .clamp(50, 15_000);
+                    .clamp(50, 14_000);
                 self.ipc_seq = self.ipc_seq.wrapping_add(1);
                 let seq = self.ipc_seq;
                 self.pending_ipc_idle

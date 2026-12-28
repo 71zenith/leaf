@@ -335,7 +335,15 @@ impl AppState {
     }
 
     pub(super) fn launch_pipe(&mut self, name: &str, temp_crop: Option<PathBuf>) {
-        let output_override = self.region_output_override.take();
+        if self.ipc_block_unsafe {
+            tracing::warn!(pipe = %name, "blocked unsafe pipe launch over IPC");
+            self.toast_warn(
+                "Blocked over IPC",
+                format!("pipe '{name}' requires --ipc-allow-unsafe"),
+            );
+            return;
+        }
+        let output_override = self.pipe.region_output_override.take();
         let Some(mut cfg) = self.resolve_pipe_config(name) else {
             tracing::warn!(pipe = %name, "launch_pipe called for unknown pipe");
             return;
@@ -372,9 +380,9 @@ impl AppState {
             file: file_str,
             page_1based: (source_page + 1).to_string(),
         };
-        self.pipe_seq += 1;
-        let seq = self.pipe_seq;
-        self.active_pipe = Some((name.to_owned(), seq));
+        self.pipe.seq += 1;
+        let seq = self.pipe.seq;
+        self.pipe.active = Some((name.to_owned(), seq));
         tracing::info!(pipe = %name, seq, page = source_page + 1, has_region_crop = temp_crop.is_some(), sel_len = tokens.selection.len(), "launching sys.pipe");
         spawn_pipe_command(
             seq,

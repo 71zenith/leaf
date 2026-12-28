@@ -177,9 +177,17 @@ impl SplitLayout {
     }
 
     pub fn adjust_ratio(&mut self, delta: f32) {
+        if !delta.is_finite() {
+            return;
+        }
         if let SplitLayout::Dual { ratio, .. } = self {
             let prev = *ratio;
-            *ratio = (*ratio + delta).clamp(0.15, 0.85);
+            let next = if prev.is_finite() {
+                (prev + delta).clamp(0.15, 0.85)
+            } else {
+                0.5
+            };
+            *ratio = next;
             tracing::trace!(prev, next = *ratio, delta, "adjusted split ratio");
         }
     }

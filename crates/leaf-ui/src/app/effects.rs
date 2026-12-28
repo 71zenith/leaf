@@ -39,6 +39,7 @@ impl LeafApp {
                 .as_deref()
                 .and_then(load_custom_font_bytes)
         {
+            crate::theme::resolve_custom_font_family(&bytes);
             task = Task::batch([task, iced::font::load(bytes).map(Message::FontLoaded)]);
         }
         self.focus_picker_if_open(task)
@@ -95,12 +96,18 @@ impl LeafApp {
                     if !evictions.is_empty() {
                         tracing::trace!(count = evictions.len(), "queueing GPU tile evictions");
                         let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
+                        // Drop superseded pending uploads immediately so evicted buffers free
+                        // even while no document viewport shader is mounted.
+                        sync.ops.retain(|op| {
+                            !matches!(op, GpuSyncOp::Upload(u) if evictions.contains(&u.tile_id))
+                        });
                         sync.ops.extend(evictions.into_iter().map(GpuSyncOp::Evict));
                     }
                 }
                 EngineEffect::ClearAllTiles => {
                     tracing::debug!("queueing GPU ClearAllTiles");
                     let mut sync = self.gpu_sync.lock().expect("gpu sync lock poisoned");
+                    sync.ops.clear();
                     sync.ops.push(GpuSyncOp::ClearAll);
                 }
                 EngineEffect::UploadTile {

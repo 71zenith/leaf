@@ -35,7 +35,7 @@ pub struct SystemMonoFont {
 }
 
 static SYSTEM_MONO_FAMILY: OnceLock<Option<String>> = OnceLock::new();
-static CUSTOM_FONT_FAMILY: OnceLock<Option<String>> = OnceLock::new();
+static CUSTOM_FONT_FAMILY: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 /// Return the cached system monospace family name resolved at startup (if any)
 /// without spawning extra `fc-match` subprocesses or re-reading font files.
@@ -44,14 +44,19 @@ pub fn cached_system_mono_family() -> Option<&'static str> {
 }
 
 /// Return the cached family name for a successfully loaded `theme.font_path`.
-pub fn cached_custom_font_family() -> Option<&'static str> {
-    CUSTOM_FONT_FAMILY.get().and_then(|opt| opt.as_deref())
+pub fn cached_custom_font_family() -> Option<String> {
+    CUSTOM_FONT_FAMILY
+        .read()
+        .expect("custom font family lock poisoned")
+        .clone()
 }
 
 /// Extract and cache the family name of an explicit `theme.font_path` from its bytes.
 pub fn resolve_custom_font_family(bytes: &[u8]) -> Option<String> {
     let family = leaf_core::buffer::font_family_from_bytes(bytes)?;
-    let _ = CUSTOM_FONT_FAMILY.set(Some(family.clone()));
+    *CUSTOM_FONT_FAMILY
+        .write()
+        .expect("custom font family lock poisoned") = Some(family.clone());
     Some(family)
 }
 

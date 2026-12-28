@@ -149,7 +149,10 @@ pub fn query_calibre_library(library_path: &Path) -> Result<Vec<CalibreBookRecor
                     continue;
                 }
                 let fpath = book_dir.join(format!("{stem}.{}", fmt.as_str().to_ascii_lowercase()));
-                let resolved = std::fs::canonicalize(&fpath).unwrap_or(fpath);
+                let Ok(resolved) = std::fs::canonicalize(&fpath) else {
+                    tracing::debug!(book_id = id, path = %fpath.display(), "skipping missing or unreadable calibre format");
+                    continue;
+                };
                 if !resolved.starts_with(&canon_root) {
                     tracing::warn!(book_id = id, path = %resolved.display(), "skipping calibre format outside library root");
                     continue;

@@ -35,6 +35,18 @@ pub enum LeafError {
 
     #[error("File not found: {0}")]
     FileNotFound(PathBuf),
+
+    #[error("Config error: {0}")]
+    Config(String),
+
+    #[error("HTTP error: {0}")]
+    Http(String),
+
+    #[error("Dictionary error: {0}")]
+    Dict(String),
+
+    #[error("TTS error: {0}")]
+    Tts(String),
 }
 
 pub type Result<T> = std::result::Result<T, LeafError>;

@@ -1,7 +1,7 @@
 pub mod mcp;
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,16 +14,58 @@ use crate::engine::AppState;
 use crate::keymap::{LogicalKey, ModifiersState, NamedKey, RawKeyInput};
 use crate::pane::SplitLayout;
 
-/// Commands blocked over IPC unless `--ipc-allow-unsafe` is passed.
-pub const UNSAFE_IPC_COMMANDS: &[&str] = &["sys.pipe", "library.delete_local"];
+/// Maximum single JSON-RPC line accepted over IPC or MCP stdio (1 MiB).
+pub const MAX_IPC_LINE_BYTES: usize = 1024 * 1024;
 
-/// Directory for default per-PID IPC sockets (`$XDG_RUNTIME_DIR/leaf` or `/tmp/leaf`).
+/// Commands blocked over IPC unless `--ipc-allow-unsafe` is passed.
+pub const UNSAFE_IPC_COMMANDS: &[&str] = &[
+    "sys.pipe",
+    "library.delete_local",
+    "pipe.ocr",
+    "dict.ocr",
+    "mode.region_select",
+    "file.reveal",
+    "tts.export",
+    "tts.download",
+    "dict.download",
+];
+
+fn current_uid() -> Option<u32> {
+    std::fs::metadata("/proc/self").ok().map(|m| m.uid())
+}
+
+/// Directory for default per-PID IPC sockets (`$XDG_RUNTIME_DIR/leaf` or `/tmp/leaf-<uid>`).
 pub fn default_socket_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_RUNTIME_DIR")
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("leaf")
+    {
+        return dir.join("leaf");
+    }
+    let suffix = current_uid()
+        .map(|uid| format!("leaf-{uid}"))
+        .unwrap_or_else(|| "leaf".to_owned());
+    PathBuf::from("/tmp").join(suffix)
+}
+
+/// Read a single newline-delimited line up to `max_bytes`.
+/// Returns `Ok(0)` on clean EOF, `Err(InvalidData)` if the line exceeds `max_bytes`.
+pub fn read_bounded_line(
+    reader: &mut impl BufRead,
+    max_bytes: usize,
+    out: &mut String,
+) -> std::io::Result<usize> {
+    out.clear();
+    let mut limited = reader.take((max_bytes as u64).saturating_add(1));
+    let n = limited.read_line(out)?;
+    if n > max_bytes {
+        out.clear();
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("line exceeds {max_bytes} byte limit"),
+        ));
+    }
+    Ok(n)
 }
 
 /// Default client socket path (`latest.sock` symlink to the most recent `ipc-<pid>.sock`).
@@ -443,7 +485,7 @@ fn dispatch_core_result(
             tracing::debug!(keys, dispatched, "IPC dispatched key sequence");
             Ok(Some(json!({ "ok": true, "dispatched": dispatched })))
         }
-        "input.pointer" => dispatch_pointer_rpc(engine, req).map(Some),
+        "input.pointer" => dispatch_pointer_rpc(engine, req, allow_unsafe).map(Some),
         "render.wait_idle" | "render.screenshot" | "app.quit" => Ok(None),
         other => Err(IpcResponse::err(
             req.id.clone(),
@@ -453,7 +495,22 @@ fn dispatch_core_result(
     }
 }
 
-fn dispatch_pointer_rpc(engine: &mut AppState, req: &IpcRequest) -> Result<Value, IpcResponse> {
+fn dispatch_pointer_rpc(
+    engine: &mut AppState,
+    req: &IpcRequest,
+    allow_unsafe: bool,
+) -> Result<Value, IpcResponse> {
+    let prev_block = engine.ipc_block_unsafe;
+    engine.ipc_block_unsafe = !allow_unsafe;
+    let res = dispatch_pointer_rpc_inner(engine, req);
+    engine.ipc_block_unsafe = prev_block;
+    res
+}
+
+fn dispatch_pointer_rpc_inner(
+    engine: &mut AppState,
+    req: &IpcRequest,
+) -> Result<Value, IpcResponse> {
     let action = req_str(req, "action")?;
     let pane_id = engine.active_pane().id;
     let (x, y) = (
@@ -573,10 +630,35 @@ pub fn parse_key_token(token: &str) -> Option<RawKeyInput> {
 /// Removes a stale socket file if no server is actively listening on it.
 pub fn bind_ipc_listener(path: &Path) -> std::io::Result<UnixListener> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-        if let Err(e) = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)) {
-            tracing::warn!(path = %parent.display(), %e, "failed to chmod IPC socket dir to 0700");
+        if !parent.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
         }
+        let parent_meta = std::fs::symlink_metadata(parent)?;
+        if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "IPC socket dir {} is not a real directory",
+                    parent.display()
+                ),
+            ));
+        }
+        if let Some(uid) = current_uid()
+            && parent_meta.uid() != uid
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "IPC socket dir {} is owned by uid {} instead of {uid}",
+                    parent.display(),
+                    parent_meta.uid()
+                ),
+            ));
+        }
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
     }
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if !meta.file_type().is_socket() {
@@ -604,9 +686,7 @@ pub fn bind_ipc_listener(path: &Path) -> std::io::Result<UnixListener> {
         }
     }
     let listener = UnixListener::bind(path)?;
-    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-        tracing::warn!(path = %path.display(), %e, "failed to chmod IPC socket to 0600");
-    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     tracing::info!(path = %path.display(), "IPC listener bound");
     if path.parent() == Some(default_socket_dir().as_path())
         && path
@@ -700,7 +780,7 @@ impl IpcClient {
 
         let mut reader = BufReader::new(stream);
         let mut resp_line = String::new();
-        reader.read_line(&mut resp_line)?;
+        read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES, &mut resp_line)?;
         serde_json::from_str(&resp_line)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }

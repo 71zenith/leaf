@@ -14,7 +14,7 @@ impl AppState {
     }
 
     pub fn visual_edge_dir(&self, pane_id: PaneId) -> Option<i32> {
-        if self.mode() != InputMode::Visual || self.pointer_drag_origin.is_none() {
+        if self.mode() != InputMode::Visual || self.pointer.drag_origin.is_none() {
             return None;
         }
         self.pane_edge_dir(pane_id)
@@ -30,7 +30,7 @@ impl AppState {
             return false;
         };
         self.scroll_toward_pane_edge(slot, dir);
-        if let Some(pos) = self.last_pane_cursor_pos
+        if let Some(pos) = self.pointer.last_pane_cursor_pos
             && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
             && self.move_visual_cursor_to_point(&page_key, nx, ny)
         {
@@ -95,7 +95,7 @@ impl AppState {
         self.scroll_toward_pane_edge(slot, dir);
         // Extend/retract the head to whatever text is now under the
         // stationary pointer after the scroll.
-        if let Some(pos) = self.last_pane_cursor_pos
+        if let Some(pos) = self.pointer.last_pane_cursor_pos
             && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pos)
         {
             self.move_selection_head_to_point(&page_key, nx, ny);
@@ -112,7 +112,7 @@ impl AppState {
         pane_pos: (f32, f32),
         now: Instant,
     ) -> u8 {
-        match self.click_state {
+        match self.pointer.click_state {
             Some((prev_t, prev_pane, prev_pos, prev_count))
                 if prev_pane == pane_id
                     && now.duration_since(prev_t)
@@ -129,7 +129,7 @@ impl AppState {
     /// Some(-1/1) while the last pointer position is within the
     /// pane's top/bottom edge zone, for `pane_id`.
     fn pane_edge_dir(&self, pane_id: PaneId) -> Option<i32> {
-        let pos = self.last_pane_cursor_pos?;
+        let pos = self.pointer.last_pane_cursor_pos?;
         let slot = self.slot_for_pane_id(pane_id)?;
         let pane = self.layout.active_pane(slot);
         if pane.id != pane_id {

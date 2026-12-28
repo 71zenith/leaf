@@ -341,12 +341,22 @@ impl<M: 'static> shader::Program<M> for ViewportProgram<M> {
                     };
                     if self.modifiers.control() || self.modifiers.command() {
                         let zoom_mul = self.wheel_zoom_step.max(1.01);
-                        let factor: f32 = if dy < 0.0 {
-                            zoom_mul
-                        } else if dy > 0.0 {
-                            1.0 / zoom_mul
-                        } else {
-                            1.0
+                        let factor: f32 = match *delta {
+                            mouse::ScrollDelta::Lines { y, .. } => {
+                                if y > 0.0 {
+                                    zoom_mul
+                                } else if y < 0.0 {
+                                    1.0 / zoom_mul
+                                } else {
+                                    1.0
+                                }
+                            }
+                            mouse::ScrollDelta::Pixels { y, .. } => {
+                                // Scale touchpad pixel deltas proportionally so micro-events
+                                // don't trigger exponential `zoom_mul^N` jumps.
+                                let norm = (y / step).clamp(-1.0, 1.0);
+                                zoom_mul.powf(norm)
+                            }
                         };
                         if (factor - 1.0).abs() > 1e-4 {
                             tracing::trace!(

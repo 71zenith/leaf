@@ -100,17 +100,17 @@ impl AppState {
         if self.picker.is_some() {
             return;
         }
-        self.last_pane_cursor_pos = Some(pane_pos);
+        self.pointer.last_pane_cursor_pos = Some(pane_pos);
 
         if self.mode() == InputMode::Magnify
             && let Some(slot) = self.slot_for_pane_id(pane_id)
             && slot == self.active_slot
         {
-            if let Some((ox, oy)) = self.pointer_drag_origin
+            if let Some((ox, oy)) = self.pointer.drag_origin
                 && (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2)
                     > crate::config::constants::CLICK_DRAG_PX.powi(2)
             {
-                self.pointer_drag_moved = true;
+                self.pointer.drag_moved = true;
             }
             let (viewport_w, viewport_h) = self.active_pane().last_viewport;
             if let Some(mag) = &mut self.magnify {
@@ -133,17 +133,17 @@ impl AppState {
         // Drag extends the visual head: 4px threshold for Char/Line (tremor
         // guard), Caret follows freely; edge auto-scroll applies.
         if self.mode() == InputMode::Visual {
-            if let Some((ox, oy)) = self.pointer_drag_origin {
+            if let Some((ox, oy)) = self.pointer.drag_origin {
                 let beyond = (pane_pos.0 - ox).powi(2) + (pane_pos.1 - oy).powi(2)
                     > crate::config::constants::CLICK_DRAG_PX.powi(2);
                 if beyond {
-                    self.pointer_drag_moved = true;
+                    self.pointer.drag_moved = true;
                 }
                 let is_caret = self
                     .visual
                     .as_ref()
                     .is_some_and(|v| v.kind == VisualKind::Caret);
-                if (self.pointer_drag_moved || is_caret)
+                if (self.pointer.drag_moved || is_caret)
                     && let Some(slot) = self.slot_for_pane_id(pane_id)
                     && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
                     && self.move_visual_cursor_to_point(&page_key, nx, ny)
@@ -171,9 +171,9 @@ impl AppState {
             return;
         }
 
-        let prev_link = self.hovered_link.as_ref().map(|(_, l)| l.clone());
+        let prev_link = self.pointer.hovered_link.as_ref().map(|(_, l)| l.clone());
         let link = self.link_at_pane_pos_hover(pane_id, pane_pos);
-        self.hovered_link = link.clone().map(|l| (pane_id, l));
+        self.pointer.hovered_link = link.clone().map(|l| (pane_id, l));
 
         // 250ms hover grace bridge over link OR Tier 1 card.
         if let Some(l) = &link {
@@ -230,13 +230,13 @@ impl AppState {
             self.pending_effects.extend(effects);
         }
 
-        if let Some((ox, oy)) = self.pointer_drag_origin
-            && !self.pointer_drag_moved
+        if let Some((ox, oy)) = self.pointer.drag_origin
+            && !self.pointer.drag_moved
         {
             let dx = pane_pos.0 - ox;
             let dy = pane_pos.1 - oy;
             if dx * dx + dy * dy >= crate::config::constants::CLICK_DRAG_PX.powi(2) {
-                self.pointer_drag_moved = true;
+                self.pointer.drag_moved = true;
                 // Dragging on an image/scanned page (no text layer) toasts
                 // instead of starting a selection.
                 if self.selection.as_ref().is_none_or(|s| !s.is_dragging)
@@ -249,7 +249,7 @@ impl AppState {
                     {
                         // Anchor at the press char when the drag
                         // started on a link (recorded at pointer-down).
-                        let (anchor_page, anchor_idx) = match self.selection_press_anchor {
+                        let (anchor_page, anchor_idx) = match self.pointer.selection_press_anchor {
                             Some((press_key, pidx)) if press_key.version == page_key.version => {
                                 (press_key.page, pidx)
                             }
@@ -265,7 +265,7 @@ impl AppState {
                         });
                         self.refresh_selection_or_search_flag();
                     } else {
-                        self.pointer_drag_origin = None;
+                        self.pointer.drag_origin = None;
                         self.toast_warn("No text layer", "No text layer — use OCR pipe");
                     }
                 }
@@ -288,7 +288,7 @@ impl AppState {
         if self.picker.is_some() {
             return;
         }
-        self.last_pane_cursor_pos = Some(pane_pos);
+        self.pointer.last_pane_cursor_pos = Some(pane_pos);
 
         if self.mode() == InputMode::RegionSelect {
             self.region_select = Some(RegionSelectState {
@@ -305,8 +305,8 @@ impl AppState {
 
         if self.mode() == InputMode::Magnify {
             // Plain click (no drag) exits magnify on release.
-            self.pointer_drag_origin = Some(pane_pos);
-            self.pointer_drag_moved = false;
+            self.pointer.drag_origin = Some(pane_pos);
+            self.pointer.drag_moved = false;
             return;
         }
         if self.mode() == InputMode::Visual {
@@ -316,8 +316,8 @@ impl AppState {
             self.clear_visual_pendings();
             self.selection = None;
             self.refresh_selection_or_search_flag();
-            self.pointer_drag_origin = Some(pane_pos);
-            self.pointer_drag_moved = false;
+            self.pointer.drag_origin = Some(pane_pos);
+            self.pointer.drag_moved = false;
             let now = self.clock.now();
             let click_count = self.click_count_for(pane_id, pane_pos, now);
             if let Some(slot) = self.slot_for_pane_id(pane_id)
@@ -353,7 +353,7 @@ impl AppState {
                     v.anchor = v.cursor;
                     v.curswant = -1.0;
                 }
-                self.click_state = Some((now, pane_id, pane_pos, click_count));
+                self.pointer.click_state = Some((now, pane_id, pane_pos, click_count));
                 self.visual_ensure_visible();
                 self.schedule_renders_for_slot(slot);
             }
@@ -363,16 +363,16 @@ impl AppState {
             // Clicking cancels the mark prompt (like Esc); swallow
             // the matching release so it can't clear a selection.
             self.exit_submode_to_base();
-            self.swallow_next_pointer_up = true;
+            self.pointer.swallow_next_pointer_up = true;
             return;
         }
         if self.mode() == InputMode::LinkHints {
             // Record the press so the release can act as a click
             // (follow, or peek when hinting with `F`).
-            self.pointer_drag_origin = Some(pane_pos);
-            self.pointer_drag_moved = false;
+            self.pointer.drag_origin = Some(pane_pos);
+            self.pointer.drag_moved = false;
             let now = self.clock.now();
-            self.click_state = Some((now, pane_id, pane_pos, 1));
+            self.pointer.click_state = Some((now, pane_id, pane_pos, 1));
             return;
         }
         // Dismiss `dismiss_on_unhandled` Tier 3 float when clicking document outside it.
@@ -386,9 +386,9 @@ impl AppState {
 
         let now = self.clock.now();
         let click_count = self.click_count_for(pane_id, pane_pos, now);
-        self.click_state = Some((now, pane_id, pane_pos, click_count));
-        self.pointer_drag_moved = false;
-        self.pointer_drag_origin = None;
+        self.pointer.click_state = Some((now, pane_id, pane_pos, click_count));
+        self.pointer.drag_moved = false;
+        self.pointer.drag_origin = None;
 
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
             return;
@@ -415,7 +415,7 @@ impl AppState {
             return;
         }
 
-        self.pointer_drag_origin = Some(pane_pos);
+        self.pointer.drag_origin = Some(pane_pos);
 
         if click_count >= 2 {
             if let Some(text) = self.ensure_page_text(buffer_id, page_idx)
@@ -443,7 +443,7 @@ impl AppState {
             if over_link {
                 // Record the press char so a drag starting on the
                 // link anchors at the press, not the threshold point.
-                self.selection_press_anchor = self
+                self.pointer.selection_press_anchor = self
                     .ensure_page_text(buffer_id, page_idx)
                     .and_then(|text| hit_test_char(text, nx, ny))
                     .map(|idx| (page_key, idx));
@@ -572,15 +572,15 @@ impl AppState {
     /// Clear transient pointer-drag state (used on mode exits and
     /// welcome switches so a stale origin can't ghost-start a drag).
     pub fn clear_pointer_drag_state(&mut self) {
-        self.pointer_drag_origin = None;
-        self.pointer_drag_moved = false;
-        self.click_state = None;
-        self.swallow_next_pointer_up = false;
-        self.selection_press_anchor = None;
+        self.pointer.drag_origin = None;
+        self.pointer.drag_moved = false;
+        self.pointer.click_state = None;
+        self.pointer.swallow_next_pointer_up = false;
+        self.pointer.selection_press_anchor = None;
     }
 
     pub fn has_pointer_drag_origin(&self) -> bool {
-        self.pointer_drag_origin.is_some()
+        self.pointer.drag_origin.is_some()
     }
 
     /// Finish an active drag (region select, visual, or selection) when the
@@ -604,7 +604,7 @@ impl AppState {
             .as_ref()
             .filter(|s| s.is_dragging)
             .map(|s| s.version.buffer_id);
-        let visual_drag = self.mode() == InputMode::Visual && self.pointer_drag_origin.is_some();
+        let visual_drag = self.mode() == InputMode::Visual && self.pointer.drag_origin.is_some();
         if !in_region && selection_buffer_id.is_none() && !visual_drag {
             return;
         }
@@ -661,22 +661,22 @@ impl AppState {
         if self.picker.is_some() {
             return;
         }
-        self.selection_press_anchor = None;
+        self.pointer.selection_press_anchor = None;
         if self.mode() == InputMode::RegionSelect {
             self.finish_region_select(pane_id, pane_pos);
             return;
         }
         if self.mode() == InputMode::Magnify {
-            let plain_click = self.pointer_drag_origin.take().is_some() && !self.pointer_drag_moved;
+            let plain_click = self.pointer.drag_origin.take().is_some() && !self.pointer.drag_moved;
             if plain_click && self.config.raw.mouse.magnify_click_exit {
                 self.exit_submode_to_base();
             }
-            self.pointer_drag_moved = false;
+            self.pointer.drag_moved = false;
             return;
         }
-        if std::mem::take(&mut self.swallow_next_pointer_up) {
-            self.pointer_drag_origin.take();
-            self.pointer_drag_moved = false;
+        if std::mem::take(&mut self.pointer.swallow_next_pointer_up) {
+            self.pointer.drag_origin.take();
+            self.pointer.drag_moved = false;
             return;
         }
         if self.mode() == InputMode::LinkHints {
@@ -687,8 +687,8 @@ impl AppState {
                 let peek_only = self.link_hints.as_ref().is_some_and(|h| h.peek_only);
                 self.exit_submode_to_base();
                 if peek_only {
-                    self.pointer_drag_origin.take();
-                    self.pointer_drag_moved = false;
+                    self.pointer.drag_origin.take();
+                    self.pointer.drag_moved = false;
                     let is_internal = matches!(link.target, LinkTarget::Internal { .. });
                     let anchor = self.link_rect_in_pane(pane_id, &link).unwrap_or([
                         pane_pos.0,
@@ -703,33 +703,36 @@ impl AppState {
                     return;
                 }
             } else {
-                self.pointer_drag_origin.take();
-                self.pointer_drag_moved = false;
+                self.pointer.drag_origin.take();
+                self.pointer.drag_moved = false;
                 return;
             }
         } else if matches!(
             self.mode(),
             InputMode::Visual | InputMode::MarkSet | InputMode::MarkJump
         ) {
-            self.pointer_drag_origin.take();
-            self.pointer_drag_moved = false;
+            self.pointer.drag_origin.take();
+            self.pointer.drag_moved = false;
             if let Some(sel) = &mut self.selection {
                 sel.is_dragging = false;
             }
             return;
         }
 
-        let was_drag = self.pointer_drag_moved;
-        let had_press = self.pointer_drag_origin.take().is_some();
-        self.pointer_drag_moved = false;
+        let was_drag = self.pointer.drag_moved;
+        let had_press = self.pointer.drag_origin.take().is_some();
+        self.pointer.drag_moved = false;
 
         let now = self.clock.now();
-        let valid_single_click = self.click_state.is_some_and(|(t, press_pane, _, c)| {
-            press_pane == pane_id
-                && c == 1
-                && now.saturating_duration_since(t) <= Duration::from_millis(800)
-        });
-        let click_count = self.click_state.map(|(_, _, _, c)| c).unwrap_or(1);
+        let valid_single_click = self
+            .pointer
+            .click_state
+            .is_some_and(|(t, press_pane, _, c)| {
+                press_pane == pane_id
+                    && c == 1
+                    && now.saturating_duration_since(t) <= Duration::from_millis(800)
+            });
+        let click_count = self.pointer.click_state.map(|(_, _, _, c)| c).unwrap_or(1);
 
         if let Some(sel) = &mut self.selection
             && sel.is_dragging

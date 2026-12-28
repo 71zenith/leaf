@@ -202,6 +202,69 @@ fn version_survives_reload(
     version.buffer_id != buffer_id || version.epoch == new_epoch
 }
 
+#[derive(Default)]
+struct PipeState {
+    active: Option<(String, u64)>,
+    seq: u64,
+    finished_seq: u64,
+    region_output_override: Option<String>,
+}
+
+#[derive(Default)]
+struct DiscordState {
+    worker: Option<DiscordWorker>,
+    session_doc: Option<(PathBuf, i64)>,
+    debounce_seq: u64,
+}
+
+#[derive(Default)]
+struct DictState {
+    reader: Option<DictReader>,
+    last_scan: Option<(BufferId, u32, std::ops::Range<usize>)>,
+}
+
+impl DictState {
+    fn clear_buffer(&mut self, buffer_id: BufferId) {
+        if self
+            .last_scan
+            .as_ref()
+            .is_some_and(|(id, _, _)| *id == buffer_id)
+        {
+            self.last_scan = None;
+        }
+    }
+}
+
+#[derive(Default)]
+struct PendingOpenState {
+    seq: u64,
+    by_pane: HashMap<PaneId, (u64, PathBuf, Option<JumpTarget>)>,
+    page_spec_by_pane: HashMap<PaneId, String>,
+}
+
+impl PendingOpenState {
+    fn clear_pane(&mut self, pane_id: PaneId) {
+        self.by_pane.remove(&pane_id);
+        self.page_spec_by_pane.remove(&pane_id);
+    }
+}
+
+#[derive(Default)]
+struct PointerState {
+    hovered_link: Option<(PaneId, PageLink)>,
+    /// Set when a mark-prompt cancel click must swallow its release.
+    swallow_next_pointer_up: bool,
+    wheel_accum: f32,
+    last_pane_cursor_pos: Option<(f32, f32)>,
+    click_state: Option<(Instant, PaneId, (f32, f32), u8)>,
+    drag_moved: bool,
+    drag_origin: Option<(f32, f32)>,
+    last_library_click: Option<(Instant, PaneId, String)>,
+    /// Char hit at press time when the press landed on a link, so a later drag
+    /// anchors there instead of at the threshold crossing.
+    selection_press_anchor: Option<(crate::buffer::PageKey, usize)>,
+}
+
 pub struct AppState {
     xdg: XdgDirs,
     config: Config,
@@ -230,7 +293,7 @@ pub struct AppState {
     region_select: Option<RegionSelectState>,
     link_hints: Option<LinkHintState>,
     page_map: Option<page_map::PageMapState>,
-    active_pipe: Option<(String, u64)>,
+    pipe: PipeState,
     toasts: ToastQueue,
     suppress_info_toasts: bool,
     recent_files: Vec<RecentFileEntry>,
@@ -249,7 +312,7 @@ pub struct AppState {
     image_cache: ImageRectCache,
     link_cache: crate::render::LruCache<crate::buffer::PageKey, Vec<PageLink>>,
     main_docs: HashMap<crate::buffer::BufferVersion, mupdf::Document>,
-    hovered_link: Option<(PaneId, PageLink)>,
+    pointer: PointerState,
     store: Option<StoreHandle>,
     saved_docs: HashMap<PathBuf, SavedDocState>,
     epub_layout_cache: HashMap<PathBuf, crate::store::CachedEpubLayout>,
@@ -257,51 +320,32 @@ pub struct AppState {
     session_history: Vec<crate::store::SessionRecord>,
     reading_session: Option<sessions::ReadingSession>,
     search_whole_word: bool,
-    region_output_override: Option<String>,
     cover_cache: CoverCache,
     /// Library states parked when a pane switches to a document, so reopening
     /// restores scroll/filter/cursor instead of rebuilding.
     parked_libraries: HashMap<PaneId, LibraryState>,
-    /// Set when a mark-prompt cancel click must swallow its release.
-    swallow_next_pointer_up: bool,
     cover_gen: u64,
     last_calibre_books: Vec<CalibreBookRecord>,
     analytics: AnalyticsEngine,
     window_focused: bool,
-    discord: Option<DiscordWorker>,
-    discord_session_doc: Option<(PathBuf, i64)>,
-    discord_debounce_seq: u64,
+    discord: DiscordState,
     pending_effects: Vec<EngineEffect>,
     worker_events_tx: Sender<WorkerEvent>,
     hover_grace_seq: u64,
-    wheel_accum: f32,
-    last_pane_cursor_pos: Option<(f32, f32)>,
-    click_state: Option<(Instant, PaneId, (f32, f32), u8)>,
     render_tracker: render_tracker::RenderTracker,
     gpu_resident_tiles: HashSet<TileId>,
     last_staged_pages: HashMap<PaneId, (BufferId, crate::buffer::ReloadEpoch, u32, u32, u16)>,
     library_reload_seq: u64,
     library_applied_seq: u64,
-    pipe_seq: u64,
-    pipe_finished_seq: u64,
-    pointer_drag_moved: bool,
-    pointer_drag_origin: Option<(f32, f32)>,
-    last_library_click: Option<(Instant, PaneId, String)>,
     crop_margins: bool,
     sync_scroll: bool,
     auto_scroll: bool,
-    /// Char hit at press time when the press landed on a link, so a later drag
-    /// anchors there instead of at the threshold crossing.
-    selection_press_anchor: Option<(crate::buffer::PageKey, usize)>,
-    pending_open_seq: u64,
-    pending_open_by_pane: HashMap<PaneId, (u64, PathBuf, Option<JumpTarget>)>,
-    pending_page_spec_by_pane: HashMap<PaneId, String>,
+    pending_open: PendingOpenState,
     /// Session-only passwords for encrypted documents, shared with workers.
     passwords: PasswordStore,
     /// The encrypted document awaiting a password in the picker.
     password_request: Option<password::PasswordRequest>,
-    dict_reader: Option<DictReader>,
-    last_dict_scan: Option<(BufferId, u32, std::ops::Range<usize>)>,
+    dict: DictState,
     tts: tts::TtsState,
     tts_backend: Arc<dyn crate::tts::TtsBackend>,
     pub(crate) ipc_block_unsafe: bool,
@@ -416,8 +460,8 @@ impl AppState {
             Self::with_parts(xdg, config, worker_events_tx, clock, tile_requests, store);
         state.pool = Some(pool);
         state.watcher = watcher;
-        state.discord = discord;
-        state.dict_reader = dict_reader;
+        state.discord.worker = discord;
+        state.dict.reader = dict_reader;
         state.bookmarks = bookmarks;
         state.analytics = analytics;
         state.recent_files = recent_files;
@@ -517,7 +561,7 @@ impl AppState {
             region_select: None,
             link_hints: None,
             page_map: None,
-            active_pipe: None,
+            pipe: PipeState::default(),
             toasts: {
                 let mut q = ToastQueue::default();
                 q.set_max_items(crate::config::constants::TOAST_MAX_ITEMS);
@@ -539,7 +583,7 @@ impl AppState {
             image_cache: crate::render::LruCache::new(256),
             link_cache: crate::render::LruCache::new(crate::config::constants::LINK_CACHE_PAGES),
             main_docs: HashMap::new(),
-            hovered_link: None,
+            pointer: PointerState::default(),
             store,
             saved_docs: HashMap::new(),
             epub_layout_cache: HashMap::new(),
@@ -547,44 +591,28 @@ impl AppState {
             session_history: Vec::new(),
             reading_session,
             search_whole_word,
-            region_output_override: None,
             cover_cache: CoverCache::default(),
             parked_libraries: HashMap::new(),
-            swallow_next_pointer_up: false,
             cover_gen: 0,
             last_calibre_books: Vec::new(),
             analytics: AnalyticsEngine::default(),
             window_focused: true,
-            discord: None,
-            discord_session_doc: None,
-            discord_debounce_seq: 0,
+            discord: DiscordState::default(),
             pending_effects: Vec::new(),
             worker_events_tx,
             hover_grace_seq: 0,
-            wheel_accum: 0.0,
-            last_pane_cursor_pos: None,
-            click_state: None,
             render_tracker: render_tracker::RenderTracker::new(),
             gpu_resident_tiles: HashSet::new(),
             last_staged_pages: HashMap::new(),
             library_reload_seq: 0,
             library_applied_seq: 0,
-            pipe_seq: 0,
-            pipe_finished_seq: 0,
-            pointer_drag_moved: false,
-            pointer_drag_origin: None,
-            last_library_click: None,
             crop_margins,
             sync_scroll,
             auto_scroll: false,
-            selection_press_anchor: None,
-            pending_open_seq: 0,
-            pending_open_by_pane: HashMap::new(),
-            pending_page_spec_by_pane: HashMap::new(),
+            pending_open: PendingOpenState::default(),
             passwords: PasswordStore::new(),
             password_request: None,
-            dict_reader: None,
-            last_dict_scan: None,
+            dict: DictState::default(),
             ipc_block_unsafe: false,
             tts: tts::TtsState {
                 stop_at_chapter_end: tts_stop_at_chapter_end,
@@ -811,7 +839,7 @@ impl AppState {
         self.session_finish_and_persist(false);
         self.analytics
             .flush_on_shutdown_at(now, now_unix, self.store.as_ref());
-        if let Some(d) = &mut self.discord {
+        if let Some(d) = &mut self.discord.worker {
             d.shutdown();
         }
         if self.config.raw.general.restore_session {
@@ -843,7 +871,8 @@ impl AppState {
     }
 
     pub fn status_pipe_label(&self) -> Option<String> {
-        self.active_pipe
+        self.pipe
+            .active
             .as_ref()
             .map(|(n, _)| format!("PIPE:{}", n.to_ascii_uppercase()))
     }
@@ -884,7 +913,7 @@ impl AppState {
         self.visual = None;
         self.magnify = None;
         if self.region_select.take().is_some() {
-            self.region_output_override = None;
+            self.pipe.region_output_override = None;
         }
         self.link_hints = None;
         self.page_map = None;
@@ -932,7 +961,11 @@ impl AppState {
     }
 
     pub fn clear_hovered_link(&mut self) {
-        self.hovered_link = None;
+        self.pointer.hovered_link = None;
+    }
+
+    pub fn hovered_link(&self) -> &Option<(PaneId, PageLink)> {
+        &self.pointer.hovered_link
     }
 
     /// The pane-switch tail every focus path must run: mode derives
@@ -960,7 +993,6 @@ impl AppState {
         toasts, toasts_mut: &mut ToastQueue;
         cover_cache: &CoverCache;
         analytics: &AnalyticsEngine;
-        hovered_link: &Option<(PaneId, PageLink)>;
         search: &SearchState;
         selection: &Option<SelectionState>;
         visual: &Option<crate::pane::visual::VisualState>;

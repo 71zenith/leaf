@@ -239,8 +239,8 @@ fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), Strin
 
 /// Decompression caps so a zip bomb cannot OOM the import thread.
 const MAX_INDEX_BYTES: u64 = 2_000_000;
-const MAX_BANK_BYTES: u64 = 512_000_000;
-const MAX_TOTAL_BANK_BYTES: u64 = 8_000_000_000;
+const MAX_BANK_BYTES: u64 = 64_000_000;
+const MAX_TOTAL_BANK_BYTES: u64 = 1_000_000_000;
 const MAX_IMPORTED_ROWS: usize = 5_000_000;
 
 fn read_capped_entry<R: Read>(
@@ -250,7 +250,7 @@ fn read_capped_entry<R: Read>(
 ) -> std::result::Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     entry
-        .take(cap + 1)
+        .take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| format!("failed reading {label}: {e}"))?;
     if bytes.len() as u64 > cap {
@@ -261,17 +261,20 @@ fn read_capped_entry<R: Read>(
 
 fn read_bank_json(
     archive: &mut ZipArchive<File>,
+    bank_index: usize,
     bank_name: &str,
     total_bank_bytes: &mut u64,
 ) -> std::result::Result<Vec<Value>, String> {
-    let entry = archive
-        .by_name(bank_name)
-        .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
-    let bytes = read_capped_entry(entry, MAX_BANK_BYTES, bank_name)?;
-    *total_bank_bytes += bytes.len() as u64;
-    if *total_bank_bytes > MAX_TOTAL_BANK_BYTES {
+    let remaining = MAX_TOTAL_BANK_BYTES.saturating_sub(*total_bank_bytes);
+    if remaining == 0 {
         return Err("dictionary banks exceed total size cap".to_owned());
     }
+    let entry_cap = MAX_BANK_BYTES.min(remaining);
+    let entry = archive
+        .by_index(bank_index)
+        .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
+    let bytes = read_capped_entry(entry, entry_cap, bank_name)?;
+    *total_bank_bytes = total_bank_bytes.saturating_add(bytes.len() as u64);
     serde_json::from_slice(&bytes).map_err(|e| format!("invalid JSON in {bank_name}: {e}"))
 }
 
@@ -330,20 +333,29 @@ pub fn import_yomitan_zip(
         return Err("Yomitan index.json has empty title".to_owned());
     }
 
-    let mut term_bank_names: Vec<String> = Vec::new();
-    let mut meta_bank_names: Vec<String> = Vec::new();
-    for name in archive.file_names().flatten() {
+    let mut seen_banks = std::collections::HashSet::new();
+    let mut term_banks: Vec<(usize, String)> = Vec::new();
+    let mut meta_banks: Vec<(usize, String)> = Vec::new();
+    for idx in 0..archive.len() {
+        let Some(Ok(name)) = archive.name_for_index(idx) else {
+            continue;
+        };
         let name = name.into_owned();
-        if name.starts_with("term_bank_") && name.ends_with(".json") {
-            term_bank_names.push(name);
-        } else if name.starts_with("term_meta_bank_") && name.ends_with(".json") {
-            meta_bank_names.push(name);
+        if (name.starts_with("term_bank_") || name.starts_with("term_meta_bank_"))
+            && name.ends_with(".json")
+            && seen_banks.insert(name.clone())
+        {
+            if name.starts_with("term_meta_bank_") {
+                meta_banks.push((idx, name));
+            } else {
+                term_banks.push((idx, name));
+            }
         }
     }
-    term_bank_names.sort_by(|a, b| natord::compare(a, b));
-    meta_bank_names.sort_by(|a, b| natord::compare(a, b));
+    term_banks.sort_by(|a, b| natord::compare(&a.1, &b.1));
+    meta_banks.sort_by(|a, b| natord::compare(&a.1, &b.1));
 
-    tracing::info!(zip = %zip_path.display(), title = %title, revision = %index.revision, term_banks = term_bank_names.len(), meta_banks = meta_bank_names.len(), "starting Yomitan dictionary import");
+    tracing::info!(zip = %zip_path.display(), title = %title, revision = %index.revision, term_banks = term_banks.len(), meta_banks = meta_banks.len(), "starting Yomitan dictionary import");
 
     let mut connection = open_writable_dicts(db_path)?;
 
@@ -381,6 +393,7 @@ pub fn import_yomitan_zip(
     let dict_id = transaction.last_insert_rowid();
 
     let mut entry_count = 0usize;
+    let mut seen_term_rows = 0usize;
     let mut total_bank_bytes: u64 = 0;
     {
         let mut term_statement = transaction
@@ -391,9 +404,10 @@ pub fn import_yomitan_zip(
             )
             .map_err(|e| format!("prepare terms failed: {e}"))?;
 
-        for bank_name in &term_bank_names {
-            let rows = read_bank_json(&mut archive, bank_name, &mut total_bank_bytes)?;
-            if entry_count + rows.len() > MAX_IMPORTED_ROWS {
+        for (bank_idx, bank_name) in &term_banks {
+            let rows = read_bank_json(&mut archive, *bank_idx, bank_name, &mut total_bank_bytes)?;
+            seen_term_rows = seen_term_rows.saturating_add(rows.len());
+            if seen_term_rows > MAX_IMPORTED_ROWS {
                 return Err("dictionary exceeds cumulative row cap".to_owned());
             }
             for row in rows {
@@ -447,8 +461,8 @@ pub fn import_yomitan_zip(
             )
             .map_err(|e| format!("prepare term_meta failed: {e}"))?;
 
-        for bank_name in &meta_bank_names {
-            let rows = read_bank_json(&mut archive, bank_name, &mut total_bank_bytes)?;
+        for (bank_idx, bank_name) in &meta_banks {
+            let rows = read_bank_json(&mut archive, *bank_idx, bank_name, &mut total_bank_bytes)?;
             if meta_count + rows.len() > MAX_IMPORTED_ROWS {
                 return Err("dictionary meta banks exceed cumulative row cap".to_owned());
             }

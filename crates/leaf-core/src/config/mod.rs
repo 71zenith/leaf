@@ -67,6 +67,7 @@ fn backfill_section_defaults(base: &mut toml::Value) {
         &["view"],
         &["search"],
         &["magnify"],
+        &["page_map"],
         &["picker"],
         &["window"],
         &["epub"],
@@ -317,7 +318,10 @@ impl EpubConfig {
         );
         let family = self.font_family.trim();
         if !family.is_empty() {
-            let escaped = family.replace('\\', "\\\\").replace('"', "\\\"");
+            let escaped = family
+                .replace(['\r', '\n'], "")
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
             baseline.push_str(&format!(
                 "body, p, div, span, li, td, th, blockquote, h1, h2, h3, h4, h5, h6 {{\n\
                    font-family: \"{escaped}\" !important;\n\
@@ -708,20 +712,32 @@ impl Config {
             theme::builtin_theme_toml(&raw.theme.name).unwrap_or(theme::DEFAULT_BASE16_MONO_TOML),
         )?;
         if let Some(dir) = config_dir {
-            let custom_theme = dir.join("themes").join(format!("{}.toml", raw.theme.name));
-            if custom_theme.exists() {
-                match std::fs::read_to_string(&custom_theme) {
-                    Ok(theme_str) => match toml::from_str::<toml::Value>(&theme_str) {
-                        Ok(theme_toml) => {
-                            tracing::debug!(path = %custom_theme.display(), "merged custom theme file");
-                            deep_merge_toml(&mut palette_val, theme_toml);
-                        }
+            let mut comps = Path::new(&raw.theme.name).components();
+            let valid_theme_name = matches!(
+                (comps.next(), comps.next()),
+                (Some(std::path::Component::Normal(_)), None)
+            );
+            if !valid_theme_name {
+                tracing::warn!(
+                    theme = %raw.theme.name,
+                    "ignoring invalid theme name containing path components"
+                );
+            } else {
+                let custom_theme = dir.join("themes").join(format!("{}.toml", raw.theme.name));
+                if custom_theme.exists() {
+                    match std::fs::read_to_string(&custom_theme) {
+                        Ok(theme_str) => match toml::from_str::<toml::Value>(&theme_str) {
+                            Ok(theme_toml) => {
+                                tracing::debug!(path = %custom_theme.display(), "merged custom theme file");
+                                deep_merge_toml(&mut palette_val, theme_toml);
+                            }
+                            Err(e) => {
+                                tracing::warn!(path = %custom_theme.display(), %e, "failed to parse custom theme file");
+                            }
+                        },
                         Err(e) => {
-                            tracing::warn!(path = %custom_theme.display(), %e, "failed to parse custom theme file");
+                            tracing::warn!(path = %custom_theme.display(), %e, "failed to read custom theme file");
                         }
-                    },
-                    Err(e) => {
-                        tracing::warn!(path = %custom_theme.display(), %e, "failed to read custom theme file");
                     }
                 }
             }
@@ -913,21 +929,29 @@ fn build_glob_set(patterns: &[String]) -> Result<GlobSet> {
 
 /// Expand a leading `~` or `~/` against `$HOME`; the one tilde rule for all paths.
 pub fn expand_tilde(path: &Path) -> std::path::PathBuf {
-    let s = path.to_string_lossy();
-    let rest = if let Some(r) = s.strip_prefix("~/") {
-        Some(r)
-    } else if s == "~" {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let bytes = path.as_os_str().as_bytes();
+    let rest = if bytes == b"~" {
         None
+    } else if let Some(after) = bytes.strip_prefix(b"~/") {
+        // Strip extra leading slashes so `~//etc/passwd` never overrides `$HOME`.
+        let mut trimmed = after;
+        while let Some(next) = trimmed.strip_prefix(b"/") {
+            trimmed = next;
+        }
+        Some(OsStr::from_bytes(trimmed))
     } else {
         return path.to_path_buf();
     };
-    match (std::env::var_os("HOME"), rest) {
-        (Some(home), Some(r)) => Path::new(&home).join(r),
-        (Some(home), None) => Path::new(&home).to_path_buf(),
-        (None, _) => {
-            tracing::warn!(path = %path.display(), "HOME unset; cannot expand tilde");
-            path.to_path_buf()
-        }
+    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
+        tracing::warn!(path = %path.display(), "HOME unset or empty; cannot expand tilde");
+        return path.to_path_buf();
+    };
+    match rest {
+        Some(r) if !r.is_empty() => Path::new(&home).join(r),
+        _ => std::path::PathBuf::from(home),
     }
 }
 

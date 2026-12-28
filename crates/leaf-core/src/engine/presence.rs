@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub(super) fn reload_discord_worker(&mut self) {
-        if let Some(mut old) = self.discord.take() {
+        if let Some(mut old) = self.discord.worker.take() {
             old.shutdown();
         }
         if self.config.raw.discord.enabled {
@@ -12,7 +12,7 @@ impl AppState {
             } else {
                 tracing::info!("reloaded discord presence worker");
             }
-            self.discord = worker;
+            self.discord.worker = worker;
         } else {
             tracing::debug!("discord presence worker disabled");
         }
@@ -25,11 +25,11 @@ impl AppState {
             (pane.is_library(), pane.active_page, pane.buffer_id)
         };
         if is_library {
-            self.discord_session_doc = None;
+            self.discord.session_doc = None;
             return PresenceSnapshot::Library;
         }
         let Some(buffer_id) = buffer_id else {
-            self.discord_session_doc = None;
+            self.discord.session_doc = None;
             return PresenceSnapshot::Empty;
         };
         let Some((file_path, title, format, total_pages, chapter)) =
@@ -44,17 +44,17 @@ impl AppState {
                 )
             })
         else {
-            self.discord_session_doc = None;
+            self.discord.session_doc = None;
             return PresenceSnapshot::Empty;
         };
         if self.config.is_discord_private(&file_path) {
             return PresenceSnapshot::Empty;
         }
-        let session_start_ts = match &self.discord_session_doc {
+        let session_start_ts = match &self.discord.session_doc {
             Some((p, ts)) if p == &file_path => *ts,
             _ => {
                 let ts = self.clock.unix_secs();
-                self.discord_session_doc = Some((file_path.clone(), ts));
+                self.discord.session_doc = Some((file_path.clone(), ts));
                 ts
             }
         };
@@ -75,9 +75,9 @@ impl AppState {
     }
 
     pub fn sync_discord_immediate(&mut self) {
-        self.discord_debounce_seq = self.discord_debounce_seq.wrapping_add(1);
+        self.discord.debounce_seq = self.discord.debounce_seq.wrapping_add(1);
         let snap = self.build_discord_snapshot();
-        if let Some(worker) = &self.discord {
+        if let Some(worker) = &self.discord.worker {
             if let Some(payload) = format_presence_payload(&snap, &self.config.raw.discord) {
                 worker.update(payload);
             } else {
@@ -87,7 +87,7 @@ impl AppState {
     }
 
     pub fn schedule_discord_debounce(&mut self) {
-        if self.discord.is_none() || !self.config.raw.discord.enabled {
+        if self.discord.worker.is_none() || !self.config.raw.discord.enabled {
             return;
         }
         let is_private_or_empty = match self.active_buffer() {
@@ -98,15 +98,15 @@ impl AppState {
             self.sync_discord_immediate();
             return;
         }
-        self.discord_debounce_seq = self.discord_debounce_seq.wrapping_add(1);
-        let seq = self.discord_debounce_seq;
+        self.discord.debounce_seq = self.discord.debounce_seq.wrapping_add(1);
+        let seq = self.discord.debounce_seq;
         let delay_secs = self.config.raw.discord.debounce_secs.max(1);
         self.pending_effects
             .push(EngineEffect::ScheduleDiscordDebounce { seq, delay_secs });
     }
 
     pub fn on_discord_debounce_timer(&mut self, seq: u64) {
-        if seq == self.discord_debounce_seq {
+        if seq == self.discord.debounce_seq {
             self.sync_discord_immediate();
         }
     }

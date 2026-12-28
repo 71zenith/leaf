@@ -458,7 +458,8 @@ impl AnalyticsEngine {
             .toc
             .iter()
             .map(|t| t.page_idx as usize)
-            .find(|&p| p > cur)
+            .filter(|&p| p > cur)
+            .min()
         {
             let rem_pages = next_ch_page.saturating_sub(cur) as f32;
             let secs = (rem_pages * pace).round().max(1.0) as u64;

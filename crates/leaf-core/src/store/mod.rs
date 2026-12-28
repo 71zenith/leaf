@@ -177,18 +177,15 @@ impl StoreHandle {
             }
         };
         let db = db_path.to_path_buf();
+        let conn = schema::open_configured_conn(&db).map_err(|e| {
+            tracing::error!(path = %db.display(), %e, "sqlite writer open failed");
+            e.to_string()
+        })?;
         let (tx, rx) = mpsc::channel::<StoreMsg>();
 
         let handle = thread::Builder::new()
             .name("leaf-sqlite-store".to_owned())
             .spawn(move || {
-                let conn = match schema::open_configured_conn(&db) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::error!(path = %db.display(), %e, "sqlite open failed");
-                        return;
-                    }
-                };
                 let debounce = Duration::from_millis(500);
                 let mut pending_docs: HashMap<PathBuf, (Instant, SavedDocState)> = HashMap::new();
 
@@ -428,7 +425,7 @@ fn row_page(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u32> {
 fn row_unit(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<f32> {
     let v = row.get::<_, f64>(index)? as f32;
     Ok(if v.is_finite() {
-        v.clamp(0.0, 1.0)
+        v.clamp(-100.0, 100.0)
     } else {
         0.0
     })

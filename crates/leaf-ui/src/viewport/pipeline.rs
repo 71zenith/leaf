@@ -168,15 +168,18 @@ fn uniform_entry(binding: u32, min_size: Option<u64>) -> wgpu::BindGroupLayoutEn
     )
 }
 
-fn upload_tile_rgba(queue: &wgpu::Queue, texture: &wgpu::Texture, rgba: &[u8], w: u32, h: u32) {
-    let Some(bytes_per_row) = w.checked_mul(4) else {
-        tracing::warn!(w, h, "tile upload row width overflow; skipping");
-        return;
-    };
-    let Some(expected) = (bytes_per_row as usize).checked_mul(h as usize) else {
-        tracing::warn!(w, h, "tile upload byte size overflow; skipping");
-        return;
-    };
+fn validate_tile_rgba(rgba: &[u8], w: u32, h: u32, max_dim: u32) -> Option<u32> {
+    if w == 0 || h == 0 || w > max_dim || h > max_dim {
+        tracing::error!(
+            w,
+            h,
+            max_dim,
+            "tile upload dimensions out of GPU limits; skipping"
+        );
+        return None;
+    }
+    let bytes_per_row = w.checked_mul(4)?;
+    let expected = (bytes_per_row as usize).checked_mul(h as usize)?;
     if rgba.len() < expected {
         tracing::warn!(
             w,
@@ -185,8 +188,19 @@ fn upload_tile_rgba(queue: &wgpu::Queue, texture: &wgpu::Texture, rgba: &[u8], w
             expected,
             "tile upload rgba buffer truncated; skipping"
         );
-        return;
+        return None;
     }
+    Some(bytes_per_row)
+}
+
+fn upload_tile_rgba(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    bytes_per_row: u32,
+) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -580,6 +594,12 @@ impl Primitive for ViewportPrimitive {
                 depth_or_array_layers: 1,
             };
             // Recycle an evicted same-size texture; fixed-size pages hit this on most scrolls.
+            let max_dim = device.limits().max_texture_dimension_2d;
+            let Some(bytes_per_row) =
+                validate_tile_rgba(&upload.rgba, upload.width, upload.height, max_dim)
+            else {
+                continue;
+            };
             let recycled = pipeline
                 .texture_pool
                 .get_mut(&(upload.width, upload.height))
@@ -603,6 +623,7 @@ impl Primitive for ViewportPrimitive {
                         &upload.rgba,
                         upload.width,
                         upload.height,
+                        bytes_per_row,
                     );
                     tile
                 }
@@ -623,7 +644,14 @@ impl Primitive for ViewportPrimitive {
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                     });
-                    upload_tile_rgba(queue, &texture, &upload.rgba, upload.width, upload.height);
+                    upload_tile_rgba(
+                        queue,
+                        &texture,
+                        &upload.rgba,
+                        upload.width,
+                        upload.height,
+                        bytes_per_row,
+                    );
                     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
                     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("leaf.page_tex_bg"),

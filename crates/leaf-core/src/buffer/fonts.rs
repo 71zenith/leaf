@@ -469,7 +469,8 @@ fn cached_font<K: Eq + std::hash::Hash + Clone>(
     lock_name: &str,
     load: impl FnOnce() -> Option<FontEntry>,
 ) -> Option<Font> {
-    if let Some(cached) = lock(cache, lock_name).get(&key) {
+    let cached = lock(cache, lock_name).get(&key).cloned();
+    if let Some(cached) = cached {
         return cached.as_ref().and_then(FontEntry::font);
     }
     let entry = load();
