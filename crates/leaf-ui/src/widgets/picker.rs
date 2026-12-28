@@ -176,6 +176,21 @@ impl<'a, M> InterceptedInput<'a, M> {
             Event::Keyboard(keyboard::Event::KeyPressed {
                 modified_key: Key::Character(text),
                 modifiers,
+                ..
+            }) if !self.ime_preedit
+                && modifiers.control()
+                && !modifiers.alt()
+                && !modifiers.logo() =>
+            {
+                match text.as_str() {
+                    "a" | "A" => Some((PickerEdit::Home, None)),
+                    "e" | "E" => Some((PickerEdit::End, None)),
+                    _ => None,
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                modified_key: Key::Character(text),
+                modifiers,
                 physical_key,
                 repeat,
                 ..
@@ -232,12 +247,35 @@ impl<'a, M> InterceptedInput<'a, M> {
                 let col = if let Some(point) = cursor.position() {
                     let bounds = layout.bounds();
                     let avail_w = (bounds.width - SPACING_XS * 2.0 - 2.0).max(1.0);
-                    let cur_px = self.cursor.min(query_chars) as f32 * self.char_advance;
+                    let adv = self.char_advance.max(1.0);
+                    let cell_w = |ch: char| -> f32 {
+                        if self.masks_query {
+                            adv
+                        } else if is_wide_picker_char(ch) {
+                            adv * 2.0
+                        } else {
+                            adv
+                        }
+                    };
+                    let cur_px: f32 = self
+                        .query
+                        .chars()
+                        .take(self.cursor.min(query_chars))
+                        .map(cell_w)
+                        .sum();
                     let scroll_x = (cur_px - avail_w).max(0.0);
-                    let rel = point.x - (bounds.x + SPACING_XS) + scroll_x;
-                    (rel / self.char_advance.max(1.0))
-                        .round()
-                        .clamp(0.0, query_chars as f32) as usize
+                    let rel = (point.x - (bounds.x + SPACING_XS) + scroll_x).max(0.0);
+                    let mut x = 0.0f32;
+                    let mut hit = query_chars;
+                    for (idx, ch) in self.query.chars().enumerate() {
+                        let w = cell_w(ch);
+                        if rel < x + w * 0.5 {
+                            hit = idx;
+                            break;
+                        }
+                        x += w;
+                    }
+                    hit
                 } else {
                     query_chars
                 };
@@ -889,4 +927,22 @@ fn render_highlighted_label<'a, M: 'a>(
         .size(font_size)
         .wrapping(text::Wrapping::None)
         ._boxed()
+}
+
+fn is_wide_picker_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    )
 }
