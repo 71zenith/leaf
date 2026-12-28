@@ -959,7 +959,32 @@ impl LeafApp {
                             ._boxed(),
                     ]
                 }
-                _ => vec![self.view_home_screen(ui, pane.id)],
+                _ => {
+                    let mut layers = vec![self.view_home_screen(ui, pane.id)];
+                    let has_pending_gpu = !self
+                        .gpu_sync
+                        .lock()
+                        .expect("gpu sync lock poisoned")
+                        .ops
+                        .is_empty();
+                    if has_pending_gpu {
+                        let drain = crate::viewport::ViewportProgram::from_palette(
+                            pane.id,
+                            &ui.palette,
+                            ui.palette.base00,
+                            Arc::clone(&self.gpu_sync),
+                            self.modifiers,
+                            Message::Viewport,
+                        );
+                        layers.push(
+                            iced::widget::shader(drain)
+                                .width(Length::Fixed(1.0))
+                                .height(Length::Fixed(1.0))
+                                ._boxed(),
+                        );
+                    }
+                    layers
+                }
             };
 
         if is_active

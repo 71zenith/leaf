@@ -375,7 +375,7 @@ fn worker_loop(
                         Ok(model) => loaded = Some(model),
                         Err(message) => {
                             tracing::warn!(%message, "TTS model unavailable");
-                            send_err(seq, message);
+                            send_err(seq, message.to_string());
                             continue;
                         }
                     }

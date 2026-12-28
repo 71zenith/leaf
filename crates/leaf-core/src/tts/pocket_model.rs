@@ -202,34 +202,37 @@ pub(crate) struct LoadedModel {
     rng: XorShift64,
 }
 
-fn ensure_model_files(model_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+fn ensure_model_files(model_dir: &Path) -> crate::Result<(PathBuf, PathBuf)> {
     let model_path = model_dir.join("model.onnx");
     let assets_path = model_dir.join("assets.json");
     if !model_path.is_file() || !assets_path.is_file() {
-        return Err(format!(
+        return Err(crate::LeafError::Tts(format!(
             "Pocket TTS INT8 model missing — expected model.onnx and assets.json in {}",
             model_dir.display()
-        ));
+        )));
     }
     Ok((model_path, assets_path))
 }
 
-pub(crate) fn load_model(model_dir: &Path) -> Result<LoadedModel, String> {
+pub(crate) fn load_model(model_dir: &Path) -> crate::Result<LoadedModel> {
     let (model_path, assets_path) = ensure_model_files(model_dir)?;
-    let assets_str = std::fs::read_to_string(&assets_path)
-        .map_err(|e| format!("failed to read {}: {e}", assets_path.display()))?;
-    let assets: AssetsFile = serde_json::from_str(&assets_str)
-        .map_err(|e| format!("failed to parse {}: {e}", assets_path.display()))?;
-    let tokenizer =
-        SentencePieceTokenizer::from_base64(&assets.tokenizer).map_err(|e| e.to_string())?;
+    let assets_str = std::fs::read_to_string(&assets_path).map_err(|e| {
+        crate::LeafError::Tts(format!("failed to read {}: {e}", assets_path.display()))
+    })?;
+    let assets: AssetsFile = serde_json::from_str(&assets_str).map_err(|e| {
+        crate::LeafError::Tts(format!("failed to parse {}: {e}", assets_path.display()))
+    })?;
+    let tokenizer = SentencePieceTokenizer::from_base64(&assets.tokenizer)?;
 
-    let env = super::shared_ort_env().map_err(|e| e.to_string())?;
+    let env = super::shared_ort_env()?;
     let session = ort::session::Session::builder(env)
-        .map_err(|e| format!("ORT session builder failed: {e}"))?
+        .map_err(|e| crate::LeafError::Tts(format!("ORT session builder failed: {e}")))?
         .with_intra_threads(2)
-        .map_err(|e| format!("ORT thread config failed: {e}"))?
+        .map_err(|e| crate::LeafError::Tts(format!("ORT thread config failed: {e}")))?
         .commit_from_file(&model_path)
-        .map_err(|e| format!("failed to load {}: {e}", model_path.display()))?;
+        .map_err(|e| {
+            crate::LeafError::Tts(format!("failed to load {}: {e}", model_path.display()))
+        })?;
     let input_names: HashSet<String> = session
         .inputs()
         .iter()

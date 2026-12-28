@@ -802,7 +802,7 @@ fn export_sentences_to_wav(
     let gap_samples =
         |sr: u32| ((sr as u64 * crate::config::constants::TTS_PAUSE_MS) / 1000) as usize;
 
-    let mut model = crate::tts::pocket_onnx::load_model(model_dir)?;
+    let mut model = crate::tts::pocket_onnx::load_model(model_dir).map_err(|e| e.to_string())?;
     let active = AtomicU64::new(1);
     for (idx, sent) in sentences.iter().enumerate() {
         let spoken = crate::tts::normalize_spoken_text(&sent.text);
