@@ -220,7 +220,8 @@ pub(crate) fn load_model(model_dir: &Path) -> Result<LoadedModel, String> {
         .map_err(|e| format!("failed to read {}: {e}", assets_path.display()))?;
     let assets: AssetsFile = serde_json::from_str(&assets_str)
         .map_err(|e| format!("failed to parse {}: {e}", assets_path.display()))?;
-    let tokenizer = SentencePieceTokenizer::from_base64(&assets.tokenizer)?;
+    let tokenizer =
+        SentencePieceTokenizer::from_base64(&assets.tokenizer).map_err(|e| e.to_string())?;
 
     let env = super::shared_ort_env()?;
     let session = ort::session::Session::builder(env)
@@ -401,7 +402,7 @@ impl LoadedModel {
                 .get(resolved_voice)
                 .copied()
                 .ok_or_else(|| format!("missing shape for voice '{resolved_voice}'"))?;
-            let cond = decode_f16_base64(blob)?;
+            let cond = decode_f16_base64(blob).map_err(|e| e.to_string())?;
             let seq = shape[0];
             let expected = seq * shape[1];
             if cond.len() != expected {

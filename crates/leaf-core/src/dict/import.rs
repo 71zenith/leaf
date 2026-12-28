@@ -3,6 +3,12 @@ use std::io::Read;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::{LeafError, Result};
+
+fn dict_err(msg: impl Into<String>) -> LeafError {
+    LeafError::Dict(msg.into())
+}
 use serde::Deserialize;
 use serde_json::Value;
 use zip::ZipArchive;
@@ -191,7 +197,7 @@ fn extract_freq_meta(data: &Value) -> Option<(String, Option<i64>)> {
     }
 }
 
-fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), String> {
+fn ensure_dicts_schema(connection: &Connection) -> Result<()> {
     crate::store::schema::set_busy_timeout(connection, "dicts.db");
     connection
         .execute_batch(
@@ -234,7 +240,7 @@ fn ensure_dicts_schema(connection: &Connection) -> std::result::Result<(), Strin
          CREATE INDEX IF NOT EXISTS idx_meta_expr_norm ON term_meta(expression_norm);
          CREATE INDEX IF NOT EXISTS idx_meta_dict      ON term_meta(dict_id);",
         )
-        .map_err(|e| format!("dicts.db schema init failed: {e}"))
+        .map_err(|e| dict_err(format!("dicts.db schema init failed: {e}")))
 }
 
 /// Decompression caps so a zip bomb cannot OOM the import thread.
@@ -243,18 +249,14 @@ const MAX_BANK_BYTES: u64 = 64_000_000;
 const MAX_TOTAL_BANK_BYTES: u64 = 1_000_000_000;
 const MAX_IMPORTED_ROWS: usize = 5_000_000;
 
-fn read_capped_entry<R: Read>(
-    entry: R,
-    cap: u64,
-    label: &str,
-) -> std::result::Result<Vec<u8>, String> {
+fn read_capped_entry<R: Read>(entry: R, cap: u64, label: &str) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     entry
         .take(cap.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|e| format!("failed reading {label}: {e}"))?;
+        .map_err(|e| dict_err(format!("failed reading {label}: {e}")))?;
     if bytes.len() as u64 > cap {
-        return Err(format!("{label} exceeds size cap"));
+        return Err(dict_err(format!("{label} exceeds size cap")));
     }
     Ok(bytes)
 }
@@ -264,23 +266,24 @@ fn read_bank_json(
     bank_index: usize,
     bank_name: &str,
     total_bank_bytes: &mut u64,
-) -> std::result::Result<Vec<Value>, String> {
+) -> Result<Vec<Value>> {
     let remaining = MAX_TOTAL_BANK_BYTES.saturating_sub(*total_bank_bytes);
     if remaining == 0 {
-        return Err("dictionary banks exceed total size cap".to_owned());
+        return Err(dict_err("dictionary banks exceed total size cap"));
     }
     let entry_cap = MAX_BANK_BYTES.min(remaining);
     let entry = archive
         .by_index(bank_index)
-        .map_err(|e| format!("failed reading {bank_name}: {e}"))?;
+        .map_err(|e| dict_err(format!("failed reading {bank_name}: {e}")))?;
     let bytes = read_capped_entry(entry, entry_cap, bank_name)?;
     *total_bank_bytes = total_bank_bytes.saturating_add(bytes.len() as u64);
-    serde_json::from_slice(&bytes).map_err(|e| format!("invalid JSON in {bank_name}: {e}"))
+    serde_json::from_slice(&bytes)
+        .map_err(|e| dict_err(format!("invalid JSON in {bank_name}: {e}")))
 }
 
-fn open_writable_dicts(db_path: &Path) -> std::result::Result<Connection, String> {
+fn open_writable_dicts(db_path: &Path) -> Result<Connection> {
     let connection =
-        Connection::open(db_path).map_err(|e| format!("failed opening dicts.db: {e}"))?;
+        Connection::open(db_path).map_err(|e| dict_err(format!("failed opening dicts.db: {e}")))?;
     ensure_dicts_schema(&connection)?;
     Ok(connection)
 }
@@ -297,40 +300,41 @@ fn value_as_str(v: Option<&Value>) -> String {
     }
 }
 
-pub fn import_yomitan_zip(
-    db_path: &Path,
-    zip_path: &Path,
-) -> std::result::Result<ImportedDictSummary, String> {
+pub fn import_yomitan_zip(db_path: &Path, zip_path: &Path) -> Result<ImportedDictSummary> {
     if let Some(parent) = db_path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create dicts.db parent dir: {e}"))?;
+            .map_err(|e| dict_err(format!("failed to create dicts.db parent dir: {e}")))?;
     }
 
-    let file = File::open(zip_path)
-        .map_err(|e| format!("failed to open archive {}: {e}", zip_path.display()))?;
+    let file = File::open(zip_path).map_err(|e| {
+        dict_err(format!(
+            "failed to open archive {}: {e}",
+            zip_path.display()
+        ))
+    })?;
     let mut archive = ZipArchive::new(file)
-        .map_err(|e| format!("invalid zip archive {}: {e}", zip_path.display()))?;
+        .map_err(|e| dict_err(format!("invalid zip archive {}: {e}", zip_path.display())))?;
 
     let index: YomitanIndex = {
         let index_entry = archive
             .by_name("index.json")
-            .map_err(|_| "archive missing index.json (not a Yomitan v3 dictionary)".to_owned())?;
+            .map_err(|_| dict_err("archive missing index.json (not a Yomitan v3 dictionary)"))?;
         let bytes = read_capped_entry(index_entry, MAX_INDEX_BYTES, "index.json")?;
-        serde_json::from_slice(&bytes).map_err(|e| format!("invalid index.json: {e}"))?
+        serde_json::from_slice(&bytes).map_err(|e| dict_err(format!("invalid index.json: {e}")))?
     };
 
     let fmt = index.format.or(index.version).unwrap_or(0);
     if fmt != 3 {
-        return Err(format!(
+        return Err(dict_err(format!(
             "unsupported Yomitan format {fmt} in \"{}\" (expected v3)",
             index.title
-        ));
+        )));
     }
     let title = index.title.trim().to_owned();
     if title.is_empty() {
-        return Err("Yomitan index.json has empty title".to_owned());
+        return Err(dict_err("Yomitan index.json has empty title"));
     }
 
     let mut seen_banks = std::collections::HashSet::new();
@@ -361,7 +365,7 @@ pub fn import_yomitan_zip(
 
     let transaction = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| format!("failed to begin dicts.db transaction: {e}"))?;
+        .map_err(|e| dict_err(format!("failed to begin dicts.db transaction: {e}")))?;
 
     let (preserved_priority, preserved_enabled): (i64, i64) = transaction
         .query_row(
@@ -370,12 +374,12 @@ pub fn import_yomitan_zip(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(|e| format!("priority query failed: {e}"))?
+        .map_err(|e| dict_err(format!("priority query failed: {e}")))?
         .unwrap_or((100, 1));
 
     transaction
         .execute("DELETE FROM dictionaries WHERE title = ?1", params![&title])
-        .map_err(|e| format!("failed replacing prior dictionary: {e}"))?;
+        .map_err(|e| dict_err(format!("failed replacing prior dictionary: {e}")))?;
 
     transaction.execute(
         "INSERT INTO dictionaries (title, revision, format, priority, enabled, entry_count, imported_at)
@@ -389,7 +393,7 @@ pub fn import_yomitan_zip(
             now_unix_secs()
         ],
     )
-    .map_err(|e| format!("failed inserting dictionary row: {e}"))?;
+    .map_err(|e| dict_err(format!("failed inserting dictionary row: {e}")))?;
     let dict_id = transaction.last_insert_rowid();
 
     let mut entry_count = 0usize;
@@ -402,13 +406,13 @@ pub fn import_yomitan_zip(
                  (dict_id, expression, expression_norm, reading, definition_tags, rules, score, glossary_text, sequence, term_tags)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )
-            .map_err(|e| format!("prepare terms failed: {e}"))?;
+            .map_err(|e| dict_err(format!("prepare terms failed: {e}")))?;
 
         for (bank_idx, bank_name) in &term_banks {
             let rows = read_bank_json(&mut archive, *bank_idx, bank_name, &mut total_bank_bytes)?;
             seen_term_rows = seen_term_rows.saturating_add(rows.len());
             if seen_term_rows > MAX_IMPORTED_ROWS {
-                return Err("dictionary exceeds cumulative row cap".to_owned());
+                return Err(dict_err("dictionary exceeds cumulative row cap"));
             }
             for row in rows {
                 let Some(arr) = row.as_array() else {
@@ -446,7 +450,7 @@ pub fn import_yomitan_zip(
                         sequence,
                         term_tags,
                     ])
-                    .map_err(|e| format!("term insert failed: {e}"))?;
+                    .map_err(|e| dict_err(format!("term insert failed: {e}")))?;
                 entry_count += 1;
             }
         }
@@ -459,12 +463,12 @@ pub fn import_yomitan_zip(
                 "INSERT INTO term_meta (dict_id, expression_norm, mode, display_value, numeric_rank)
                  VALUES (?1, ?2, 'freq', ?3, ?4)",
             )
-            .map_err(|e| format!("prepare term_meta failed: {e}"))?;
+            .map_err(|e| dict_err(format!("prepare term_meta failed: {e}")))?;
 
         for (bank_idx, bank_name) in &meta_banks {
             let rows = read_bank_json(&mut archive, *bank_idx, bank_name, &mut total_bank_bytes)?;
             if meta_count + rows.len() > MAX_IMPORTED_ROWS {
-                return Err("dictionary meta banks exceed cumulative row cap".to_owned());
+                return Err(dict_err("dictionary meta banks exceed cumulative row cap"));
             }
             for row in rows {
                 let Some(arr) = row.as_array() else {
@@ -483,7 +487,7 @@ pub fn import_yomitan_zip(
                 if let Some((display_value, rank)) = arr.get(2).and_then(extract_freq_meta) {
                     meta_statement
                         .execute(params![dict_id, expr_norm, display_value, rank])
-                        .map_err(|e| format!("term_meta insert failed: {e}"))?;
+                        .map_err(|e| dict_err(format!("term_meta insert failed: {e}")))?;
                     meta_count += 1;
                 }
             }
@@ -493,9 +497,9 @@ pub fn import_yomitan_zip(
     if entry_count == 0 && meta_count == 0 {
         // Fail so the transaction rolls back, keeping any same-title dictionary intact.
         tracing::warn!(title = %title, zip = %zip_path.display(), "rolling back empty Yomitan dictionary import");
-        return Err(format!(
+        return Err(dict_err(format!(
             "no term or metadata entries imported from \"{title}\" (no matching banks or all rows malformed)"
-        ));
+        )));
     }
 
     transaction
@@ -503,11 +507,11 @@ pub fn import_yomitan_zip(
             "UPDATE dictionaries SET entry_count = ?1 WHERE id = ?2",
             params![entry_count as i64, dict_id],
         )
-        .map_err(|e| format!("failed updating entry_count: {e}"))?;
+        .map_err(|e| dict_err(format!("failed updating entry_count: {e}")))?;
 
     transaction.commit().map_err(|e| {
         tracing::warn!(title = %title, %e, "dicts.db commit failed");
-        format!("dicts.db commit failed: {e}")
+        dict_err(format!("dicts.db commit failed: {e}"))
     })?;
 
     tracing::info!(title = %title, revision = %index.revision, entry_count, meta_count, "committed Yomitan dictionary import");
@@ -520,16 +524,16 @@ pub fn import_yomitan_zip(
     })
 }
 
-pub fn import_yomitan_path(
-    db_path: &Path,
-    path: &Path,
-) -> Vec<std::result::Result<ImportedDictSummary, String>> {
+pub fn import_yomitan_path(db_path: &Path, path: &Path) -> Vec<Result<ImportedDictSummary>> {
     if path.is_dir() {
         let rd = match std::fs::read_dir(path) {
             Ok(rd) => rd,
             Err(e) => {
                 tracing::warn!(path = %path.display(), %e, "cannot read dictionary directory");
-                return vec![Err(format!("cannot read directory {}", path.display()))];
+                return vec![Err(dict_err(format!(
+                    "cannot read directory {}",
+                    path.display()
+                )))];
             }
         };
         let mut zips: Vec<_> = rd
@@ -544,7 +548,10 @@ pub fn import_yomitan_path(
             .collect();
         zips.sort();
         if zips.is_empty() {
-            return vec![Err(format!("no .zip files found in {}", path.display()))];
+            return vec![Err(dict_err(format!(
+                "no .zip files found in {}",
+                path.display()
+            )))];
         }
         zips.into_iter()
             .map(|z| import_yomitan_zip(db_path, &z))
@@ -554,7 +561,7 @@ pub fn import_yomitan_path(
     }
 }
 
-pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata>, String> {
+pub fn list_dictionaries(db_path: &Path) -> Result<Vec<DictMetadata>> {
     if !db_path.exists() {
         return Ok(Vec::new());
     }
@@ -562,9 +569,9 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
         db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(|e| format!("failed opening dicts.db: {e}"))?;
+    .map_err(|e| dict_err(format!("failed opening dicts.db: {e}")))?;
     crate::store::schema::set_busy_timeout(&connection, "dicts.db");
-    let mut statement = connection.prepare("SELECT id, title, revision, format, priority, enabled, entry_count FROM dictionaries ORDER BY priority ASC, id ASC").map_err(|e| format!("query dictionaries failed: {e}"))?;
+    let mut statement = connection.prepare("SELECT id, title, revision, format, priority, enabled, entry_count FROM dictionaries ORDER BY priority ASC, id ASC").map_err(|e| dict_err(format!("query dictionaries failed: {e}")))?;
     let rows = statement
         .query_map([], |row| {
             Ok(DictMetadata {
@@ -577,13 +584,13 @@ pub fn list_dictionaries(db_path: &Path) -> std::result::Result<Vec<DictMetadata
                 entry_count: row.get::<_, i64>(6)?.max(0) as usize,
             })
         })
-        .map_err(|e| format!("map dictionaries failed: {e}"))?;
+        .map_err(|e| dict_err(format!("map dictionaries failed: {e}")))?;
     Ok(crate::store::schema::collect_rows(rows, "dictionaries"))
 }
 
-pub fn toggle_dictionary(db_path: &Path, title: &str) -> std::result::Result<bool, String> {
+pub fn toggle_dictionary(db_path: &Path, title: &str) -> Result<bool> {
     if !db_path.exists() {
-        return Err("No dictionaries installed".to_owned());
+        return Err(dict_err("No dictionaries installed"));
     }
     let connection = open_writable_dicts(db_path)?;
     let cur: Option<i64> = connection
@@ -593,9 +600,9 @@ pub fn toggle_dictionary(db_path: &Path, title: &str) -> std::result::Result<boo
             |r| r.get(0),
         )
         .optional()
-        .map_err(|e| format!("lookup dictionary failed: {e}"))?;
+        .map_err(|e| dict_err(format!("lookup dictionary failed: {e}")))?;
     let Some(cur_val) = cur else {
-        return Err(format!("Dictionary \"{title}\" not found"));
+        return Err(dict_err(format!("Dictionary \"{title}\" not found")));
     };
     let next = if cur_val == 0 { 1 } else { 0 };
     connection
@@ -603,31 +610,27 @@ pub fn toggle_dictionary(db_path: &Path, title: &str) -> std::result::Result<boo
             "UPDATE dictionaries SET enabled = ?1 WHERE title = ?2",
             params![next, title],
         )
-        .map_err(|e| format!("toggle failed: {e}"))?;
+        .map_err(|e| dict_err(format!("toggle failed: {e}")))?;
     Ok(next != 0)
 }
 
-pub fn remove_dictionary(db_path: &Path, title: &str) -> std::result::Result<(), String> {
+pub fn remove_dictionary(db_path: &Path, title: &str) -> Result<()> {
     if !db_path.exists() {
-        return Err("No dictionaries installed".to_owned());
+        return Err(dict_err("No dictionaries installed"));
     }
     let connection = open_writable_dicts(db_path)?;
     let changed = connection
         .execute("DELETE FROM dictionaries WHERE title = ?1", params![title])
-        .map_err(|e| format!("remove failed: {e}"))?;
+        .map_err(|e| dict_err(format!("remove failed: {e}")))?;
     if changed == 0 {
-        return Err(format!("Dictionary \"{title}\" not found"));
+        return Err(dict_err(format!("Dictionary \"{title}\" not found")));
     }
     Ok(())
 }
 
-pub fn set_dictionary_priority(
-    db_path: &Path,
-    title: &str,
-    priority: i64,
-) -> std::result::Result<(), String> {
+pub fn set_dictionary_priority(db_path: &Path, title: &str, priority: i64) -> Result<()> {
     if !db_path.exists() {
-        return Err("No dictionaries installed".to_owned());
+        return Err(dict_err("No dictionaries installed"));
     }
     let connection = open_writable_dicts(db_path)?;
     let changed = connection
@@ -635,9 +638,9 @@ pub fn set_dictionary_priority(
             "UPDATE dictionaries SET priority = ?1 WHERE title = ?2",
             params![priority, title],
         )
-        .map_err(|e| format!("priority update failed: {e}"))?;
+        .map_err(|e| dict_err(format!("priority update failed: {e}")))?;
     if changed == 0 {
-        return Err(format!("Dictionary \"{title}\" not found"));
+        return Err(dict_err(format!("Dictionary \"{title}\" not found")));
     }
     Ok(())
 }
@@ -843,12 +846,16 @@ mod tests {
 
         let missing_idx = dir.path().join("no_index.zip");
         write_zip(&missing_idx, &[("term_bank_1.json", b"[]".to_vec())]);
-        let err = import_yomitan_zip(&db, &missing_idx).expect_err("missing index");
+        let err = import_yomitan_zip(&db, &missing_idx)
+            .expect_err("missing index")
+            .to_string();
         assert!(err.contains("missing index.json"), "unexpected err: {err}");
 
         let bad_json = dir.path().join("bad_index.zip");
         write_zip(&bad_json, &[("index.json", b"{not json".to_vec())]);
-        let err = import_yomitan_zip(&db, &bad_json).expect_err("bad index json");
+        let err = import_yomitan_zip(&db, &bad_json)
+            .expect_err("bad index json")
+            .to_string();
         assert!(err.contains("invalid index.json"), "unexpected err: {err}");
 
         let wrong_fmt = dir.path().join("v1.zip");
@@ -859,7 +866,9 @@ mod tests {
                 json_bytes(&json!({ "title": "Old", "revision": "1", "format": 1 })),
             )],
         );
-        let err = import_yomitan_zip(&db, &wrong_fmt).expect_err("unsupported format");
+        let err = import_yomitan_zip(&db, &wrong_fmt)
+            .expect_err("unsupported format")
+            .to_string();
         assert!(
             err.contains("unsupported Yomitan format"),
             "unexpected err: {err}"
@@ -873,7 +882,9 @@ mod tests {
                 json_bytes(&json!({ "title": "   ", "revision": "1", "format": 3 })),
             )],
         );
-        let err = import_yomitan_zip(&db, &empty_title).expect_err("empty title");
+        let err = import_yomitan_zip(&db, &empty_title)
+            .expect_err("empty title")
+            .to_string();
         assert!(err.contains("empty title"), "unexpected err: {err}");
     }
 
@@ -897,7 +908,9 @@ mod tests {
                 ("term_bank_1.json", json_bytes(&json!([["bad"]]))),
             ],
         );
-        let err = import_yomitan_zip(&db, &zip).expect_err("empty import must fail");
+        let err = import_yomitan_zip(&db, &zip)
+            .expect_err("empty import must fail")
+            .to_string();
         assert!(err.contains("no term or metadata"), "unexpected err: {err}");
 
         let dicts = list_dictionaries(&db).expect("list after rollback");
@@ -917,6 +930,9 @@ mod tests {
         let results = import_yomitan_path(&db, &empty);
         assert_eq!(results.len(), 1);
         let err = results[0].as_ref().expect_err("expected empty dir error");
-        assert!(err.contains("no .zip files found"), "unexpected err: {err}");
+        assert!(
+            err.to_string().contains("no .zip files found"),
+            "unexpected err: {err}"
+        );
     }
 }

@@ -1,12 +1,18 @@
 use std::collections::HashMap;
 
+use crate::{LeafError, Result};
+
+fn tts_err(msg: impl Into<String>) -> LeafError {
+    LeafError::Tts(msg.into())
+}
+
 /// Decode a standard base64 string (ignoring ASCII whitespace).
-pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+pub fn decode_base64(input: &str) -> Result<Vec<u8>> {
     use base64::Engine as _;
     let compact: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     base64::engine::general_purpose::STANDARD
         .decode(&compact)
-        .map_err(|e| format!("invalid base64 input: {e}"))
+        .map_err(|e| tts_err(format!("invalid base64 input: {e}")))
 }
 
 pub fn f16_to_f32(bits: u16) -> f32 {
@@ -14,10 +20,13 @@ pub fn f16_to_f32(bits: u16) -> f32 {
 }
 
 /// Decode a base64-encoded little-endian float16 blob into `Vec<f32>`.
-pub fn decode_f16_base64(input: &str) -> Result<Vec<f32>, String> {
+pub fn decode_f16_base64(input: &str) -> Result<Vec<f32>> {
     let bytes = decode_base64(input)?;
     if !bytes.len().is_multiple_of(2) {
-        return Err(format!("f16 blob has odd byte length: {}", bytes.len()));
+        return Err(tts_err(format!(
+            "f16 blob has odd byte length: {}",
+            bytes.len()
+        )));
     }
     Ok(bytes
         .as_chunks::<2>()
@@ -27,13 +36,13 @@ pub fn decode_f16_base64(input: &str) -> Result<Vec<f32>, String> {
         .collect())
 }
 
-fn read_varint(data: &[u8], pos: &mut usize) -> Result<u64, String> {
+fn read_varint(data: &[u8], pos: &mut usize) -> Result<u64> {
     let mut result = 0u64;
     let mut shift = 0u32;
     loop {
         let &b = data
             .get(*pos)
-            .ok_or_else(|| "unexpected EOF in protobuf varint".to_owned())?;
+            .ok_or_else(|| tts_err("unexpected EOF in protobuf varint"))?;
         *pos += 1;
         result |= ((b & 0x7F) as u64) << shift;
         if (b & 0x80) == 0 {
@@ -41,12 +50,12 @@ fn read_varint(data: &[u8], pos: &mut usize) -> Result<u64, String> {
         }
         shift += 7;
         if shift >= 64 {
-            return Err("protobuf varint overflow".to_owned());
+            return Err(tts_err("protobuf varint overflow"));
         }
     }
 }
 
-fn skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Result<(), String> {
+fn skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Result<()> {
     match wire_type {
         0 => {
             let _ = read_varint(data, pos)?;
@@ -54,7 +63,7 @@ fn skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Result<(), String
         }
         1 => {
             if *pos + 8 > data.len() {
-                return Err("unexpected EOF in protobuf 64-bit field".to_owned());
+                return Err(tts_err("unexpected EOF in protobuf 64-bit field"));
             }
             *pos += 8;
             Ok(())
@@ -64,18 +73,18 @@ fn skip_field(data: &[u8], pos: &mut usize, wire_type: u64) -> Result<(), String
             let end = pos
                 .checked_add(len)
                 .filter(|&e| e <= data.len())
-                .ok_or_else(|| "unexpected EOF in protobuf bytes field".to_owned())?;
+                .ok_or_else(|| tts_err("unexpected EOF in protobuf bytes field"))?;
             *pos = end;
             Ok(())
         }
         5 => {
             if *pos + 4 > data.len() {
-                return Err("unexpected EOF in protobuf 32-bit field".to_owned());
+                return Err(tts_err("unexpected EOF in protobuf 32-bit field"));
             }
             *pos += 4;
             Ok(())
         }
-        other => Err(format!("unsupported protobuf wire type: {other}")),
+        other => Err(tts_err(format!("unsupported protobuf wire type: {other}"))),
     }
 }
 
@@ -88,12 +97,12 @@ pub struct SentencePieceTokenizer {
 }
 
 impl SentencePieceTokenizer {
-    pub fn from_base64(b64: &str) -> Result<Self, String> {
+    pub fn from_base64(b64: &str) -> Result<Self> {
         let proto = decode_base64(b64)?;
         Self::from_proto_bytes(&proto)
     }
 
-    pub fn from_proto_bytes(data: &[u8]) -> Result<Self, String> {
+    pub fn from_proto_bytes(data: &[u8]) -> Result<Self> {
         let mut pieces: HashMap<String, (i64, f32)> = HashMap::new();
         let mut byte_tokens: [Option<i64>; 256] = [None; 256];
         let mut unk_id: i64 = 0;
@@ -110,7 +119,7 @@ impl SentencePieceTokenizer {
                 let end = pos
                     .checked_add(len)
                     .filter(|&e| e <= data.len())
-                    .ok_or_else(|| "truncated SentencePiece entry".to_owned())?;
+                    .ok_or_else(|| tts_err("truncated SentencePiece entry"))?;
                 let mut sp_pos = pos;
                 let mut piece = String::new();
                 let mut score = 0.0f32;
@@ -126,13 +135,13 @@ impl SentencePieceTokenizer {
                             let s_end = sp_pos
                                 .checked_add(s_len)
                                 .filter(|&e| e <= end)
-                                .ok_or_else(|| "truncated SentencePiece string".to_owned())?;
+                                .ok_or_else(|| tts_err("truncated SentencePiece string"))?;
                             piece = String::from_utf8_lossy(&data[sp_pos..s_end]).into_owned();
                             sp_pos = s_end;
                         }
                         (2, 5) => {
                             if sp_pos + 4 > end {
-                                return Err("truncated SentencePiece score".to_owned());
+                                return Err(tts_err("truncated SentencePiece score"));
                             }
                             let arr = [
                                 data[sp_pos],
@@ -142,7 +151,7 @@ impl SentencePieceTokenizer {
                             ];
                             score = f32::from_le_bytes(arr);
                             if !score.is_finite() {
-                                return Err("non-finite SentencePiece score".to_owned());
+                                return Err(tts_err("non-finite SentencePiece score"));
                             }
                             sp_pos += 4;
                         }
@@ -181,7 +190,7 @@ impl SentencePieceTokenizer {
         }
 
         if pieces.is_empty() {
-            return Err("SentencePiece model contains no normal pieces".to_owned());
+            return Err(tts_err("SentencePiece model contains no normal pieces"));
         }
         Ok(Self {
             pieces,
@@ -319,7 +328,8 @@ mod tests {
 
         let err = SentencePieceTokenizer::from_proto_bytes(&proto)
             .err()
-            .expect("must reject NaN score");
+            .expect("must reject NaN score")
+            .to_string();
         assert!(err.contains("non-finite"), "unexpected err: {err}");
     }
 }

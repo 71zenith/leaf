@@ -581,7 +581,10 @@ impl AppState {
         let tx = self.worker_events_tx.clone();
         self.toast_info("Importing dictionary…", path.display().to_string());
         crate::render::pool::spawn_named("leaf-dict-import", move || {
-            let results = import_yomitan_path(&db_path, &path);
+            let results = import_yomitan_path(&db_path, &path)
+                .into_iter()
+                .map(|r| r.map_err(|e| e.to_string()))
+                .collect();
             crate::render::pool::send_event(&tx, WorkerEvent::DictImportFinished { results });
         });
     }
@@ -618,7 +621,7 @@ impl AppState {
                 Err(err) => WorkerEvent::DictUpdated {
                     title: "Toggle failed".to_owned(),
                     message: String::new(),
-                    error: Some(err),
+                    error: Some(err.to_string()),
                 },
             };
             crate::render::pool::send_event(&tx, ev);
@@ -646,7 +649,7 @@ impl AppState {
                 Err(err) => WorkerEvent::DictUpdated {
                     title: "Remove failed".to_owned(),
                     message: String::new(),
-                    error: Some(err),
+                    error: Some(err.to_string()),
                 },
             };
             crate::render::pool::send_event(&tx, ev);
@@ -678,7 +681,7 @@ impl AppState {
                 Err(err) => WorkerEvent::DictUpdated {
                     title: "Priority update failed".to_owned(),
                     message: String::new(),
-                    error: Some(err),
+                    error: Some(err.to_string()),
                 },
             };
             crate::render::pool::send_event(&tx, ev);
