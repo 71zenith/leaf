@@ -73,7 +73,8 @@
             wrapProgram $out/bin/leaf \
               --prefix LD_LIBRARY_PATH : "${pkgs.lib.makeLibraryPath runtimeLibs}" \
               --prefix PATH : "${pkgs.lib.makeBinPath [pkgs.tesseract]}" \
-              --set-default ORT_DYLIB_PATH "${pkgs.onnxruntime}/lib/libonnxruntime.so"
+              --set-default ORT_DYLIB_PATH "${pkgs.onnxruntime}/lib/libonnxruntime.so" \
+              --set-default VK_LOADER_DRIVERS_DISABLE "*panfrost*,*virtio*,*gfxstream*"
           '';
 
           doCheck = false;
@@ -186,6 +187,7 @@
               onnxruntime
               alsa-lib
             ])}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            export VK_LOADER_DRIVERS_DISABLE="''${VK_LOADER_DRIVERS_DISABLE:-*panfrost*,*virtio*,*gfxstream*}"
           '';
         };
       }
