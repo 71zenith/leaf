@@ -183,6 +183,18 @@ impl AppState {
                 continue;
             }
             let path = buffer.path.clone();
+            let reload_epoch = buffer.reload_epoch;
+            if let Some(mb) = self.worker_mailbox() {
+                mb.enqueue_verify_reload(crate::render::VerifyReloadJob {
+                    buffer_id,
+                    generation: buffer_generation(buffer_id),
+                    expected_epoch: reload_epoch,
+                    seq: 0,
+                    path,
+                    format: DocFormat::Epub,
+                });
+                continue;
+            }
             let old_count = buffer.page_count().max(1);
 
             let saved_anchors: HashMap<PaneId, (u32, f32, f32)> = self
