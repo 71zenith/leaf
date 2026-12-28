@@ -75,7 +75,7 @@ impl AppState {
     /// Selection edge auto-scroll state: Some(dir) while a drag
     /// selection's pointer is within 28px of the pane's top/bottom.
     pub fn selection_edge_dir(&self, pane_id: PaneId) -> Option<i32> {
-        let sel = self.selection.as_ref()?;
+        let sel = self.sel_vis.selection.as_ref()?;
         if !sel.is_dragging {
             return None;
         }
@@ -173,6 +173,7 @@ impl AppState {
         ny: f32,
     ) -> bool {
         let matches_buffer = self
+            .sel_vis
             .visual
             .as_ref()
             .is_some_and(|v| v.buffer_id == page_key.version.buffer_id);
@@ -185,7 +186,7 @@ impl AppState {
         let Some(idx) = hit_test_char(text, nx, ny) else {
             return false;
         };
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.cursor = VisualPos {
                 page: page_key.page,
                 idx,
@@ -208,6 +209,7 @@ impl AppState {
         ny: f32,
     ) -> bool {
         let head_ok = self
+            .sel_vis
             .selection
             .as_ref()
             .is_some_and(|sel| sel.is_dragging && sel.version == page_key.version);
@@ -220,7 +222,7 @@ impl AppState {
         let Some(idx) = hit_test_char(text, nx, ny) else {
             return false;
         };
-        if let Some(sel) = &mut self.selection {
+        if let Some(sel) = &mut self.sel_vis.selection {
             sel.head_page = page_key.page;
             sel.head_idx = idx;
         }
@@ -241,12 +243,12 @@ impl AppState {
     }
 
     pub fn yank_selection(&mut self) {
-        let Some(sel) = self.selection.clone() else {
+        let Some(sel) = self.sel_vis.selection.clone() else {
             return;
         };
         if self.active_pane().buffer_id != Some(sel.version.buffer_id) {
             tracing::warn!(sel_buffer = ?sel.version.buffer_id, active_buffer = ?self.active_pane().buffer_id, "clearing stale selection belonging to another document");
-            self.selection = None;
+            self.sel_vis.selection = None;
             self.refresh_selection_or_search_flag();
             self.toast_warn(
                 "Selection cleared",
@@ -263,7 +265,7 @@ impl AppState {
         let mut effects = Vec::new();
         let yank_chars = self.yank_to_clipboard(yanked, &mut effects);
         self.pending_effects.extend(effects);
-        self.selection = None;
+        self.sel_vis.selection = None;
         self.refresh_selection_or_search_flag();
         self.toast_ok("Yanked selection", format!("{yank_chars} chars"));
     }
@@ -279,22 +281,23 @@ impl AppState {
         if let Some(store) = &self.store {
             store.push_yank(text.clone(), src_path, src_page);
         }
-        self.yank_ring.retain(|s| s != &text);
-        self.yank_ring.insert(0, text);
-        if self.yank_ring.len() > 200 {
-            self.yank_ring.truncate(200);
+        self.sel_vis.yank_ring.retain(|s| s != &text);
+        self.sel_vis.yank_ring.insert(0, text);
+        if self.sel_vis.yank_ring.len() > 200 {
+            self.sel_vis.yank_ring.truncate(200);
         }
     }
 
     pub fn selection_line_rects(&self, page_key: &crate::buffer::PageKey) -> Vec<[f32; 4]> {
         let page_idx = page_key.page;
-        let Some(sel) = &self.selection else {
+        let Some(sel) = &self.sel_vis.selection else {
             return Vec::new();
         };
         if sel.version != page_key.version || sel.segment_range(page_idx).is_none() {
             return Vec::new();
         }
-        self.text_cache
+        self.caches
+            .text_cache
             .peek(page_key)
             .map(|text| sel.line_rects(page_idx, text))
             .unwrap_or_default()

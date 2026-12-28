@@ -26,7 +26,7 @@ impl AppState {
     /// Shared tail of cursor motions: caret-kind selections keep
     /// anchor == cursor, then ensure visibility and re-render.
     fn finish_visual_move(&mut self) {
-        if let Some(v) = &mut self.visual
+        if let Some(v) = &mut self.sel_vis.visual
             && v.kind == VisualKind::Caret
         {
             v.anchor = v.cursor;
@@ -37,7 +37,7 @@ impl AppState {
     }
 
     pub(super) fn save_visual_last(&mut self) {
-        if let Some(visual_state) = &self.visual
+        if let Some(visual_state) = &self.sel_vis.visual
             && visual_state.has_selection()
         {
             let mut snap = visual_state.clone();
@@ -47,7 +47,7 @@ impl AppState {
             snap.pending_obj_around = None;
             snap.count = None;
             snap.flash = None;
-            self.visual_last = Some(snap);
+            self.sel_vis.visual_last = Some(snap);
         }
     }
 
@@ -77,7 +77,7 @@ impl AppState {
 
     /// Enter visual mode (or toggle kind when already active, like zathura).
     pub fn enter_visual(&mut self, kind: VisualKind) {
-        if self.visual.is_some() {
+        if self.sel_vis.visual.is_some() {
             self.toggle_visual(kind);
             return;
         }
@@ -117,7 +117,7 @@ impl AppState {
         };
         self.clear_visual_pendings();
         self.exit_submode_to_base();
-        self.visual = Some(VisualState::new(buffer_id, pos, kind));
+        self.sel_vis.visual = Some(VisualState::new(buffer_id, pos, kind));
         tracing::debug!(?buffer_id, page = page + 1, ?kind, "entered visual mode");
         if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);
@@ -128,9 +128,9 @@ impl AppState {
 
     fn visual_start_index(&self, buffer_id: BufferId, page: u32, text: &PageTextData) -> usize {
         // Start at the current search result when it is on this page.
-        if self.search.buffer_id == Some(buffer_id)
-            && let Some(hit_idx) = self.search.active_hit
-            && let Some(hit) = self.search.hits.get(hit_idx)
+        if self.search.state.buffer_id == Some(buffer_id)
+            && let Some(hit_idx) = self.search.state.active_hit
+            && let Some(hit) = self.search.state.hits.get(hit_idx)
             && hit.page_idx == page
         {
             return visual_index_at(text, hit.norm_x, hit.norm_y);
@@ -143,17 +143,17 @@ impl AppState {
     }
 
     pub(super) fn exit_visual(&mut self) {
-        if self.visual.is_some() {
+        if self.sel_vis.visual.is_some() {
             tracing::debug!("exiting visual mode");
             self.save_visual_last();
         }
-        self.visual = None;
+        self.sel_vis.visual = None;
         self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
 
     pub fn toggle_visual(&mut self, kind: VisualKind) {
-        let Some(visual_state) = &mut self.visual else {
+        let Some(visual_state) = &mut self.sel_vis.visual else {
             return;
         };
         visual_state.yank_pending = false;
@@ -174,10 +174,10 @@ impl AppState {
     }
 
     pub fn reselect_visual(&mut self) {
-        if self.visual.is_some() {
+        if self.sel_vis.visual.is_some() {
             return;
         }
-        let Some(last) = self.visual_last.clone() else {
+        let Some(last) = self.sel_vis.visual_last.clone() else {
             self.toast_warn("No previous selection", "");
             return;
         };
@@ -194,7 +194,7 @@ impl AppState {
             return;
         }
         let page = last.cursor.page;
-        self.visual = Some(last);
+        self.sel_vis.visual = Some(last);
         if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);
         }
@@ -203,7 +203,7 @@ impl AppState {
     }
 
     fn visual_swap(&mut self) {
-        let Some(visual_state) = &mut self.visual else {
+        let Some(visual_state) = &mut self.sel_vis.visual else {
             return;
         };
         visual_state.yank_pending = false;
@@ -216,7 +216,7 @@ impl AppState {
 
     /// Sorted (first, last) positions of the current selection.
     pub(super) fn visual_bounds(&self) -> Option<(VisualPos, VisualPos)> {
-        let visual_state = self.visual.as_ref()?;
+        let visual_state = self.sel_vis.visual.as_ref()?;
         if !visual_state.has_selection() {
             return None;
         }
@@ -226,7 +226,7 @@ impl AppState {
     /// Drop pending visual sub-state (operator, find, chord, count) without
     /// leaving visual mode, so pendings cannot leak across an ignored key.
     pub(super) fn clear_visual_pendings(&mut self) {
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
             v.pending_find = None;
             v.pending_g = false;
@@ -251,24 +251,28 @@ impl AppState {
     }
 
     fn on_visual_key_inner(&mut self, token: &str, effects: &mut Vec<EngineEffect>) {
-        if self.visual.is_none() {
+        if self.sel_vis.visual.is_none() {
             return;
         }
         self.visual_flash_range();
-        if let Some((fwd, till)) = self.visual.as_ref().and_then(|v| v.pending_find) {
-            if let Some(v) = &mut self.visual {
+        if let Some((fwd, till)) = self.sel_vis.visual.as_ref().and_then(|v| v.pending_find) {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.pending_find = None;
             }
             if token.chars().count() == 1
                 && let Some(ch) = token.chars().next()
             {
-                let count = self.visual.as_mut().map_or(1, Self::visual_take_count);
+                let count = self
+                    .sel_vis
+                    .visual
+                    .as_mut()
+                    .map_or(1, Self::visual_take_count);
                 self.visual_find_char(ch, fwd, till, count, effects);
                 return;
             }
             // Non-character key cancels the find (and its count); fall
             // through so arrows etc. still act as motions.
-            if let Some(v) = &mut self.visual {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.count = None;
             }
         }
@@ -278,8 +282,8 @@ impl AppState {
         let remapped = self.config.raw.keymap.visual_remap.get(token).cloned();
         let token: &str = remapped.as_deref().unwrap_or(token);
         // Pending mark set (`m<a-z>`) or jump (`'<a-z>` / `` `<a-z> ``) inside Visual mode.
-        if let Some(is_set) = self.visual.as_ref().and_then(|v| v.pending_mark) {
-            if let Some(v) = &mut self.visual {
+        if let Some(is_set) = self.sel_vis.visual.as_ref().and_then(|v| v.pending_mark) {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.pending_mark = None;
                 v.count = None;
             }
@@ -295,8 +299,13 @@ impl AppState {
             }
             return;
         }
-        if let Some(around) = self.visual.as_ref().and_then(|v| v.pending_obj_around) {
-            let count = match &mut self.visual {
+        if let Some(around) = self
+            .sel_vis
+            .visual
+            .as_ref()
+            .and_then(|v| v.pending_obj_around)
+        {
+            let count = match &mut self.sel_vis.visual {
                 Some(v) => {
                     let c = Self::visual_take_count(v);
                     v.pending_obj_around = None;
@@ -315,7 +324,7 @@ impl AppState {
                 "[" | "]" => self.visual_select_delimited('[', ']', around, effects),
                 "{" | "}" | "B" => self.visual_select_delimited('{', '}', around, effects),
                 _ => {
-                    if let Some(v) = &mut self.visual {
+                    if let Some(v) = &mut self.sel_vis.visual {
                         v.yank_pending = false;
                     }
                 }
@@ -326,7 +335,7 @@ impl AppState {
         if token.chars().count() == 1
             && let Some(digit) = token.chars().next().and_then(|c| c.to_digit(10))
         {
-            let Some(visual_state) = &mut self.visual else {
+            let Some(visual_state) = &mut self.sel_vis.visual else {
                 return;
             };
             if digit == 0 && visual_state.count.is_none() {
@@ -337,8 +346,8 @@ impl AppState {
             }
             return;
         }
-        if self.visual.as_ref().is_some_and(|v| v.pending_g) {
-            let (count, has_count) = match &mut self.visual {
+        if self.sel_vis.visual.as_ref().is_some_and(|v| v.pending_g) {
+            let (count, has_count) = match &mut self.sel_vis.visual {
                 Some(v) => {
                     let hc = v.count.is_some();
                     let c = Self::visual_take_count(v);
@@ -353,13 +362,13 @@ impl AppState {
                 } else {
                     self.visual_move(VisualMotion::Top, 1, effects);
                 }
-            } else if let Some(v) = &mut self.visual {
+            } else if let Some(v) = &mut self.sel_vis.visual {
                 // Invalid chord continuation cancels a pending yank too.
                 v.yank_pending = false;
             }
             return;
         }
-        let Some(v) = &mut self.visual else {
+        let Some(v) = &mut self.sel_vis.visual else {
             return;
         };
         let has_count = v.count.is_some();
@@ -413,7 +422,7 @@ impl AppState {
         }
         match token {
             "g" => {
-                if let Some(v) = &mut self.visual {
+                if let Some(v) = &mut self.sel_vis.visual {
                     v.pending_g = true;
                     v.count = if has_count { Some(count) } else { None };
                 }
@@ -436,7 +445,7 @@ impl AppState {
             "f" | "F" | "t" | "T" => {
                 let fwd = matches!(token, "f" | "t");
                 let till = matches!(token, "t" | "T");
-                if let Some(v) = &mut self.visual {
+                if let Some(v) = &mut self.sel_vis.visual {
                     v.pending_find = Some((fwd, till));
                     v.count = Some(count);
                 }
@@ -444,31 +453,31 @@ impl AppState {
             ";" => self.visual_find_char('\0', true, false, count, effects),
             "," => self.visual_find_char('\0', false, false, count, effects),
             "i" => {
-                if let Some(v) = &mut self.visual {
+                if let Some(v) = &mut self.sel_vis.visual {
                     v.pending_obj_around = Some(false);
                     v.count = Some(count);
                 }
             }
             "a" => {
-                if let Some(v) = &mut self.visual {
+                if let Some(v) = &mut self.sel_vis.visual {
                     v.pending_obj_around = Some(true);
                     v.count = Some(count);
                 }
             }
             "m" => {
-                if let Some(v) = &mut self.visual {
+                if let Some(v) = &mut self.sel_vis.visual {
                     v.pending_mark = Some(true);
                 }
             }
             "'" | "`" => {
-                if let Some(v) = &mut self.visual {
+                if let Some(v) = &mut self.sel_vis.visual {
                     v.pending_mark = Some(false);
                 }
             }
             _ => {
                 // An invalid key cancels a pending yank operator (the count
                 // was already taken above, so it clears too).
-                if let Some(v) = &mut self.visual {
+                if let Some(v) = &mut self.sel_vis.visual {
                     v.yank_pending = false;
                 }
             }

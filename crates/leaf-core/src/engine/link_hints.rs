@@ -40,7 +40,7 @@ impl AppState {
                     library_key: Some(key),
                 })
                 .collect();
-            self.link_hints = Some(LinkHintState {
+            self.overlays.link_hints = Some(LinkHintState {
                 pane_id,
                 peek_only: false,
                 typed: String::new(),
@@ -143,7 +143,7 @@ impl AppState {
             })
             .collect();
 
-        self.link_hints = Some(LinkHintState {
+        self.overlays.link_hints = Some(LinkHintState {
             pane_id,
             peek_only,
             typed: String::new(),
@@ -152,19 +152,23 @@ impl AppState {
         tracing::debug!(
             ?pane_id,
             peek_only,
-            count = self.link_hints.as_ref().map_or(0, |h| h.items.len()),
+            count = self
+                .overlays
+                .link_hints
+                .as_ref()
+                .map_or(0, |h| h.items.len()),
             "entered link hints mode"
         );
     }
 
     pub(super) fn on_link_hint_backspace(&mut self) {
-        if let Some(hints) = &mut self.link_hints {
+        if let Some(hints) = &mut self.overlays.link_hints {
             hints.typed.pop();
         }
     }
 
     pub(super) fn on_link_hint_char(&mut self, ch: char) {
-        let Some(hints) = &mut self.link_hints else {
+        let Some(hints) = &mut self.overlays.link_hints else {
             self.exit_submode_to_base();
             return;
         };
@@ -222,7 +226,7 @@ impl AppState {
             let path = buffer.path.clone();
             let format = buffer.format;
             let epub_cfg = self.config.raw.epub.clone();
-            let passwords = self.passwords.clone();
+            let passwords = self.passwords.store.clone();
             let mu_idx = buffer.mupdf_page_index(page as usize);
             let region_copy_dpi = crate::config::constants::REGION_COPY_DPI;
             let region_copy_max_edge = crate::config::constants::REGION_COPY_MAX_EDGE;

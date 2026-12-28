@@ -4,7 +4,7 @@ use super::*;
 
 impl AppState {
     pub fn workspaces(&self) -> &std::collections::BTreeMap<String, crate::store::WorkspaceRecord> {
-        &self.workspaces
+        &self.user.workspaces
     }
 
     pub fn workspace_save(&mut self, raw_name: &str) {
@@ -52,7 +52,7 @@ impl AppState {
             secondary_page,
             updated_at: self.clock.unix_secs(),
         };
-        self.workspaces.insert(name.to_owned(), record.clone());
+        self.user.workspaces.insert(name.to_owned(), record.clone());
         tracing::info!(name, dual, notify, "saved workspace");
         if let Some(store) = &self.store {
             store.save_workspace(record);
@@ -68,7 +68,7 @@ impl AppState {
 
     pub(super) fn workspace_load_inner(&mut self, raw_name: &str, notify: bool) {
         let name = raw_name.trim();
-        let Some(ws) = self.workspaces.get(name).cloned() else {
+        let Some(ws) = self.user.workspaces.get(name).cloned() else {
             tracing::debug!(name, notify, "workspace not found");
             if notify {
                 self.toast_warn(
@@ -156,7 +156,7 @@ impl AppState {
 
     pub fn workspace_delete(&mut self, raw_name: &str) {
         let name = raw_name.trim();
-        if self.workspaces.remove(name).is_some() {
+        if self.user.workspaces.remove(name).is_some() {
             tracing::info!(name, "deleted workspace");
             if let Some(store) = &self.store {
                 store.delete_workspace(name.to_owned());

@@ -186,14 +186,14 @@ impl AppState {
         };
         Surfaces {
             pane,
-            visual: self.visual.is_some(),
-            magnify: self.magnify.is_some(),
-            region_select: self.region_select.is_some(),
-            link_hints: self.link_hints.is_some(),
-            page_map: self.page_map.is_some(),
-            mark: self.mark,
-            picker: self.picker.is_some(),
-            float: self.float.as_ref().map(|float| FloatFacts {
+            visual: self.sel_vis.visual.is_some(),
+            magnify: self.overlays.magnify.is_some(),
+            region_select: self.overlays.region_select.is_some(),
+            link_hints: self.overlays.link_hints.is_some(),
+            page_map: self.overlays.page_map.is_some(),
+            mark: self.overlays.mark,
+            picker: self.overlays.picker.is_some(),
+            float: self.overlays.float.as_ref().map(|float| FloatFacts {
                 tier: float.tier,
                 is_dict: matches!(float.payload, FloatPayload::Dictionary { .. }),
                 pointer_over_card: float.pointer_over_card,
@@ -205,27 +205,27 @@ impl AppState {
     /// Apply the `Esc` ladder, one step per press. Plan and execution live
     /// together so the UI cannot drift from it.
     pub fn escape(&mut self) {
-        if self.input_router.ime_preedit_active {
+        if self.cmd.input_router.ime_preedit_active {
             return;
         }
         let plan = self.surfaces().escape_plan(
-            self.input_router.resolver.is_pending(),
-            self.input_router.has_search_or_selection,
+            self.cmd.input_router.resolver.is_pending(),
+            self.cmd.input_router.has_search_or_selection,
         );
         tracing::trace!(?plan, "escape dispatched");
         match plan {
             EscPlan::ClosePicker => {
-                self.input_router.resolver.clear();
+                self.cmd.input_router.resolver.clear();
                 self.close_picker_and_restore();
             }
             EscPlan::CloseFloat => self.close_float(),
             EscPlan::CancelChord => {
-                self.input_router.resolver.clear();
+                self.cmd.input_router.resolver.clear();
             }
             EscPlan::ExitSubmode => self.exit_submode_to_base(),
             EscPlan::ClearSelectionOrSearch => self.clear_search_and_selection(),
             EscPlan::None => {
-                if self.auto_scroll {
+                if self.flags.auto_scroll {
                     self.stop_auto_scroll();
                     self.toast_info("Auto-scroll", "OFF");
                 }

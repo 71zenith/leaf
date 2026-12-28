@@ -33,11 +33,11 @@ impl AppState {
             return Ok(existing_id);
         }
         let (doc, snapshot) =
-            open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords)?;
+            open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords.store)?;
         let id = self.buffers.insert_or_replace(canonical, snapshot);
         if let Some(buffer) = self.buffers.get(id) {
             let epoch = buffer.reload_epoch;
-            self.main_docs.insert(buffer.version(), doc);
+            self.caches.main_docs.insert(buffer.version(), doc);
             if let Some(mailbox) = self.worker_mailbox() {
                 mailbox.set_buffer_epoch(id, epoch);
             }
@@ -91,7 +91,7 @@ impl AppState {
             return Ok(self.attach_existing_buffer_in_slot(&canonical, existing_id, slot));
         }
         let (doc, snapshot) =
-            open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords)?;
+            open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords.store)?;
         self.record_epub_layout_cache(&canonical, &snapshot);
         Ok(self.attach_snapshot_in_slot(canonical, snapshot, Some(doc), slot))
     }
@@ -112,7 +112,7 @@ impl AppState {
         let id = if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
             self.attach_existing_buffer_in_slot(&canonical, existing_id, slot)
         } else {
-            match open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords) {
+            match open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords.store) {
                 Ok((doc, snapshot)) => {
                     self.record_epub_layout_cache(&canonical, &snapshot);
                     self.attach_snapshot_in_slot(canonical, snapshot, Some(doc), slot)
@@ -159,7 +159,7 @@ impl AppState {
     }
 
     fn cached_epub_snapshot(&self, canonical: &Path) -> Option<DocumentMetadataSnapshot> {
-        let cached = self.epub_layout_cache.get(canonical)?;
+        let cached = self.caches.epub_layout_cache.get(canonical)?;
         if cached.page_count == 0 {
             return None;
         }
@@ -209,7 +209,8 @@ impl AppState {
             page_count: snapshot.page_sizes.len() as u32,
             toc: snapshot.toc.clone(),
         };
-        self.epub_layout_cache
+        self.caches
+            .epub_layout_cache
             .insert(canonical.to_path_buf(), entry.clone());
         if let Some(store) = &self.store {
             store.save_epub_layout(entry);
@@ -311,9 +312,10 @@ impl AppState {
             let epoch = buffer.reload_epoch;
             let version = buffer.version();
             if let Some(doc) = main_doc {
-                self.main_docs.insert(version, doc);
+                self.caches.main_docs.insert(version, doc);
             }
-            self.main_docs
+            self.caches
+                .main_docs
                 .retain(|v, _| version_survives_reload(v, id, epoch));
             if let Some(mailbox) = self.worker_mailbox() {
                 mailbox.set_buffer_epoch(id, epoch);
@@ -357,9 +359,9 @@ impl AppState {
         }
         if slot == self.active_slot {
             self.clear_search();
-            self.selection = None;
-            self.visual = None;
-            self.float = None;
+            self.sel_vis.selection = None;
+            self.sel_vis.visual = None;
+            self.overlays.float = None;
             self.pointer.hovered_link = None;
             self.sync_mode_for_active_pane();
             self.sync_discord_immediate();
@@ -371,7 +373,7 @@ impl AppState {
     pub(in crate::engine) fn park_pane_library(&mut self, slot: SplitSlot) {
         let pane_id = self.layout.active_pane(slot).id;
         if let Some(state) = self.layout.active_pane_mut(slot).take_library() {
-            self.parked_libraries.insert(pane_id, state);
+            self.library.parked_libraries.insert(pane_id, state);
         }
     }
 
@@ -383,7 +385,7 @@ impl AppState {
         slot: SplitSlot,
     ) -> BufferId {
         let restored_state = if cloned_state.is_none() {
-            self.saved_docs.get(canonical).map(|saved| {
+            self.user.saved_docs.get(canonical).map(|saved| {
                 let mut overrides = saved.overrides;
                 overrides.zoom_mode = Some(saved.zoom_mode);
                 let max_p = self
@@ -433,24 +435,24 @@ impl AppState {
             // Hits belong to the previous buffer: clearing bumps the search generation
             // to drop in-flight batches. Selection goes too (it would yank invisible text).
             self.clear_search();
-            self.selection = None;
+            self.sel_vis.selection = None;
             self.pointer.hovered_link = None;
         }
         if slot == self.active_slot
             && let Some(z) = self.config.zen_override_for_path(Some(canonical))
         {
-            self.zen_mode = z;
+            self.flags.zen_mode = z;
         }
         if slot == self.active_slot
             && let Some(crop) = remembered_crop
                 .or_else(|| self.config.crop_margins_override_for_path(Some(canonical)))
         {
-            self.crop_margins = crop;
+            self.flags.crop_margins = crop;
         }
         if slot == self.active_slot
             && let Some(sync) = self.config.sync_scroll_override_for_path(Some(canonical))
         {
-            self.sync_scroll = sync;
+            self.flags.sync_scroll = sync;
         }
 
         if let Some(buffer) = self.buffers.get(buffer_id) {
@@ -477,23 +479,24 @@ impl AppState {
     }
 
     fn record_recent_entry(&mut self, entry: RecentFileEntry) {
-        self.recent_files.retain(|r| r.path != entry.path);
-        self.recent_files.insert(0, entry);
-        if self.recent_files.len() > 100 {
-            self.recent_files.truncate(100);
+        self.user.recent_files.retain(|r| r.path != entry.path);
+        self.user.recent_files.insert(0, entry);
+        if self.user.recent_files.len() > 100 {
+            self.user.recent_files.truncate(100);
         }
     }
 
     pub fn pane_has_pending_open(&self, pane_id: PaneId) -> bool {
         self.pending_open.by_pane.contains_key(&pane_id)
             || self
-                .password_request
+                .passwords
+                .request
                 .as_ref()
                 .is_some_and(|req| self.layout.active_pane(req.slot).id == pane_id)
     }
 
     pub fn set_pending_page_spec(&mut self, slot: SplitSlot, spec: String) {
-        if let Some(req) = &mut self.password_request
+        if let Some(req) = &mut self.passwords.request
             && req.slot == slot
         {
             req.pending_page_spec = Some(spec);

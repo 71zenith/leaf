@@ -14,7 +14,7 @@ impl AppState {
     /// selection so highlights, TTS, and lookups share one seam.
     pub(super) fn active_selection(&mut self) -> Option<ActiveSelection> {
         if let Some((first, last)) = self.visual_bounds()
-            && let Some(v) = &self.visual
+            && let Some(v) = &self.sel_vis.visual
         {
             let buffer_id = v.buffer_id;
             let linewise = v.kind == crate::pane::visual::VisualKind::Line;
@@ -37,7 +37,7 @@ impl AppState {
                 rects,
                 extra_page_rects,
             })
-        } else if let Some(sel) = self.selection.clone() {
+        } else if let Some(sel) = self.sel_vis.selection.clone() {
             let buffer_id = sel.version.buffer_id;
             let ((page, _), (last_page, _)) = sel.ordered();
             let text = self
@@ -103,6 +103,7 @@ impl AppState {
             return;
         };
         if let Some(updated) = self
+            .user
             .highlights
             .set_color_last_on_page(&doc_path, page, explicit)
         {
@@ -138,7 +139,7 @@ impl AppState {
             return;
         };
         let now_unix = self.clock.unix_secs();
-        let entry = self.highlights.add_with_color(
+        let entry = self.user.highlights.add_with_color(
             NewHighlight {
                 doc_path: doc_path.clone(),
                 page,
@@ -159,7 +160,7 @@ impl AppState {
             store.upsert_highlight(entry);
         }
         for (extra_page, extra_rects) in extra_page_rects {
-            let cont = self.highlights.add_with_color(
+            let cont = self.user.highlights.add_with_color(
                 NewHighlight {
                     doc_path: doc_path.clone(),
                     page: extra_page,
@@ -175,7 +176,7 @@ impl AppState {
             }
         }
         self.exit_visual();
-        self.selection = None;
+        self.sel_vis.selection = None;
         self.refresh_selection_or_search_flag();
         self.toast_ok(
             format!("Highlighted ({})", color.label()),
@@ -187,7 +188,7 @@ impl AppState {
         let Some(doc_path) = self.buffers.get(buffer_id).map(|b| &b.path) else {
             return Vec::new();
         };
-        self.highlights.rects_for_page(doc_path, page)
+        self.user.highlights.rects_for_page(doc_path, page)
     }
 
     pub fn colored_highlight_rects_for_page(
@@ -198,11 +199,11 @@ impl AppState {
         let Some(doc_path) = self.buffers.get(buffer_id).map(|b| &b.path) else {
             return Vec::new();
         };
-        self.highlights.colored_rects_for_page(doc_path, page)
+        self.user.highlights.colored_rects_for_page(doc_path, page)
     }
 
     pub fn highlight_delete(&mut self, id: u64) {
-        if self.highlights.delete(id) {
+        if self.user.highlights.delete(id) {
             tracing::info!(id, "highlight deleted");
             if let Some(store) = &self.store {
                 store.delete_highlight(id);
@@ -217,7 +218,7 @@ impl AppState {
         if let Some(raw) = id_arg.map(str::trim).filter(|s| !s.is_empty()) {
             match raw.parse::<u64>() {
                 Ok(id) => {
-                    if self.highlights.delete(id) {
+                    if self.user.highlights.delete(id) {
                         if let Some(store) = &self.store {
                             store.delete_highlight(id);
                         }
@@ -240,7 +241,7 @@ impl AppState {
         let Some(doc_path) = self.buffers.get(buffer_id).map(|b| b.path.clone()) else {
             return;
         };
-        if let Some(removed) = self.highlights.remove_last_on_page(&doc_path, page) {
+        if let Some(removed) = self.user.highlights.remove_last_on_page(&doc_path, page) {
             if let Some(store) = &self.store {
                 store.delete_highlight(removed.id);
             }
@@ -278,7 +279,10 @@ impl AppState {
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
-        let items = self.highlights.for_doc_color(&buffer.path, color_filter);
+        let items = self
+            .user
+            .highlights
+            .for_doc_color(&buffer.path, color_filter);
         if items.is_empty() {
             self.toast_warn(
                 "No highlights",
@@ -299,6 +303,7 @@ impl AppState {
             buffer.title.clone()
         };
         let md = self
+            .user
             .highlights
             .export_markdown_filtered(&buffer.path, &title, color_filter);
         tracing::info!(count = items.len(), filter = ?color_filter, "exported highlights as markdown");
@@ -314,7 +319,7 @@ impl AppState {
             return Vec::new();
         };
         let page_key = buffer.page_key(page);
-        let Some(text) = self.text_cache.peek(&page_key) else {
+        let Some(text) = self.caches.text_cache.peek(&page_key) else {
             return Vec::new();
         };
         let Some((first, last)) = self.visual_bounds() else {
@@ -330,6 +335,7 @@ impl AppState {
             (0, text.chars.len().saturating_sub(1))
         };
         if self
+            .sel_vis
             .visual
             .as_ref()
             .is_some_and(|v| v.kind == crate::pane::visual::VisualKind::Line)

@@ -12,7 +12,7 @@ impl AppState {
             self.buffers.touch_mru(buffer_id);
         }
         if changed {
-            self.input_router.resolver.clear();
+            self.cmd.input_router.resolver.clear();
             self.after_pane_switch();
         }
         changed
@@ -61,8 +61,8 @@ impl AppState {
                 self.layout = SplitLayout::Single(survivor);
                 self.active_slot = SplitSlot::Primary;
                 self.pending_open.clear_pane(active_id);
-                self.parked_libraries.remove(&active_id);
-                self.last_staged_pages.remove(&active_id);
+                self.library.parked_libraries.remove(&active_id);
+                self.render.last_staged_pages.remove(&active_id);
                 if self
                     .pointer
                     .hovered_link
@@ -71,10 +71,15 @@ impl AppState {
                 {
                     self.pointer.hovered_link = None;
                 }
-                if self.float.as_ref().is_some_and(|f| f.pane_id == active_id) {
-                    self.float = None;
+                if self
+                    .overlays
+                    .float
+                    .as_ref()
+                    .is_some_and(|f| f.pane_id == active_id)
+                {
+                    self.overlays.float = None;
                 }
-                self.tiles.clear_pane_protected(active_id);
+                self.render.tiles.clear_pane_protected(active_id);
                 self.after_pane_switch();
                 self.prune_inactive_main_docs();
                 self.schedule_all_pane_renders();
@@ -106,47 +111,53 @@ impl AppState {
         {
             w.unwatch(&removed.path);
         }
-        self.render_tracker.prune_buffer(closed_buffer_id);
+        self.render.tracker.prune_buffer(closed_buffer_id);
         self.tts_stop_if_buffer(closed_buffer_id);
-        self.text_cache
+        self.caches
+            .text_cache
             .retain(|k, _| k.version.buffer_id != closed_buffer_id);
-        self.image_cache
+        self.caches
+            .image_cache
             .retain(|k, _| k.version.buffer_id != closed_buffer_id);
-        self.link_cache
+        self.caches
+            .link_cache
             .retain(|k, _| k.version.buffer_id != closed_buffer_id);
-        self.main_docs
+        self.caches
+            .main_docs
             .retain(|v, _| v.buffer_id != closed_buffer_id);
         if self
+            .sel_vis
             .selection
             .as_ref()
             .is_some_and(|s| s.version.buffer_id == closed_buffer_id)
         {
-            self.selection = None;
+            self.sel_vis.selection = None;
         }
         if self
+            .sel_vis
             .visual
             .as_ref()
             .is_some_and(|v| v.buffer_id == closed_buffer_id)
         {
-            self.visual = None;
+            self.sel_vis.visual = None;
         }
-        if self.link_hints.as_ref().is_some_and(|h| {
+        if self.overlays.link_hints.as_ref().is_some_and(|h| {
             h.items
                 .first()
                 .is_some_and(|i| i.version.buffer_id == closed_buffer_id)
         }) {
-            self.link_hints = None;
+            self.overlays.link_hints = None;
         }
-        if self.float.as_ref().is_some_and(|f| {
+        if self.overlays.float.as_ref().is_some_and(|f| {
             self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(closed_buffer_id)
                 || matches!(f.payload, FloatPayload::PdfLinkPeek { buffer_id, .. } if buffer_id == closed_buffer_id)
-        }) { self.float = None; }
+        }) { self.overlays.float = None; }
         self.dict.clear_buffer(closed_buffer_id);
         if self.active_pane().buffer_id == Some(closed_buffer_id) {
             // Search hits belong to the closed buffer.
             self.clear_search();
         }
-        self.tiles.evict_buffer(closed_buffer_id);
+        self.render.tiles.evict_buffer(closed_buffer_id);
         if let Some(mailbox) = self.worker_mailbox() {
             mailbox.remove_buffer(closed_buffer_id);
         }
@@ -160,7 +171,7 @@ impl AppState {
                     pane.set_document(replacement_buffer_id);
                     if let Some(buffer) = self.buffers.get(replacement_buffer_id) {
                         pane.base_view = self.config.view_settings_for_path(Some(&buffer.path));
-                        if let Some(saved) = self.saved_docs.get(&buffer.path) {
+                        if let Some(saved) = self.user.saved_docs.get(&buffer.path) {
                             pane.anchor = ScrollAnchor {
                                 anchor_page: saved.page,
                                 norm_x: saved.norm_x,
@@ -189,7 +200,7 @@ impl AppState {
             }
         }
         for pid in cleared_panes {
-            self.tiles.clear_pane_protected(pid);
+            self.render.tiles.clear_pane_protected(pid);
         }
         self.prune_inactive_main_docs();
         self.sync_mode_for_active_pane();
@@ -207,29 +218,30 @@ impl AppState {
             self.pointer.hovered_link = None;
         }
         if self
+            .overlays
             .float
             .as_ref()
             .is_some_and(|f| f.pane_id == pane_id && f.tier == crate::float::FloatTier::Hover)
         {
-            self.float = None;
+            self.overlays.float = None;
         }
     }
 
     pub fn crop_margins(&self) -> bool {
-        self.crop_margins
+        self.flags.crop_margins
     }
 
     pub fn toggle_crop_margins(&mut self) {
-        self.crop_margins = !self.crop_margins;
-        self.active_pane_mut().overrides.crop_margins = Some(self.crop_margins);
+        self.flags.crop_margins = !self.flags.crop_margins;
+        self.active_pane_mut().overrides.crop_margins = Some(self.flags.crop_margins);
         self.persist_pane_doc_state(self.active_slot);
-        if self.crop_margins
+        if self.flags.crop_margins
             && let Some(buffer_id) = self.active_pane().buffer_id
         {
             let page = self.active_pane().active_page;
             let _ = self.ensure_page_text(buffer_id, page);
         }
-        let state = if self.crop_margins { "ON" } else { "OFF" };
+        let state = if self.flags.crop_margins { "ON" } else { "OFF" };
         self.toast_info("Margin crop", state);
         self.schedule_renders_for_slot(self.active_slot);
         self.stage_visible_gpu_tiles(false);
@@ -258,7 +270,7 @@ impl AppState {
     /// Normalized UV crop rect `[u, v, w, h]` for `page_key` when margin crop is enabled.
     pub fn page_crop_uv(&self, page_key: &crate::buffer::PageKey) -> [f32; 4] {
         const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-        if !self.crop_margins {
+        if !self.flags.crop_margins {
             return FULL;
         }
         let (mut x0, mut y0, mut x1, mut y1) = (
@@ -273,14 +285,14 @@ impl AppState {
             x1 = x1.max(r[2]);
             y1 = y1.max(r[3]);
         };
-        if let Some(text) = self.text_cache.peek(page_key) {
+        if let Some(text) = self.caches.text_cache.peek(page_key) {
             for ch in &text.chars {
                 if !ch.ch.is_whitespace() {
                     grow(ch.rect_norm);
                 }
             }
         }
-        if let Some(images) = self.image_cache.peek(page_key) {
+        if let Some(images) = self.caches.image_cache.peek(page_key) {
             for &r in images.iter() {
                 grow(r);
             }
@@ -321,26 +333,26 @@ impl AppState {
     }
 
     pub fn sync_scroll(&self) -> bool {
-        self.sync_scroll
+        self.flags.sync_scroll
     }
 
     pub fn toggle_sync_scroll(&mut self) {
-        self.sync_scroll = !self.sync_scroll;
-        let state = if self.sync_scroll { "ON" } else { "OFF" };
+        self.flags.sync_scroll = !self.flags.sync_scroll;
+        let state = if self.flags.sync_scroll { "ON" } else { "OFF" };
         self.toast_info("Sync scroll", state);
     }
 
     pub fn is_auto_scrolling(&self) -> bool {
-        self.auto_scroll
+        self.flags.auto_scroll
     }
 
     pub fn stop_auto_scroll(&mut self) {
-        self.auto_scroll = false;
+        self.flags.auto_scroll = false;
     }
 
     pub fn toggle_auto_scroll(&mut self) {
-        if self.auto_scroll {
-            self.auto_scroll = false;
+        if self.flags.auto_scroll {
+            self.flags.auto_scroll = false;
             self.toast_info("Auto-scroll", "OFF");
             return;
         }
@@ -354,7 +366,7 @@ impl AppState {
             return;
         }
         self.active_pane_mut().stop_smooth_scroll();
-        self.auto_scroll = true;
+        self.flags.auto_scroll = true;
         let speed = self.config.raw.view.auto_scroll_speed_px;
         self.toast_info("Auto-scroll", format!("{speed:.0} px/s"));
     }
@@ -368,25 +380,25 @@ impl AppState {
     }
 
     fn auto_scroll_paused(&self) -> bool {
-        self.picker.is_some()
-            || self.page_map.is_some()
-            || self.region_select.is_some()
-            || self.magnify.is_some()
+        self.overlays.picker.is_some()
+            || self.overlays.page_map.is_some()
+            || self.overlays.region_select.is_some()
+            || self.overlays.magnify.is_some()
             || self.active_pane().buffer_id.is_none()
             || self.active_pane().effective_view().scroll_mode != ScrollMode::Continuous
     }
 
     pub fn needs_frame_tick(&self) -> bool {
-        self.any_pane_smooth_animating() || (self.auto_scroll && !self.auto_scroll_paused())
+        self.any_pane_smooth_animating() || (self.flags.auto_scroll && !self.auto_scroll_paused())
     }
 
     pub fn step_auto_scroll(&mut self, dt_secs: f32) -> bool {
-        if !self.auto_scroll {
+        if !self.flags.auto_scroll {
             return false;
         }
         let pane = self.active_pane();
         if pane.buffer_id.is_none() || pane.effective_view().scroll_mode != ScrollMode::Continuous {
-            self.auto_scroll = false;
+            self.flags.auto_scroll = false;
             return false;
         }
         if self.auto_scroll_paused() {
@@ -395,7 +407,7 @@ impl AppState {
         let slot = self.active_slot;
         let dy = self.config.raw.view.auto_scroll_speed_px * dt_secs.clamp(0.001, 0.1);
         let moved = self.scroll_pane_by_inner(slot, 0.0, dy, false);
-        if self.sync_scroll && self.layout.is_dual() {
+        if self.flags.sync_scroll && self.layout.is_dual() {
             let other = match slot {
                 SplitSlot::Primary => SplitSlot::Secondary,
                 SplitSlot::Secondary => SplitSlot::Primary,
@@ -403,7 +415,7 @@ impl AppState {
             self.scroll_pane_by_inner(other, 0.0, dy, false);
         }
         if !moved {
-            self.auto_scroll = false;
+            self.flags.auto_scroll = false;
             self.toast_info("Auto-scroll", "Reached end of document");
             return false;
         }
@@ -411,11 +423,11 @@ impl AppState {
     }
 
     pub fn scroll_pane_by(&mut self, slot: SplitSlot, dx: f32, dy: f32) {
-        if self.auto_scroll && (dx.abs() > 0.0 || dy.abs() > 0.0) {
-            self.auto_scroll = false;
+        if self.flags.auto_scroll && (dx.abs() > 0.0 || dy.abs() > 0.0) {
+            self.flags.auto_scroll = false;
         }
         self.scroll_pane_by_inner(slot, dx, dy, true);
-        if self.sync_scroll && self.layout.is_dual() {
+        if self.flags.sync_scroll && self.layout.is_dual() {
             let other = match slot {
                 SplitSlot::Primary => SplitSlot::Secondary,
                 SplitSlot::Secondary => SplitSlot::Primary,
@@ -525,9 +537,9 @@ impl AppState {
     }
 
     pub fn turn_row(&mut self, slot: SplitSlot, row_delta: isize) {
-        self.auto_scroll = false;
+        self.flags.auto_scroll = false;
         self.turn_row_inner(slot, row_delta);
-        if self.sync_scroll && self.layout.is_dual() {
+        if self.flags.sync_scroll && self.layout.is_dual() {
             let other = match slot {
                 SplitSlot::Primary => SplitSlot::Secondary,
                 SplitSlot::Secondary => SplitSlot::Primary,
@@ -903,9 +915,9 @@ impl AppState {
                     self.prune_inactive_main_docs();
                     // Selection/search from the previous document must not survive
                     // a cross-buffer jump (yank would copy text that is not displayed).
-                    self.selection = None;
+                    self.sel_vis.selection = None;
                     self.pointer.hovered_link = None;
-                    if self.search.buffer_id != Some(buffer_id) {
+                    if self.search.state.buffer_id != Some(buffer_id) {
                         self.clear_search();
                     }
                 }
@@ -921,7 +933,7 @@ impl AppState {
             JumpTarget::Library { item_key, scroll_y } => {
                 let pane_id = self.active_pane().id;
                 let (viewport_w, viewport_h) = self.active_pane().last_viewport;
-                let mut state = match self.parked_libraries.remove(&pane_id) {
+                let mut state = match self.library.parked_libraries.remove(&pane_id) {
                     Some(mut parked) => {
                         parked.card_width = self.config.raw.calibre.card_width;
                         parked
@@ -929,8 +941,8 @@ impl AppState {
                     None => {
                         let mut fresh = LibraryState::from_config(&self.config.raw.calibre);
                         let (items, sections) = build_library_items_and_sections(
-                            self.last_calibre_books.clone(),
-                            &self.saved_docs,
+                            self.library.last_calibre_books.clone(),
+                            &self.user.saved_docs,
                             &self.analytics,
                         );
                         fresh.set_data(items, sections);
@@ -945,7 +957,7 @@ impl AppState {
                     state.clamp_scroll(viewport_w, viewport_h);
                 }
                 self.active_pane_mut().set_library(state);
-                self.tiles.clear_pane_protected(pane_id);
+                self.render.tiles.clear_pane_protected(pane_id);
                 self.after_pane_switch();
                 self.reload_library_in_pane(pane_id);
             }

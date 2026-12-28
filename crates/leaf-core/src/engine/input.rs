@@ -51,7 +51,7 @@ impl AppState {
                 false
             }
             RouteOutcome::VisualKey(token) => {
-                let visual_pending = self.visual.as_ref().is_some_and(|v| {
+                let visual_pending = self.sel_vis.visual.as_ref().is_some_and(|v| {
                     v.yank_pending
                         || v.pending_g
                         || v.pending_find.is_some()
@@ -75,7 +75,7 @@ impl AppState {
                 // document (and drops the peek) instead of being swallowed.
                 if delta_lines.abs() <= 9
                     && matches!(
-                        self.float.as_ref().map(|f| &f.payload),
+                        self.overlays.float.as_ref().map(|f| &f.payload),
                         Some(FloatPayload::PdfLinkPeek { .. })
                     )
                 {
@@ -88,22 +88,24 @@ impl AppState {
                     return false;
                 }
                 let cols = self
+                    .overlays
                     .float
                     .as_ref()
                     .map(|f| self.dict_wrap_cols_for_float(f))
                     .unwrap_or(50);
-                if let Some(f) = &mut self.float {
+                if let Some(f) = &mut self.overlays.float {
                     f.scroll_by(delta_lines as isize, cols);
                 }
                 false
             }
             RouteOutcome::FloatEntryStep { delta } => {
                 let cols = self
+                    .overlays
                     .float
                     .as_ref()
                     .map(|f| self.dict_wrap_cols_for_float(f))
                     .unwrap_or(50);
-                if let Some(f) = &mut self.float {
+                if let Some(f) = &mut self.overlays.float {
                     f.step_entry(delta as isize, cols);
                 }
                 false
@@ -113,7 +115,7 @@ impl AppState {
                 true
             }
             RouteOutcome::FloatJump => {
-                let settings_action = match self.float.as_ref().map(|f| &f.payload) {
+                let settings_action = match self.overlays.float.as_ref().map(|f| &f.payload) {
                     Some(FloatPayload::SettingsMenu { selected, rows, .. }) => {
                         if let Some(r) = rows.get(*selected) {
                             Some(r.action)
@@ -137,7 +139,7 @@ impl AppState {
                 true
             }
             RouteOutcome::FloatSideStep { delta } => {
-                let settings_action = match self.float.as_ref().map(|f| &f.payload) {
+                let settings_action = match self.overlays.float.as_ref().map(|f| &f.payload) {
                     Some(FloatPayload::SettingsMenu { selected, rows, .. }) => {
                         if let Some(r) = rows.get(*selected) {
                             // Never trigger navigation rows on h/l so the menu stays open.
@@ -243,15 +245,15 @@ impl AppState {
         }
         tracing::debug!(action, cmd, "executing settings menu action");
         let was_stats_card = matches!(
-            self.float.as_ref().map(|f| &f.payload),
+            self.overlays.float.as_ref().map(|f| &f.payload),
             Some(FloatPayload::StatsCard { .. })
         );
         // Suppress routine Info/Ok toasts while adjusting directly inside Quick Settings.
-        let prev_suppress = self.suppress_info_toasts;
-        self.suppress_info_toasts = true;
+        let prev_suppress = self.flags.suppress_info_toasts;
+        self.flags.suppress_info_toasts = true;
         self.enqueue_command(CommandInvocation::new(cmd));
         self.process_commands();
-        self.suppress_info_toasts = prev_suppress;
+        self.flags.suppress_info_toasts = prev_suppress;
         self.refresh_settings_menu();
         if was_stats_card && matches!(action, "session_pause" | "session_stop") {
             self.session_show_stats();
@@ -301,11 +303,11 @@ impl AppState {
     }
 
     fn try_scroll_float(&mut self, dy: f32) -> bool {
-        if let Some(f) = &self.float
+        if let Some(f) = &self.overlays.float
             && (f.pointer_over_card || (f.tier == FloatTier::Focused && !f.dismiss_on_unhandled()))
         {
             let cols = self.dict_wrap_cols_for_float(f);
-            if let Some(f) = &mut self.float {
+            if let Some(f) = &mut self.overlays.float {
                 if dy > 0.0 {
                     f.scroll_by(1, cols);
                 } else if dy < 0.0 {
@@ -326,7 +328,7 @@ impl AppState {
         if self.try_scroll_float(dy_px) {
             return;
         }
-        if self.float.is_some() {
+        if self.overlays.float.is_some() {
             return;
         }
         let pane_id = self.layout.active_pane(slot).id;
@@ -341,7 +343,7 @@ impl AppState {
 
     /// Handle wheel zoom across picker, magnify lens, and document zoom.
     pub fn handle_wheel_zoom(&mut self, pane_id: PaneId, factor: f32, cursor_pane_pos: (f32, f32)) {
-        if self.picker.is_some() {
+        if self.overlays.picker.is_some() {
             return;
         }
         if self.mode() == InputMode::Magnify {
@@ -349,7 +351,7 @@ impl AppState {
             return;
         }
         if let Some(FloatPayload::PdfLinkPeek { zoom_h, .. }) =
-            self.float.as_mut().map(|f| &mut f.payload)
+            self.overlays.float.as_mut().map(|f| &mut f.payload)
             && factor.is_finite()
             && factor > 0.0
         {
@@ -363,10 +365,10 @@ impl AppState {
     }
 
     pub fn on_window_unfocused(&mut self) {
-        self.input_router.on_unfocused();
+        self.cmd.input_router.on_unfocused();
     }
 
     pub fn on_which_key_timer(&mut self, seq: u64) -> bool {
-        self.input_router.resolver.on_which_key_timer(seq)
+        self.cmd.input_router.resolver.on_which_key_timer(seq)
     }
 }

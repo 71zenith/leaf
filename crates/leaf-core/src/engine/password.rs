@@ -18,7 +18,7 @@ impl AppState {
         pending_page_spec: Option<String>,
     ) {
         tracing::info!(path = %path.display(), ?slot, "opening password prompt for encrypted document");
-        self.password_request = Some(PasswordRequest {
+        self.passwords.request = Some(PasswordRequest {
             path,
             slot,
             jump_origin,
@@ -29,13 +29,13 @@ impl AppState {
 
     /// Try the picker's password; keep the prompt open with a retry hint on a miss.
     pub(super) fn submit_password(&mut self, password: String) {
-        let Some(req) = self.password_request.clone() else {
+        let Some(req) = self.passwords.request.clone() else {
             self.close_picker_and_restore();
             return;
         };
         if let Err(err) = DocFormat::detect(&req.path) {
             tracing::error!(path = %req.path.display(), %err, "password unlock format detect failed");
-            self.password_request = None;
+            self.passwords.request = None;
             self.close_picker_and_restore();
             self.toast_error("Open failed", err.to_string());
             return;
@@ -44,12 +44,12 @@ impl AppState {
             &req.path,
             &self.config.raw.epub,
             &password,
-            &self.passwords,
+            &self.passwords.store,
         ) {
             Ok((doc, snapshot)) => {
                 tracing::info!(path = %req.path.display(), ?req.slot, "encrypted document unlocked");
-                self.passwords.set(req.path.clone(), password);
-                self.password_request = None;
+                self.passwords.store.set(req.path.clone(), password);
+                self.passwords.request = None;
                 self.close_picker_and_restore();
                 self.record_epub_layout_cache(&req.path, &snapshot);
                 self.attach_snapshot_in_slot(req.path.clone(), snapshot, Some(doc), req.slot);
@@ -70,13 +70,13 @@ impl AppState {
                 tracing::warn!(path = %req.path.display(), "incorrect password submitted for document");
                 self.toast_error("Incorrect password", "Try again or press ESC");
                 self.update_picker_query(String::new());
-                if let Some(picker) = &mut self.picker {
+                if let Some(picker) = &mut self.overlays.picker {
                     picker.header_note = Some("Incorrect password".to_owned());
                 }
             }
             Err(err) => {
                 tracing::error!(path = %req.path.display(), %err, "failed to open encrypted document");
-                self.password_request = None;
+                self.passwords.request = None;
                 self.close_picker_and_restore();
                 self.toast_error("Open failed", err.to_string());
             }

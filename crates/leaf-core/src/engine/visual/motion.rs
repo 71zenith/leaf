@@ -20,7 +20,7 @@ impl AppState {
         ) {
             return false;
         }
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return false;
         };
         let forward = matches!(
@@ -51,7 +51,7 @@ impl AppState {
                 return false;
             };
             if let Some(pos) = visual_page_entry(&text, motion, visual_state.curswant) {
-                if let Some(v) = &mut self.visual {
+                if let Some(v) = &mut self.sel_vis.visual {
                     v.cursor = VisualPos { page, idx: pos };
                 }
                 return true;
@@ -68,7 +68,7 @@ impl AppState {
     }
 
     fn visual_document_edge(&mut self, top: bool) -> bool {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return false;
         };
         let total = self.buffer_page_count(visual_state.buffer_id);
@@ -80,7 +80,7 @@ impl AppState {
             if text.chars.is_empty() {
                 continue;
             }
-            if let Some(v) = &mut self.visual {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.cursor.page = page;
                 let mut curswant = v.curswant;
                 v.cursor.idx = visual_motion(
@@ -103,7 +103,7 @@ impl AppState {
     fn visual_apply_motion(&mut self, motion: VisualMotion, count: u32) {
         let mut remaining = count.max(1);
         while remaining > 0 {
-            let Some(visual_state) = self.visual.clone() else {
+            let Some(visual_state) = self.sel_vis.visual.clone() else {
                 return;
             };
             let Some(text) = self
@@ -130,7 +130,7 @@ impl AppState {
                 pos = next;
                 remaining -= 1;
             }
-            if let Some(v) = &mut self.visual {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.curswant = curswant;
                 v.cursor.idx = pos;
             }
@@ -153,7 +153,7 @@ impl AppState {
         count: u32,
         effects: &mut Vec<EngineEffect>,
     ) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         let yank = visual_state.yank_pending;
@@ -163,7 +163,7 @@ impl AppState {
         } else {
             count.max(1)
         };
-        if yank && let Some(v) = &mut self.visual {
+        if yank && let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
         }
         if matches!(motion, VisualMotion::Top | VisualMotion::Bottom) {
@@ -185,7 +185,7 @@ impl AppState {
     /// linewise when an operator is pending. Positions directly because
     /// `visual_move`'s Top/Bottom mean *document* edges.
     pub(super) fn visual_goto_page(&mut self, target: u32, effects: &mut Vec<EngineEffect>) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         let total = self.buffer_page_count(visual_state.buffer_id);
@@ -194,7 +194,7 @@ impl AppState {
         }
         let origin = visual_state.cursor;
         let yank = visual_state.yank_pending;
-        if yank && let Some(v) = &mut self.visual {
+        if yank && let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
         }
         let buffer_id = visual_state.buffer_id;
@@ -240,7 +240,7 @@ impl AppState {
         }
         // Land exactly on the target page's first non-blank char
         // (or the page origin when it has no text at all).
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.cursor = VisualPos {
                 page: effective_page,
                 idx: 0,
@@ -248,7 +248,7 @@ impl AppState {
         }
         if let Some(text) = self.ensure_page_text_arc(buffer_id, effective_page)
             && !text.chars.is_empty()
-            && let Some(v) = &mut self.visual
+            && let Some(v) = &mut self.sel_vis.visual
         {
             let mut curswant = v.curswant;
             let idx = visual_motion(&text, 0, VisualMotion::Top, &mut curswant);
@@ -272,7 +272,7 @@ impl AppState {
     /// Lines for PageUp/PageDown (full) or C-d/C-u (half): the part of the
     /// page's line count that fits the viewport, via the layout row height.
     pub(super) fn visual_page_step_lines(&mut self, full: bool) -> usize {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return 1;
         };
         let Some(text) = self.ensure_page_text(visual_state.buffer_id, visual_state.cursor.page)

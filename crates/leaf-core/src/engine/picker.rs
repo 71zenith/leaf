@@ -9,7 +9,7 @@ impl AppState {
             .filter_map(|&id| self.buffers.get(id))
             .collect();
         let active_path = self.active_buffer().map(|b| b.path.as_path());
-        let bookmarks = self.bookmarks.list_for_picker(active_path);
+        let bookmarks = self.user.bookmarks.list_for_picker(active_path);
         (mru_buffers, bookmarks)
     }
 
@@ -20,24 +20,24 @@ impl AppState {
         dicts: &'a [crate::dict::DictMetadata],
     ) -> PickerContext<'a> {
         PickerContext {
-            commands: &self.commands,
+            commands: &self.cmd.commands,
             config: &self.config,
             active_buffer: self.active_buffer(),
             mru_buffers,
-            recent_files: &self.recent_files,
+            recent_files: &self.user.recent_files,
             bookmarks,
-            mru_ex_commands: &self.mru_ex_commands,
-            command_frecency: &self.command_frecency,
+            mru_ex_commands: &self.user.mru_ex_commands,
+            command_frecency: &self.user.command_frecency,
             now_unix_secs: self.clock.unix_secs(),
-            search_hits: &self.search.hits,
-            yank_ring: &self.yank_ring,
-            highlights: self.highlights.all(),
+            search_hits: &self.search.state.hits,
+            yank_ring: &self.sel_vis.yank_ring,
+            highlights: self.user.highlights.all(),
             dicts,
-            workspaces: &self.workspaces,
+            workspaces: &self.user.workspaces,
             library: self
                 .active_pane()
                 .library()
-                .or_else(|| self.parked_libraries.get(&self.active_pane().id))
+                .or_else(|| self.library.parked_libraries.get(&self.active_pane().id))
                 .or_else(|| self.layout.iter().iter().find_map(|p| p.library())),
         }
     }
@@ -45,20 +45,20 @@ impl AppState {
     pub fn open_library_search_picker(&mut self) {
         let pid = self.active_pane().id;
         let has_lib = self.active_pane().library().is_some()
-            || self.parked_libraries.contains_key(&pid)
+            || self.library.parked_libraries.contains_key(&pid)
             || self.layout.iter().iter().any(|p| p.library().is_some());
         if !has_lib {
             // Lazily populate a parked LibraryState so searching works from any document.
             let mut state = LibraryState::from_config(&self.config.raw.calibre);
             let (items, sections) = build_library_items_and_sections(
-                self.last_calibre_books.clone(),
-                &self.saved_docs,
+                self.library.last_calibre_books.clone(),
+                &self.user.saved_docs,
                 &self.analytics,
             );
             state.set_data(items, sections);
-            self.parked_libraries.insert(pid, state);
+            self.library.parked_libraries.insert(pid, state);
             if !self.config.raw.calibre.library_path.trim().is_empty()
-                && self.last_calibre_books.is_empty()
+                && self.library.last_calibre_books.is_empty()
             {
                 self.reload_library_in_pane(pid);
             }
@@ -68,18 +68,18 @@ impl AppState {
 
     pub fn open_picker(&mut self, source: PickerSource) {
         if source != PickerSource::Password {
-            self.password_request = None;
+            self.passwords.request = None;
         }
         // Mouse openers can arrive from Visual/LinkHints/etc, where the keyboard
         // router cannot open pickers: clear pendings, then unwind fully
         // (exit_submode_to_base alone leaves Visual alive with a stale cursor).
         self.clear_visual_pendings();
-        self.input_router.resolver.clear();
+        self.cmd.input_router.resolver.clear();
         if self.surfaces().exclusive().is_submode() {
             self.exit_submode_to_base();
         }
         if source.is_search() {
-            self.search.backward = source.is_search_backward();
+            self.search.state.backward = source.is_search_backward();
         }
         let pane = self.active_pane();
         let origin = (pane.buffer_id, pane.anchor, pane.active_page);
@@ -98,34 +98,35 @@ impl AppState {
         tracing::debug!(?source, "opening picker");
         let ctx = self.picker_context(&mru_buffers, &bookmarks, &dicts);
         let mut picker = PickerState::open(source, &ctx, origin);
-        if source.is_search() && !self.search.query.is_empty() {
-            picker.set_query(self.search.query.clone(), &ctx);
-            picker.refresh_search_results(&self.search.hits, self.search_picker_header_note());
+        if source.is_search() && !self.search.state.query.is_empty() {
+            picker.set_query(self.search.state.query.clone(), &ctx);
+            picker
+                .refresh_search_results(&self.search.state.hits, self.search_picker_header_note());
         }
-        self.picker = Some(picker);
+        self.overlays.picker = Some(picker);
         // The exclusive picker supersedes the settings menu; Esc would otherwise
         // unwind the picker and strand the menu.
         if matches!(
-            self.float.as_ref().map(|f| &f.payload),
+            self.overlays.float.as_ref().map(|f| &f.payload),
             Some(crate::float::FloatPayload::SettingsMenu { .. })
         ) {
-            self.float = None;
+            self.overlays.float = None;
         }
     }
 
     pub(super) fn search_picker_header_note(&self) -> Option<String> {
-        if self.search.query.trim().is_empty() {
+        if self.search.state.query.trim().is_empty() {
             return None;
         }
-        if !self.search.done {
+        if !self.search.state.done {
             Some(format!(
                 "indexing {}/{} · {} hits",
-                self.search.scanned_pages,
-                self.search.total_pages,
-                self.search.hits.len()
+                self.search.state.scanned_pages,
+                self.search.state.total_pages,
+                self.search.state.hits.len()
             ))
         } else {
-            Some(format!("{} hits", self.search.hits.len()))
+            Some(format!("{} hits", self.search.state.hits.len()))
         }
     }
 
@@ -133,7 +134,7 @@ impl AppState {
         &mut self,
         f: impl FnOnce(&mut PickerState, &PickerContext<'_>),
     ) {
-        let mut picker = self.picker.take();
+        let mut picker = self.overlays.picker.take();
         if let Some(picker_ref) = &mut picker {
             let (mru_buffers, bookmarks) = self.build_picker_lists();
             let dicts = if picker_ref.source == PickerSource::Dicts {
@@ -150,18 +151,19 @@ impl AppState {
             let ctx = self.picker_context(&mru_buffers, &bookmarks, &dicts);
             f(picker_ref, &ctx);
         }
-        self.picker = picker;
+        self.overlays.picker = picker;
         self.apply_picker_live_preview();
     }
 
     pub fn update_picker_query(&mut self, query: String) {
         let search_info = self
+            .overlays
             .picker
             .as_ref()
             .filter(|p| p.source.is_search())
             .map(|p| p.source.is_search_backward());
         if let Some(backward) = search_info {
-            if let Some(picker) = &mut self.picker {
+            if let Some(picker) = &mut self.overlays.picker {
                 picker.query = query.clone();
             }
             if query.trim().chars().count() < 2 {
@@ -171,8 +173,8 @@ impl AppState {
             } else {
                 // Debounce so typing doesn't restart a whole-book scan (and flicker
                 // results) each keystroke; the seq bump supersedes any armed timer.
-                self.search_debounce_seq += 1;
-                let seq = self.search_debounce_seq;
+                self.search.debounce_seq += 1;
+                let seq = self.search.debounce_seq;
                 let delay_ms = crate::config::constants::SEARCH_DEBOUNCE_MS;
                 self.pending_effects
                     .push(EngineEffect::ScheduleSearchDebounce { seq, delay_ms });
@@ -183,7 +185,12 @@ impl AppState {
     }
 
     pub fn picker_clear_query(&mut self) {
-        if self.picker.as_ref().is_some_and(|p| p.source.is_search()) {
+        if self
+            .overlays
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.source.is_search())
+        {
             self.update_picker_query(String::new());
         } else {
             self.with_active_picker(|picker_ref, ctx| picker_ref.clear_query(ctx));
@@ -191,7 +198,11 @@ impl AppState {
     }
 
     pub fn edit_picker_query(&mut self, edit: crate::picker::PickerEdit) {
-        let is_search = self.picker.as_ref().is_some_and(|p| p.source.is_search());
+        let is_search = self
+            .overlays
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.source.is_search());
         let mut changed = false;
         let mut next_query = String::new();
         self.with_active_picker(|picker_ref, ctx| {
@@ -201,22 +212,22 @@ impl AppState {
             }
         });
         if is_search && changed {
-            let next_cursor = self.picker.as_ref().map_or(0, |p| p.query_cursor);
+            let next_cursor = self.overlays.picker.as_ref().map_or(0, |p| p.query_cursor);
             self.update_picker_query(next_query);
-            if let Some(picker) = &mut self.picker {
+            if let Some(picker) = &mut self.overlays.picker {
                 picker.query_cursor = next_cursor;
             }
         }
     }
 
     pub fn picker_delete_word(&mut self) {
-        if let Some(picker) = &self.picker
+        if let Some(picker) = &self.overlays.picker
             && picker.source.is_search()
         {
             let (next, next_cursor) =
                 crate::picker::delete_word_before_cursor(&picker.query, picker.query_cursor);
             self.update_picker_query(next);
-            if let Some(picker) = &mut self.picker {
+            if let Some(picker) = &mut self.overlays.picker {
                 picker.query_cursor = next_cursor;
             }
             return;
@@ -225,7 +236,7 @@ impl AppState {
     }
 
     pub fn move_picker_selection(&mut self, delta: isize) {
-        if let Some(picker) = &mut self.picker
+        if let Some(picker) = &mut self.overlays.picker
             && picker.move_selection(delta)
         {
             self.apply_picker_live_preview();
@@ -240,9 +251,9 @@ impl AppState {
         }
         let active_buffer_id = self.active_pane().buffer_id;
         let search_matches_active =
-            active_buffer_id.is_some() && active_buffer_id == self.search.buffer_id;
+            active_buffer_id.is_some() && active_buffer_id == self.search.state.buffer_id;
         let active_path = self.active_buffer().map(|b| b.path.clone());
-        let Some(picker) = &mut self.picker else {
+        let Some(picker) = &mut self.overlays.picker else {
             return;
         };
         if !picker.source.supports_live_preview() {
@@ -264,6 +275,7 @@ impl AppState {
                 picker.preview_moved = true;
                 let hit_x = self
                     .search
+                    .state
                     .hits
                     .get(hit_idx)
                     .map(|h| h.norm_x)
@@ -300,11 +312,11 @@ impl AppState {
     }
 
     pub fn close_picker_and_restore(&mut self) {
-        let Some(picker) = self.picker.take() else {
+        let Some(picker) = self.overlays.picker.take() else {
             return;
         };
         if picker.source == PickerSource::Password {
-            self.password_request = None;
+            self.passwords.request = None;
         }
         if picker.source.is_search() {
             self.clear_search();
@@ -319,15 +331,16 @@ impl AppState {
 
     pub fn commit_picker(&mut self, secondary_action: bool) {
         if self
+            .overlays
             .picker
             .as_ref()
             .is_some_and(|p| p.source == PickerSource::Password)
         {
-            let password = self.picker.as_ref().map(|p| p.query.clone());
+            let password = self.overlays.picker.as_ref().map(|p| p.query.clone());
             self.submit_password(password.unwrap_or_default());
             return;
         }
-        let Some(picker) = self.picker.take() else {
+        let Some(picker) = self.overlays.picker.take() else {
             return;
         };
 
@@ -338,7 +351,7 @@ impl AppState {
         if picker.source.is_search() {
             let trimmed = picker.query.trim().to_string();
             let backward = picker.source.is_search_backward();
-            let same_query = !trimmed.is_empty() && trimmed == self.search.query;
+            let same_query = !trimmed.is_empty() && trimmed == self.search.state.query;
             if (picker.selected_candidate().is_none() || !same_query) && !trimmed.is_empty() {
                 self.start_search_with_options(trimmed, backward, true);
                 return;
@@ -425,11 +438,12 @@ impl AppState {
                 norm_y,
                 hit_idx,
             } => {
-                if self.active_pane().buffer_id == self.search.buffer_id {
-                    self.search.active_hit = Some(hit_idx);
-                    self.input_router.has_search_or_selection = true;
+                if self.active_pane().buffer_id == self.search.state.buffer_id {
+                    self.search.state.active_hit = Some(hit_idx);
+                    self.cmd.input_router.has_search_or_selection = true;
                     let hit_x = self
                         .search
+                        .state
                         .hits
                         .get(hit_idx)
                         .map(|h| h.norm_x)
@@ -525,6 +539,7 @@ impl AppState {
         if let Some(cmd) = token.split_whitespace().next() {
             let now = self.clock.unix_secs();
             let entry = self
+                .user
                 .command_frecency
                 .entry(cmd.to_owned())
                 .or_insert((0, now));
@@ -534,10 +549,10 @@ impl AppState {
                 store.record_command_frecency(cmd.to_owned(), now);
             }
         }
-        self.mru_ex_commands.retain(|s| s != &token);
-        self.mru_ex_commands.insert(0, token);
-        if self.mru_ex_commands.len() > 50 {
-            self.mru_ex_commands.truncate(50);
+        self.user.mru_ex_commands.retain(|s| s != &token);
+        self.user.mru_ex_commands.insert(0, token);
+        if self.user.mru_ex_commands.len() > 50 {
+            self.user.mru_ex_commands.truncate(50);
         }
     }
 }

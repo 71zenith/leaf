@@ -70,8 +70,8 @@ impl AppState {
         let slot = self.slot_for_pane_id(pane_id)?;
         let (page_key, nx, ny) = self.page_point_at_pane_pos(slot, pane_pos)?;
         if !allow_sync_epub_open
-            && !self.link_cache.contains_key(&page_key)
-            && !self.main_docs.contains_key(&page_key.version)
+            && !self.caches.link_cache.contains_key(&page_key)
+            && !self.caches.main_docs.contains_key(&page_key.version)
             && self
                 .buffers
                 .get(page_key.version.buffer_id)
@@ -97,7 +97,7 @@ impl AppState {
         pane_pos: (f32, f32),
         mods: (bool, bool, bool),
     ) {
-        if self.picker.is_some() {
+        if self.overlays.picker.is_some() {
             return;
         }
         self.pointer.last_pane_cursor_pos = Some(pane_pos);
@@ -113,7 +113,7 @@ impl AppState {
                 self.pointer.drag_moved = true;
             }
             let (viewport_w, viewport_h) = self.active_pane().last_viewport;
-            if let Some(mag) = &mut self.magnify {
+            if let Some(mag) = &mut self.overlays.magnify {
                 mag.on_mouse_move(pane_pos, viewport_w, viewport_h);
             }
             self.schedule_renders_for_slot(slot);
@@ -121,7 +121,7 @@ impl AppState {
         }
 
         if self.mode() == InputMode::RegionSelect {
-            if let Some(reg) = &mut self.region_select
+            if let Some(reg) = &mut self.overlays.region_select
                 && reg.pane_id == pane_id
                 && reg.start_pos.is_some()
             {
@@ -140,6 +140,7 @@ impl AppState {
                     self.pointer.drag_moved = true;
                 }
                 let is_caret = self
+                    .sel_vis
                     .visual
                     .as_ref()
                     .is_some_and(|v| v.kind == VisualKind::Caret);
@@ -165,7 +166,7 @@ impl AppState {
             self.mode(),
             InputMode::LinkHints | InputMode::MarkSet | InputMode::MarkJump
         ) {
-            if let Some(sel) = &mut self.selection {
+            if let Some(sel) = &mut self.sel_vis.selection {
                 sel.is_dragging = false;
             }
             return;
@@ -188,16 +189,18 @@ impl AppState {
                         && p.target == l.target
                         && p.rect_norm == l.rect_norm
                 }) && self
+                    .overlays
                     .float
                     .as_ref()
                     .is_some_and(|f| f.tier == FloatTier::Hover);
                 if same_link {
-                    if let Some(f) = &mut self.float {
+                    if let Some(f) = &mut self.overlays.float {
                         f.pointer_over_link = true;
-                        self.hover_grace_seq += 1;
-                        f.hover_seq = self.hover_grace_seq;
+                        self.overlays.hover_grace_seq += 1;
+                        f.hover_seq = self.overlays.hover_grace_seq;
                     }
                 } else if self
+                    .overlays
                     .float
                     .as_ref()
                     .is_none_or(|f| f.tier == FloatTier::Hover)
@@ -211,20 +214,26 @@ impl AppState {
                     self.open_link_peek_float(pane_id, l, anchor, FloatTier::Hover);
                 }
             }
-        } else if let Some(f) = &mut self.float
+        } else if let Some(f) = &mut self.overlays.float
             && f.tier == FloatTier::Hover
             && f.pointer_over_link
         {
             f.pointer_over_link = false;
             if !f.pointer_over_card {
-                self.hover_grace_seq += 1;
-                f.hover_seq = self.hover_grace_seq;
+                self.overlays.hover_grace_seq += 1;
+                f.hover_seq = self.overlays.hover_grace_seq;
                 self.pending_effects
                     .push(EngineEffect::StartHoverGraceTimer(f.hover_seq));
             }
         }
 
-        if link.is_none() && self.selection.as_ref().is_none_or(|s| !s.is_dragging) {
+        if link.is_none()
+            && self
+                .sel_vis
+                .selection
+                .as_ref()
+                .is_none_or(|s| !s.is_dragging)
+        {
             let mut effects = Vec::new();
             self.try_dict_hover_scan(pane_id, pane_pos, mods, &mut effects);
             self.pending_effects.extend(effects);
@@ -239,7 +248,11 @@ impl AppState {
                 self.pointer.drag_moved = true;
                 // Dragging on an image/scanned page (no text layer) toasts
                 // instead of starting a selection.
-                if self.selection.as_ref().is_none_or(|s| !s.is_dragging)
+                if self
+                    .sel_vis
+                    .selection
+                    .as_ref()
+                    .is_none_or(|s| !s.is_dragging)
                     && let Some(slot) = self.slot_for_pane_id(pane_id)
                     && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
                 {
@@ -255,7 +268,7 @@ impl AppState {
                             }
                             _ => (page_key.page, idx),
                         };
-                        self.selection = Some(SelectionState {
+                        self.sel_vis.selection = Some(SelectionState {
                             version: page_key.version,
                             anchor_page,
                             anchor_idx,
@@ -285,14 +298,15 @@ impl AppState {
     }
 
     pub fn on_pane_pointer_down(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
-        if self.picker.is_some() {
+        if self.overlays.picker.is_some() {
             return;
         }
         self.pointer.last_pane_cursor_pos = Some(pane_pos);
 
         if self.mode() == InputMode::RegionSelect {
-            self.region_select = Some(RegionSelectState {
+            self.overlays.region_select = Some(RegionSelectState {
                 pipe_name: self
+                    .overlays
                     .region_select
                     .as_ref()
                     .and_then(|r| r.pipe_name.clone()),
@@ -314,7 +328,7 @@ impl AppState {
             // selects word, drag extends. Reposition cancels pendings so they
             // cannot fire from the click.
             self.clear_visual_pendings();
-            self.selection = None;
+            self.sel_vis.selection = None;
             self.refresh_selection_or_search_flag();
             self.pointer.drag_origin = Some(pane_pos);
             self.pointer.drag_moved = false;
@@ -323,6 +337,7 @@ impl AppState {
             if let Some(slot) = self.slot_for_pane_id(pane_id)
                 && let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos)
                 && self
+                    .sel_vis
                     .visual
                     .as_ref()
                     .is_some_and(|v| v.buffer_id == page_key.version.buffer_id)
@@ -331,7 +346,7 @@ impl AppState {
             {
                 if click_count >= 2 {
                     let (wa, wb) = word_bounds_around(text, idx);
-                    if let Some(v) = &mut self.visual {
+                    if let Some(v) = &mut self.sel_vis.visual {
                         v.kind = VisualKind::Char;
                         v.anchor = VisualPos {
                             page: page_key.page,
@@ -343,7 +358,7 @@ impl AppState {
                         };
                         v.curswant = -1.0;
                     }
-                } else if let Some(v) = &mut self.visual {
+                } else if let Some(v) = &mut self.sel_vis.visual {
                     v.cursor = VisualPos {
                         page: page_key.page,
                         idx,
@@ -377,11 +392,12 @@ impl AppState {
         }
         // Dismiss `dismiss_on_unhandled` Tier 3 float when clicking document outside it.
         if self
+            .overlays
             .float
             .as_ref()
             .is_some_and(|f| f.tier == FloatTier::Focused && f.dismiss_on_unhandled())
         {
-            self.float = None;
+            self.overlays.float = None;
         }
 
         let now = self.clock.now();
@@ -394,7 +410,7 @@ impl AppState {
             return;
         };
         let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos) else {
-            self.selection = None;
+            self.sel_vis.selection = None;
             self.refresh_selection_or_search_flag();
             return;
         };
@@ -410,7 +426,7 @@ impl AppState {
             } = link.target
         {
             // Double-clicking an internal link jumps immediately and closes peek float.
-            self.float = None;
+            self.overlays.float = None;
             self.jump_to_page_xy(slot, tp, norm_x.unwrap_or(0.0), norm_y.unwrap_or(0.0), true);
             return;
         }
@@ -426,7 +442,7 @@ impl AppState {
                 } else {
                     line_bounds_around(text, idx)
                 };
-                self.selection = Some(SelectionState {
+                self.sel_vis.selection = Some(SelectionState {
                     version: page_key.version,
                     anchor_page: page_idx,
                     anchor_idx,
@@ -451,7 +467,7 @@ impl AppState {
                 && !text.chars.is_empty()
                 && let Some(idx) = hit_test_char(text, nx, ny)
             {
-                self.selection = Some(SelectionState {
+                self.sel_vis.selection = Some(SelectionState {
                     version: page_key.version,
                     anchor_page: page_idx,
                     anchor_idx: idx,
@@ -467,7 +483,7 @@ impl AppState {
     /// Yank the active selection iff the click lands inside it
     /// (char-level check). Returns true when yanked.
     fn yank_selection_if_clicked_inside(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> bool {
-        let Some(sel) = self.selection.clone() else {
+        let Some(sel) = self.sel_vis.selection.clone() else {
             return false;
         };
         let Some(slot) = self.slot_for_pane_id(pane_id) else {
@@ -482,7 +498,7 @@ impl AppState {
         let Some((lo, hi)) = sel.segment_range(page_key.page) else {
             return false;
         };
-        let Some(text) = self.text_cache.peek(&page_key) else {
+        let Some(text) = self.caches.text_cache.peek(&page_key) else {
             return false;
         };
         let Some(idx) = hit_test_char(text, nx, ny) else {
@@ -518,7 +534,7 @@ impl AppState {
                 }
             }
             crate::config::MouseClickAction::Yank => {
-                if self.selection.is_some() {
+                if self.sel_vis.selection.is_some() {
                     self.yank_selection();
                 } else {
                     self.peek_link_or_image_at(pane_id, pane_pos);
@@ -530,11 +546,16 @@ impl AppState {
     /// `[mouse] right_click` action (`follow` default: yank inside
     /// selection, else follow link; Visual allows only the yank).
     pub fn on_pane_right_click(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
-        if self.picker.is_some() {
+        if self.overlays.picker.is_some() {
             return;
         }
-        if self.float.as_ref().is_some_and(|f| f.pane_id == pane_id) {
-            self.float = None;
+        if self
+            .overlays
+            .float
+            .as_ref()
+            .is_some_and(|f| f.pane_id == pane_id)
+        {
+            self.overlays.float = None;
             return;
         }
         if matches!(
@@ -553,13 +574,14 @@ impl AppState {
     /// Middle-click: the configured `[mouse] middle_click` action
     /// (`peek` default). No-op in submodes and over focused floats.
     pub fn on_pane_middle_click(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) {
-        if self.picker.is_some() {
+        if self.overlays.picker.is_some() {
             return;
         }
         if self.mode() != InputMode::Normal && self.mode() != InputMode::Library {
             return;
         }
         if self
+            .overlays
             .float
             .as_ref()
             .is_some_and(|f| f.tier == FloatTier::Focused && !f.dismiss_on_unhandled())
@@ -596,10 +618,12 @@ impl AppState {
         }
         let in_region = self.mode() == InputMode::RegionSelect
             && self
+                .overlays
                 .region_select
                 .as_ref()
                 .is_some_and(|r| r.start_pos.is_some());
         let selection_buffer_id = self
+            .sel_vis
             .selection
             .as_ref()
             .filter(|s| s.is_dragging)
@@ -609,7 +633,7 @@ impl AppState {
             return;
         }
         let pane_id = if in_region {
-            self.region_select.as_ref().map(|r| r.pane_id)
+            self.overlays.region_select.as_ref().map(|r| r.pane_id)
         } else if visual_drag && selection_buffer_id.is_none() {
             Some(self.active_pane().id)
         } else if let Some(buffer_id) = selection_buffer_id {
@@ -631,7 +655,7 @@ impl AppState {
         let rects = self.layout.pane_rects(
             content_bounds,
             crate::pane::SplitMetrics {
-                scale_factor: self.scale_factor,
+                scale_factor: self.flags.scale_factor,
             },
         );
         let pane_rect = match slot {
@@ -658,7 +682,7 @@ impl AppState {
         pane_pos: (f32, f32),
         mods: (bool, bool, bool),
     ) {
-        if self.picker.is_some() {
+        if self.overlays.picker.is_some() {
             return;
         }
         self.pointer.selection_press_anchor = None;
@@ -684,7 +708,11 @@ impl AppState {
             // submode); with `F` (peek_only) it peeks instead, like the
             // keyboard path.
             if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos) {
-                let peek_only = self.link_hints.as_ref().is_some_and(|h| h.peek_only);
+                let peek_only = self
+                    .overlays
+                    .link_hints
+                    .as_ref()
+                    .is_some_and(|h| h.peek_only);
                 self.exit_submode_to_base();
                 if peek_only {
                     self.pointer.drag_origin.take();
@@ -713,7 +741,7 @@ impl AppState {
         ) {
             self.pointer.drag_origin.take();
             self.pointer.drag_moved = false;
-            if let Some(sel) = &mut self.selection {
+            if let Some(sel) = &mut self.sel_vis.selection {
                 sel.is_dragging = false;
             }
             return;
@@ -734,15 +762,15 @@ impl AppState {
             });
         let click_count = self.pointer.click_state.map(|(_, _, _, c)| c).unwrap_or(1);
 
-        if let Some(sel) = &mut self.selection
+        if let Some(sel) = &mut self.sel_vis.selection
             && sel.is_dragging
         {
             sel.is_dragging = false;
             if !was_drag && click_count == 1 && sel.anchor_idx == sel.head_idx {
-                self.selection = None;
+                self.sel_vis.selection = None;
             }
         } else if !was_drag && click_count == 1 {
-            self.selection = None;
+            self.sel_vis.selection = None;
         }
         self.refresh_selection_or_search_flag();
 

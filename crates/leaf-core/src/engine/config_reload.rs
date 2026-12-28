@@ -12,15 +12,15 @@ impl AppState {
             ConfigSource::NoConfig => Config::default(),
         };
         tracing::info!(source = ?self.config_source, "config reloaded");
-        self.trie = KeyTrie::from_config(&new_cfg.raw);
+        self.cmd.trie = KeyTrie::from_config(&new_cfg.raw);
         if let Some(pool) = &self.pool {
             pool.update_epub_config(new_cfg.raw.epub.clone());
         }
         let old_raw = std::mem::replace(&mut self.config, new_cfg).raw;
-        self.search_whole_word = self.config.raw.search.whole_word;
-        self.crop_margins = self.config.raw.view.crop_margins;
-        self.sync_scroll = self.config.raw.view.sync_scroll;
-        self.tts.stop_at_chapter_end = self.config.raw.tts.stop_at_chapter_end;
+        self.sel_vis.search_whole_word = self.config.raw.search.whole_word;
+        self.flags.crop_margins = self.config.raw.view.crop_margins;
+        self.flags.sync_scroll = self.config.raw.view.sync_scroll;
+        self.tts.state.stop_at_chapter_end = self.config.raw.tts.stop_at_chapter_end;
         self.toasts
             .set_max_items(crate::config::constants::TOAST_MAX_ITEMS);
         crate::buffer::set_epub_font_family(
@@ -48,7 +48,7 @@ impl AppState {
                 }
             }
         }
-        for state in self.parked_libraries.values_mut() {
+        for state in self.library.parked_libraries.values_mut() {
             state.card_width = self.config.raw.calibre.card_width;
         }
 
@@ -91,7 +91,7 @@ impl AppState {
 
         // A changed Calibre path invalidates the book list; reload live and parked libraries.
         if self.config.raw.calibre.library_path != old_raw.calibre.library_path {
-            self.last_calibre_books = Vec::new();
+            self.library.last_calibre_books = Vec::new();
             self.invalidate_covers();
             let pane_ids: Vec<PaneId> = self
                 .layout
@@ -102,13 +102,13 @@ impl AppState {
                 .collect();
             if pane_ids.is_empty() {
                 // Invalidate in-flight queries so they cannot resurrect books from the old path.
-                self.library_reload_seq += 1;
-                self.library_applied_seq = self.library_reload_seq;
+                self.library.reload_seq += 1;
+                self.library.applied_seq = self.library.reload_seq;
             }
             for pid in pane_ids {
                 self.reload_library_in_pane(pid);
             }
-            for state in self.parked_libraries.values_mut() {
+            for state in self.library.parked_libraries.values_mut() {
                 state.loading = !self.config.raw.calibre.library_path.trim().is_empty();
             }
         }

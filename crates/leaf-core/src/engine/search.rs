@@ -2,27 +2,30 @@ use super::*;
 
 impl AppState {
     pub fn start_search(&mut self, query: String) {
-        let backward = self.search.backward;
+        let backward = self.search.state.backward;
         self.start_search_with_options(query, backward, false);
     }
 
     pub fn start_search_with_options(&mut self, query: String, backward: bool, pending_jump: bool) {
-        self.search.generation += 1;
-        let generation = self.search.generation;
-        self.search.active_gen.store(generation, Ordering::Relaxed);
+        self.search.state.generation += 1;
+        let generation = self.search.state.generation;
+        self.search
+            .state
+            .active_gen
+            .store(generation, Ordering::Relaxed);
         let trimmed = crate::search::clamp_search_query(&query);
-        self.search.query = trimmed.clone();
-        self.search.buffer_id = None;
-        self.search.hits.clear();
-        self.search.active_hit = None;
-        self.search.scanned_pages = 0;
-        self.search.backward = backward;
+        self.search.state.query = trimmed.clone();
+        self.search.state.buffer_id = None;
+        self.search.state.hits.clear();
+        self.search.state.active_hit = None;
+        self.search.state.scanned_pages = 0;
+        self.search.state.backward = backward;
 
         if trimmed.is_empty() {
-            self.search.total_pages = 0;
-            self.search.done = true;
-            self.search.pending_jump = false;
-            if let Some(picker) = &mut self.picker
+            self.search.state.total_pages = 0;
+            self.search.state.done = true;
+            self.search.state.pending_jump = false;
+            if let Some(picker) = &mut self.overlays.picker
                 && picker.source.is_search()
             {
                 picker.refresh_search_results(&[], None);
@@ -32,16 +35,16 @@ impl AppState {
         }
 
         let Some(buffer_id) = self.active_pane().buffer_id else {
-            self.search.query.clear();
-            self.search.total_pages = 0;
-            self.search.done = true;
-            self.search.pending_jump = false;
+            self.search.state.query.clear();
+            self.search.state.total_pages = 0;
+            self.search.state.done = true;
+            self.search.state.pending_jump = false;
             self.refresh_selection_or_search_flag();
             return;
         };
         let Some(buffer) = self.buffers.get(buffer_id) else {
-            self.search.query.clear();
-            self.search.pending_jump = false;
+            self.search.state.query.clear();
+            self.search.state.pending_jump = false;
             self.refresh_selection_or_search_flag();
             return;
         };
@@ -57,26 +60,26 @@ impl AppState {
             generation: buffer_generation(buffer_id),
             reload_epoch: buffer.reload_epoch,
             search_gen: generation,
-            active_search_gen: Arc::clone(&self.search.active_gen),
+            active_search_gen: Arc::clone(&self.search.state.active_gen),
             path: buffer.path.clone(),
             format: buffer.format,
             query: trimmed,
             case_sensitive,
-            whole_word: self.search_whole_word,
+            whole_word: self.sel_vis.search_whole_word,
             max_hits,
             total_pages,
             start_page,
             cbz_remap: buffer.cbz_remap.clone(),
         };
 
-        self.search.buffer_id = Some(buffer_id);
-        self.search.total_pages = total_pages as u32;
-        self.search.done = false;
-        self.search.pending_jump = pending_jump;
+        self.search.state.buffer_id = Some(buffer_id);
+        self.search.state.total_pages = total_pages as u32;
+        self.search.state.done = false;
+        self.search.state.pending_jump = pending_jump;
         self.refresh_selection_or_search_flag();
 
         let note = self.search_picker_header_note();
-        if let Some(picker) = &mut self.picker
+        if let Some(picker) = &mut self.overlays.picker
             && picker.source.is_search()
         {
             picker.refresh_search_results(&[], note);
@@ -89,7 +92,7 @@ impl AppState {
                 query_len = job.query.len(),
                 backward,
                 case_sensitive,
-                whole_word = self.search_whole_word,
+                whole_word = self.sel_vis.search_whole_word,
                 total_pages,
                 start_page,
                 "enqueued document search job"
@@ -100,30 +103,31 @@ impl AppState {
 
     pub fn clear_search(&mut self) {
         // Invalidate any pending debounced search start.
-        self.search_debounce_seq += 1;
-        self.search.generation += 1;
+        self.search.debounce_seq += 1;
+        self.search.state.generation += 1;
         self.search
+            .state
             .active_gen
-            .store(self.search.generation, Ordering::Relaxed);
-        self.search.query.clear();
-        self.search.buffer_id = None;
-        self.search.hits.clear();
-        self.search.active_hit = None;
-        self.search.scanned_pages = 0;
-        self.search.total_pages = 0;
-        self.search.done = true;
-        self.search.backward = false;
-        self.search.pending_jump = false;
+            .store(self.search.state.generation, Ordering::Relaxed);
+        self.search.state.query.clear();
+        self.search.state.buffer_id = None;
+        self.search.state.hits.clear();
+        self.search.state.active_hit = None;
+        self.search.state.scanned_pages = 0;
+        self.search.state.total_pages = 0;
+        self.search.state.done = true;
+        self.search.state.backward = false;
+        self.search.state.pending_jump = false;
         self.refresh_selection_or_search_flag();
     }
 
     /// Debounce expiry: start the scan only for the latest seq and while the
     /// Search picker is open.
     pub fn on_search_debounce_timer(&mut self, seq: u64) {
-        if seq != self.search_debounce_seq {
+        if seq != self.search.debounce_seq {
             return;
         }
-        let Some(picker) = &self.picker else {
+        let Some(picker) = &self.overlays.picker else {
             return;
         };
         if !picker.source.is_search() {
@@ -139,7 +143,7 @@ impl AppState {
 
     pub fn clear_search_and_selection(&mut self) {
         self.clear_search();
-        self.selection = None;
+        self.sel_vis.selection = None;
         if let Some(lib) = self.active_pane_mut().library_mut()
             && !lib.filter_query.is_empty()
         {
@@ -157,9 +161,13 @@ impl AppState {
             .active_pane()
             .library()
             .is_some_and(|l| !l.filter_query.is_empty());
-        self.input_router.has_search_or_selection = self.selection.is_some()
-            || self.visual.as_ref().is_some_and(|v| v.has_selection())
-            || !self.search.query.trim().is_empty()
+        self.cmd.input_router.has_search_or_selection = self.sel_vis.selection.is_some()
+            || self
+                .sel_vis
+                .visual
+                .as_ref()
+                .is_some_and(|v| v.has_selection())
+            || !self.search.state.query.trim().is_empty()
             || lib_filter_active;
     }
 
@@ -167,17 +175,18 @@ impl AppState {
         // Hits belong to the buffer the search started in; focus/swap/jumplist
         // switches can change the active buffer without clearing search, so never
         // jump on another buffer's hits.
-        if self.search.buffer_id.is_some() && self.search.buffer_id != self.active_pane().buffer_id
+        if self.search.state.buffer_id.is_some()
+            && self.search.state.buffer_id != self.active_pane().buffer_id
         {
             tracing::debug!(
-                search_buffer = ?self.search.buffer_id,
+                search_buffer = ?self.search.state.buffer_id,
                 active_buffer = ?self.active_pane().buffer_id,
                 "clearing stale search belonging to another buffer"
             );
             self.clear_search();
             return;
         }
-        let effective_forward = if self.search.backward {
+        let effective_forward = if self.search.state.backward {
             !forward
         } else {
             forward
@@ -188,9 +197,10 @@ impl AppState {
         let (cur_x, cur_y) = self.page_norm_for_anchor(self.active_slot);
         let Some((idx, wrapped)) =
             self.search
+                .state
                 .step_relative_with_wrap(cur_p, cur_y, cur_x, effective_forward, wrap)
         else {
-            if !self.search.hits.is_empty() {
+            if !self.search.state.hits.is_empty() {
                 self.toast_info(
                     "Search",
                     if effective_forward {
@@ -202,7 +212,7 @@ impl AppState {
             }
             return;
         };
-        if let Some(hit) = self.search.hits.get(idx).cloned() {
+        if let Some(hit) = self.search.state.hits.get(idx).cloned() {
             self.jump_to_page_xy(self.active_slot, hit.page_idx, hit.norm_x, hit.norm_y, true);
         }
         if wrapped {

@@ -69,13 +69,13 @@ impl PageMapState {
 
 impl AppState {
     pub fn page_map(&self) -> Option<&PageMapState> {
-        self.page_map.as_ref()
+        self.overlays.page_map.as_ref()
     }
 
     pub fn toggle_page_map(&mut self) {
-        if self.page_map.is_some() {
+        if self.overlays.page_map.is_some() {
             tracing::debug!("closing page map");
-            self.page_map = None;
+            self.overlays.page_map = None;
             self.schedule_all_pane_renders();
             return;
         }
@@ -102,7 +102,7 @@ impl AppState {
         state.ensure_selected_visible(grid.cols, grid.rows);
         self.clear_visual_pendings();
         self.exit_submode_to_base();
-        self.page_map = Some(state);
+        self.overlays.page_map = Some(state);
         tracing::debug!(
             ?pane_id,
             ?buffer_id,
@@ -116,22 +116,22 @@ impl AppState {
 
     pub fn page_map_jump_to(&mut self, page_idx: u32) {
         tracing::debug!(page = page_idx + 1, "jumping from page map");
-        self.page_map = None;
+        self.overlays.page_map = None;
         self.jump_to_page(self.active_slot, page_idx, 0.0, true);
         self.stage_visible_gpu_tiles(false);
     }
 
     pub(super) fn execute_page_map_command(&mut self, cmd: &str, count: Option<u32>) {
-        let Some(mut map) = self.page_map.clone() else {
+        let Some(mut map) = self.overlays.page_map.clone() else {
             return;
         };
         let Some(buffer) = self.buffers.get(map.buffer_id) else {
-            self.page_map = None;
+            self.overlays.page_map = None;
             return;
         };
         let page_count = buffer.page_count() as u32;
         if page_count == 0 {
-            self.page_map = None;
+            self.overlays.page_map = None;
             return;
         }
         let (pw, ph) = self.active_pane().last_viewport;
@@ -147,7 +147,7 @@ impl AppState {
                 return;
             }
             "page_map.exit" => {
-                self.page_map = None;
+                self.overlays.page_map = None;
                 return;
             }
             "page_map.right" => {
@@ -176,7 +176,7 @@ impl AppState {
         }
 
         map.ensure_selected_visible(cols, vis_rows);
-        self.page_map = Some(map);
+        self.overlays.page_map = Some(map);
         self.request_page_map_tiles();
     }
 
@@ -184,7 +184,7 @@ impl AppState {
         if dy_rows == 0 {
             return;
         }
-        let Some(mut map) = self.page_map.clone() else {
+        let Some(mut map) = self.overlays.page_map.clone() else {
             return;
         };
         let Some(buffer) = self.buffers.get(map.buffer_id) else {
@@ -206,13 +206,13 @@ impl AppState {
             map.scroll_row
                 .saturating_sub(dy_rows.unsigned_abs() as usize)
         };
-        self.page_map = Some(map);
+        self.overlays.page_map = Some(map);
         self.request_page_map_tiles();
     }
 
     /// Re-anchor `scroll_row` and queue thumbnail tiles after a pane resize while Page Map is open.
     pub fn on_page_map_viewport_resized(&mut self, pane_id: PaneId) {
-        let Some(mut map) = self.page_map.clone() else {
+        let Some(mut map) = self.overlays.page_map.clone() else {
             return;
         };
         if map.pane_id != pane_id {
@@ -235,13 +235,13 @@ impl AppState {
         map.scroll_row = map.scroll_row.min(max_scroll);
         map.ensure_selected_visible(grid.cols, grid.rows);
         map.scroll_row = map.scroll_row.min(max_scroll);
-        self.page_map = Some(map);
+        self.overlays.page_map = Some(map);
         self.request_page_map_tiles();
     }
 
     /// Queue missing low-res thumbnail tiles for the currently visible page-map rows.
     pub fn request_page_map_tiles(&mut self) {
-        let Some(map) = self.page_map.clone() else {
+        let Some(map) = self.overlays.page_map.clone() else {
             return;
         };
         let Some(buffer) = self.buffers.get(map.buffer_id) else {
@@ -255,7 +255,7 @@ impl AppState {
         let vis_rows = grid.rows;
         let start_page = (map.scroll_row * cols) as u32;
         let end_page = ((map.scroll_row + vis_rows + 1) * cols).min(page_count as usize) as u32;
-        let scale = self.scale_factor.max(1.0);
+        let scale = self.flags.scale_factor.max(1.0);
         let base_w = (grid.cell_w * scale).round().max(64.0);
         let base_h = (grid.cell_h * scale).round().max(90.0);
 
@@ -269,16 +269,16 @@ impl AppState {
                 zoom_bucket: PAGE_MAP_ZOOM_BUCKET,
             };
             protected.insert(tile_id);
-            if let Some(cached_id) = self.tiles.best_available_cached(
+            if let Some(cached_id) = self.render.tiles.best_available_cached(
                 map.buffer_id,
                 buffer.reload_epoch,
                 page_idx,
                 PAGE_MAP_ZOOM_BUCKET,
             ) {
-                if !self.gpu_resident_tiles.contains(&cached_id)
-                    && let Some(cached) = self.tiles.get_cached(&cached_id)
+                if !self.render.gpu_resident_tiles.contains(&cached_id)
+                    && let Some(cached) = self.render.tiles.get_cached(&cached_id)
                 {
-                    self.gpu_resident_tiles.insert(cached_id);
+                    self.render.gpu_resident_tiles.insert(cached_id);
                     self.pending_effects
                         .push(crate::engine::EngineEffect::UploadTile {
                             tile_id: cached_id,
@@ -311,7 +311,7 @@ impl AppState {
         }
         self.tile_requests
             .set_pane_requests(map.pane_id, jobs, Vec::new());
-        self.tiles.set_pane_protected(map.pane_id, protected);
+        self.render.tiles.set_pane_protected(map.pane_id, protected);
     }
 }
 

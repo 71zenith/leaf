@@ -12,7 +12,7 @@ impl AppState {
         let (viewport_w, viewport_h) = pane.last_viewport;
         let lines: Vec<String> = full_text.lines().map(str::to_owned).collect();
         tracing::debug!(pane_id = ?pane.id, title = %title, lines = lines.len(), "opening centered text card float");
-        self.float = Some(FloatSurfaceState {
+        self.overlays.float = Some(FloatSurfaceState {
             pane_id: pane.id,
             tier: FloatTier::Focused,
             anchor_pane_rect: [
@@ -23,7 +23,7 @@ impl AppState {
             ],
             preferred_w,
             preferred_h,
-            hover_seq: self.hover_grace_seq,
+            hover_seq: self.overlays.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,
             payload: FloatPayload::TextCard {
@@ -103,7 +103,7 @@ impl AppState {
                 norm_x,
                 norm_y,
             } => {
-                self.float = None;
+                self.overlays.float = None;
                 self.jump_to_page_xy(
                     slot,
                     page_idx,
@@ -187,8 +187,8 @@ impl AppState {
             LinkTarget::External(_) => return,
         };
 
-        self.hover_grace_seq += 1;
-        let seq = self.hover_grace_seq;
+        self.overlays.hover_grace_seq += 1;
+        let seq = self.overlays.hover_grace_seq;
 
         let payload = if buffer.format == DocFormat::Epub
             && link.uri.contains('#')
@@ -212,19 +212,19 @@ impl AppState {
             let Some(layout) = self.try_layout_for(slot) else {
                 return;
             };
-            let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
+            let bucket = quantize_zoom_bucket(layout.scale, self.flags.scale_factor);
             let tile_id = TileId {
                 buffer_id: buffer.id,
                 reload_epoch: buffer.reload_epoch,
                 page_idx: clamped_page,
                 zoom_bucket: bucket,
             };
-            if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
+            if !self.render.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
                 let (tw, th) = clamp_raster_dimensions(
                     sz.width,
                     sz.height,
                     layout.scale,
-                    self.scale_factor,
+                    self.flags.scale_factor,
                     crate::config::constants::MAX_TEXTURE_EDGE,
                 );
                 let job = RenderPageJob {
@@ -274,7 +274,7 @@ impl AppState {
             ),
         };
         tracing::trace!(?pane_id, ?tier, target_page, "opening link peek float");
-        self.float = Some(FloatSurfaceState {
+        self.overlays.float = Some(FloatSurfaceState {
             pane_id,
             tier,
             anchor_pane_rect,
@@ -288,19 +288,19 @@ impl AppState {
     }
 
     pub fn float_pointer_enter(&mut self) {
-        if let Some(f) = &mut self.float {
+        if let Some(f) = &mut self.overlays.float {
             f.pointer_over_card = true;
-            self.hover_grace_seq += 1;
-            f.hover_seq = self.hover_grace_seq;
+            self.overlays.hover_grace_seq += 1;
+            f.hover_seq = self.overlays.hover_grace_seq;
         }
     }
 
     pub fn float_pointer_exit(&mut self) {
-        if let Some(f) = &mut self.float {
+        if let Some(f) = &mut self.overlays.float {
             f.pointer_over_card = false;
             if f.tier == FloatTier::Hover && !f.pointer_over_link {
-                self.hover_grace_seq += 1;
-                f.hover_seq = self.hover_grace_seq;
+                self.overlays.hover_grace_seq += 1;
+                f.hover_seq = self.overlays.hover_grace_seq;
                 self.pending_effects
                     .push(EngineEffect::StartHoverGraceTimer(f.hover_seq));
             }
@@ -311,6 +311,7 @@ impl AppState {
     /// otherwise promote the float to focused.
     pub fn on_float_click(&mut self) {
         let peek_focused = self
+            .overlays
             .float
             .as_ref()
             .is_some_and(|f| f.tier == FloatTier::Focused && f.jump_target().is_some());
@@ -322,25 +323,25 @@ impl AppState {
     }
 
     pub fn on_hover_grace_timer(&mut self, seq: u64) {
-        if let Some(f) = &self.float
+        if let Some(f) = &self.overlays.float
             && f.tier == FloatTier::Hover
             && f.hover_seq == seq
             && !f.pointer_over_link
             && !f.pointer_over_card
         {
-            self.float = None;
+            self.overlays.float = None;
         }
     }
 
     pub fn promote_float_to_focused(&mut self) {
-        if let Some(f) = &mut self.float {
+        if let Some(f) = &mut self.overlays.float {
             tracing::trace!(pane_id = ?f.pane_id, "promoted float to focused");
             f.tier = FloatTier::Focused;
         }
     }
 
     pub fn handle_float_jump(&mut self) {
-        let Some(f) = &self.float else {
+        let Some(f) = &self.overlays.float else {
             return;
         };
         let Some((page, ny)) = f.jump_target() else {
@@ -349,12 +350,12 @@ impl AppState {
             return;
         };
         let slot = self.slot_for_pane_id(f.pane_id).unwrap_or(self.active_slot);
-        self.float = None;
+        self.overlays.float = None;
         self.jump_to_page(slot, page, ny, true);
     }
 
     pub(in crate::engine) fn handle_float_yank(&mut self) {
-        if let Some(f) = &self.float
+        if let Some(f) = &self.overlays.float
             && let Some(txt) = f.yank_text()
         {
             let mut effects = Vec::new();
@@ -368,7 +369,7 @@ impl AppState {
     /// schedule the Tier-1 hover grace timer.
     pub fn on_pointer_left(&mut self) {
         self.clear_hovered_link();
-        if let Some(f) = &mut self.float
+        if let Some(f) = &mut self.overlays.float
             && f.tier == FloatTier::Hover
         {
             f.pointer_over_link = false;
@@ -383,7 +384,7 @@ impl AppState {
         pane: &Pane,
         doc_layout: Option<&ComputedLayout>,
     ) -> (Option<crate::render::TileId>, Option<f32>) {
-        let Some(f) = &self.float else {
+        let Some(f) = &self.overlays.float else {
             return (None, None);
         };
         let FloatPayload::PdfLinkPeek {
@@ -415,8 +416,8 @@ impl AppState {
             )
             .scale
         };
-        let bucket = crate::pane::quantize_zoom_bucket(scale, self.scale_factor);
-        let tile_id = self.tiles.best_available_with_epoch_fallback_cached(
+        let bucket = crate::pane::quantize_zoom_bucket(scale, self.flags.scale_factor);
+        let tile_id = self.render.tiles.best_available_with_epoch_fallback_cached(
             target_buffer.id,
             target_buffer.reload_epoch,
             *target_page,

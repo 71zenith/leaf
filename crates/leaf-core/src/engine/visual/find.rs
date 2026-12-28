@@ -15,7 +15,7 @@ impl AppState {
         count: u32,
         effects: &mut Vec<EngineEffect>,
     ) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         let yank = visual_state.yank_pending;
@@ -25,7 +25,7 @@ impl AppState {
         } else {
             count.max(1)
         };
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
         }
         let buffer_id = visual_state.buffer_id;
@@ -45,7 +45,7 @@ impl AppState {
             };
             (lc, forward == lf, lt)
         } else {
-            if let Some(v) = &mut self.visual {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.find = Some((c, forward, till));
             }
             (c, forward, till)
@@ -60,7 +60,7 @@ impl AppState {
             repeat_flag,
             count,
         );
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.cursor.idx = pos;
             v.curswant = -1.0;
         }
@@ -82,7 +82,7 @@ impl AppState {
         count: u32,
         effects: &mut Vec<EngineEffect>,
     ) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         let yank = visual_state.yank_pending;
@@ -93,7 +93,7 @@ impl AppState {
         };
         let buffer_id = visual_state.buffer_id;
         let page = visual_state.cursor.page;
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
         }
         let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
@@ -107,7 +107,7 @@ impl AppState {
         if yank {
             let first_pos = VisualPos { page, idx: first };
             self.visual_copy_range(first_pos, VisualPos { page, idx: last }, false, effects);
-            if let Some(v) = &mut self.visual {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.flash = Some((first_pos, VisualPos { page, idx: last }));
                 v.cursor = first_pos;
                 v.anchor = first_pos;
@@ -117,7 +117,7 @@ impl AppState {
             self.schedule_renders_for_slot(self.active_slot);
             return;
         }
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.kind = VisualKind::Char;
             v.anchor = VisualPos { page, idx: first };
             v.cursor = VisualPos { page, idx: last };
@@ -131,7 +131,7 @@ impl AppState {
     /// Paragraph text object (`ip` / `ap`): selects the contiguous MuPDF text
     /// block (`block_idx`) containing the visual cursor.
     pub(super) fn visual_select_paragraph(&mut self, count: u32, effects: &mut Vec<EngineEffect>) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         let yank = visual_state.yank_pending;
@@ -142,7 +142,7 @@ impl AppState {
         };
         let buffer_id = visual_state.buffer_id;
         let page = visual_state.cursor.page;
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
         }
         let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
@@ -182,7 +182,7 @@ impl AppState {
         count: u32,
         effects: &mut Vec<EngineEffect>,
     ) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         let yank = visual_state.yank_pending;
@@ -193,7 +193,7 @@ impl AppState {
         };
         let buffer_id = visual_state.buffer_id;
         let page = visual_state.cursor.page;
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
         }
         let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
@@ -254,13 +254,13 @@ impl AppState {
         around: bool,
         effects: &mut Vec<EngineEffect>,
     ) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         let yank = visual_state.yank_pending;
         let buffer_id = visual_state.buffer_id;
         let page = visual_state.cursor.page;
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
         }
         let Some(text) = self.ensure_page_text_arc(buffer_id, page) else {
@@ -337,7 +337,7 @@ impl AppState {
         if yank {
             let first_pos = VisualPos { page, idx: first };
             self.visual_copy_range(first_pos, VisualPos { page, idx: last }, false, effects);
-            if let Some(v) = &mut self.visual {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.flash = Some((first_pos, VisualPos { page, idx: last }));
                 v.cursor = first_pos;
                 v.anchor = first_pos;
@@ -347,7 +347,7 @@ impl AppState {
             self.schedule_renders_for_slot(self.active_slot);
             return;
         }
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.kind = VisualKind::Char;
             v.anchor = VisualPos { page, idx: first };
             v.cursor = VisualPos { page, idx: last };
@@ -360,7 +360,7 @@ impl AppState {
 
     /// Set a bookmark register (`m<a-z>`) at the current visual cursor position.
     pub(super) fn visual_set_mark(&mut self, register: char) {
-        let Some(v) = self.visual.clone() else {
+        let Some(v) = self.sel_vis.visual.clone() else {
             return;
         };
         let Some(buffer) = self.buffers.get(v.buffer_id) else {
@@ -388,7 +388,7 @@ impl AppState {
             norm_x,
             updated_at: self.clock.unix_secs(),
         };
-        self.bookmarks.insert(entry.clone());
+        self.user.bookmarks.insert(entry.clone());
         if let Some(store) = &self.store {
             store.upsert_bookmark(entry);
         }
@@ -400,16 +400,20 @@ impl AppState {
 
     /// Jump/extend the visual cursor to a mark register (`'<a-z>` / `` `<a-z> ``).
     pub(super) fn visual_jump_mark(&mut self, register: char) {
-        let Some(v) = self.visual.clone() else {
+        let Some(v) = self.sel_vis.visual.clone() else {
             return;
         };
         let Some(path) = self.buffers.get(v.buffer_id).map(|b| b.path.clone()) else {
             return;
         };
         let entry = if register.is_ascii_lowercase() {
-            self.bookmarks.get_for_doc(Some(&path), register).cloned()
+            self.user
+                .bookmarks
+                .get_for_doc(Some(&path), register)
+                .cloned()
         } else {
-            self.bookmarks
+            self.user
+                .bookmarks
                 .get_for_doc(None, register)
                 .filter(|b| b.target_path == path)
                 .cloned()
@@ -426,7 +430,7 @@ impl AppState {
             .ensure_page_text_arc(v.buffer_id, entry.page)
             .map(|t| crate::pane::visual::visual_index_at(&t, entry.norm_x, entry.norm_y))
             .unwrap_or(0);
-        if let Some(vis) = &mut self.visual {
+        if let Some(vis) = &mut self.sel_vis.visual {
             vis.yank_pending = false;
             vis.cursor = VisualPos {
                 page: entry.page,
@@ -442,7 +446,7 @@ impl AppState {
     }
 
     pub(in crate::engine) fn visual_ensure_visible(&mut self) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         let slot = self.active_slot;
@@ -545,7 +549,7 @@ impl AppState {
         buffer_id: BufferId,
         page_idx: u32,
     ) -> (Vec<[f32; 4]>, Option<[f32; 4]>) {
-        let Some(visual_state) = &self.visual else {
+        let Some(visual_state) = &self.sel_vis.visual else {
             return (Vec::new(), None);
         };
         if visual_state.buffer_id != buffer_id {
@@ -555,7 +559,7 @@ impl AppState {
             return (Vec::new(), None);
         };
         let page_key = buffer.page_key(page_idx);
-        let Some(text) = self.text_cache.peek(&page_key) else {
+        let Some(text) = self.caches.text_cache.peek(&page_key) else {
             return (Vec::new(), None);
         };
         if text.chars.is_empty() {

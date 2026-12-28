@@ -50,16 +50,16 @@ impl AppState {
         }
         // Restore parked state when this pane had a library before (scroll/filter/
         // cursor preserved; the reload below refreshes data). Fresh panes build fresh.
-        let mut state = if let Some(mut parked) = self.parked_libraries.remove(&pane_id) {
+        let mut state = if let Some(mut parked) = self.library.parked_libraries.remove(&pane_id) {
             parked.card_width = self.config.raw.calibre.card_width;
             parked
         } else {
             let mut state = LibraryState::from_config(&self.config.raw.calibre);
             let calibre_configured = !self.config.raw.calibre.library_path.trim().is_empty();
-            if !calibre_configured || !self.last_calibre_books.is_empty() {
+            if !calibre_configured || !self.library.last_calibre_books.is_empty() {
                 let (items, sections) = build_library_items_and_sections(
-                    self.last_calibre_books.clone(),
-                    &self.saved_docs,
+                    self.library.last_calibre_books.clone(),
+                    &self.user.saved_docs,
                     &self.analytics,
                 );
                 state.set_data(items, sections);
@@ -91,26 +91,29 @@ impl AppState {
         if lib_path.as_os_str().is_empty() {
             // Invalidate in-flight Calibre queries (sequence bump + applied mark)
             // so a late completion can't resurrect books after the path was cleared.
-            self.library_reload_seq += 1;
-            self.library_applied_seq = self.library_reload_seq;
-            self.last_calibre_books = Vec::new();
+            self.library.reload_seq += 1;
+            self.library.applied_seq = self.library.reload_seq;
+            self.library.last_calibre_books = Vec::new();
             self.invalidate_covers();
-            let (items, sections) =
-                build_library_items_and_sections(Vec::new(), &self.saved_docs, &self.analytics);
+            let (items, sections) = build_library_items_and_sections(
+                Vec::new(),
+                &self.user.saved_docs,
+                &self.analytics,
+            );
             for pane in self.layout.iter_mut() {
                 if let Some(lib) = pane.library_mut() {
                     lib.set_data(items.clone(), sections.clone());
                 }
             }
-            for state in self.parked_libraries.values_mut() {
+            for state in self.library.parked_libraries.values_mut() {
                 state.set_data(items.clone(), sections.clone());
             }
             self.request_visible_covers_for_pane_id(pane_id);
             return;
         }
 
-        self.library_reload_seq += 1;
-        let seq = self.library_reload_seq;
+        self.library.reload_seq += 1;
+        let seq = self.library.reload_seq;
         tracing::info!(?pane_id, seq, path = %lib_path.display(), "spawning calibre library reload");
         let tx = self.worker_events_tx.clone();
         crate::render::pool::spawn_named("leaf-library-reload", move || {
@@ -153,7 +156,8 @@ impl AppState {
         let mut jobs = Vec::new();
         for key in visible_keys {
             // get() (not contains()) so requested covers bump LRU recency.
-            if self.cover_cache.get(&key).is_some() || self.cover_cache.is_in_flight_or_failed(&key)
+            if self.library.cover_cache.get(&key).is_some()
+                || self.library.cover_cache.is_in_flight_or_failed(&key)
             {
                 continue;
             }
@@ -165,8 +169,8 @@ impl AppState {
             if calibre_cover.is_none() && doc_fallback.is_none() {
                 continue;
             }
-            self.cover_cache.mark_in_flight(key.clone());
-            let generation = self.cover_gen;
+            self.library.cover_cache.mark_in_flight(key.clone());
+            let generation = self.library.cover_gen;
             jobs.push(RenderCoverJob {
                 generation,
                 item_key: key,
@@ -179,7 +183,7 @@ impl AppState {
             mailbox.replace_cover_jobs(&keep_keys, jobs)
         });
         for key in dropped {
-            self.cover_cache.unmark_in_flight(&key);
+            self.library.cover_cache.unmark_in_flight(&key);
         }
     }
 
@@ -235,6 +239,7 @@ impl AppState {
         }
         let pid = self.active_pane().id;
         let target_opt = self
+            .library
             .parked_libraries
             .get(&pid)
             .or_else(|| self.layout.iter().iter().find_map(|p| p.library()))
@@ -301,15 +306,16 @@ impl AppState {
             return;
         };
 
-        self.saved_docs.remove(&path);
+        self.user.saved_docs.remove(&path);
         tracing::info!(path = %path.display(), title = %title, "removed local item from library");
-        self.cover_cache
+        self.library
+            .cover_cache
             .remove(&crate::library::local_book_key(&path));
-        self.recent_files.retain(|r| r.path != path);
+        self.user.recent_files.retain(|r| r.path != path);
         self.analytics.remove_doc(&path);
-        self.bookmarks.purge_path(&path);
-        self.highlights.purge_path(&path);
-        self.epub_layout_cache.remove(&path);
+        self.user.bookmarks.purge_path(&path);
+        self.user.highlights.purge_path(&path);
+        self.caches.epub_layout_cache.remove(&path);
         if let Some(store) = &self.store {
             store.delete_doc_state(path.clone());
         }
@@ -321,7 +327,7 @@ impl AppState {
             }
         }
         // Parked libraries must not resurrect the deleted item.
-        for state in self.parked_libraries.values_mut() {
+        for state in self.library.parked_libraries.values_mut() {
             state.remove_local_item(&path);
         }
         for pid in panes_to_refresh {

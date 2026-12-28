@@ -265,89 +265,164 @@ struct PointerState {
     selection_press_anchor: Option<(crate::buffer::PageKey, usize)>,
 }
 
-pub struct AppState {
-    xdg: XdgDirs,
-    config: Config,
-    trie: KeyTrie,
-    input_router: InputRouter,
-    buffers: BufferManager,
-    pane_ids: PaneIdAllocator,
-    layout: SplitLayout,
-    active_slot: SplitSlot,
-    /// Which register prompt is open; the rest of the exclusive
-    /// surface is derived (see `engine::surface`).
-    mark: Option<surface::MarkPending>,
-    zen_mode: bool,
-    config_source: ConfigSource,
-    scale_factor: f32,
-    tiles: TileCache,
-    commands: CommandRegistry,
-    command_queue: CommandQueue,
-    clock: Arc<dyn Clock>,
-    tile_requests: Arc<dyn TileRequests>,
-    pool: Option<WorkerPool>,
-    watcher: Option<DocumentWatcher>,
-    picker: Option<PickerState>,
-    float: Option<FloatSurfaceState>,
-    magnify: Option<MagnifyState>,
-    region_select: Option<RegionSelectState>,
-    link_hints: Option<LinkHintState>,
-    page_map: Option<page_map::PageMapState>,
-    pipe: PipeState,
-    toasts: ToastQueue,
-    suppress_info_toasts: bool,
-    recent_files: Vec<RecentFileEntry>,
-    bookmarks: BookmarkStore,
-    highlights: crate::highlights::HighlightStore,
-    mru_ex_commands: Vec<String>,
-    command_frecency: HashMap<String, (u32, i64)>,
-    selection: Option<SelectionState>,
-    visual: Option<crate::pane::visual::VisualState>,
-    visual_last: Option<crate::pane::visual::VisualState>,
-    search: SearchState,
-    /// Monotonic seq for debounced search starts; stale timers are ignored.
-    search_debounce_seq: u64,
-    yank_ring: Vec<String>,
-    text_cache: crate::render::LruCache<crate::buffer::PageKey, Arc<PageTextData>>,
-    image_cache: ImageRectCache,
-    link_cache: crate::render::LruCache<crate::buffer::PageKey, Vec<PageLink>>,
-    main_docs: HashMap<crate::buffer::BufferVersion, mupdf::Document>,
-    pointer: PointerState,
-    store: Option<StoreHandle>,
-    saved_docs: HashMap<PathBuf, SavedDocState>,
-    epub_layout_cache: HashMap<PathBuf, crate::store::CachedEpubLayout>,
-    workspaces: std::collections::BTreeMap<String, crate::store::WorkspaceRecord>,
-    session_history: Vec<crate::store::SessionRecord>,
-    reading_session: Option<sessions::ReadingSession>,
-    search_whole_word: bool,
+#[derive(Default)]
+struct LibraryRuntime {
     cover_cache: CoverCache,
     /// Library states parked when a pane switches to a document, so reopening
     /// restores scroll/filter/cursor instead of rebuilding.
     parked_libraries: HashMap<PaneId, LibraryState>,
     cover_gen: u64,
     last_calibre_books: Vec<CalibreBookRecord>,
-    analytics: AnalyticsEngine,
-    window_focused: bool,
-    discord: DiscordState,
-    pending_effects: Vec<EngineEffect>,
-    worker_events_tx: Sender<WorkerEvent>,
-    hover_grace_seq: u64,
-    render_tracker: render_tracker::RenderTracker,
+    reload_seq: u64,
+    applied_seq: u64,
+}
+
+struct DocCacheState {
+    text_cache: crate::render::LruCache<crate::buffer::PageKey, Arc<PageTextData>>,
+    image_cache: ImageRectCache,
+    link_cache: crate::render::LruCache<crate::buffer::PageKey, Vec<PageLink>>,
+    main_docs: HashMap<crate::buffer::BufferVersion, mupdf::Document>,
+    epub_layout_cache: HashMap<PathBuf, crate::store::CachedEpubLayout>,
+}
+
+impl DocCacheState {
+    fn new() -> Self {
+        Self {
+            text_cache: crate::render::LruCache::new(crate::config::constants::TEXT_CACHE_PAGES),
+            image_cache: crate::render::LruCache::new(256),
+            link_cache: crate::render::LruCache::new(crate::config::constants::LINK_CACHE_PAGES),
+            main_docs: HashMap::new(),
+            epub_layout_cache: HashMap::new(),
+        }
+    }
+}
+
+struct RenderState {
+    tiles: TileCache,
+    tracker: render_tracker::RenderTracker,
     gpu_resident_tiles: HashSet<TileId>,
     last_staged_pages: HashMap<PaneId, (BufferId, crate::buffer::ReloadEpoch, u32, u32, u16)>,
-    library_reload_seq: u64,
-    library_applied_seq: u64,
+}
+
+#[derive(Default)]
+struct SearchRuntime {
+    state: SearchState,
+    /// Monotonic seq for debounced search starts; stale timers are ignored.
+    debounce_seq: u64,
+}
+
+struct PasswordRuntime {
+    /// Session-only passwords for encrypted documents, shared with workers.
+    store: PasswordStore,
+    /// The encrypted document awaiting a password in the picker.
+    request: Option<password::PasswordRequest>,
+}
+
+struct TtsRuntime {
+    state: tts::TtsState,
+    backend: Arc<dyn crate::tts::TtsBackend>,
+}
+
+#[derive(Default)]
+struct OverlayState {
+    picker: Option<PickerState>,
+    float: Option<FloatSurfaceState>,
+    magnify: Option<MagnifyState>,
+    region_select: Option<RegionSelectState>,
+    link_hints: Option<LinkHintState>,
+    page_map: Option<page_map::PageMapState>,
+    /// Which register prompt is open; the rest of the exclusive
+    /// surface is derived (see `engine::surface`).
+    mark: Option<surface::MarkPending>,
+    hover_grace_seq: u64,
+}
+
+#[derive(Default)]
+struct SelectionVisualState {
+    selection: Option<SelectionState>,
+    visual: Option<crate::pane::visual::VisualState>,
+    visual_last: Option<crate::pane::visual::VisualState>,
+    yank_ring: Vec<String>,
+    search_whole_word: bool,
+}
+
+struct UserDataState {
+    recent_files: Vec<RecentFileEntry>,
+    bookmarks: BookmarkStore,
+    highlights: crate::highlights::HighlightStore,
+    mru_ex_commands: Vec<String>,
+    command_frecency: HashMap<String, (u32, i64)>,
+    saved_docs: HashMap<PathBuf, SavedDocState>,
+    workspaces: std::collections::BTreeMap<String, crate::store::WorkspaceRecord>,
+    session_history: Vec<crate::store::SessionRecord>,
+}
+
+impl Default for UserDataState {
+    fn default() -> Self {
+        Self {
+            recent_files: Vec::new(),
+            bookmarks: BookmarkStore::default(),
+            highlights: crate::highlights::HighlightStore::from_entries(Vec::new()),
+            mru_ex_commands: Vec::new(),
+            command_frecency: HashMap::new(),
+            saved_docs: HashMap::new(),
+            workspaces: std::collections::BTreeMap::new(),
+            session_history: Vec::new(),
+        }
+    }
+}
+
+struct ViewFlags {
+    zen_mode: bool,
+    scale_factor: f32,
+    window_focused: bool,
     crop_margins: bool,
     sync_scroll: bool,
     auto_scroll: bool,
+    suppress_info_toasts: bool,
+}
+
+struct CommandRuntime {
+    trie: KeyTrie,
+    input_router: InputRouter,
+    commands: CommandRegistry,
+    queue: CommandQueue,
+}
+
+pub struct AppState {
+    xdg: XdgDirs,
+    config: Config,
+    config_source: ConfigSource,
+    cmd: CommandRuntime,
+    buffers: BufferManager,
+    pane_ids: PaneIdAllocator,
+    layout: SplitLayout,
+    active_slot: SplitSlot,
+    flags: ViewFlags,
+    clock: Arc<dyn Clock>,
+    tile_requests: Arc<dyn TileRequests>,
+    pool: Option<WorkerPool>,
+    watcher: Option<DocumentWatcher>,
+    overlays: OverlayState,
+    sel_vis: SelectionVisualState,
+    user: UserDataState,
+    pipe: PipeState,
+    toasts: ToastQueue,
+    search: SearchRuntime,
+    caches: DocCacheState,
+    pointer: PointerState,
+    store: Option<StoreHandle>,
+    reading_session: Option<sessions::ReadingSession>,
+    library: LibraryRuntime,
+    analytics: AnalyticsEngine,
+    discord: DiscordState,
+    pending_effects: Vec<EngineEffect>,
+    worker_events_tx: Sender<WorkerEvent>,
+    render: RenderState,
     pending_open: PendingOpenState,
-    /// Session-only passwords for encrypted documents, shared with workers.
-    passwords: PasswordStore,
-    /// The encrypted document awaiting a password in the picker.
-    password_request: Option<password::PasswordRequest>,
+    passwords: PasswordRuntime,
     dict: DictState,
-    tts: tts::TtsState,
-    tts_backend: Arc<dyn crate::tts::TtsBackend>,
+    tts: TtsRuntime,
     pub(crate) ipc_block_unsafe: bool,
 }
 
@@ -462,17 +537,17 @@ impl AppState {
         state.watcher = watcher;
         state.discord.worker = discord;
         state.dict.reader = dict_reader;
-        state.bookmarks = bookmarks;
+        state.user.bookmarks = bookmarks;
         state.analytics = analytics;
-        state.recent_files = recent_files;
-        state.yank_ring = yank_ring;
-        state.saved_docs = docs;
-        state.epub_layout_cache = epub_layouts;
-        state.workspaces = workspaces;
-        state.session_history = session_history;
-        state.command_frecency = command_frecency;
-        state.highlights = crate::highlights::HighlightStore::from_entries(saved_highlights);
-        state.passwords = passwords;
+        state.user.recent_files = recent_files;
+        state.sel_vis.yank_ring = yank_ring;
+        state.user.saved_docs = docs;
+        state.caches.epub_layout_cache = epub_layouts;
+        state.user.workspaces = workspaces;
+        state.user.session_history = session_history;
+        state.user.command_frecency = command_frecency;
+        state.user.highlights = crate::highlights::HighlightStore::from_entries(saved_highlights);
+        state.passwords.store = passwords;
         state
     }
 
@@ -538,87 +613,72 @@ impl AppState {
         Self {
             xdg,
             config,
-            trie,
-            input_router: InputRouter::default(),
+            config_source: ConfigSource::Xdg,
+            cmd: CommandRuntime {
+                trie,
+                input_router: InputRouter::default(),
+                commands: CommandRegistry::with_builtins(),
+                queue: CommandQueue::new(),
+            },
             buffers: BufferManager::new(),
             pane_ids,
             layout: SplitLayout::Single(primary),
             active_slot: SplitSlot::Primary,
-            mark: None,
-            zen_mode,
-            config_source: ConfigSource::Xdg,
-            scale_factor: 1.0,
-            tiles,
-            commands: CommandRegistry::with_builtins(),
-            command_queue: CommandQueue::new(),
+            flags: ViewFlags {
+                zen_mode,
+                scale_factor: 1.0,
+                window_focused: true,
+                crop_margins,
+                sync_scroll,
+                auto_scroll: false,
+                suppress_info_toasts: false,
+            },
             clock,
             tile_requests,
             pool: None,
             watcher: None,
-            picker: None,
-            float: None,
-            magnify: None,
-            region_select: None,
-            link_hints: None,
-            page_map: None,
+            overlays: OverlayState::default(),
+            sel_vis: SelectionVisualState {
+                search_whole_word,
+                ..SelectionVisualState::default()
+            },
+            user: UserDataState::default(),
             pipe: PipeState::default(),
             toasts: {
                 let mut q = ToastQueue::default();
                 q.set_max_items(crate::config::constants::TOAST_MAX_ITEMS);
                 q
             },
-            suppress_info_toasts: false,
-            recent_files: Vec::new(),
-            bookmarks: BookmarkStore::default(),
-            highlights: crate::highlights::HighlightStore::from_entries(Vec::new()),
-            mru_ex_commands: Vec::new(),
-            command_frecency: HashMap::new(),
-            selection: None,
-            visual: None,
-            visual_last: None,
-            search: SearchState::default(),
-            search_debounce_seq: 0,
-            yank_ring: Vec::new(),
-            text_cache: crate::render::LruCache::new(crate::config::constants::TEXT_CACHE_PAGES),
-            image_cache: crate::render::LruCache::new(256),
-            link_cache: crate::render::LruCache::new(crate::config::constants::LINK_CACHE_PAGES),
-            main_docs: HashMap::new(),
+            search: SearchRuntime::default(),
+            caches: DocCacheState::new(),
             pointer: PointerState::default(),
             store,
-            saved_docs: HashMap::new(),
-            epub_layout_cache: HashMap::new(),
-            workspaces: std::collections::BTreeMap::new(),
-            session_history: Vec::new(),
             reading_session,
-            search_whole_word,
-            cover_cache: CoverCache::default(),
-            parked_libraries: HashMap::new(),
-            cover_gen: 0,
-            last_calibre_books: Vec::new(),
+            library: LibraryRuntime::default(),
             analytics: AnalyticsEngine::default(),
-            window_focused: true,
             discord: DiscordState::default(),
             pending_effects: Vec::new(),
             worker_events_tx,
-            hover_grace_seq: 0,
-            render_tracker: render_tracker::RenderTracker::new(),
-            gpu_resident_tiles: HashSet::new(),
-            last_staged_pages: HashMap::new(),
-            library_reload_seq: 0,
-            library_applied_seq: 0,
-            crop_margins,
-            sync_scroll,
-            auto_scroll: false,
+            render: RenderState {
+                tiles,
+                tracker: render_tracker::RenderTracker::new(),
+                gpu_resident_tiles: HashSet::new(),
+                last_staged_pages: HashMap::new(),
+            },
             pending_open: PendingOpenState::default(),
-            passwords: PasswordStore::new(),
-            password_request: None,
+            passwords: PasswordRuntime {
+                store: PasswordStore::new(),
+                request: None,
+            },
             dict: DictState::default(),
             ipc_block_unsafe: false,
-            tts: tts::TtsState {
-                stop_at_chapter_end: tts_stop_at_chapter_end,
-                ..tts::TtsState::default()
+            tts: TtsRuntime {
+                state: tts::TtsState {
+                    stop_at_chapter_end: tts_stop_at_chapter_end,
+                    ..tts::TtsState::default()
+                },
+                backend: tts_backend,
             },
-            tts_backend,
         }
     }
 
@@ -638,7 +698,7 @@ impl AppState {
         title: impl Into<String>,
         body: impl Into<String>,
     ) {
-        if self.suppress_info_toasts
+        if self.flags.suppress_info_toasts
             && matches!(severity, NotifySeverity::Info | NotifySeverity::Ok)
         {
             return;
@@ -690,14 +750,14 @@ impl AppState {
 
     pub fn set_scale_factor(&mut self, scale_factor: f32) {
         let clamped = scale_factor.clamp(1.0, 3.0);
-        if (clamped - self.scale_factor).abs() > 0.01 {
+        if (clamped - self.flags.scale_factor).abs() > 0.01 {
             tracing::info!(
-                old = self.scale_factor,
+                old = self.flags.scale_factor,
                 new = clamped,
                 "scale factor changed; evicting tile cache"
             );
-            self.scale_factor = clamped;
-            self.tiles.evict_all();
+            self.flags.scale_factor = clamped;
+            self.render.tiles.evict_all();
             self.flush_tile_evictions();
             self.schedule_all_pane_renders();
         }
@@ -733,12 +793,13 @@ impl AppState {
             && let Some(pane) = self.layout.pane_by_id(pane_id)
             && let Some(buffer) = self.buffer_for_pane(pane)
             && self
+                .render
                 .tiles
                 .best_available_with_epoch_fallback_cached(
                     buffer.id,
                     buffer.reload_epoch,
                     pane.active_page,
-                    quantize_zoom_bucket(1.0, self.scale_factor),
+                    quantize_zoom_bucket(1.0, self.flags.scale_factor),
                 )
                 .is_some()
         {
@@ -753,7 +814,7 @@ impl AppState {
     }
 
     pub fn set_zen_mode(&mut self, enabled: bool) {
-        self.zen_mode = enabled;
+        self.flags.zen_mode = enabled;
     }
 
     /// Jump the active pane to a PDF logical label (case-insensitive) or
@@ -789,8 +850,8 @@ impl AppState {
     /// Invalidate cached covers/failures and bump the cover generation so
     /// in-flight cover jobs cannot insert stale rasters or re-mark failures.
     pub fn invalidate_covers(&mut self) {
-        self.cover_gen += 1;
-        self.cover_cache.clear_all();
+        self.library.cover_gen += 1;
+        self.library.cover_cache.clear_all();
     }
 
     pub fn persist_pane_doc_state(&mut self, slot: SplitSlot) {
@@ -812,7 +873,9 @@ impl AppState {
             total_pages: buffer.page_count() as u32,
             pace_samples: self.analytics.pace_samples_for(&buffer.path).to_vec(),
         };
-        self.saved_docs.insert(buffer.path.clone(), saved.clone());
+        self.user
+            .saved_docs
+            .insert(buffer.path.clone(), saved.clone());
         if let Some(store) = &self.store {
             store.save_doc_debounced(saved);
         }
@@ -862,7 +925,11 @@ impl AppState {
     }
 
     pub fn status_mode_label(&self) -> String {
-        match (self.mode(), &self.magnify, &self.link_hints) {
+        match (
+            self.mode(),
+            &self.overlays.magnify,
+            &self.overlays.link_hints,
+        ) {
             (InputMode::Magnify, Some(mag), _) => mag.status_badge(),
             (InputMode::LinkHints, _, Some(h)) if h.peek_only => "PEEK".to_owned(),
             (InputMode::LinkHints, _, Some(_)) => "FOLLOW".to_owned(),
@@ -889,7 +956,7 @@ impl AppState {
     pub fn exit_submode_to_base(&mut self) {
         let prev_mode = self.mode();
         if prev_mode == InputMode::Visual
-            && let Some(vis) = &mut self.visual
+            && let Some(vis) = &mut self.sel_vis.visual
             && (vis.yank_pending
                 || vis.pending_find.is_some()
                 || vis.pending_g
@@ -905,19 +972,19 @@ impl AppState {
             vis.pending_g = false;
             return;
         }
-        self.input_router.resolver.clear();
+        self.cmd.input_router.resolver.clear();
         self.clear_pointer_drag_state();
-        if self.visual.is_some() {
+        if self.sel_vis.visual.is_some() {
             self.save_visual_last();
         }
-        self.visual = None;
-        self.magnify = None;
-        if self.region_select.take().is_some() {
+        self.sel_vis.visual = None;
+        self.overlays.magnify = None;
+        if self.overlays.region_select.take().is_some() {
             self.pipe.region_output_override = None;
         }
-        self.link_hints = None;
-        self.page_map = None;
-        self.mark = None;
+        self.overlays.link_hints = None;
+        self.overlays.page_map = None;
+        self.overlays.mark = None;
         self.sync_mode_for_active_pane();
         let next_mode = self.mode();
         if prev_mode != next_mode {
@@ -951,7 +1018,7 @@ impl AppState {
     }
 
     pub fn close_float(&mut self) {
-        self.float = None;
+        self.overlays.float = None;
     }
 
     /// Switch the active pane slot without focus side-effects; callers needing
@@ -977,30 +1044,96 @@ impl AppState {
     }
 
     app_getters! {
-        command_queue: &CommandQueue;
         config: &Config;
-        input_router, input_router_mut: &mut InputRouter;
         buffers, buffers_mut: &mut BufferManager;
         layout, layout_mut: &mut SplitLayout;
         active_slot: SplitSlot;
-        zen_mode: bool;
-        scale_factor: f32;
-        tiles: &TileCache;
-        picker, picker_mut: Option<&mut PickerState>;
-        float, float_mut: Option<&mut FloatSurfaceState>;
-        magnify: &Option<MagnifyState>;
-        link_hints: &Option<LinkHintState>;
         toasts, toasts_mut: &mut ToastQueue;
-        cover_cache: &CoverCache;
         analytics: &AnalyticsEngine;
-        search: &SearchState;
-        selection: &Option<SelectionState>;
-        visual: &Option<crate::pane::visual::VisualState>;
-        visual_last: &Option<crate::pane::visual::VisualState>;
-        yank_ring: &Vec<String>;
-        bookmarks: &BookmarkStore;
-        recent_files: &Vec<RecentFileEntry>;
-        search_debounce_seq: u64;
+    }
+
+    pub fn command_queue(&self) -> &CommandQueue {
+        &self.cmd.queue
+    }
+
+    pub fn input_router(&self) -> &InputRouter {
+        &self.cmd.input_router
+    }
+
+    pub fn input_router_mut(&mut self) -> &mut InputRouter {
+        &mut self.cmd.input_router
+    }
+
+    pub fn zen_mode(&self) -> bool {
+        self.flags.zen_mode
+    }
+
+    pub fn scale_factor(&self) -> f32 {
+        self.flags.scale_factor
+    }
+
+    pub fn picker(&self) -> Option<&PickerState> {
+        self.overlays.picker.as_ref()
+    }
+
+    pub fn picker_mut(&mut self) -> Option<&mut PickerState> {
+        self.overlays.picker.as_mut()
+    }
+
+    pub fn float(&self) -> Option<&FloatSurfaceState> {
+        self.overlays.float.as_ref()
+    }
+
+    pub fn float_mut(&mut self) -> Option<&mut FloatSurfaceState> {
+        self.overlays.float.as_mut()
+    }
+
+    pub fn magnify(&self) -> &Option<MagnifyState> {
+        &self.overlays.magnify
+    }
+
+    pub fn link_hints(&self) -> &Option<LinkHintState> {
+        &self.overlays.link_hints
+    }
+
+    pub fn selection(&self) -> &Option<SelectionState> {
+        &self.sel_vis.selection
+    }
+
+    pub fn visual(&self) -> &Option<crate::pane::visual::VisualState> {
+        &self.sel_vis.visual
+    }
+
+    pub fn visual_last(&self) -> &Option<crate::pane::visual::VisualState> {
+        &self.sel_vis.visual_last
+    }
+
+    pub fn yank_ring(&self) -> &Vec<String> {
+        &self.sel_vis.yank_ring
+    }
+
+    pub fn bookmarks(&self) -> &BookmarkStore {
+        &self.user.bookmarks
+    }
+
+    pub fn recent_files(&self) -> &Vec<RecentFileEntry> {
+        &self.user.recent_files
+    }
+
+    pub fn tiles(&self) -> &TileCache {
+        &self.render.tiles
+    }
+
+    pub fn cover_cache(&self) -> &CoverCache {
+        &self.library.cover_cache
+    }
+
+    pub fn search(&self) -> &SearchState {
+        &self.search.state
+    }
+
+    pub fn search_debounce_seq(&self) -> u64 {
+        self.search.debounce_seq
     }
 
     pub fn mode(&self) -> InputMode {
@@ -1013,11 +1146,11 @@ impl AppState {
     }
 
     pub fn region_select_state(&self) -> &Option<RegionSelectState> {
-        &self.region_select
+        &self.overlays.region_select
     }
 
     pub fn best_available_tile_id(&self, tile_id: &TileId) -> Option<TileId> {
-        self.tiles.best_available_cached(
+        self.render.tiles.best_available_cached(
             tile_id.buffer_id,
             tile_id.reload_epoch,
             tile_id.page_idx,
@@ -1041,9 +1174,10 @@ impl AppState {
         input: &crate::keymap::RawKeyInput,
         tier: crate::keymap::OverlayTier,
     ) -> crate::keymap::RouteOutcome {
-        let outcome = self
-            .input_router
-            .route_key_press(input, tier, self.mode(), &self.trie);
+        let outcome =
+            self.cmd
+                .input_router
+                .route_key_press(input, tier, self.mode(), &self.cmd.trie);
         // which_key_enabled = false strips the popup timer; chords are unaffected.
         if self.config.raw.general.which_key_enabled {
             outcome
@@ -1062,7 +1196,7 @@ impl AppState {
     fn welcome_node(&self, token: &str) -> Option<&crate::keymap::trie::TrieNode> {
         token
             .split_whitespace()
-            .try_fold(&self.trie.welcome, |node, part| node.children.get(part))
+            .try_fold(&self.cmd.trie.welcome, |node, part| node.children.get(part))
     }
 
     /// Display label for a welcome-mode keymap token, walking the welcome trie
@@ -1077,8 +1211,8 @@ impl AppState {
 
     /// Most recently read book `(path, title, progress_pct)` for the welcome screen.
     pub fn last_read_book(&self) -> Option<(PathBuf, String, Option<u32>)> {
-        let entry = self.recent_files.first()?;
-        let pct = self.saved_docs.get(&entry.path).and_then(|s| {
+        let entry = self.user.recent_files.first()?;
+        let pct = self.user.saved_docs.get(&entry.path).and_then(|s| {
             (s.total_pages > 0)
                 .then(|| (((s.page + 1) as f32 / s.total_pages as f32) * 100.0).round() as u32)
                 .map(|p| p.min(100))
@@ -1097,28 +1231,32 @@ impl AppState {
         if pane_kind == surface::PaneKind::Document {
             // Visual state is tied to its buffer; drop it on pane switch.
             let stale = self
+                .sel_vis
                 .visual
                 .as_ref()
                 .is_some_and(|v| Some(v.buffer_id) != self.active_pane().buffer_id);
             if stale {
-                self.visual = None;
+                self.sel_vis.visual = None;
             }
         } else {
-            self.magnify = None;
-            self.region_select = None;
-            self.link_hints = None;
-            self.page_map = None;
-            self.mark = None;
-            self.visual = None;
+            self.overlays.magnify = None;
+            self.overlays.region_select = None;
+            self.overlays.link_hints = None;
+            self.overlays.page_map = None;
+            self.overlays.mark = None;
+            self.sel_vis.visual = None;
         }
         // Submodes anchored to another pane are invisible but still swallow keys: drop them.
         let active_id = self.active_pane().id;
         let active_buf = self.active_pane().buffer_id;
-        self.link_hints.take_if(|h| h.pane_id != active_id);
-        self.page_map
+        self.overlays.link_hints.take_if(|h| h.pane_id != active_id);
+        self.overlays
+            .page_map
             .take_if(|m| m.pane_id != active_id || Some(m.buffer_id) != active_buf);
-        self.region_select.take_if(|r| r.pane_id != active_id);
-        self.float.take_if(|f| f.pane_id != active_id);
+        self.overlays
+            .region_select
+            .take_if(|r| r.pane_id != active_id);
+        self.overlays.float.take_if(|f| f.pane_id != active_id);
         self.refresh_selection_or_search_flag();
     }
 }

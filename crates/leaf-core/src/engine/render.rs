@@ -20,7 +20,8 @@ impl AppState {
     /// Mark `jobs` as requested and enqueue them (attach/reload path;
     /// the lazy path adds failed-probe backoff on top of this set).
     pub(super) fn enqueue_measure_jobs(&self, jobs: Vec<MeasurePageJob>) {
-        self.render_tracker
+        self.render
+            .tracker
             .mark_measures_requested(jobs.iter().map(|job| {
                 crate::buffer::PageKey::new(
                     crate::buffer::BufferVersion::new(job.buffer_id, job.reload_epoch),
@@ -42,7 +43,7 @@ impl AppState {
     }
 
     pub(super) fn clear_pane_render_state(&self, pane_id: PaneId) {
-        self.tiles.clear_pane_protected(pane_id);
+        self.render.tiles.clear_pane_protected(pane_id);
         self.tile_requests.clear_pane(pane_id);
     }
 
@@ -52,7 +53,8 @@ impl AppState {
         let key = buffer.page_key(page_idx);
         // Back off after a failed probe so a corrupt page cannot churn workers.
         if !self
-            .render_tracker
+            .render
+            .tracker
             .try_request_measure(key, self.clock.now())
         {
             return;
@@ -67,12 +69,13 @@ impl AppState {
     }
 
     pub(super) fn tile_failed_recently(&self, tile_id: &TileId) -> bool {
-        self.render_tracker
+        self.render
+            .tracker
             .is_tile_backed_off(tile_id, self.clock.now())
     }
 
     fn effective_render_scale(&self, buffer: &Buffer, page_idx: u32, layout_scale: f32) -> f32 {
-        if self.crop_margins {
+        if self.flags.crop_margins {
             let key = crate::buffer::PageKey::new(buffer.version(), page_idx);
             layout_scale * self.page_crop_scale(&key)
         } else {
@@ -94,7 +97,7 @@ impl AppState {
             page_size.width,
             page_size.height,
             scale,
-            self.scale_factor,
+            self.flags.scale_factor,
             crate::config::constants::MAX_TEXTURE_EDGE,
         );
         (
@@ -134,7 +137,12 @@ impl AppState {
     }
 
     pub(super) fn schedule_renders_for_pane(&self, pane: &Pane) {
-        if self.page_map.as_ref().is_some_and(|m| m.pane_id == pane.id) {
+        if self
+            .overlays
+            .page_map
+            .as_ref()
+            .is_some_and(|m| m.pane_id == pane.id)
+        {
             return;
         }
         self.schedule_renders_for_pane_impl(pane, true);
@@ -169,7 +177,7 @@ impl AppState {
             return;
         }
 
-        let bucket = quantize_zoom_bucket(layout.scale, self.scale_factor);
+        let bucket = quantize_zoom_bucket(layout.scale, self.flags.scale_factor);
 
         let mut visible_rows = Vec::new();
         let mut visible_candidates = Vec::new();
@@ -211,7 +219,7 @@ impl AppState {
         let mut measure_count = 0usize;
         for page_idx in visible_pages {
             let render_scale = self.effective_render_scale(buffer, page_idx, layout.scale);
-            let render_bucket = quantize_zoom_bucket(render_scale, self.scale_factor);
+            let render_bucket = quantize_zoom_bucket(render_scale, self.flags.scale_factor);
             let (tile_id, job) =
                 self.make_tile_job(pane_id, buffer, page_idx, render_bucket, render_scale);
             protected_tiles.insert(tile_id);
@@ -221,17 +229,17 @@ impl AppState {
                 self.enqueue_lazy_measure(buffer, page_idx);
                 measure_count += 1;
             }
-            if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
+            if !self.render.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
                 visible_jobs.push(job);
             }
         }
 
         if self.mode() == InputMode::Magnify
             && pane.id == self.active_pane().id
-            && let Some(mag) = &self.magnify
+            && let Some(mag) = &self.overlays.magnify
         {
             let mag_bucket =
-                quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.scale_factor);
+                quantize_zoom_bucket(layout.scale * mag.zoom_factor, self.flags.scale_factor);
             // Mirror the view: clamped lens centre against effective (smooth-scroll)
             // display scroll, not the raw reticle against settled scroll.
             let [lx, ly, lw, lh] = mag.lens_rect_in_pane(viewport_w, viewport_h);
@@ -247,7 +255,7 @@ impl AppState {
                     layout.scale * mag.zoom_factor,
                 );
                 protected_tiles.insert(mag_tid);
-                if !self.tiles.contains(&mag_tid) && !self.tile_failed_recently(&mag_tid) {
+                if !self.render.tiles.contains(&mag_tid) && !self.tile_failed_recently(&mag_tid) {
                     visible_jobs.push(job);
                 }
             }
@@ -255,7 +263,7 @@ impl AppState {
 
         // Include an open PdfLinkPeek target page so `set_pane_requests` does not
         // drop or cancel the peek preview render.
-        if let Some(f) = &self.float
+        if let Some(f) = &self.overlays.float
             && f.pane_id == pane.id
             && let FloatPayload::PdfLinkPeek {
                 buffer_id: target_buffer_id,
@@ -267,7 +275,7 @@ impl AppState {
         {
             let peek_tile_id = Self::tile_id_for(target_buffer, *target_page, bucket);
             protected_tiles.insert(peek_tile_id);
-            if !self.tiles.contains(&peek_tile_id)
+            if !self.render.tiles.contains(&peek_tile_id)
                 && !self.tile_failed_recently(&peek_tile_id)
                 && !visible_jobs.iter().any(|j| j.tile_id == peek_tile_id)
             {
@@ -315,7 +323,8 @@ impl AppState {
                     if !buffer.page_sizes[slot.page_idx as usize].measured {
                         self.enqueue_lazy_measure(buffer, slot.page_idx);
                     }
-                    if !self.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id) {
+                    if !self.render.tiles.contains(&tile_id) && !self.tile_failed_recently(&tile_id)
+                    {
                         let (_, job) = self.make_tile_job(
                             pane.id,
                             buffer,
@@ -329,15 +338,17 @@ impl AppState {
             }
         }
 
-        self.tiles.set_pane_protected(pane.id, protected_tiles);
+        self.render
+            .tiles
+            .set_pane_protected(pane.id, protected_tiles);
         self.tile_requests
             .set_pane_requests(pane.id, visible_jobs, prefetch_jobs);
     }
 
     fn clear_orphaned_gpu_tiles(&mut self) {
-        if self.tiles.is_empty() && !self.gpu_resident_tiles.is_empty() {
-            self.gpu_resident_tiles.clear();
-            self.last_staged_pages.clear();
+        if self.render.tiles.is_empty() && !self.render.gpu_resident_tiles.is_empty() {
+            self.render.gpu_resident_tiles.clear();
+            self.render.last_staged_pages.clear();
             self.pending_effects.push(EngineEffect::ClearAllTiles);
         }
     }
@@ -346,13 +357,13 @@ impl AppState {
     /// caches, emitting `ClearAllTiles` / `TileEvicted` via `pending_effects`.
     pub(super) fn flush_tile_evictions(&mut self) {
         self.clear_orphaned_gpu_tiles();
-        let evictions = self.tiles.take_evictions();
+        let evictions = self.render.tiles.take_evictions();
         if !evictions.is_empty() {
             tracing::trace!(count = evictions.len(), "flushing tile evictions");
             for tile_id in &evictions {
-                self.gpu_resident_tiles.remove(tile_id);
+                self.render.gpu_resident_tiles.remove(tile_id);
             }
-            self.last_staged_pages.clear();
+            self.render.last_staged_pages.clear();
             self.pending_effects
                 .push(EngineEffect::TileEvicted(evictions));
         }
@@ -371,11 +382,11 @@ impl AppState {
             let pane = self.layout.active_pane(slot);
             let pane_id = pane.id;
             let Some(buffer_id) = pane.buffer_id else {
-                self.last_staged_pages.remove(&pane_id);
+                self.render.last_staged_pages.remove(&pane_id);
                 continue;
             };
             let Some(buffer) = self.buffers.get(buffer_id) else {
-                self.last_staged_pages.remove(&pane_id);
+                self.render.last_staged_pages.remove(&pane_id);
                 continue;
             };
             let Some(layout) = self.try_layout_for(slot) else {
@@ -406,7 +417,7 @@ impl AppState {
             }
             let active_bucket = quantize_zoom_bucket(
                 self.effective_render_scale(buffer, pane.active_page, layout.scale),
-                self.scale_factor,
+                self.flags.scale_factor,
             );
             let staged_signature = (
                 buffer.id,
@@ -415,25 +426,28 @@ impl AppState {
                 max_visible_page,
                 active_bucket,
             );
-            if skip_if_unchanged && self.last_staged_pages.get(&pane_id) == Some(&staged_signature)
+            if skip_if_unchanged
+                && self.render.last_staged_pages.get(&pane_id) == Some(&staged_signature)
             {
                 continue;
             }
-            self.last_staged_pages.insert(pane_id, staged_signature);
+            self.render
+                .last_staged_pages
+                .insert(pane_id, staged_signature);
             for &page_idx in &visible_pages {
                 let page_bucket = quantize_zoom_bucket(
                     self.effective_render_scale(buffer, page_idx, layout.scale),
-                    self.scale_factor,
+                    self.flags.scale_factor,
                 );
-                if let Some(tile_id) = self.tiles.best_available_with_epoch_fallback_cached(
+                if let Some(tile_id) = self.render.tiles.best_available_with_epoch_fallback_cached(
                     buffer.id,
                     epoch,
                     page_idx,
                     page_bucket,
-                ) && !self.gpu_resident_tiles.contains(&tile_id)
-                    && let Some(cached) = self.tiles.get_cached(&tile_id)
+                ) && !self.render.gpu_resident_tiles.contains(&tile_id)
+                    && let Some(cached) = self.render.tiles.get_cached(&tile_id)
                 {
-                    self.gpu_resident_tiles.insert(tile_id);
+                    self.render.gpu_resident_tiles.insert(tile_id);
                     uploads.push(EngineEffect::UploadTile {
                         tile_id,
                         width: cached.width,
@@ -496,17 +510,19 @@ impl AppState {
                 for page in &row.pages {
                     let page_bucket = quantize_zoom_bucket(
                         self.effective_render_scale(buffer, page.page_idx, layout.scale),
-                        self.scale_factor,
+                        self.flags.scale_factor,
                     );
-                    let Some(tile_id) = self.tiles.best_available_with_epoch_fallback_cached(
-                        buffer.id,
-                        epoch,
-                        page.page_idx,
-                        page_bucket,
-                    ) else {
+                    let Some(tile_id) =
+                        self.render.tiles.best_available_with_epoch_fallback_cached(
+                            buffer.id,
+                            epoch,
+                            page.page_idx,
+                            page_bucket,
+                        )
+                    else {
                         return false;
                     };
-                    if !self.gpu_resident_tiles.contains(&tile_id) {
+                    if !self.render.gpu_resident_tiles.contains(&tile_id) {
                         return false;
                     }
                 }
@@ -534,15 +550,16 @@ mod tests {
         let tile = TileId::new(bid, epoch, 0, 100);
         let rgba: Arc<[u8]> = Arc::from(vec![255u8; 4]);
 
-        app.tiles.accept(tile, 1, 1, rgba, Some(epoch));
-        app.gpu_resident_tiles.insert(tile);
-        app.last_staged_pages
+        app.render.tiles.accept(tile, 1, 1, rgba, Some(epoch));
+        app.render.gpu_resident_tiles.insert(tile);
+        app.render
+            .last_staged_pages
             .insert(pane_id, (bid, epoch, 0, 0, 100));
 
-        app.tiles.evict_page(bid, 0);
+        app.render.tiles.evict_page(bid, 0);
         app.flush_tile_evictions();
 
-        assert!(app.last_staged_pages.is_empty());
-        assert!(!app.gpu_resident_tiles.contains(&tile));
+        assert!(app.render.last_staged_pages.is_empty());
+        assert!(!app.render.gpu_resident_tiles.contains(&tile));
     }
 }

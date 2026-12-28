@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn dict_underline_rects_for_page(&self, pane_id: PaneId, page_idx: u32) -> Vec<[f32; 4]> {
-        let Some(f) = &self.float else {
+        let Some(f) = &self.overlays.float else {
             return Vec::new();
         };
         if f.pane_id != pane_id {
@@ -118,15 +118,15 @@ impl AppState {
         }
         let dismiss_dict_hover = |engine: &mut Self, effs: &mut Vec<EngineEffect>| {
             engine.dict.last_scan = None;
-            if let Some(f) = &mut engine.float
+            if let Some(f) = &mut engine.overlays.float
                 && f.tier == FloatTier::Hover
                 && matches!(f.payload, FloatPayload::Dictionary { .. })
                 && f.pointer_over_link
             {
                 f.pointer_over_link = false;
                 if !f.pointer_over_card {
-                    engine.hover_grace_seq += 1;
-                    f.hover_seq = engine.hover_grace_seq;
+                    engine.overlays.hover_grace_seq += 1;
+                    f.hover_seq = engine.overlays.hover_grace_seq;
                     effs.push(EngineEffect::StartHoverGraceTimer(f.hover_seq));
                 }
             }
@@ -138,6 +138,7 @@ impl AppState {
         }
         // A focused float is never demoted or replaced by a hover scan.
         if self
+            .overlays
             .float
             .as_ref()
             .is_some_and(|f| f.tier == FloatTier::Focused)
@@ -186,14 +187,15 @@ impl AppState {
             self.dict.last_scan.as_ref() == Some(&(buffer_id, page_idx, page_span.clone()));
         if same_span
             && self
+                .overlays
                 .float
                 .as_ref()
                 .is_some_and(|f| matches!(f.payload, FloatPayload::Dictionary { .. }))
         {
-            if let Some(f) = &mut self.float {
+            if let Some(f) = &mut self.overlays.float {
                 f.pointer_over_link = true;
-                self.hover_grace_seq += 1;
-                f.hover_seq = self.hover_grace_seq;
+                self.overlays.hover_grace_seq += 1;
+                f.hover_seq = self.overlays.hover_grace_seq;
             }
             return;
         }
@@ -222,6 +224,7 @@ impl AppState {
         };
 
         let underline_rects = self
+            .caches
             .text_cache
             .get(&page_key)
             .map(|page_text| {
@@ -246,14 +249,14 @@ impl AppState {
             ]);
         let page_underline_rects = underline_rects.into_iter().map(|r| (page_idx, r)).collect();
 
-        self.hover_grace_seq += 1;
-        self.float = Some(FloatSurfaceState {
+        self.overlays.hover_grace_seq += 1;
+        self.overlays.float = Some(FloatSurfaceState {
             pane_id,
             tier: FloatTier::Hover,
             anchor_pane_rect,
             preferred_w: crate::config::constants::DICT_FLOAT_MAX_WIDTH,
             preferred_h: crate::config::constants::DICT_FLOAT_MAX_HEIGHT,
-            hover_seq: self.hover_grace_seq,
+            hover_seq: self.overlays.hover_grace_seq,
             pointer_over_link: true,
             pointer_over_card: false,
             payload: FloatPayload::Dictionary {
@@ -289,13 +292,13 @@ impl AppState {
         result: crate::dict::lookup::LookupResult,
         page_underline_rects: Vec<(u32, [f32; 4])>,
     ) {
-        self.float = Some(FloatSurfaceState {
+        self.overlays.float = Some(FloatSurfaceState {
             pane_id,
             tier: FloatTier::Focused,
             anchor_pane_rect,
             preferred_w: crate::config::constants::DICT_FLOAT_MAX_WIDTH,
             preferred_h: crate::config::constants::DICT_FLOAT_MAX_HEIGHT,
-            hover_seq: self.hover_grace_seq,
+            hover_seq: self.overlays.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,
             payload: FloatPayload::Dictionary {
@@ -312,7 +315,7 @@ impl AppState {
     }
 
     pub(super) fn lookup_selection_dict(&mut self) {
-        let Some(sel) = self.selection.clone() else {
+        let Some(sel) = self.sel_vis.selection.clone() else {
             if let Some(active) = self.active_selection() {
                 self.lookup_manual_dict(&active.text);
                 return;
@@ -412,7 +415,7 @@ impl AppState {
     /// in Caret kind).
     pub(super) fn lookup_visual_dict(&mut self) {
         self.clear_visual_pendings();
-        let Some(vis) = self.visual.clone() else {
+        let Some(vis) = self.sel_vis.visual.clone() else {
             return;
         };
         let buffer_id = vis.buffer_id;
@@ -500,11 +503,11 @@ impl AppState {
     /// Activate a dictionary entry: set it active, scroll it into view, and promote
     /// to focused.
     pub fn activate_dict_entry(&mut self, idx: usize) {
-        let wrap_cols = match &self.float {
+        let wrap_cols = match &self.overlays.float {
             Some(f) => self.dict_wrap_cols_for_float(f),
             None => return,
         };
-        let Some(f) = &mut self.float else {
+        let Some(f) = &mut self.overlays.float else {
             return;
         };
         let FloatPayload::Dictionary {
@@ -747,7 +750,7 @@ impl AppState {
         };
         let pane_id = self.active_pane().id;
         let (vw, vh) = self.active_pane().last_viewport;
-        self.float = Some(FloatSurfaceState {
+        self.overlays.float = Some(FloatSurfaceState {
             tier: FloatTier::Focused,
             pane_id,
             anchor_pane_rect: [vw * 0.5, vh * 0.3, 1.0, 1.0],
@@ -755,7 +758,7 @@ impl AppState {
             preferred_h: 360.0,
             pointer_over_card: false,
             pointer_over_link: false,
-            hover_seq: self.hover_grace_seq,
+            hover_seq: self.overlays.hover_grace_seq,
             payload: FloatPayload::Dictionary {
                 result,
                 scroll_line: 0,

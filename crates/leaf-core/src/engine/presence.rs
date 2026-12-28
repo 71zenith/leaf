@@ -161,7 +161,7 @@ impl AppState {
                 format,
                 pages,
                 is_sequential,
-                window_focused: self.window_focused,
+                window_focused: self.flags.window_focused,
                 ignored,
             },
             now,
@@ -172,7 +172,7 @@ impl AppState {
 
     pub fn on_window_focus_change(&mut self, focused: bool) {
         tracing::trace!(focused, "window focus changed");
-        self.window_focused = focused;
+        self.flags.window_focused = focused;
         let now = self.clock.now();
         let now_unix = self.clock.unix_secs();
         self.analytics

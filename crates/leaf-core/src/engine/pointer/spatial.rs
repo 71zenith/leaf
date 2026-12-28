@@ -8,7 +8,7 @@ impl AppState {
         } else {
             tracing::debug!("entering magnify mode");
             let (viewport_w, viewport_h) = self.active_pane().last_viewport;
-            self.magnify = Some(MagnifyState::centered_in(
+            self.overlays.magnify = Some(MagnifyState::centered_in(
                 viewport_w,
                 viewport_h,
                 cursor_pos.or(self.pointer.last_pane_cursor_pos),
@@ -44,21 +44,21 @@ impl AppState {
             .pointer
             .last_pane_cursor_pos
             .unwrap_or((viewport_w * 0.5, viewport_h * 0.5));
-        if let Some(mag) = &mut self.magnify {
+        if let Some(mag) = &mut self.overlays.magnify {
             mag.move_reticle(dx, dy, viewport_w, viewport_h, last_mouse);
         }
         self.schedule_renders_for_slot(self.active_slot);
     }
 
     pub(in crate::engine) fn resize_magnify(&mut self, dw: f32, dh: f32) {
-        if let Some(mag) = &mut self.magnify {
+        if let Some(mag) = &mut self.overlays.magnify {
             mag.resize_box(dw, dh);
         }
     }
 
     pub fn zoom_magnify(&mut self, zoom_in: bool) {
         let step = self.config.raw.magnify.zoom_step;
-        if let Some(mag) = &mut self.magnify {
+        if let Some(mag) = &mut self.overlays.magnify {
             mag.step_zoom(zoom_in, step);
         }
         self.schedule_renders_for_slot(self.active_slot);
@@ -67,7 +67,7 @@ impl AppState {
     pub(in crate::engine) fn enter_region_select(&mut self, pipe_name: Option<String>) {
         tracing::debug!(pipe = ?pipe_name, "entering region select mode");
         let pane_id = self.active_pane().id;
-        self.region_select = Some(RegionSelectState {
+        self.overlays.region_select = Some(RegionSelectState {
             pipe_name,
             pane_id,
             start_pos: None,
@@ -76,13 +76,13 @@ impl AppState {
     }
 
     pub(super) fn finish_region_select(&mut self, pane_id: PaneId, end_pos: (f32, f32)) {
-        if let Some(reg) = &mut self.region_select
+        if let Some(reg) = &mut self.overlays.region_select
             && reg.pane_id == pane_id
         {
             reg.cur_pos = Some(end_pos);
         }
         let output_override = self.pipe.region_output_override.take();
-        let reg_opt = self.region_select.take();
+        let reg_opt = self.overlays.region_select.take();
         self.exit_submode_to_base();
 
         let Some(reg) = reg_opt else {
@@ -157,7 +157,7 @@ impl AppState {
         let format = buffer.format;
         let mu_idx = buffer.mupdf_page_index(page_idx as usize);
         let epub_cfg = self.config.raw.epub.clone();
-        let passwords = self.passwords.clone();
+        let passwords = self.passwords.store.clone();
         let target_pipe = reg.pipe_name.or_else(|| {
             if self.config.raw.pipes.contains_key("ocr") {
                 Some("ocr".to_owned())

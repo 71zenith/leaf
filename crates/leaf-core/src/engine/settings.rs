@@ -77,9 +77,19 @@ impl AppState {
                 .to_owned(),
             ),
             row(None, "smooth", "Smooth scroll", on_off(view.smooth_scroll)),
-            row(None, "auto_scroll", "Auto-scroll", on_off(self.auto_scroll)),
-            row(None, "crop", "Crop margins", on_off(self.crop_margins)),
-            row(None, "zen", "Zen mode", on_off(self.zen_mode)),
+            row(
+                None,
+                "auto_scroll",
+                "Auto-scroll",
+                on_off(self.flags.auto_scroll),
+            ),
+            row(
+                None,
+                "crop",
+                "Crop margins",
+                on_off(self.flags.crop_margins),
+            ),
+            row(None, "zen", "Zen mode", on_off(self.flags.zen_mode)),
             row(
                 None,
                 "highlight_color",
@@ -140,7 +150,7 @@ impl AppState {
             crate::config::SearchCaseMode::Sensitive => "case",
             crate::config::SearchCaseMode::Insensitive => "nocase",
         };
-        if self.search_whole_word {
+        if self.sel_vis.search_whole_word {
             format!("[{case}] [word]")
         } else {
             format!("[{case}]")
@@ -165,17 +175,17 @@ impl AppState {
 
     pub fn toggle_settings_menu(&mut self) {
         let is_menu = matches!(
-            self.float.as_ref().map(|f| &f.payload),
+            self.overlays.float.as_ref().map(|f| &f.payload),
             Some(FloatPayload::SettingsMenu { .. })
         );
         if is_menu {
             tracing::debug!("closing settings menu");
-            self.float = None;
+            self.overlays.float = None;
             return;
         }
         // Tier discipline: don't open over the exclusive picker or a keyboard
         // submode, and don't silently destroy a sticky focused float.
-        if self.picker.is_some() {
+        if self.overlays.picker.is_some() {
             tracing::trace!("settings menu open blocked: picker active");
             return;
         }
@@ -193,6 +203,7 @@ impl AppState {
             return;
         }
         if self
+            .overlays
             .float
             .as_ref()
             .is_some_and(|f| f.tier == FloatTier::Focused && !f.dismiss_on_unhandled())
@@ -204,7 +215,7 @@ impl AppState {
         let pane = self.active_pane().clone();
         let (viewport_w, _viewport_h) = pane.last_viewport;
         let settings_w = crate::config::constants::FLOAT_SETTINGS_WIDTH;
-        self.float = Some(FloatSurfaceState {
+        self.overlays.float = Some(FloatSurfaceState {
             pane_id: pane.id,
             tier: FloatTier::Focused,
             // Card top lands at pane-local y=14 (anchor -12 + height 20 + gap 6),
@@ -217,7 +228,7 @@ impl AppState {
             ],
             preferred_w: settings_w,
             preferred_h: crate::config::constants::FLOAT_SETTINGS_HEIGHT,
-            hover_seq: self.hover_grace_seq,
+            hover_seq: self.overlays.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,
             payload: self.settings_menu_payload(),
@@ -225,7 +236,7 @@ impl AppState {
     }
 
     pub(super) fn refresh_settings_menu(&mut self) {
-        let prior_selected = match self.float.as_ref().map(|f| &f.payload) {
+        let prior_selected = match self.overlays.float.as_ref().map(|f| &f.payload) {
             Some(FloatPayload::SettingsMenu { selected, .. }) => Some(*selected),
             _ => None,
         };
@@ -234,7 +245,7 @@ impl AppState {
             if let FloatPayload::SettingsMenu { selected, .. } = &mut payload {
                 *selected = prior_selected.unwrap_or(0);
             }
-            if let Some(f) = &mut self.float {
+            if let Some(f) = &mut self.overlays.float {
                 f.payload = payload;
             }
         }

@@ -109,9 +109,9 @@ impl AppState {
                 duration_sec: elapsed,
                 pages_read: pages as u32,
             };
-            self.session_history.insert(0, rec.clone());
-            if self.session_history.len() > 5000 {
-                self.session_history.truncate(5000);
+            self.user.session_history.insert(0, rec.clone());
+            if self.user.session_history.len() > 5000 {
+                self.user.session_history.truncate(5000);
             }
             if let Some(store) = &self.store {
                 store.record_session(rec);
@@ -178,7 +178,7 @@ impl AppState {
         self.reading_session
             .as_ref()
             .is_some_and(|s| s.paused_at.is_none())
-            || self.tts.sleep_deadline.is_some()
+            || self.tts.state.sleep_deadline.is_some()
     }
 
     pub fn session_status_label(&self) -> Option<String> {
@@ -255,8 +255,13 @@ impl AppState {
             });
         }
 
-        let hist_secs: u64 = self.session_history.iter().map(|s| s.duration_sec).sum();
-        let hist_pages: u32 = self.session_history.iter().map(|s| s.pages_read).sum();
+        let hist_secs: u64 = self
+            .user
+            .session_history
+            .iter()
+            .map(|s| s.duration_sec)
+            .sum();
+        let hist_pages: u32 = self.user.session_history.iter().map(|s| s.pages_read).sum();
         let total_secs = hist_secs + cur_secs;
         let total_pages = hist_pages + cur_pages;
         let avg_pace = if total_secs >= 60 && total_pages > 0 {
@@ -272,7 +277,7 @@ impl AppState {
             rows: vec![
                 (
                     "Sessions".to_owned(),
-                    (self.session_history.len() + usize::from(self.reading_session.is_some()))
+                    (self.user.session_history.len() + usize::from(self.reading_session.is_some()))
                         .to_string(),
                 ),
                 (
@@ -284,8 +289,9 @@ impl AppState {
             ],
         });
 
-        if !self.session_history.is_empty() {
+        if !self.user.session_history.is_empty() {
             let rows = self
+                .user
                 .session_history
                 .iter()
                 .take(6)
@@ -307,7 +313,7 @@ impl AppState {
         let (vw, vh) = pane.last_viewport;
         let preferred_w = 360.0;
         let preferred_h = 360.0;
-        self.float = Some(FloatSurfaceState {
+        self.overlays.float = Some(FloatSurfaceState {
             pane_id: pane.id,
             tier: FloatTier::Focused,
             anchor_pane_rect: [
@@ -318,7 +324,7 @@ impl AppState {
             ],
             preferred_w,
             preferred_h,
-            hover_seq: self.hover_grace_seq,
+            hover_seq: self.overlays.hover_grace_seq,
             pointer_over_link: false,
             pointer_over_card: false,
             payload: FloatPayload::StatsCard {

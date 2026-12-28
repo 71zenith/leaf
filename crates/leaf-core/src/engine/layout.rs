@@ -42,7 +42,7 @@ impl AppState {
         let rects = self.layout.pane_rects(
             content_bounds,
             crate::pane::SplitMetrics {
-                scale_factor: self.scale_factor,
+                scale_factor: self.flags.scale_factor,
             },
         );
         let pane_info: Vec<(PaneId, bool)> = self
@@ -63,7 +63,12 @@ impl AppState {
                 if is_library {
                     self.request_visible_covers_for_pane_id(id);
                 }
-                if self.page_map.as_ref().is_some_and(|m| m.pane_id == id) {
+                if self
+                    .overlays
+                    .page_map
+                    .as_ref()
+                    .is_some_and(|m| m.pane_id == id)
+                {
                     self.on_page_map_viewport_resized(id);
                 }
             }

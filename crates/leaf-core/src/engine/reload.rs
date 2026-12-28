@@ -38,52 +38,56 @@ impl AppState {
         // Stale-epoch tiles are not bulk-evicted: they are the zero-flicker fallback until replaced.
         self.prune_inactive_main_docs();
         if self
+            .sel_vis
             .selection
             .as_ref()
             .is_some_and(|s| s.version.buffer_id == buffer_id && s.version.epoch != new_epoch)
         {
-            self.selection = None;
+            self.sel_vis.selection = None;
         }
         // Visual/hints carry no epoch: drop them so stale indices/rects cannot act on new content.
         if self
+            .sel_vis
             .visual
             .as_ref()
             .is_some_and(|v| v.buffer_id == buffer_id)
         {
-            self.visual = None;
+            self.sel_vis.visual = None;
         }
         if self
+            .sel_vis
             .visual_last
             .as_ref()
             .is_some_and(|v| v.buffer_id == buffer_id)
         {
-            self.visual_last = None;
+            self.sel_vis.visual_last = None;
         }
         if self
+            .overlays
             .page_map
             .as_ref()
             .is_some_and(|m| m.buffer_id == buffer_id)
         {
-            self.page_map = None;
+            self.overlays.page_map = None;
         }
-        if self.link_hints.as_ref().is_some_and(|h| {
+        if self.overlays.link_hints.as_ref().is_some_and(|h| {
             h.items
                 .first()
                 .is_some_and(|i| i.version.buffer_id == buffer_id && i.version.epoch != new_epoch)
         }) {
-            self.link_hints = None;
+            self.overlays.link_hints = None;
         }
-        if self.float.as_ref().is_some_and(|f| {
+        if self.overlays.float.as_ref().is_some_and(|f| {
             (matches!(f.payload, FloatPayload::Dictionary { .. })
                 && self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(buffer_id))
                 || matches!(f.payload, FloatPayload::PdfLinkPeek { buffer_id: b, .. } if b == buffer_id)
         }) {
-            self.float = None;
+            self.overlays.float = None;
         }
         self.dict.clear_buffer(buffer_id);
         self.pointer.hovered_link = None;
         if self.active_pane().buffer_id == Some(buffer_id)
-            || self.search.buffer_id == Some(buffer_id)
+            || self.search.state.buffer_id == Some(buffer_id)
         {
             // Hits/rects are epoch-specific: clear when the reloaded buffer is searched,
             // whichever pane is active (in-flight batches also die on the epoch check).
@@ -193,12 +197,13 @@ impl AppState {
                 })
                 .collect();
 
-            match open_mupdf_document(&path, &epub_cfg, &self.passwords) {
+            match open_mupdf_document(&path, &epub_cfg, &self.passwords.store) {
                 Ok((doc, snapshot)) => {
                     tracing::info!(?buffer_id, path = %path.display(), pages = snapshot.page_sizes.len(), "EPUB reflowed");
                     if let Some(new_epoch) = self.buffers.apply_reload_snapshot(buffer_id, snapshot)
                     {
-                        self.main_docs
+                        self.caches
+                            .main_docs
                             .insert(BufferVersion::new(buffer_id, new_epoch), doc);
                         self.finish_buffer_reload(buffer_id, new_epoch, old_count, &saved_anchors);
                     }
@@ -219,14 +224,18 @@ impl AppState {
             ?new_epoch,
             "pruning stale buffer version caches"
         );
-        self.render_tracker.prune_reload(buffer_id, new_epoch);
-        self.text_cache
+        self.render.tracker.prune_reload(buffer_id, new_epoch);
+        self.caches
+            .text_cache
             .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
-        self.image_cache
+        self.caches
+            .image_cache
             .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
-        self.link_cache
+        self.caches
+            .link_cache
             .retain(|key, _| version_survives_reload(&key.version, buffer_id, new_epoch));
-        self.main_docs
+        self.caches
+            .main_docs
             .retain(|v, _| version_survives_reload(v, buffer_id, new_epoch));
     }
 }

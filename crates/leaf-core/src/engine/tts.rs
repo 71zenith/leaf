@@ -18,11 +18,11 @@ pub(super) struct TtsState {
 impl AppState {
     /// Inject a fake `TtsBackend` (test seam).
     pub fn set_tts_backend(&mut self, backend: Arc<dyn TtsBackend>) {
-        self.tts_backend = backend;
+        self.tts.backend = backend;
     }
 
     pub fn tts_playback_state(&self) -> TtsPlaybackState {
-        self.tts.playback
+        self.tts.state.playback
     }
 
     pub fn tts_set_speed(&mut self, speed: f32) {
@@ -34,20 +34,20 @@ impl AppState {
     pub fn tts_set_volume(&mut self, volume: f32) {
         let clamped = ((volume.clamp(0.0, 2.0) * 10.0).round() / 10.0).clamp(0.0, 2.0);
         self.config.raw.tts.volume = clamped;
-        self.tts_backend.set_volume(clamped);
+        self.tts.backend.set_volume(clamped);
         self.refresh_settings_menu();
     }
 
     pub fn tts_status_label(&self) -> Option<String> {
-        let mut label = match self.tts.playback {
+        let mut label = match self.tts.state.playback {
             TtsPlaybackState::Stopped => return None,
             TtsPlaybackState::Playing => {
-                let total = self.tts.sentences.len();
+                let total = self.tts.state.sentences.len();
                 if total > 0 {
                     format!(
                         "TTS {:.1}x {}/{}",
                         self.config.raw.tts.speed,
-                        self.tts.sentence_idx + 1,
+                        self.tts.state.sentence_idx + 1,
                         total
                     )
                 } else {
@@ -56,10 +56,10 @@ impl AppState {
             }
             TtsPlaybackState::Paused => "TTS PAUSED".to_owned(),
         };
-        if self.tts.stop_at_chapter_end {
+        if self.tts.state.stop_at_chapter_end {
             label.push_str(" · CH");
         }
-        if let Some(deadline) = self.tts.sleep_deadline {
+        if let Some(deadline) = self.tts.state.sleep_deadline {
             let now = self.clock.now();
             if deadline > now {
                 let mins = deadline.duration_since(now).as_secs().div_ceil(60);
@@ -70,12 +70,12 @@ impl AppState {
     }
 
     pub fn tts_stop_at_chapter_end(&self) -> bool {
-        self.tts.stop_at_chapter_end
+        self.tts.state.stop_at_chapter_end
     }
 
     pub fn tts_toggle_chapter_stop(&mut self) {
-        self.tts.stop_at_chapter_end = !self.tts.stop_at_chapter_end;
-        let on = self.tts.stop_at_chapter_end;
+        self.tts.state.stop_at_chapter_end = !self.tts.state.stop_at_chapter_end;
+        let on = self.tts.state.stop_at_chapter_end;
         self.toast_info("TTS end-of-chapter stop", if on { "ON" } else { "OFF" });
     }
 
@@ -83,27 +83,27 @@ impl AppState {
     pub fn tts_set_sleep_minutes(&mut self, minutes: u64) {
         if minutes == 0 {
             tracing::info!("TTS sleep timer cleared");
-            self.tts.sleep_deadline = None;
+            self.tts.state.sleep_deadline = None;
             self.toast_info("TTS sleep timer", "Cleared");
             return;
         }
         let deadline =
             self.clock.now() + std::time::Duration::from_secs(minutes.saturating_mul(60));
-        self.tts.sleep_deadline = Some(deadline);
+        self.tts.state.sleep_deadline = Some(deadline);
         tracing::info!(minutes, "TTS sleep timer armed");
         self.toast_info("TTS sleep timer", format!("Stopping in {minutes}m"));
     }
 
     /// Stop TTS if the sleep timer deadline has elapsed.
     pub fn tts_check_sleep_timer(&mut self) -> bool {
-        if self.tts.playback == TtsPlaybackState::Stopped {
+        if self.tts.state.playback == TtsPlaybackState::Stopped {
             return false;
         }
-        if let Some(deadline) = self.tts.sleep_deadline
+        if let Some(deadline) = self.tts.state.sleep_deadline
             && self.clock.now() >= deadline
         {
             tracing::info!("TTS sleep timer elapsed; stopping playback");
-            self.tts.sleep_deadline = None;
+            self.tts.state.sleep_deadline = None;
             self.tts_stop();
             self.toast_info("TTS sleep timer", "Playback stopped");
             return true;
@@ -140,11 +140,11 @@ impl AppState {
             return;
         }
         let idx = (saved_idx as usize).min(sentences.len() - 1);
-        self.tts.buffer_id = Some(buffer_id);
-        self.tts.page_idx = saved_page;
-        self.tts.sentence_idx = idx;
-        self.tts.sentences = sentences;
-        self.tts.one_shot = false;
+        self.tts.state.buffer_id = Some(buffer_id);
+        self.tts.state.page_idx = saved_page;
+        self.tts.state.sentence_idx = idx;
+        self.tts.state.sentences = sentences;
+        self.tts.state.one_shot = false;
         self.tts_start_current();
     }
 
@@ -242,17 +242,17 @@ impl AppState {
 
     /// Normalized line-union highlight rects for the spoken sentence on `page_key`.
     pub fn tts_highlight_rects(&self, page_key: &crate::buffer::PageKey) -> Vec<[f32; 4]> {
-        if self.tts.playback == TtsPlaybackState::Stopped
-            || self.tts.one_shot
-            || self.tts.buffer_id != Some(page_key.version.buffer_id)
-            || self.tts.page_idx != page_key.page
+        if self.tts.state.playback == TtsPlaybackState::Stopped
+            || self.tts.state.one_shot
+            || self.tts.state.buffer_id != Some(page_key.version.buffer_id)
+            || self.tts.state.page_idx != page_key.page
         {
             return Vec::new();
         }
-        let Some(sentence) = self.tts.sentences.get(self.tts.sentence_idx) else {
+        let Some(sentence) = self.tts.state.sentences.get(self.tts.state.sentence_idx) else {
             return Vec::new();
         };
-        let Some(text) = self.text_cache.peek(page_key) else {
+        let Some(text) = self.caches.text_cache.peek(page_key) else {
             return Vec::new();
         };
         let (start, end) = (
@@ -294,7 +294,13 @@ impl AppState {
 
     fn tts_lookahead_spoken(&mut self, buffer_id: BufferId, max_count: usize) -> Vec<String> {
         let mut out = Vec::with_capacity(max_count);
-        for next in self.tts.sentences.iter().skip(self.tts.sentence_idx + 1) {
+        for next in self
+            .tts
+            .state
+            .sentences
+            .iter()
+            .skip(self.tts.state.sentence_idx + 1)
+        {
             if out.len() >= max_count {
                 return out;
             }
@@ -303,12 +309,12 @@ impl AppState {
                 out.push(spoken);
             }
         }
-        if self.tts.one_shot || out.len() >= max_count {
+        if self.tts.state.one_shot || out.len() >= max_count {
             return out;
         }
         let (page_count, next_chapter_page) = match self.buffers.get(buffer_id) {
             Some(buf) => {
-                let cur = self.tts.page_idx;
+                let cur = self.tts.state.page_idx;
                 let ch = buf
                     .toc
                     .iter()
@@ -319,9 +325,9 @@ impl AppState {
             }
             None => return out,
         };
-        let mut next_page = self.tts.page_idx as usize + 1;
+        let mut next_page = self.tts.state.page_idx as usize + 1;
         while next_page < page_count && out.len() < max_count {
-            if self.tts.stop_at_chapter_end
+            if self.tts.state.stop_at_chapter_end
                 && let Some(ch_page) = next_chapter_page
                 && next_page as u32 >= ch_page
             {
@@ -343,12 +349,18 @@ impl AppState {
     }
 
     fn tts_start_current(&mut self) {
-        let Some(buffer_id) = self.tts.buffer_id else {
+        let Some(buffer_id) = self.tts.state.buffer_id else {
             return;
         };
         // Skip symbol-only/empty normalized sentences iteratively to avoid unbounded recursion.
         let (sentence, spoken_text) = loop {
-            let Some(s) = self.tts.sentences.get(self.tts.sentence_idx).cloned() else {
+            let Some(s) = self
+                .tts
+                .state
+                .sentences
+                .get(self.tts.state.sentence_idx)
+                .cloned()
+            else {
                 self.tts_stop();
                 return;
             };
@@ -356,22 +368,22 @@ impl AppState {
             if !spoken.is_empty() {
                 break (s, spoken);
             }
-            if self.tts.sentence_idx + 1 < self.tts.sentences.len() {
-                self.tts.sentence_idx += 1;
+            if self.tts.state.sentence_idx + 1 < self.tts.state.sentences.len() {
+                self.tts.state.sentence_idx += 1;
             } else {
                 self.tts_stop();
                 return;
             }
         };
-        self.tts.seq = self.tts.seq.wrapping_add(1).max(1);
-        let seq = self.tts.seq;
-        self.tts.playback = TtsPlaybackState::Playing;
+        self.tts.state.seq = self.tts.state.seq.wrapping_add(1).max(1);
+        let seq = self.tts.state.seq;
+        self.tts.state.playback = TtsPlaybackState::Playing;
         let voice = self.config.raw.tts.voice.clone();
         let speed = self.config.raw.tts.speed;
         let model_dir = self.tts_model_dir();
-        if !self.tts.one_shot && self.active_pane().buffer_id == Some(buffer_id) {
+        if !self.tts.state.one_shot && self.active_pane().buffer_id == Some(buffer_id) {
             self.active_pane_mut().overrides.tts_pos =
-                Some((sentence.page_idx, self.tts.sentence_idx as u32));
+                Some((sentence.page_idx, self.tts.state.sentence_idx as u32));
             self.persist_pane_doc_state(self.active_slot);
         }
         if self.config.raw.tts.auto_scroll
@@ -380,20 +392,24 @@ impl AppState {
         {
             self.jump_to_page(self.active_slot, sentence.page_idx, 0.0, false);
         }
-        self.tts_backend.set_volume(self.config.raw.tts.volume);
-        self.tts_backend
+        self.tts.backend.set_volume(self.config.raw.tts.volume);
+        self.tts
+            .backend
             .set_pause_ms(crate::config::constants::TTS_PAUSE_MS);
-        self.tts_backend
+        self.tts
+            .backend
             .set_prefetch_cap(crate::config::constants::TTS_PREFETCH_SENTENCES);
-        tracing::info!(?buffer_id, page = sentence.page_idx + 1, sentence_idx = self.tts.sentence_idx, seq, voice = %voice, speed, text_len = spoken_text.len(), "starting TTS sentence playback");
-        self.tts_backend
+        tracing::info!(?buffer_id, page = sentence.page_idx + 1, sentence_idx = self.tts.state.sentence_idx, seq, voice = %voice, speed, text_len = spoken_text.len(), "starting TTS sentence playback");
+        self.tts
+            .backend
             .start_sentence(seq, spoken_text, voice.clone(), speed, model_dir.clone());
         // Pre-synthesize lookahead sentences (including across page boundaries)
         // so playback stays seamless.
         for next_text in
             self.tts_lookahead_spoken(buffer_id, crate::config::constants::TTS_PREFETCH_SENTENCES)
         {
-            self.tts_backend
+            self.tts
+                .backend
                 .prefetch_sentence(next_text, voice.clone(), model_dir.clone());
         }
     }
@@ -404,19 +420,19 @@ impl AppState {
         if !self.require_tts_enabled() {
             return;
         }
-        match self.tts.playback {
+        match self.tts.state.playback {
             TtsPlaybackState::Playing => {
                 tracing::debug!("TTS paused");
-                self.tts.playback = TtsPlaybackState::Paused;
-                self.tts_backend.set_paused(true);
+                self.tts.state.playback = TtsPlaybackState::Paused;
+                self.tts.backend.set_paused(true);
             }
             TtsPlaybackState::Paused => {
                 tracing::debug!("TTS resumed");
-                self.tts.playback = TtsPlaybackState::Playing;
-                if std::mem::take(&mut self.tts.pending_advance_on_resume) {
+                self.tts.state.playback = TtsPlaybackState::Playing;
+                if std::mem::take(&mut self.tts.state.pending_advance_on_resume) {
                     self.tts_step_sentence(true);
                 } else {
-                    self.tts_backend.set_paused(false);
+                    self.tts.backend.set_paused(false);
                 }
             }
             TtsPlaybackState::Stopped => {
@@ -424,11 +440,11 @@ impl AppState {
                     self.toast_warn("No document", "Open a document first");
                     return;
                 };
-                let (page_idx, start_char) = if let Some(v) = &self.visual
+                let (page_idx, start_char) = if let Some(v) = &self.sel_vis.visual
                     && v.buffer_id == buffer_id
                 {
                     (v.cursor.page, Some(v.cursor.idx))
-                } else if let Some(sel) = &self.selection
+                } else if let Some(sel) = &self.sel_vis.selection
                     && sel.version.buffer_id == buffer_id
                 {
                     let ((p, idx), _) = sel.ordered();
@@ -454,11 +470,11 @@ impl AppState {
                     .and_then(|c| sentences.iter().position(|s| s.char_range.end > c))
                     .or(saved_idx)
                     .unwrap_or(0);
-                self.tts.buffer_id = Some(buffer_id);
-                self.tts.page_idx = page_idx;
-                self.tts.sentence_idx = sentence_idx;
-                self.tts.sentences = sentences;
-                self.tts.one_shot = false;
+                self.tts.state.buffer_id = Some(buffer_id);
+                self.tts.state.page_idx = page_idx;
+                self.tts.state.sentence_idx = sentence_idx;
+                self.tts.state.sentences = sentences;
+                self.tts.state.one_shot = false;
                 self.tts_start_current();
             }
         }
@@ -483,31 +499,31 @@ impl AppState {
         if sentences.is_empty() {
             return;
         }
-        self.tts.buffer_id = Some(buffer_id);
-        self.tts.page_idx = page_idx;
-        self.tts.sentence_idx = 0;
-        self.tts.sentences = sentences;
-        self.tts.one_shot = true;
+        self.tts.state.buffer_id = Some(buffer_id);
+        self.tts.state.page_idx = page_idx;
+        self.tts.state.sentence_idx = 0;
+        self.tts.state.sentences = sentences;
+        self.tts.state.one_shot = true;
         self.exit_visual();
-        self.selection = None;
+        self.sel_vis.selection = None;
         self.refresh_selection_or_search_flag();
         self.tts_start_current();
     }
 
     pub fn tts_stop(&mut self) {
-        if self.tts.playback != TtsPlaybackState::Stopped {
-            tracing::info!(seq = self.tts.seq, "TTS stopped");
-            self.tts.playback = TtsPlaybackState::Stopped;
-            self.tts.buffer_id = None;
-            self.tts.sentences.clear();
-            self.tts.sentence_idx = 0;
-            self.tts.seq = self.tts.seq.wrapping_add(1);
-            self.tts_backend.stop();
+        if self.tts.state.playback != TtsPlaybackState::Stopped {
+            tracing::info!(seq = self.tts.state.seq, "TTS stopped");
+            self.tts.state.playback = TtsPlaybackState::Stopped;
+            self.tts.state.buffer_id = None;
+            self.tts.state.sentences.clear();
+            self.tts.state.sentence_idx = 0;
+            self.tts.state.seq = self.tts.state.seq.wrapping_add(1);
+            self.tts.backend.stop();
         }
     }
 
     pub(super) fn tts_stop_if_buffer(&mut self, buffer_id: BufferId) {
-        if self.tts.buffer_id == Some(buffer_id) {
+        if self.tts.state.buffer_id == Some(buffer_id) {
             self.tts_stop();
         }
     }
@@ -520,14 +536,16 @@ impl AppState {
         page_idx: u32,
         char_idx: usize,
     ) -> bool {
-        if self.tts.playback == TtsPlaybackState::Stopped || self.tts.buffer_id != Some(buffer_id) {
+        if self.tts.state.playback == TtsPlaybackState::Stopped
+            || self.tts.state.buffer_id != Some(buffer_id)
+        {
             return false;
         }
-        let sentences = if !self.tts.one_shot
-            && self.tts.page_idx == page_idx
-            && !self.tts.sentences.is_empty()
+        let sentences = if !self.tts.state.one_shot
+            && self.tts.state.page_idx == page_idx
+            && !self.tts.state.sentences.is_empty()
         {
-            self.tts.sentences.clone()
+            self.tts.state.sentences.clone()
         } else {
             self.load_tts_sentences(buffer_id, page_idx)
         };
@@ -538,29 +556,30 @@ impl AppState {
             .iter()
             .position(|s| char_idx < s.char_range.end)
             .unwrap_or(sentences.len() - 1);
-        self.tts.page_idx = page_idx;
-        self.tts.sentences = sentences;
-        self.tts.sentence_idx = target_idx;
-        self.tts.one_shot = false;
+        self.tts.state.page_idx = page_idx;
+        self.tts.state.sentences = sentences;
+        self.tts.state.sentence_idx = target_idx;
+        self.tts.state.one_shot = false;
         self.tts_start_current();
         true
     }
 
     /// Skip forward or backward to the next/previous paragraph (`block_idx` change).
     pub fn tts_step_paragraph(&mut self, forward: bool) {
-        if self.tts.playback == TtsPlaybackState::Stopped {
+        if self.tts.state.playback == TtsPlaybackState::Stopped {
             return;
         }
-        let Some(buffer_id) = self.tts.buffer_id else {
+        let Some(buffer_id) = self.tts.state.buffer_id else {
             self.tts_stop();
             return;
         };
         let cur_start = self
             .tts
+            .state
             .sentences
-            .get(self.tts.sentence_idx)
+            .get(self.tts.state.sentence_idx)
             .map(|s| s.char_range.start);
-        let text_arc = self.ensure_page_text_arc(buffer_id, self.tts.page_idx);
+        let text_arc = self.ensure_page_text_arc(buffer_id, self.tts.state.page_idx);
         let cur_block = cur_start.and_then(|start| {
             text_arc
                 .as_ref()
@@ -568,35 +587,35 @@ impl AppState {
         });
         if let (Some(cur_block), Some(text)) = (cur_block, text_arc) {
             if forward {
-                if let Some(next_idx) = ((self.tts.sentence_idx + 1)..self.tts.sentences.len())
-                    .find(|&i| {
+                if let Some(next_idx) =
+                    ((self.tts.state.sentence_idx + 1)..self.tts.state.sentences.len()).find(|&i| {
                         text.chars
-                            .get(self.tts.sentences[i].char_range.start)
+                            .get(self.tts.state.sentences[i].char_range.start)
                             .is_some_and(|c| c.block_idx != cur_block)
                     })
                 {
-                    self.tts.sentence_idx = next_idx;
+                    self.tts.state.sentence_idx = next_idx;
                     self.tts_start_current();
                     return;
                 }
-            } else if let Some(prev_idx) = (0..self.tts.sentence_idx).rev().find(|&i| {
+            } else if let Some(prev_idx) = (0..self.tts.state.sentence_idx).rev().find(|&i| {
                 text.chars
-                    .get(self.tts.sentences[i].char_range.start)
+                    .get(self.tts.state.sentences[i].char_range.start)
                     .is_some_and(|c| c.block_idx != cur_block)
             }) {
                 // Land on the first sentence of that previous paragraph.
                 let target_block =
-                    text.chars[self.tts.sentences[prev_idx].char_range.start].block_idx;
+                    text.chars[self.tts.state.sentences[prev_idx].char_range.start].block_idx;
                 let para_start = (0..=prev_idx)
                     .rev()
                     .take_while(|&i| {
                         text.chars
-                            .get(self.tts.sentences[i].char_range.start)
+                            .get(self.tts.state.sentences[i].char_range.start)
                             .is_some_and(|c| c.block_idx == target_block)
                     })
                     .last()
                     .unwrap_or(prev_idx);
-                self.tts.sentence_idx = para_start;
+                self.tts.state.sentence_idx = para_start;
                 self.tts_start_current();
                 return;
             }
@@ -606,26 +625,26 @@ impl AppState {
     }
 
     pub fn tts_step_sentence(&mut self, forward: bool) {
-        if self.tts.playback == TtsPlaybackState::Stopped {
+        if self.tts.state.playback == TtsPlaybackState::Stopped {
             return;
         }
-        let Some(buffer_id) = self.tts.buffer_id else {
+        let Some(buffer_id) = self.tts.state.buffer_id else {
             self.tts_stop();
             return;
         };
         if forward {
-            if self.tts.sentence_idx + 1 < self.tts.sentences.len() {
-                self.tts.sentence_idx += 1;
+            if self.tts.state.sentence_idx + 1 < self.tts.state.sentences.len() {
+                self.tts.state.sentence_idx += 1;
                 self.tts_start_current();
                 return;
             }
-            if self.tts.one_shot {
+            if self.tts.state.one_shot {
                 self.tts_stop();
                 return;
             }
             let (page_count, next_chapter_page) = match self.buffers.get(buffer_id) {
                 Some(buf) => {
-                    let cur = self.tts.page_idx;
+                    let cur = self.tts.state.page_idx;
                     let ch = buf
                         .toc
                         .iter()
@@ -639,9 +658,9 @@ impl AppState {
                     return;
                 }
             };
-            let mut next_page = self.tts.page_idx as usize + 1;
+            let mut next_page = self.tts.state.page_idx as usize + 1;
             while next_page < page_count {
-                if self.tts.stop_at_chapter_end
+                if self.tts.state.stop_at_chapter_end
                     && let Some(ch_page) = next_chapter_page
                     && next_page as u32 >= ch_page
                 {
@@ -651,9 +670,9 @@ impl AppState {
                 }
                 let sents = self.load_tts_sentences(buffer_id, next_page as u32);
                 if !sents.is_empty() {
-                    self.tts.page_idx = next_page as u32;
-                    self.tts.sentences = sents;
-                    self.tts.sentence_idx = 0;
+                    self.tts.state.page_idx = next_page as u32;
+                    self.tts.state.sentences = sents;
+                    self.tts.state.sentence_idx = 0;
                     self.tts_start_current();
                     return;
                 }
@@ -661,21 +680,21 @@ impl AppState {
             }
             self.tts_stop();
         } else {
-            if self.tts.sentence_idx > 0 {
-                self.tts.sentence_idx -= 1;
+            if self.tts.state.sentence_idx > 0 {
+                self.tts.state.sentence_idx -= 1;
                 self.tts_start_current();
                 return;
             }
-            if self.tts.one_shot {
+            if self.tts.state.one_shot {
                 return;
             }
-            let mut prev_page = self.tts.page_idx as isize - 1;
+            let mut prev_page = self.tts.state.page_idx as isize - 1;
             while prev_page >= 0 {
                 let sents = self.load_tts_sentences(buffer_id, prev_page as u32);
                 if !sents.is_empty() {
-                    self.tts.page_idx = prev_page as u32;
-                    self.tts.sentence_idx = sents.len() - 1;
-                    self.tts.sentences = sents;
+                    self.tts.state.page_idx = prev_page as u32;
+                    self.tts.state.sentence_idx = sents.len() - 1;
+                    self.tts.state.sentences = sents;
                     self.tts_start_current();
                     return;
                 }
@@ -689,7 +708,7 @@ impl AppState {
         let clamped = next.clamp(0.5, 2.0);
         self.config.raw.tts.speed = clamped;
         self.toast_info("TTS speed", format!("{clamped:.1}x"));
-        if self.tts.playback == TtsPlaybackState::Playing {
+        if self.tts.state.playback == TtsPlaybackState::Playing {
             self.tts_start_current();
         }
     }
@@ -698,7 +717,7 @@ impl AppState {
         let next = ((self.config.raw.tts.volume + delta) * 10.0).round() / 10.0;
         let clamped = next.clamp(0.0, 2.0);
         self.config.raw.tts.volume = clamped;
-        self.tts_backend.set_volume(clamped);
+        self.tts.backend.set_volume(clamped);
         self.toast_info(
             "TTS volume",
             format!("{}%", (clamped * 100.0).round() as u32),
@@ -708,7 +727,7 @@ impl AppState {
     pub(super) fn tts_set_voice(&mut self, voice: String) {
         self.config.raw.tts.voice = voice.clone();
         self.toast_info("TTS voice", voice);
-        if self.tts.playback == TtsPlaybackState::Playing {
+        if self.tts.state.playback == TtsPlaybackState::Playing {
             self.tts_start_current();
         }
     }
@@ -720,45 +739,48 @@ impl AppState {
                 page_idx,
                 sentence_idx,
             } => {
-                if seq == self.tts.seq {
+                if seq == self.tts.state.seq {
                     tracing::debug!(
                         seq,
                         page = page_idx + 1,
                         sentence_idx,
                         "TTS sentence started"
                     );
-                    self.tts.page_idx = page_idx;
-                    self.tts.sentence_idx = sentence_idx;
-                    self.tts.playback = TtsPlaybackState::Playing;
+                    self.tts.state.page_idx = page_idx;
+                    self.tts.state.sentence_idx = sentence_idx;
+                    self.tts.state.playback = TtsPlaybackState::Playing;
                 } else {
                     tracing::debug!(
                         seq,
-                        current_seq = self.tts.seq,
+                        current_seq = self.tts.state.seq,
                         "dropping stale TTS SentenceStarted event"
                     );
                 }
             }
             TtsEvent::SentenceFinished { seq } => {
-                if seq == self.tts.seq && self.tts.playback == TtsPlaybackState::Playing {
+                if seq == self.tts.state.seq && self.tts.state.playback == TtsPlaybackState::Playing
+                {
                     tracing::trace!(seq, "TTS sentence finished");
                     if self.tts_check_sleep_timer() {
                         return;
                     }
                     self.tts_step_sentence(true);
-                } else if seq == self.tts.seq && self.tts.playback == TtsPlaybackState::Paused {
+                } else if seq == self.tts.state.seq
+                    && self.tts.state.playback == TtsPlaybackState::Paused
+                {
                     // Sentence finished while paused; advance immediately on resume.
-                    self.tts.pending_advance_on_resume = true;
+                    self.tts.state.pending_advance_on_resume = true;
                 } else {
-                    tracing::debug!(seq, current_seq = self.tts.seq, state = ?self.tts.playback, "dropping stale TTS SentenceFinished event");
+                    tracing::debug!(seq, current_seq = self.tts.state.seq, state = ?self.tts.state.playback, "dropping stale TTS SentenceFinished event");
                 }
             }
             TtsEvent::Error { seq, message } => {
-                if seq == self.tts.seq {
+                if seq == self.tts.state.seq {
                     tracing::error!(seq, error = %message, "TTS playback error");
                     self.tts_stop();
                     self.toast_error("TTS failed", message);
                 } else {
-                    tracing::debug!(seq, current_seq = self.tts.seq, error = %message, "dropping stale TTS Error event");
+                    tracing::debug!(seq, current_seq = self.tts.state.seq, error = %message, "dropping stale TTS Error event");
                 }
             }
         }

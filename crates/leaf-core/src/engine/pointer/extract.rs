@@ -11,18 +11,18 @@ impl AppState {
         version: crate::buffer::BufferVersion,
         extract: impl FnOnce(&mupdf::Document) -> Option<T>,
     ) -> Option<T> {
-        if let Some(doc) = self.main_docs.get(&version) {
+        if let Some(doc) = self.caches.main_docs.get(&version) {
             extract(doc)
         } else {
             match crate::buffer::open_doc_with_epub_config(
                 path,
                 format,
                 &self.config.raw.epub,
-                &self.passwords,
+                &self.passwords.store,
             ) {
                 Ok(doc) => {
                     let res = extract(&doc);
-                    self.main_docs.insert(version, doc);
+                    self.caches.main_docs.insert(version, doc);
                     res
                 }
                 Err(err) => {
@@ -64,7 +64,7 @@ impl AppState {
     ) -> Option<Arc<PageTextData>> {
         let (path, format, version, mu_idx) = self.page_extract_meta(buffer_id, page_idx)?;
         let key = crate::buffer::PageKey::new(version, page_idx);
-        if !self.text_cache.contains_key(&key) {
+        if !self.caches.text_cache.contains_key(&key) {
             // Cache only successful extractions so a failure cannot poison
             // the page until reload; empty-but-Ok pages are cached.
             let extracted = self.with_main_doc(&path, format, version, |doc| {
@@ -77,10 +77,10 @@ impl AppState {
                 }
             });
             if let Some(data) = extracted {
-                self.text_cache.insert(key, Arc::new(data));
+                self.caches.text_cache.insert(key, Arc::new(data));
             }
         }
-        self.text_cache.get(&key).map(Arc::clone)
+        self.caches.text_cache.get(&key).map(Arc::clone)
     }
 
     pub fn ensure_page_text(
@@ -90,7 +90,7 @@ impl AppState {
     ) -> Option<&PageTextData> {
         let (path, format, version, mu_idx) = self.page_extract_meta(buffer_id, page_idx)?;
         let key = crate::buffer::PageKey::new(version, page_idx);
-        if !self.text_cache.contains_key(&key) {
+        if !self.caches.text_cache.contains_key(&key) {
             let extracted = self.with_main_doc(&path, format, version, |doc| {
                 match extract_page_text_from_doc(doc, mu_idx) {
                     Ok(data) => Some(data),
@@ -101,10 +101,10 @@ impl AppState {
                 }
             });
             if let Some(data) = extracted {
-                self.text_cache.insert(key, Arc::new(data));
+                self.caches.text_cache.insert(key, Arc::new(data));
             }
         }
-        self.text_cache.get(&key).map(|arc| arc.as_ref())
+        self.caches.text_cache.get(&key).map(|arc| arc.as_ref())
     }
 
     pub fn ensure_page_links(&mut self, buffer_id: BufferId, page_idx: u32) -> &[PageLink] {
@@ -113,7 +113,7 @@ impl AppState {
             return &[];
         };
         let key = crate::buffer::PageKey::new(version, page_idx);
-        if !self.link_cache.contains_key(&key) {
+        if !self.caches.link_cache.contains_key(&key) {
             let extracted = self.with_main_doc(&path, format, version, |doc| {
                 match extract_page_links_from_doc(doc, page_idx, mu_idx) {
                     Ok(links) => Some(links),
@@ -124,10 +124,11 @@ impl AppState {
                 }
             });
             if let Some(links) = extracted {
-                self.link_cache.insert(key, links);
+                self.caches.link_cache.insert(key, links);
             }
         }
-        self.link_cache
+        self.caches
+            .link_cache
             .get(&key)
             .map(|v| v.as_slice())
             .unwrap_or(&[])
@@ -136,7 +137,7 @@ impl AppState {
     /// Read-only peek of cached page image rects (for render-time image
     /// preservation in Dark/Sepia shader modes without triggering sync I/O).
     pub fn cached_page_images(&self, key: &crate::buffer::PageKey) -> Option<&Vec<[f32; 4]>> {
-        self.image_cache.peek(key).map(|arc| arc.as_ref())
+        self.caches.image_cache.peek(key).map(|arc| arc.as_ref())
     }
 
     /// Images on a page (normalized rects), extracted on demand
@@ -148,7 +149,7 @@ impl AppState {
     ) -> Option<std::sync::Arc<Vec<[f32; 4]>>> {
         let (path, format, version, mu_idx) = self.page_extract_meta(buffer_id, page_idx)?;
         let key = crate::buffer::PageKey::new(version, page_idx);
-        if let Some(hit) = self.image_cache.get(&key) {
+        if let Some(hit) = self.caches.image_cache.get(&key) {
             return Some(std::sync::Arc::clone(hit));
         }
         let min_hint_image_pt = crate::config::constants::MIN_HINT_IMAGE_PT;
@@ -162,7 +163,9 @@ impl AppState {
             }
         })?;
         let arc = std::sync::Arc::new(rects);
-        self.image_cache.insert(key, std::sync::Arc::clone(&arc));
+        self.caches
+            .image_cache
+            .insert(key, std::sync::Arc::clone(&arc));
         Some(arc)
     }
 
@@ -192,7 +195,7 @@ impl AppState {
             .unwrap_or_else(|| vec![active_page]);
         for page_idx in pages {
             let key = crate::buffer::PageKey::new(version, page_idx);
-            if self.image_cache.peek(&key).is_none() {
+            if self.caches.image_cache.peek(&key).is_none() {
                 let _ = self.ensure_page_images(buffer_id, page_idx);
             }
         }
@@ -210,6 +213,6 @@ impl AppState {
                 }
             }
         }
-        self.main_docs.retain(|k, _| active.contains(k));
+        self.caches.main_docs.retain(|k, _| active.contains(k));
     }
 }

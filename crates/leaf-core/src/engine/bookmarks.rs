@@ -62,7 +62,7 @@ impl AppState {
             norm_x,
             updated_at: self.clock.unix_secs(),
         };
-        self.bookmarks.insert(entry.clone());
+        self.user.bookmarks.insert(entry.clone());
         if let Some(store) = &self.store {
             store.upsert_bookmark(entry);
         }
@@ -85,6 +85,7 @@ impl AppState {
         }
         let active_path = self.active_buffer().map(|b| b.path.clone());
         let Some(entry) = self
+            .user
             .bookmarks
             .get_for_doc(active_path.as_deref(), reg)
             .cloned()
@@ -154,7 +155,7 @@ impl AppState {
         let active_path = self.active_buffer().map(|b| b.path.clone());
         let removed = if is_local_register(reg) {
             active_path.as_ref().and_then(|p| {
-                let r = self.bookmarks.remove_local(p, reg);
+                let r = self.user.bookmarks.remove_local(p, reg);
                 if r.is_some()
                     && let Some(store) = &self.store
                 {
@@ -163,7 +164,7 @@ impl AppState {
                 r
             })
         } else {
-            let r = self.bookmarks.remove_global(reg);
+            let r = self.user.bookmarks.remove_global(reg);
             if r.is_some()
                 && let Some(store) = &self.store
             {

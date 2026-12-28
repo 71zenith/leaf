@@ -135,7 +135,7 @@ impl AppState {
             }
             "zen" | "zen_mode" => {
                 if let Some(b) = parse_bool_logged(key, val) {
-                    self.zen_mode = b;
+                    self.flags.zen_mode = b;
                 }
             }
             "smooth_scroll" => {
@@ -230,7 +230,7 @@ impl AppState {
             "search.whole_word" | "whole_word" => {
                 if let Some(b) = parse_bool_logged(key, val) {
                     self.config.raw.search.whole_word = b;
-                    self.search_whole_word = b;
+                    self.sel_vis.search_whole_word = b;
                 }
             }
             "highlight_color" | "view.highlight_color" => {
@@ -263,7 +263,7 @@ impl AppState {
             "crop_margins" => {
                 if let Some(b) = parse_bool_logged(key, val) {
                     self.config.raw.view.crop_margins = b;
-                    self.crop_margins = b;
+                    self.flags.crop_margins = b;
                     self.active_pane_mut().overrides.crop_margins = Some(b);
                     if b && let Some(buffer_id) = self.active_pane().buffer_id {
                         let page = self.active_pane().active_page;
@@ -277,7 +277,7 @@ impl AppState {
             "sync_scroll" => {
                 if let Some(b) = parse_bool_logged(key, val) {
                     self.config.raw.view.sync_scroll = b;
-                    self.sync_scroll = b;
+                    self.flags.sync_scroll = b;
                 }
             }
             "dict.ocr_pipe" => {

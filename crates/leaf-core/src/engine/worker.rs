@@ -50,7 +50,8 @@ impl AppState {
                     // Suppress the failed tile only while unmeasured (PageMeasured
                     // clears it); after measurement, suppressing would strand a blank page.
                     if page_sz.is_some_and(|sz| !sz.measured) {
-                        self.render_tracker
+                        self.render
+                            .tracker
                             .record_tile_failure(tile_id, self.clock.now());
                     }
                     for pane in self.layout.iter() {
@@ -62,6 +63,7 @@ impl AppState {
                 }
                 let upload_rgba = Arc::clone(&rgba);
                 if self
+                    .render
                     .tiles
                     .accept(tile_id, width, height, rgba, current_epoch)
                     == TileAcceptance::Rejected
@@ -69,13 +71,13 @@ impl AppState {
                     tracing::trace!(?tile_id, "tile cache rejected rendered tile");
                     return;
                 }
-                self.render_tracker.clear_tile_failure(&tile_id);
-                self.tiles.evict_older_epochs_for_page(
+                self.render.tracker.clear_tile_failure(&tile_id);
+                self.render.tiles.evict_older_epochs_for_page(
                     tile_id.buffer_id,
                     tile_id.page_idx,
                     tile_id.reload_epoch,
                 );
-                self.gpu_resident_tiles.insert(tile_id);
+                self.render.gpu_resident_tiles.insert(tile_id);
                 self.pending_effects.push(EngineEffect::UploadTile {
                     tile_id,
                     width,
@@ -96,7 +98,8 @@ impl AppState {
                     crate::buffer::BufferVersion::new(buffer_id, reload_epoch),
                     page_idx as u32,
                 );
-                self.render_tracker
+                self.render
+                    .tracker
                     .finish_measure(page_key, size.measured, self.clock.now());
                 if !size.measured {
                     tracing::debug!(
@@ -129,7 +132,7 @@ impl AppState {
                         "page aspect changed after measure; evicting tiles"
                     );
                     // Cached rasters were resampled to the old aspect; the same TileId would keep the distortion.
-                    self.tiles.evict_page(buffer_id, page_idx as u32);
+                    self.render.tiles.evict_page(buffer_id, page_idx as u32);
                 }
                 if size_changed {
                     // Only panes showing this buffer need re-render; a buffer in no pane needs nothing.
@@ -146,7 +149,8 @@ impl AppState {
                 error,
             } => {
                 tracing::warn!(?tile_id, %error, "worker failed to rasterize page");
-                self.render_tracker
+                self.render
+                    .tracker
                     .record_tile_failure(tile_id, self.clock.now());
             }
             WorkerEvent::SearchProgress {
@@ -158,11 +162,11 @@ impl AppState {
                 new_hits,
                 done,
             } => {
-                if search_gen != self.search.generation {
+                if search_gen != self.search.state.generation {
                     tracing::trace!(
                         ?buffer_id,
                         search_gen,
-                        current_gen = self.search.generation,
+                        current_gen = self.search.state.generation,
                         "dropping stale search progress"
                     );
                     return;
@@ -180,28 +184,29 @@ impl AppState {
                     );
                     return;
                 }
-                if self.search.buffer_id != Some(buffer_id) {
-                    tracing::trace!(?buffer_id, active_search = ?self.search.buffer_id, "dropping search progress for inactive search buffer");
+                if self.search.state.buffer_id != Some(buffer_id) {
+                    tracing::trace!(?buffer_id, active_search = ?self.search.state.buffer_id, "dropping search progress for inactive search buffer");
                     return;
                 }
                 // Monotonic within a generation: the panic-path event reports 0 and must not regress M/N.
-                self.search.scanned_pages = scanned_pages.max(self.search.scanned_pages);
-                self.search.total_pages = total_pages;
-                self.search.done = done;
+                self.search.state.scanned_pages =
+                    scanned_pages.max(self.search.state.scanned_pages);
+                self.search.state.total_pages = total_pages;
+                self.search.state.done = done;
                 let had_new_hits = !new_hits.is_empty();
-                let hits_before = self.search.hits.len();
-                self.search.append_streamed_hits(new_hits, done);
+                let hits_before = self.search.state.hits.len();
+                self.search.state.append_streamed_hits(new_hits, done);
                 if self.active_pane().buffer_id == Some(buffer_id) {
                     let (cur_p, cur_y, cur_x) = {
                         let pane = self.active_pane();
                         let (px, py) = self.page_norm_for_anchor(self.active_slot);
                         (pane.anchor.anchor_page, py, px)
                     };
-                    if self.search.pending_jump {
-                        let forward = !self.search.backward;
+                    if self.search.state.pending_jump {
+                        let forward = !self.search.state.backward;
                         const EPS: f32 = 2e-3;
                         let ready = done
-                            || self.search.hits.iter().any(|h| {
+                            || self.search.state.hits.iter().any(|h| {
                                 if forward {
                                     h.page_idx > cur_p
                                         || (h.page_idx == cur_p
@@ -221,8 +226,9 @@ impl AppState {
                             let wrap = self.config.raw.search.wrap;
                             if let Some((idx, _)) = self
                                 .search
+                                .state
                                 .step_relative_with_wrap(cur_p, cur_y, cur_x, forward, wrap)
-                                && let Some(hit) = self.search.hits.get(idx).cloned()
+                                && let Some(hit) = self.search.state.hits.get(idx).cloned()
                             {
                                 self.jump_to_page_xy(
                                     self.active_slot,
@@ -231,28 +237,35 @@ impl AppState {
                                     hit.norm_y,
                                     true,
                                 );
-                                self.search.pending_jump = false;
+                                self.search.state.pending_jump = false;
                             } else if done {
-                                self.search.pending_jump = false;
+                                self.search.state.pending_jump = false;
                             }
                         }
-                    } else if had_new_hits && self.search.active_hit.is_none() {
-                        let _ = self.search.step_relative_with_wrap(
+                    } else if had_new_hits && self.search.state.active_hit.is_none() {
+                        let _ = self.search.state.step_relative_with_wrap(
                             cur_p,
                             cur_y,
                             cur_x,
-                            !self.search.backward,
+                            !self.search.state.backward,
                             self.config.raw.search.wrap,
                         );
                     }
                 }
                 // Clone the hits snapshot only for an open Search picker, and only on
                 // `done` or when the hit count crosses a 256-hit boundary.
-                let refresh_picker = done || hits_before / 256 != self.search.hits.len() / 256;
-                if refresh_picker && self.picker.as_ref().is_some_and(|p| p.source.is_search()) {
+                let refresh_picker =
+                    done || hits_before / 256 != self.search.state.hits.len() / 256;
+                if refresh_picker
+                    && self
+                        .overlays
+                        .picker
+                        .as_ref()
+                        .is_some_and(|p| p.source.is_search())
+                {
                     let header_note = self.search_picker_header_note();
-                    let hits_snapshot = self.search.hits.clone();
-                    if let Some(picker) = &mut self.picker {
+                    let hits_snapshot = self.search.state.hits.clone();
+                    if let Some(picker) = &mut self.overlays.picker {
                         picker.refresh_search_results(&hits_snapshot, header_note);
                     }
                 }
@@ -446,16 +459,16 @@ impl AppState {
                 error,
             } => {
                 // Concurrent reloads may finish out of order: only the newest snapshot applies.
-                if seq < self.library_applied_seq {
+                if seq < self.library.applied_seq {
                     tracing::debug!(
                         ?pane_id,
                         seq,
-                        applied_seq = self.library_applied_seq,
+                        applied_seq = self.library.applied_seq,
                         "dropping out-of-order LibraryLoaded event"
                     );
                     return;
                 }
-                self.library_applied_seq = seq;
+                self.library.applied_seq = seq;
                 if let Some(err) = error {
                     tracing::warn!(?pane_id, seq, %err, "calibre library query failed");
                     // Transient query failure (locked db, flaky fs): keep the loaded books
@@ -466,18 +479,18 @@ impl AppState {
                             lib.loading = false;
                         }
                     }
-                    for state in self.parked_libraries.values_mut() {
+                    for state in self.library.parked_libraries.values_mut() {
                         state.loading = false;
                     }
                     return;
                 }
                 let calibre_count = calibre_books.len();
-                self.last_calibre_books = calibre_books;
+                self.library.last_calibre_books = calibre_books;
                 // Reload invalidates covers + failures so a replaced cover.jpg cannot serve a stale raster.
                 self.invalidate_covers();
                 let (items, sections) = build_library_items_and_sections(
-                    self.last_calibre_books.clone(),
-                    &self.saved_docs,
+                    self.library.last_calibre_books.clone(),
+                    &self.user.saved_docs,
                     &self.analytics,
                 );
                 tracing::info!(
@@ -492,7 +505,7 @@ impl AppState {
                         lib.set_data(items.clone(), sections.clone());
                     }
                 }
-                for state in self.parked_libraries.values_mut() {
+                for state in self.library.parked_libraries.values_mut() {
                     state.set_data(items.clone(), sections.clone());
                 }
                 self.request_visible_covers_for_pane_id(pane_id);
@@ -504,15 +517,15 @@ impl AppState {
                 height,
                 rgba,
             } => {
-                if generation != self.cover_gen {
+                if generation != self.library.cover_gen {
                     tracing::trace!(
                         generation,
-                        current_gen = self.cover_gen,
+                        current_gen = self.library.cover_gen,
                         "dropping stale CoverReady event"
                     );
                     return;
                 }
-                let _ = self.cover_cache.insert(
+                let _ = self.library.cover_cache.insert(
                     item_key,
                     CachedCover {
                         width,
@@ -525,8 +538,8 @@ impl AppState {
                 generation,
                 item_key,
             } => {
-                if generation == self.cover_gen {
-                    self.cover_cache.mark_failed(&item_key);
+                if generation == self.library.cover_gen {
+                    self.library.cover_cache.mark_failed(&item_key);
                 }
             }
             WorkerEvent::ImageCopied {
@@ -668,13 +681,13 @@ impl AppState {
                 }
                 let key = crate::buffer::PageKey::new(version, page_idx);
                 if let Some(data) = text {
-                    self.text_cache.insert(key, Arc::new(data));
+                    self.caches.text_cache.insert(key, Arc::new(data));
                 }
                 if let Some(page_links) = links {
-                    self.link_cache.insert(key, page_links);
+                    self.caches.link_cache.insert(key, page_links);
                 }
                 if let Some(page_images) = images {
-                    self.image_cache.insert(key, Arc::new(page_images));
+                    self.caches.image_cache.insert(key, Arc::new(page_images));
                 }
             }
         }

@@ -15,7 +15,7 @@ impl AppState {
         last: VisualPos,
         linewise: bool,
     ) -> String {
-        let Some(buffer_id) = self.visual.as_ref().map(|v| v.buffer_id) else {
+        let Some(buffer_id) = self.sel_vis.visual.as_ref().map(|v| v.buffer_id) else {
             return String::new();
         };
         let mut out = String::new();
@@ -77,11 +77,12 @@ impl AppState {
         };
         let linewise = lines
             || self
+                .sel_vis
                 .visual
                 .as_ref()
                 .is_some_and(|v| v.kind == VisualKind::Line);
         if linewise {
-            let Some(v) = self.visual.as_ref() else {
+            let Some(v) = self.sel_vis.visual.as_ref() else {
                 return;
             };
             let buffer_id = v.buffer_id;
@@ -111,7 +112,7 @@ impl AppState {
         origin: VisualPos,
         range: OperatorRange,
     ) -> Option<(VisualPos, VisualPos)> {
-        let visual_state = self.visual.as_ref()?;
+        let visual_state = self.sel_vis.visual.as_ref()?;
         let cursor = visual_state.cursor;
         let forward = (origin.page, origin.idx) <= (cursor.page, cursor.idx);
         let (mut first, mut last) = if forward {
@@ -163,7 +164,7 @@ impl AppState {
     }
 
     pub(super) fn visual_flash_range(&mut self) {
-        if let Some(visual_state) = &mut self.visual {
+        if let Some(visual_state) = &mut self.sel_vis.visual {
             visual_state.flash = None;
         }
     }
@@ -175,13 +176,13 @@ impl AppState {
         effects: &mut Vec<EngineEffect>,
     ) {
         let Some((first, last)) = self.visual_operator_bounds(origin, range) else {
-            if let Some(visual_state) = &mut self.visual {
+            if let Some(visual_state) = &mut self.sel_vis.visual {
                 visual_state.cursor = origin;
             }
             return;
         };
         self.visual_copy_range(first, last, false, effects);
-        let Some(visual_state) = &mut self.visual else {
+        let Some(visual_state) = &mut self.sel_vis.visual else {
             return;
         };
         visual_state.flash = Some((first, last));
@@ -196,7 +197,7 @@ impl AppState {
 
     /// zathura `visual_word_range`: yank-word stop conditions at line/page ends.
     fn visual_word_range(&mut self, origin: VisualPos, big: bool) -> OperatorRange {
-        let Some(visual_state) = self.visual.as_ref() else {
+        let Some(visual_state) = self.sel_vis.visual.as_ref() else {
             return OperatorRange::Exclusive;
         };
         if (origin.page, origin.idx) >= (visual_state.cursor.page, visual_state.cursor.idx) {
@@ -234,7 +235,7 @@ impl AppState {
         motion: VisualMotion,
         effects: &mut Vec<EngineEffect>,
     ) {
-        let Some(visual_state) = self.visual.as_ref() else {
+        let Some(visual_state) = self.sel_vis.visual.as_ref() else {
             return;
         };
         let moved =
@@ -270,7 +271,7 @@ impl AppState {
     }
 
     pub(super) fn visual_yank(&mut self, count: u32, effects: &mut Vec<EngineEffect>) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         if visual_state.has_selection() {
@@ -278,14 +279,14 @@ impl AppState {
             return;
         }
         if !visual_state.yank_pending {
-            if let Some(v) = &mut self.visual {
+            if let Some(v) = &mut self.sel_vis.visual {
                 v.yank_pending = true;
                 v.yank_count = count;
             }
             return;
         }
         // Second y: yy — copy count lines from the caret, stay in visual.
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = false;
         }
         let buffer_id = visual_state.buffer_id;
@@ -309,20 +310,20 @@ impl AppState {
             idx: last_idx,
         };
         self.visual_copy_range(first, last, false, effects);
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.flash = Some((first, last));
         }
     }
 
     pub(super) fn visual_yank_line_end(&mut self, count: u32, effects: &mut Vec<EngineEffect>) {
-        let Some(visual_state) = self.visual.clone() else {
+        let Some(visual_state) = self.sel_vis.visual.clone() else {
             return;
         };
         if visual_state.has_selection() {
             self.visual_yank_selection(true, effects);
             return;
         }
-        if let Some(v) = &mut self.visual {
+        if let Some(v) = &mut self.sel_vis.visual {
             v.yank_pending = true;
             v.yank_count = count;
         }

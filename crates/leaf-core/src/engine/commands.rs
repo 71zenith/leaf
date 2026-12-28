@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn enqueue_command(&mut self, inv: CommandInvocation) {
-        self.command_queue.push(inv);
+        self.cmd.queue.push(inv);
     }
 
     pub fn drain_pending_effects(&mut self) -> Vec<EngineEffect> {
@@ -15,7 +15,7 @@ impl AppState {
         let mut effects = std::mem::take(&mut self.pending_effects);
         let mut processed = 0usize;
 
-        while let Some(inv) = self.command_queue.pop_capped(processed) {
+        while let Some(inv) = self.cmd.queue.pop_capped(processed) {
             processed += 1;
             tracing::debug!(cmd = %inv.name, count = ?inv.count, args = ?inv.args, "executing command");
             self.execute_command(inv, &mut effects);
@@ -165,7 +165,7 @@ impl AppState {
                         lib.card_width = w;
                     }
                 }
-                for lib in self.parked_libraries.values_mut() {
+                for lib in self.library.parked_libraries.values_mut() {
                     lib.card_width = w;
                 }
                 self.toast_info("Library cover size", format!("{w:.0}px"));
@@ -198,17 +198,17 @@ impl AppState {
             "link.peek" => self.enter_link_hints(true),
             "mark.set_prompt" => {
                 if self.require_open_doc() {
-                    self.mark = Some(surface::MarkPending::Set);
+                    self.overlays.mark = Some(surface::MarkPending::Set);
                 }
             }
-            "mark.jump_prompt" => self.mark = Some(surface::MarkPending::Jump),
+            "mark.jump_prompt" => self.overlays.mark = Some(surface::MarkPending::Jump),
             "mark.set" => {
                 if !self.require_open_doc() {
                     return;
                 }
                 match inv.args.first().and_then(|s| s.chars().next()) {
                     Some(reg) => self.set_bookmark(reg),
-                    None => self.mark = Some(surface::MarkPending::Set),
+                    None => self.overlays.mark = Some(surface::MarkPending::Set),
                 }
             }
             "mark.del" => match inv.args.first().and_then(|s| s.chars().next()) {
@@ -217,8 +217,8 @@ impl AppState {
             },
             "view.set" => self.execute_view_set(&inv.args),
             "view.toggle_zen" => {
-                self.zen_mode = !self.zen_mode;
-                if self.zen_mode {
+                self.flags.zen_mode = !self.flags.zen_mode;
+                if self.flags.zen_mode {
                     self.toast_info("Zen mode ON", "Press SPC t z to restore chrome");
                 }
             }
@@ -494,19 +494,23 @@ impl AppState {
                 };
                 self.config.raw.search.case_mode = next;
                 self.toast_info("Search case mode", label);
-                if !self.search.query.is_empty() {
-                    let (q, back) = (self.search.query.clone(), self.search.backward);
+                if !self.search.state.query.is_empty() {
+                    let (q, back) = (self.search.state.query.clone(), self.search.state.backward);
                     self.start_search_with_options(q, back, false);
                 }
             }
             "search.toggle_whole_word" => {
-                self.search_whole_word = !self.search_whole_word;
+                self.sel_vis.search_whole_word = !self.sel_vis.search_whole_word;
                 self.toast_info(
                     "Whole-word search",
-                    if self.search_whole_word { "ON" } else { "OFF" },
+                    if self.sel_vis.search_whole_word {
+                        "ON"
+                    } else {
+                        "OFF"
+                    },
                 );
-                if !self.search.query.is_empty() {
-                    let (q, back) = (self.search.query.clone(), self.search.backward);
+                if !self.search.state.query.is_empty() {
+                    let (q, back) = (self.search.state.query.clone(), self.search.state.backward);
                     self.start_search_with_options(q, back, false);
                 }
             }
@@ -595,7 +599,7 @@ impl AppState {
                     .and_then(|s| s.parse::<u64>().ok())
                     .or(count.map(|c| c as u64))
                     .unwrap_or_else(|| {
-                        if self.tts.sleep_deadline.is_some() {
+                        if self.tts.state.sleep_deadline.is_some() {
                             0
                         } else {
                             self.config.raw.tts.default_sleep_minutes
