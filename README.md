@@ -59,6 +59,10 @@ Prebuilt Linux tarballs (with desktop entry and icons) and AppImages are publish
 - [**Configuration Reference**](docs/config.md) — Every `[section]`, option, default, `[pipes.*]`, and `[[rules]]`.
 - [**Keymaps & Commands**](docs/keymaps.md) — Mode tables, leader chords, unbinding, and picker shortcuts.
 - [**Themes & Typography**](docs/themes.md) — Built-in Base16 themes, custom theme TOML schema, and font overrides.
+- [**Reading & Annotations**](docs/reading-and-annotations.md) — Shaders, spreads, margin crop, splits, workspaces, visual mode, highlights, Page Map, and Magnify.
+- [**TTS, Dictionary & OCR**](docs/tts-and-dict.md) — Offline Pocket TTS, Yomitan dictionaries, and `[pipes.ocr]` setup.
+- [**Library & Calibre**](docs/library-and-calibre.md) — Library browser, Calibre `metadata.db` integration, and remote HTTPS URLs.
+- [**CLI, Remote, IPC & MCP**](docs/cli-and-ipc.md) — CLI flags, `--remote`, JSON-RPC 2.0 `--ipc`, and `--mcp` server.
 
 ## Keybindings
 
