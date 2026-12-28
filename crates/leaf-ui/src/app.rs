@@ -993,6 +993,23 @@ impl LeafApp {
         {
             let (peek_tile_id, peek_page_aspect) =
                 self.engine.peek_float_tile(pane, doc_layout.as_deref());
+            let peek_preserved_images = if view.preserve_images
+                && view.shader != leaf_core::pane::ShaderMode::None
+                && let leaf_core::float::FloatPayload::PdfLinkPeek {
+                    buffer_id,
+                    target_page,
+                    ..
+                } = &f.payload
+                && let Some(buf) = self.engine.buffers().get(*buffer_id)
+                && buf.format != leaf_core::buffer::DocFormat::Cbz
+            {
+                self.engine
+                    .cached_page_images(&buf.page_key(*target_page))
+                    .cloned()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             pane_layers.push(floating_surface_card(
                 ui,
                 f,
@@ -1000,6 +1017,7 @@ impl LeafApp {
                 FloatViewport {
                     peek_tile_id,
                     peek_page_aspect,
+                    peek_preserved_images,
                     pane_shader: view.shader,
                     wheel_scroll_px: self.engine.config().raw.view.wheel_scroll_px,
                     wheel_zoom_step: self.engine.config().raw.view.wheel_zoom_step,

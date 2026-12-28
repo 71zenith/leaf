@@ -24,6 +24,7 @@ use crate::viewport::{
 pub struct FloatViewport {
     pub peek_tile_id: Option<TileId>,
     pub peek_page_aspect: Option<f32>,
+    pub peek_preserved_images: Vec<[f32; 4]>,
     pub pane_shader: ShaderMode,
     pub wheel_scroll_px: f32,
     pub wheel_zoom_step: f32,
@@ -105,13 +106,39 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
             );
             program.wheel_scroll_px = viewport.wheel_scroll_px;
             program.wheel_zoom_step = viewport.wheel_zoom_step;
-            program.pages = vec![DrawPageQuad {
+            let mut pages = vec![DrawPageQuad {
                 tile_id: viewport.peek_tile_id,
                 rect: page_rect,
                 uv_rect: [uv_x, uv_y, uv_w, uv_h],
                 shader_mode: viewport.pane_shader,
                 skip_placeholder: false,
             }];
+            if viewport.peek_tile_id.is_some() && viewport.pane_shader != ShaderMode::None {
+                let cw = uv_w.max(1e-4);
+                let ch = uv_h.max(1e-4);
+                for [ix0, iy0, ix1, iy1] in viewport.peek_preserved_images {
+                    let vx0 = ix0.max(uv_x);
+                    let vy0 = iy0.max(uv_y);
+                    let vx1 = ix1.min(uv_x + cw);
+                    let vy1 = iy1.min(uv_y + ch);
+                    if vx1 <= vx0 + 1e-4 || vy1 <= vy0 + 1e-4 {
+                        continue;
+                    }
+                    pages.push(DrawPageQuad {
+                        tile_id: viewport.peek_tile_id,
+                        rect: Rectangle {
+                            x: page_rect.x + ((vx0 - uv_x) / cw) * page_rect.width,
+                            y: page_rect.y + ((vy0 - uv_y) / ch) * page_rect.height,
+                            width: ((vx1 - vx0) / cw) * page_rect.width,
+                            height: ((vy1 - vy0) / ch) * page_rect.height,
+                        },
+                        uv_rect: [vx0, vy0, vx1 - vx0, vy1 - vy0],
+                        shader_mode: ShaderMode::None,
+                        skip_placeholder: true,
+                    });
+                }
+            }
+            program.pages = pages;
             program.frame_rects = vec![DrawSolidRect {
                 rect: page_rect,
                 color: palette.page_frame.to_array(),
