@@ -161,12 +161,9 @@ impl LeafApp {
                 .width(Length::Fixed(rule_width))
                 ._boxed();
             let display_title = crate::widgets::truncate_ellipsis(&title, 56);
-            let mut resume_row = row![
-                label("LAST", bold_font, ui.sizes.caption, muted),
-                label(display_title, font, hint_size, foreground),
-            ]
-            .spacing(SPACING_SM)
-            .align_y(Vertical::Center);
+            let mut resume_row = row![label(display_title, font, hint_size, foreground)]
+                .spacing(SPACING_SM)
+                .align_y(Vertical::Center);
             if let Some(p) = pct {
                 resume_row = resume_row.push(label(
                     format!("{p}%"),
