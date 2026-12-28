@@ -1117,8 +1117,27 @@ pub fn save_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resul
     let stride = pixmap.stride().max(0) as usize;
     let dst = pixmap.samples_mut();
     copy_strided_rows(dst, stride, rgba, row_bytes, row_bytes, height as usize);
-    let path_str = path.to_string_lossy();
-    pixmap.save_as(path_str.as_ref(), ImageFormat::PNG)?;
+    static PNG_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = PNG_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(
+        ".{}.{}.{seq}.png.part",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("screenshot"),
+        std::process::id(),
+    ));
+    let tmp_str = tmp_path.to_string_lossy();
+    if let Err(e) = pixmap.save_as(tmp_str.as_ref(), ImageFormat::PNG) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
+    if let Ok(file) = std::fs::File::open(&tmp_path) {
+        let _ = file.sync_all();
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e.into());
+    }
     Ok(())
 }
 

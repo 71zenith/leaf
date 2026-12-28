@@ -695,17 +695,23 @@ pub fn bind_ipc_listener(path: &Path) -> std::io::Result<UnixListener> {
             .is_some_and(|n| n.starts_with("ipc-"))
     {
         let latest = default_socket_path();
-        if let Err(e) = std::fs::remove_file(&latest)
+        let tmp_latest = latest.with_file_name(format!(".latest.{}.sock.tmp", std::process::id()));
+        if let Err(e) = std::fs::remove_file(&tmp_latest)
             && e.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(path = %latest.display(), %e, "failed to remove previous latest.sock symlink");
+            tracing::warn!(path = %tmp_latest.display(), %e, "failed to clear temp latest.sock symlink");
         }
-        match std::os::unix::fs::symlink(path, &latest) {
+        match std::os::unix::fs::symlink(path, &tmp_latest) {
             Ok(()) => {
-                tracing::debug!(latest = %latest.display(), target = %path.display(), "updated latest.sock symlink")
+                if let Err(e) = std::fs::rename(&tmp_latest, &latest) {
+                    tracing::warn!(latest = %latest.display(), %e, "failed to atomically replace latest.sock symlink");
+                    let _ = std::fs::remove_file(&tmp_latest);
+                } else {
+                    tracing::debug!(latest = %latest.display(), target = %path.display(), "updated latest.sock symlink");
+                }
             }
             Err(e) => {
-                tracing::warn!(latest = %latest.display(), target = %path.display(), %e, "failed to create latest.sock symlink")
+                tracing::warn!(latest = %latest.display(), target = %path.display(), %e, "failed to create temp latest.sock symlink")
             }
         }
     }

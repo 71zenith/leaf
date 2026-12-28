@@ -181,7 +181,17 @@ fn save_cover_cache(covers_dir: &Path, cache_path: &Path, width: u32, height: u3
                 .unwrap_or("cover"),
             std::process::id(),
         ));
-        if let Err(e) = rgb.save_with_format(&tmp_path, ImageFormat::Jpeg) {
+        let save_res = (|| -> Result<(), String> {
+            let mut file = std::fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+            let mut writer = std::io::BufWriter::new(&mut file);
+            rgb.write_to(&mut writer, ImageFormat::Jpeg)
+                .map_err(|e| e.to_string())?;
+            std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+            drop(writer);
+            file.sync_all().map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(e) = save_res {
             tracing::warn!(%e, "cover cache save failed");
             let _ = std::fs::remove_file(&tmp_path);
             return;

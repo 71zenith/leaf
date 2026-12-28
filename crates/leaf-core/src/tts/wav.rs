@@ -20,6 +20,7 @@ pub fn write_mono_wav_16bit(path: &Path, samples: &[f32], sample_rate: u32) -> s
         let mut file = std::fs::File::create(&tmp)?;
         file.write_all(&buf)?;
         file.flush()?;
+        file.sync_all()?;
         std::fs::rename(&tmp, path)?;
         Ok(())
     })();

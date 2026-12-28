@@ -252,7 +252,14 @@ impl StoreHandle {
                             log_write_err(delete_doc_state_row(&conn, &file_path), "sqlite doc state delete failed");
                         }
                         Ok(StoreMsg::Flush(ack)) => { flush_all_pending(&conn, &mut pending_docs); let _ = ack.send(()); }
-                        Ok(StoreMsg::Shutdown(ack)) => { flush_all_pending(&conn, &mut pending_docs); let _ = ack.send(()); break; }
+                        Ok(StoreMsg::Shutdown(ack)) => {
+                            flush_all_pending(&conn, &mut pending_docs);
+                            if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+                                tracing::warn!(%e, "sqlite WAL checkpoint on shutdown failed");
+                            }
+                            let _ = ack.send(());
+                            break;
+                        }
                         Err(RecvTimeoutError::Disconnected) => { flush_all_pending(&conn, &mut pending_docs); break; }
                         Err(RecvTimeoutError::Timeout) => {}
                     }
