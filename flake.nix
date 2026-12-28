@@ -75,7 +75,7 @@
               --set-default VK_LOADER_DRIVERS_DISABLE "*panfrost*,*virtio*,*gfxstream*"
           '';
 
-          doCheck = false;
+          doCheck = true;
 
           meta = with pkgs.lib; {
             description = "Keyboard-first Linux reader for PDF, EPUB, and CBZ";

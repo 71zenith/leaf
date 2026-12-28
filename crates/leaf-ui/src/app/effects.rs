@@ -140,12 +140,16 @@ impl LeafApp {
                     }));
                 }
                 EngineEffect::Toast(toast) => {
-                    tracing::trace!(
-                        id = toast.id,
-                        duration_ms = toast.duration_ms,
-                        "spawning toast dismiss timer"
-                    );
-                    tasks.push(spawn_toast_timer(&toast));
+                    if toast.duration_ms > 0 {
+                        tracing::trace!(
+                            id = toast.id,
+                            duration_ms = toast.duration_ms,
+                            "spawning toast dismiss timer"
+                        );
+                        tasks.push(spawn_toast_timer(&toast));
+                    } else {
+                        tracing::trace!(id = toast.id, "keeping sticky toast until dismissed");
+                    }
                 }
                 EngineEffect::CopyToClipboard(text) => {
                     tracing::trace!(bytes = text.len(), "copying text to clipboard");

@@ -740,6 +740,14 @@ impl AppState {
         self.push_toast(NotifySeverity::Error, title, body);
     }
 
+    /// Queue a sticky error toast (`duration_ms = 0`, dismissed only manually).
+    pub fn push_sticky_error_toast(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        let item = self
+            .toasts
+            .push_with_durations(NotifySeverity::Error, title, body, 0, 0);
+        self.pending_effects.push(EngineEffect::Toast(item));
+    }
+
     pub fn active_pane(&self) -> &Pane {
         self.layout.active_pane(self.active_slot)
     }

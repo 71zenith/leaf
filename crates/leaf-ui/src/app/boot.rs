@@ -58,7 +58,7 @@ impl LeafApp {
         let gpu_sync = Arc::new(Mutex::new(GpuSyncQueue::default()));
 
         if let Some(err) = config_error {
-            engine.push_toast(NotifySeverity::Error, "Config error (using defaults)", err);
+            engine.push_sticky_error_toast("Config error (using defaults)", err);
         }
 
         if let Some(first) = cli.files.first() {

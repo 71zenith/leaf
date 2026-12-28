@@ -146,14 +146,14 @@ macro_rules! store_fwd {
 }
 
 impl StoreHandle {
-    pub fn open_and_load(db_path: &Path) -> std::result::Result<(Self, InitialStoreData), String> {
+    pub fn open_and_load(db_path: &Path) -> crate::Result<(Self, InitialStoreData)> {
         Self::open_and_load_with_options(db_path, true)
     }
 
     pub fn open_and_load_with_options(
         db_path: &Path,
         load_analytics: bool,
-    ) -> std::result::Result<(Self, InitialStoreData), String> {
+    ) -> crate::Result<(Self, InitialStoreData)> {
         let initial = match queries::load_initial_sync_with_options(db_path, load_analytics) {
             Ok(data) => {
                 tracing::info!(
@@ -179,7 +179,7 @@ impl StoreHandle {
         let db = db_path.to_path_buf();
         let conn = schema::open_configured_conn(&db).map_err(|e| {
             tracing::error!(path = %db.display(), %e, "sqlite writer open failed");
-            e.to_string()
+            crate::LeafError::Sqlite(e)
         })?;
         let (tx, rx) = mpsc::channel::<StoreMsg>();
 
@@ -278,8 +278,7 @@ impl StoreHandle {
                         }
                     }
                 }
-            })
-            .map_err(|e| e.to_string())?;
+            })?;
 
         Ok((
             Self {

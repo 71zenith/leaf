@@ -348,6 +348,22 @@ impl AppState {
     }
 }
 
+/// Verify a downloaded file against a pinned lowercase hex BLAKE3 digest.
+#[allow(dead_code)]
+pub(crate) fn verify_file_blake3(path: &Path, expected_hex: &str) -> crate::Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    let actual = hasher.finalize().to_hex();
+    if actual.as_str() != expected_hex.trim().to_ascii_lowercase() {
+        return Err(crate::LeafError::Http(format!(
+            "checksum mismatch for {}: expected {expected_hex}, got {actual}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +380,16 @@ mod tests {
         assert!(is_global_unicast_ip("93.184.216.34".parse().expect("ip")));
         assert!(!is_global_unicast_ip("100.64.0.1".parse().expect("ip")));
         assert!(!is_global_unicast_ip("192.168.1.1".parse().expect("ip")));
+    }
+
+    #[test]
+    fn verify_file_blake3_accepts_match_and_rejects_mismatch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("asset.bin");
+        let payload = b"leaf-pinned-asset";
+        std::fs::write(&file, payload).expect("write");
+        let digest = blake3::hash(payload).to_hex().to_string();
+        assert!(verify_file_blake3(&file, &digest).is_ok());
+        assert!(verify_file_blake3(&file, "0000").is_err());
     }
 }
