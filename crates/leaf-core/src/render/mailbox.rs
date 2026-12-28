@@ -208,10 +208,20 @@ impl RenderMailbox {
         self.condvar.notify_all();
     }
 
-    pub fn removed_buffers_since(&self, seen_seq: &mut u64) -> Vec<BufferId> {
+    /// Returns `Some(ids)` for newly removed buffers since `*seen_seq`, or `None`
+    /// if the ring buffer wrapped (>256 removals) and callers should clear all caches.
+    pub fn removed_buffers_since(&self, seen_seq: &mut u64) -> Option<Vec<BufferId>> {
         let state = self.lock_state();
         if state.removed_seq == *seen_seq {
-            return Vec::new();
+            return Some(Vec::new());
+        }
+        let overflowed = state
+            .removed_buffers
+            .front()
+            .is_some_and(|(oldest_seq, _)| *oldest_seq > seen_seq.saturating_add(1));
+        if overflowed {
+            *seen_seq = state.removed_seq;
+            return None;
         }
         let ids: Vec<BufferId> = state
             .removed_buffers
@@ -220,7 +230,7 @@ impl RenderMailbox {
             .map(|(_, buffer_id)| *buffer_id)
             .collect();
         *seen_seq = state.removed_seq;
-        ids
+        Some(ids)
     }
 
     /// Replace this pane's queued `Visible`/`AdjacentPrefetch` jobs with the latest
@@ -1021,11 +1031,16 @@ mod tests {
         mb.enqueue_verify_reload(reload_job(buf_a, 1));
 
         let mut seen_seq = 0;
-        assert!(mb.removed_buffers_since(&mut seen_seq).is_empty());
+        assert_eq!(mb.removed_buffers_since(&mut seen_seq), Some(Vec::new()));
 
         mb.remove_buffer(buf_a);
-        assert_eq!(mb.removed_buffers_since(&mut seen_seq), vec![buf_a]);
-        assert!(mb.removed_buffers_since(&mut seen_seq).is_empty());
+        assert_eq!(mb.removed_buffers_since(&mut seen_seq), Some(vec![buf_a]));
+        assert_eq!(mb.removed_buffers_since(&mut seen_seq), Some(Vec::new()));
+
+        for _ in 0..260 {
+            mb.remove_buffer(buf_a);
+        }
+        assert_eq!(mb.removed_buffers_since(&mut seen_seq), None);
 
         let Some(WorkerJob::RenderPage { job, .. }) = mb.pop_blocking() else {
             panic!("expected surviving buf_b render job");

@@ -60,46 +60,25 @@ type WeakFontEntry = (String, i32, std::sync::Weak<Vec<u8>>);
 type DedupeMap = HashMap<(std::path::PathBuf, u32), WeakFontEntry>;
 static ENTRY_DEDUPE: Mutex<Option<DedupeMap>> = Mutex::new(None);
 
-fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
+fn entry_from_loaded(
+    handle: &font_kit::handle::Handle,
+    loaded: font_kit::font::Font,
+) -> Option<FontEntry> {
     use font_kit::handle::Handle;
     let font_index = match handle {
         Handle::Path { font_index, .. } | Handle::Memory { font_index, .. } => *font_index as i32,
     };
-    // Share live file bytes per (path, index) via Weak: CJK collections are tens of MB
-    // and fallback re-asks often, while dropped entries release memory immediately.
+    let entry = FontEntry {
+        family: loaded.family_name(),
+        font_index,
+        data: loaded.copy_font_data()?,
+    };
     if let Handle::Path {
         path,
         font_index: idx,
     } = handle
     {
         let key = (path.clone(), *idx);
-        {
-            let guard = lock(&ENTRY_DEDUPE, "font entry dedupe lock poisoned");
-            if let Some(map) = guard.as_ref()
-                && let Some((family, fidx, weak)) = map.get(&key)
-                && let Some(data) = weak.upgrade()
-            {
-                return Some(FontEntry {
-                    family: family.clone(),
-                    font_index: *fidx,
-                    data,
-                });
-            }
-        }
-        // Load outside the lock (tens of MB): a racing loader may
-        // duplicate the work, but the lock is never held across I/O.
-        let loaded = match handle.load() {
-            Ok(loaded) => loaded,
-            Err(err) => {
-                tracing::debug!(path = %path.display(), font_index = *idx, %err, "failed to load font handle");
-                return None;
-            }
-        };
-        let entry = FontEntry {
-            family: loaded.family_name(),
-            font_index,
-            data: loaded.copy_font_data()?,
-        };
         let mut guard = lock(&ENTRY_DEDUPE, "font entry dedupe lock poisoned");
         let map = guard.get_or_insert_with(HashMap::new);
         map.retain(|_, (_, _, w)| w.strong_count() > 0);
@@ -120,20 +99,47 @@ fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
                 Arc::downgrade(&entry.data),
             ),
         );
-        return Some(entry);
     }
+    Some(entry)
+}
+
+fn entry_from_handle(handle: &font_kit::handle::Handle) -> Option<FontEntry> {
+    use font_kit::handle::Handle;
+    if let Handle::Path {
+        path,
+        font_index: idx,
+    } = handle
+    {
+        let key = (path.clone(), *idx);
+        let guard = lock(&ENTRY_DEDUPE, "font entry dedupe lock poisoned");
+        if let Some(map) = guard.as_ref()
+            && let Some((family, fidx, weak)) = map.get(&key)
+            && let Some(data) = weak.upgrade()
+        {
+            return Some(FontEntry {
+                family: family.clone(),
+                font_index: *fidx,
+                data,
+            });
+        }
+    }
+    // Load outside the lock (tens of MB): a racing loader may
+    // duplicate the work, but the lock is never held across I/O.
     let loaded = match handle.load() {
         Ok(loaded) => loaded,
         Err(err) => {
-            tracing::debug!(font_index, %err, "failed to load in-memory font handle");
+            match handle {
+                Handle::Path { path, font_index } => {
+                    tracing::debug!(path = %path.display(), font_index, %err, "failed to load font handle");
+                }
+                Handle::Memory { font_index, .. } => {
+                    tracing::debug!(font_index, %err, "failed to load in-memory font handle");
+                }
+            }
             return None;
         }
     };
-    Some(FontEntry {
-        family: loaded.family_name(),
-        font_index,
-        data: loaded.copy_font_data()?,
-    })
+    entry_from_loaded(handle, loaded)
 }
 
 fn load_named_entry(name: &str, hints: FontHints) -> Option<FontEntry> {
@@ -342,7 +348,7 @@ fn entry_with_glyph_using(
             }
             let Ok(loaded) = handle.load() else { continue };
             if loaded.glyph_for_char(sample).is_some_and(|g| g != 0)
-                && let Some(entry) = entry_from_handle(&handle)
+                && let Some(entry) = entry_from_loaded(&handle, loaded)
             {
                 return Some(entry);
             }
@@ -365,7 +371,7 @@ fn entry_with_glyph_using(
         // Glyph 0 is .notdef: this font does not cover the codepoint.
         match loaded.glyph_for_char(sample) {
             Some(0) | None => None,
-            Some(_) => entry_from_handle(&handle),
+            Some(_) => entry_from_loaded(&handle, loaded),
         }
     };
     // Rank families mentioning this script first (coverage still decides),

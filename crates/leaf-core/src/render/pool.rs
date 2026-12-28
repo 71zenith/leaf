@@ -58,6 +58,7 @@ struct WorkerDoc {
 
 struct WorkerDocs {
     docs: WorkerDocCache,
+    doc_order: std::collections::VecDeque<BufferVersion>,
     list_order: LruCache<DisplayListKey, ()>,
     preopened: PreopenedDocs,
 }
@@ -66,15 +67,31 @@ impl WorkerDocs {
     fn new(display_list_cache: usize) -> Self {
         Self {
             docs: HashMap::new(),
+            doc_order: std::collections::VecDeque::new(),
             list_order: LruCache::new(display_list_cache.max(1)),
             preopened: HashMap::new(),
         }
+    }
+
+    fn touch_doc(&mut self, key: BufferVersion) {
+        if let Some(pos) = self.doc_order.iter().position(|v| *v == key) {
+            self.doc_order.remove(pos);
+        }
+        self.doc_order.push_back(key);
+    }
+
+    fn clear(&mut self) {
+        self.docs.clear();
+        self.doc_order.clear();
+        self.list_order.clear();
     }
 
     fn prune_removed(&mut self, removed: &[BufferId]) {
         // Lists nest inside document entries: retaining docs drops lists too.
         self.docs
             .retain(|version, _| !removed.contains(&version.buffer_id));
+        self.doc_order
+            .retain(|version| !removed.contains(&version.buffer_id));
         self.list_order
             .retain(|(version, _), _| !removed.contains(&version.buffer_id));
     }
@@ -82,6 +99,7 @@ impl WorkerDocs {
     fn prune_old_epochs(&mut self, key: BufferVersion) {
         let keep = |v: &BufferVersion| !(v.buffer_id == key.buffer_id && v.epoch < key.epoch);
         self.docs.retain(|v, _| keep(v));
+        self.doc_order.retain(keep);
         self.list_order.retain(|(v, _), _| keep(v));
     }
 
@@ -118,11 +136,18 @@ impl WorkerDocs {
             .retain(|_, pre| pre.opened_at.elapsed() <= env.limits.preopened_grace);
         // Bound handles: every opened file otherwise keeps a `Document` alive for the process lifetime.
         while self.docs.len() >= env.limits.doc_cache && !self.docs.contains_key(&key) {
-            let Some(old) = self.docs.keys().copied().find(|k| *k != key) else {
+            let Some(old) = self
+                .doc_order
+                .iter()
+                .copied()
+                .find(|k| *k != key)
+                .or_else(|| self.docs.keys().copied().find(|k| *k != key))
+            else {
                 break;
             };
             tracing::debug!(evicted = ?old, cache_len = self.docs.len(), "evicting worker document handle");
             self.docs.remove(&old);
+            self.doc_order.retain(|v| *v != old);
             self.list_order.retain(|(version, _), _| *version != old);
         }
 
@@ -150,6 +175,7 @@ impl WorkerDocs {
         } else {
             tracing::trace!(key = ?key, "worker doc cache hit");
         }
+        self.touch_doc(key);
 
         Ok(self.docs.get_mut(&key).expect("just inserted"))
     }
@@ -374,12 +400,20 @@ fn worker_loop(
     };
 
     while let Some(job) = mailbox.pop_blocking_for(worker_idx, worker_count) {
-        let removed = mailbox.removed_buffers_since(&mut seen_removed_seq);
-        if !removed.is_empty() {
-            docs.prune_removed(&removed);
-            text_cache.prune_removed(&removed);
-            extracted_epub_pages.retain(|(version, _)| !removed.contains(&version.buffer_id));
-            extracted_image_pages.retain(|(version, _)| !removed.contains(&version.buffer_id));
+        match mailbox.removed_buffers_since(&mut seen_removed_seq) {
+            None => {
+                docs.clear();
+                text_cache.inner.clear();
+                extracted_epub_pages.clear();
+                extracted_image_pages.clear();
+            }
+            Some(removed) if !removed.is_empty() => {
+                docs.prune_removed(&removed);
+                text_cache.prune_removed(&removed);
+                extracted_epub_pages.retain(|(version, _)| !removed.contains(&version.buffer_id));
+                extracted_image_pages.retain(|(version, _)| !removed.contains(&version.buffer_id));
+            }
+            Some(_) => {}
         }
         enum PanicCtx {
             Render(TileId, PaneId),

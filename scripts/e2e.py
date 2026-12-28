@@ -406,7 +406,39 @@ def scenario_cli_safety_and_config(leaf_bin: str, tmp: str) -> str:
         assert st["library"] is not None, st
         sess.quit_clean()
 
-    return "bogus, non-socket, --config, --no-config, --library verified"
+    # 2e. Malformed config.toml falls back safely instead of crashing
+    bad_cfg = os.path.join(tmp, "bad.toml")
+    with open(bad_cfg, "w") as f:
+        f.write("[window\nwidth = 'not-a-number'\n")
+    sock_bad = os.path.join(tmp, "bad-cfg.sock")
+    with LeafSession(leaf_bin, sock_bad, env, [f"--config={bad_cfg}"]) as sess:
+        st = sess.state()
+        assert st["mode"] == "Welcome", st
+        sess.quit_clean()
+
+    # 2f. SIGTERM triggers graceful shutdown and removes the IPC socket
+    sock_term = os.path.join(tmp, "sigterm.sock")
+    term_proc = subprocess.Popen(
+        [leaf_bin, "--no-config", f"--ipc={sock_term}"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        deadline = time.time() + 5.0
+        while not os.path.exists(sock_term) and time.time() < deadline:
+            time.sleep(0.05)
+        assert os.path.exists(sock_term), "sigterm.sock was never created"
+        term_proc.terminate()
+        rc = term_proc.wait(timeout=5)
+        assert rc == 0, f"expected clean exit code 0 on SIGTERM, got {rc}"
+        assert not os.path.exists(sock_term), f"IPC socket left behind after SIGTERM: {sock_term}"
+    finally:
+        if term_proc.poll() is None:
+            term_proc.kill()
+            term_proc.wait(timeout=5)
+
+    return "bogus, non-socket, --config, --no-config, --library, malformed config, SIGTERM verified"
 
 
 def scenario_pdf_dict_view_and_persistence(leaf_bin: str, tmp: str) -> str:
