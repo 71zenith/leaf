@@ -100,7 +100,13 @@ impl KvCache {
         let [layers, kv, batch, heads, head_dim] = self.shape;
         match fixed_size {
             None => {
-                let end = self.len * self.entry_size;
+                let end = self
+                    .len
+                    .checked_mul(self.entry_size)
+                    .ok_or_else(|| "flow_kv tensor size overflow".to_owned())?;
+                if end > self.buf.len() {
+                    return Err("flow_kv tensor length exceeds buffer".to_owned());
+                }
                 Tensor::from_array((
                     [self.len, layers, kv, batch, heads, head_dim],
                     self.buf[..end].to_vec(),
@@ -108,13 +114,32 @@ impl KvCache {
                 .map_err(|e| format!("flow_kv tensor failed: {e}"))
             }
             Some(size) => {
-                let mut out = vec![0.0f32; size * self.entry_size];
+                let total = size
+                    .checked_mul(self.entry_size)
+                    .ok_or_else(|| "mimi_kv tensor size overflow".to_owned())?;
+                let mut out = vec![0.0f32; total];
                 if self.len >= size {
-                    let start = (self.len - size) * self.entry_size;
-                    out.copy_from_slice(&self.buf[start..start + size * self.entry_size]);
+                    let start = (self.len - size)
+                        .checked_mul(self.entry_size)
+                        .ok_or_else(|| "mimi_kv window offset overflow".to_owned())?;
+                    let src_end = start
+                        .checked_add(total)
+                        .ok_or_else(|| "mimi_kv window end overflow".to_owned())?;
+                    if src_end > self.buf.len() {
+                        return Err("mimi_kv window exceeds buffer".to_owned());
+                    }
+                    out.copy_from_slice(&self.buf[start..src_end]);
                 } else if self.len > 0 {
-                    let dst_start = (size - self.len) * self.entry_size;
-                    let src_end = self.len * self.entry_size;
+                    let dst_start = (size - self.len)
+                        .checked_mul(self.entry_size)
+                        .ok_or_else(|| "mimi_kv dst offset overflow".to_owned())?;
+                    let src_end = self
+                        .len
+                        .checked_mul(self.entry_size)
+                        .ok_or_else(|| "mimi_kv src end overflow".to_owned())?;
+                    if src_end > self.buf.len() || dst_start > out.len() {
+                        return Err("mimi_kv partial window out of bounds".to_owned());
+                    }
                     out[dst_start..].copy_from_slice(&self.buf[..src_end]);
                 }
                 Tensor::from_array(([size, layers, kv, batch, heads, head_dim], out))

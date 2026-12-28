@@ -100,11 +100,14 @@ fn strip_outer_punct(s: &str) -> &str {
 fn is_cjk_char(ch: char) -> bool {
     matches!(
         ch,
-        '\u{3040}'..='\u{309F}'
+        '\u{3005}'
+            | '\u{3040}'..='\u{309F}'
             | '\u{30A0}'..='\u{30FF}'
             | '\u{3400}'..='\u{4DBF}'
             | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
             | '\u{F900}'..='\u{FAFF}'
+            | '\u{20000}'..='\u{2CEAF}'
     )
 }
 
@@ -222,7 +225,21 @@ fn build_scan_tokens(
     while tokens.len() < token_limit && cursor < chars.len() {
         let mut crossed_sentence_stop = false;
         while cursor < chars.len() && !is_word_char(chars[cursor]) {
-            if matches!(chars[cursor], '.' | '!' | '?' | ';' | '\r' | '\n') {
+            if matches!(
+                chars[cursor],
+                '.' | '!'
+                    | '?'
+                    | ';'
+                    | '\r'
+                    | '\n'
+                    | '。'
+                    | '！'
+                    | '？'
+                    | '；'
+                    | '、'
+                    | '「'
+                    | '」'
+            ) {
                 crossed_sentence_stop = true;
                 break;
             }

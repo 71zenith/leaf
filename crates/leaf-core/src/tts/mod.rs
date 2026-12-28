@@ -9,30 +9,38 @@ pub mod pocket_onnx;
 
 #[cfg(feature = "tts")]
 pub(crate) fn shared_ort_env() -> Result<&'static ort::environment::Environment, String> {
-    static ENV: std::sync::OnceLock<Result<ort::environment::Environment, String>> =
-        std::sync::OnceLock::new();
-    let res = ENV.get_or_init(|| {
-        let init_res = match std::env::var_os("ORT_DYLIB_PATH") {
-            Some(dylib) => {
-                tracing::info!(dylib = %std::path::Path::new(&dylib).display(), "initializing ORT from ORT_DYLIB_PATH");
-                ort::init_from(dylib)
-                    .map_err(|e| format!("failed to load ORT dylib: {e}"))?
-                    .build()
-                    .map_err(|e| format!("failed to init ORT environment: {e}"))
-            }
-            None => {
-                tracing::info!("initializing default ORT environment");
-                ort::init()
-                    .build()
-                    .map_err(|e| format!("failed to init ORT environment: {e}"))
-            }
-        };
-        if let Err(ref e) = init_res {
-            tracing::error!(error = %e, "ORT initialization failed");
+    static ENV: std::sync::Mutex<Option<&'static ort::environment::Environment>> =
+        std::sync::Mutex::new(None);
+    let mut guard = ENV.lock().expect("ORT env lock poisoned");
+    if let Some(env) = *guard {
+        return Ok(env);
+    }
+    let init_res = match std::env::var_os("ORT_DYLIB_PATH") {
+        Some(dylib) => {
+            tracing::info!(dylib = %std::path::Path::new(&dylib).display(), "initializing ORT from ORT_DYLIB_PATH");
+            ort::init_from(dylib)
+                .map_err(|e| format!("failed to load ORT dylib: {e}"))?
+                .build()
+                .map_err(|e| format!("failed to init ORT environment: {e}"))
         }
-        init_res
-    });
-    res.as_ref().map_err(Clone::clone)
+        None => {
+            tracing::info!("initializing default ORT environment");
+            ort::init()
+                .build()
+                .map_err(|e| format!("failed to init ORT environment: {e}"))
+        }
+    };
+    match init_res {
+        Ok(env) => {
+            let leaked: &'static ort::environment::Environment = Box::leak(Box::new(env));
+            *guard = Some(leaked);
+            Ok(leaked)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "ORT initialization failed");
+            Err(e)
+        }
+    }
 }
 
 use std::ops::Range;
@@ -450,7 +458,21 @@ pub fn chunk_plain_text(page_idx: u32, raw: &str) -> Vec<TtsSentence> {
             idx += 1;
             continue;
         }
+        const MAX_CHUNK_CHARS: usize = 600;
         buf.push(ch);
+        if buf.chars().count() >= MAX_CHUNK_CHARS && (ch == ',' || ch == ':' || ch == '、') {
+            let trimmed = buf.trim();
+            if has_speakable_content(trimmed) {
+                sentences.push(TtsSentence {
+                    page_idx,
+                    char_range: 0..0,
+                    text: trimmed.to_owned(),
+                });
+            }
+            buf.clear();
+            idx += 1;
+            continue;
+        }
         if is_sentence_terminator(ch) {
             let mut is_ellipsis = ch == '…';
             let mut end = idx + 1;

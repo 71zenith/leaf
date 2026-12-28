@@ -485,37 +485,47 @@ fn write_workspace(conn: &Connection, ws: &WorkspaceRecord) -> rusqlite::Result<
 fn write_epub_layout(conn: &Connection, layout: &CachedEpubLayout) -> rusqlite::Result<()> {
     let toc_json = json_or(&layout.toc, "[]");
     let now = now_unix_secs();
-    conn.execute(
-        "INSERT INTO epub_layout_cache
-            (canonical_path, file_len, mtime_nanos, config_key, title, page_count, toc_json, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-         ON CONFLICT(canonical_path) DO UPDATE SET
-            file_len = excluded.file_len,
-            mtime_nanos = excluded.mtime_nanos,
-            config_key = excluded.config_key,
-            title = excluded.title,
-            page_count = excluded.page_count,
-            toc_json = excluded.toc_json,
-            updated_at = excluded.updated_at",
-        params![
-            path_param(&layout.canonical_path),
-            layout.file_len as i64,
-            layout.mtime_nanos,
-            layout.config_key,
-            layout.title,
-            layout.page_count as i64,
-            toc_json,
-            now,
-        ],
-    )?;
-    conn.execute(
-        "DELETE FROM epub_layout_cache
-         WHERE canonical_path NOT IN (
-             SELECT canonical_path FROM epub_layout_cache ORDER BY updated_at DESC LIMIT 500
-         )",
-        [],
-    )?;
-    Ok(())
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let res = (|| -> rusqlite::Result<()> {
+        conn.execute(
+            "INSERT INTO epub_layout_cache
+                (canonical_path, file_len, mtime_nanos, config_key, title, page_count, toc_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(canonical_path) DO UPDATE SET
+                file_len = excluded.file_len,
+                mtime_nanos = excluded.mtime_nanos,
+                config_key = excluded.config_key,
+                title = excluded.title,
+                page_count = excluded.page_count,
+                toc_json = excluded.toc_json,
+                updated_at = excluded.updated_at",
+            params![
+                path_param(&layout.canonical_path),
+                layout.file_len as i64,
+                layout.mtime_nanos,
+                layout.config_key,
+                layout.title,
+                layout.page_count as i64,
+                toc_json,
+                now,
+            ],
+        )?;
+        conn.execute(
+            "DELETE FROM epub_layout_cache
+             WHERE canonical_path NOT IN (
+                 SELECT canonical_path FROM epub_layout_cache ORDER BY updated_at DESC LIMIT 500
+             )",
+            [],
+        )?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            schema::rollback_logged(conn, "write_epub_layout");
+            Err(e)
+        }
+    }
 }
 
 fn flush_all_pending(conn: &Connection, pending: &mut HashMap<PathBuf, (Instant, SavedDocState)>) {
@@ -583,15 +593,25 @@ fn write_yank(
 ) -> rusqlite::Result<()> {
     let ts = now_unix_secs();
     let src = source_path.map(path_param);
-    conn.execute(
-        "INSERT INTO yank_ring (content, source_path, page, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![content, src, page as i64, ts],
-    )?;
-    conn.execute(
-        "DELETE FROM yank_ring WHERE id NOT IN (SELECT id FROM yank_ring ORDER BY id DESC LIMIT 200)",
-        [],
-    )?;
-    Ok(())
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let res = (|| -> rusqlite::Result<()> {
+        conn.execute(
+            "INSERT INTO yank_ring (content, source_path, page, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![content, src, page as i64, ts],
+        )?;
+        conn.execute(
+            "DELETE FROM yank_ring WHERE id NOT IN (SELECT id FROM yank_ring ORDER BY id DESC LIMIT 200)",
+            [],
+        )?;
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            schema::rollback_logged(conn, "write_yank");
+            Err(e)
+        }
+    }
 }
 
 fn write_bookmark(conn: &Connection, entry: &BookmarkEntry) -> rusqlite::Result<()> {

@@ -193,13 +193,9 @@ impl AppState {
         if !ok {
             return;
         }
+        let page = last.cursor.page;
         self.visual = Some(last);
-        if self
-            .visual
-            .as_ref()
-            .is_some_and(|v| v.cursor.page != self.active_pane().active_page)
-        {
-            let page = self.visual.as_ref().expect("visual").cursor.page;
+        if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);
         }
         self.refresh_selection_or_search_flag();
@@ -260,13 +256,13 @@ impl AppState {
         }
         self.visual_flash_range();
         if let Some((fwd, till)) = self.visual.as_ref().and_then(|v| v.pending_find) {
-            self.visual.as_mut().expect("visual").pending_find = None;
-            if token.chars().count() == 1 {
-                let ch = token.chars().next().expect("single char");
-                let count = {
-                    let v = self.visual.as_mut().expect("visual");
-                    Self::visual_take_count(v)
-                };
+            if let Some(v) = &mut self.visual {
+                v.pending_find = None;
+            }
+            if token.chars().count() == 1
+                && let Some(ch) = token.chars().next()
+            {
+                let count = self.visual.as_mut().map_or(1, Self::visual_take_count);
                 self.visual_find_char(ch, fwd, till, count, effects);
                 return;
             }
@@ -327,9 +323,12 @@ impl AppState {
             return;
         }
         // Digits accumulate a count (0 alone is a motion).
-        if token.chars().count() == 1 && token.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-            let digit = token.chars().next().expect("digit").to_digit(10).unwrap();
-            let visual_state = self.visual.as_mut().expect("visual");
+        if token.chars().count() == 1
+            && let Some(digit) = token.chars().next().and_then(|c| c.to_digit(10))
+        {
+            let Some(visual_state) = &mut self.visual else {
+                return;
+            };
             if digit == 0 && visual_state.count.is_none() {
                 self.visual_move(VisualMotion::LineStart, 1, effects);
             } else {
@@ -360,11 +359,11 @@ impl AppState {
             }
             return;
         }
-        let (count, has_count) = {
-            let v = self.visual.as_mut().expect("visual");
-            let hc = v.count.is_some();
-            (Self::visual_take_count(v), hc)
+        let Some(v) = &mut self.visual else {
+            return;
         };
+        let has_count = v.count.is_some();
+        let count = Self::visual_take_count(v);
         // Page / half-page scrolls extend the selection like j/k x N.
         if let Some((down, full)) = match token {
             "PageDown" | "C-f" => Some((true, true)),

@@ -710,7 +710,7 @@ impl LibraryState {
         };
         let step = count.max(1);
         let target_idx = if down {
-            (cur_row + step).min(rows.len() - 1)
+            cur_row.saturating_add(step).min(rows.len() - 1)
         } else {
             cur_row.saturating_sub(step)
         };
@@ -760,7 +760,9 @@ impl LibraryState {
         let cur_sec = self
             .selected_coords(self.cols_for_width(pane_w))
             .map_or(0, |c| c.section_idx);
-        let target = (cur_sec + count.max(1)).min(self.visible_sections.len() - 1);
+        let target = cur_sec
+            .saturating_add(count.max(1))
+            .min(self.visible_sections.len() - 1);
         self.jump_to_section(target, pane_w, pane_h);
     }
 

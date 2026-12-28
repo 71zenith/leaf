@@ -456,12 +456,20 @@ impl AppState {
                     .is_some_and(|b| b.path == entry.doc_path);
                 if same_doc {
                     self.jump_to_page(slot, entry.page, ny, true);
-                } else if self.open_path_in_slot_auto(&entry.doc_path, slot).is_ok() {
-                    let pane_id = self.layout.active_pane(slot).id;
-                    if self.pane_has_pending_open(pane_id) {
-                        self.set_pending_page_spec(slot, (entry.page + 1).to_string());
-                    } else {
-                        self.jump_to_page(slot, entry.page, ny, true);
+                } else {
+                    match self.open_path_in_slot_auto(&entry.doc_path, slot) {
+                        Ok(()) => {
+                            let pane_id = self.layout.active_pane(slot).id;
+                            if self.pane_has_pending_open(pane_id) {
+                                self.set_pending_page_spec(slot, (entry.page + 1).to_string());
+                            } else {
+                                self.jump_to_page(slot, entry.page, ny, true);
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(path = %entry.doc_path.display(), %err, "failed to open highlight document");
+                            self.toast_error("Open failed", err.to_string());
+                        }
                     }
                 }
             }
