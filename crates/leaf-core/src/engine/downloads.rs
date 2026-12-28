@@ -1,4 +1,5 @@
 use std::io::{Read, Write};
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -7,7 +8,103 @@ use super::*;
 use crate::render::WorkerEvent;
 
 const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
 static DOWNLOAD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn is_global_unicast_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, _, _] = v4.octets();
+            let is_cgnat = a == 100 && (64..=127).contains(&b);
+            !v4.is_loopback()
+                && !v4.is_private()
+                && !v4.is_link_local()
+                && !v4.is_unspecified()
+                && !v4.is_multicast()
+                && !v4.is_broadcast()
+                && !v4.is_documentation()
+                && !is_cgnat
+                && a != 0
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_global_unicast_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && !is_ula
+                && !is_link_local
+        }
+    }
+}
+
+fn extract_https_host_port(url: &str) -> crate::Result<(&str, u16)> {
+    let rest = url
+        .strip_prefix("https://")
+        .ok_or_else(|| crate::LeafError::Http("only https:// URLs are allowed".to_owned()))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.is_empty() || authority.contains('@') {
+        return Err(crate::LeafError::Http(
+            "invalid URL authority (empty or contains userinfo)".to_owned(),
+        ));
+    }
+    if let Some(after_bracket) = authority.strip_prefix('[') {
+        let (host, tail) = after_bracket
+            .split_once(']')
+            .ok_or_else(|| crate::LeafError::Http("unclosed IPv6 host literal".to_owned()))?;
+        let port = if tail.is_empty() {
+            443
+        } else if let Some(p) = tail.strip_prefix(':') {
+            p.parse::<u16>()
+                .map_err(|_| crate::LeafError::Http("invalid URL port".to_owned()))?
+        } else {
+            return Err(crate::LeafError::Http("invalid IPv6 authority".to_owned()));
+        };
+        Ok((host, port))
+    } else if let Some((host, p)) = authority.rsplit_once(':') {
+        let port = p
+            .parse::<u16>()
+            .map_err(|_| crate::LeafError::Http("invalid URL port".to_owned()))?;
+        Ok((host, port))
+    } else {
+        Ok((authority, 443))
+    }
+}
+
+fn validate_https_public_url(url: &str) -> crate::Result<()> {
+    let (host, port) = extract_https_host_port(url)?;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !is_global_unicast_ip(ip) {
+            return Err(crate::LeafError::Http(format!(
+                "blocked non-public IP address: {ip}"
+            )));
+        }
+        return Ok(());
+    }
+    let addrs = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| crate::LeafError::Http(format!("DNS resolution failed for {host}: {e}")))?;
+    let mut saw_any = false;
+    for sock in addrs {
+        saw_any = true;
+        if !is_global_unicast_ip(sock.ip()) {
+            return Err(crate::LeafError::Http(format!(
+                "blocked download target resolving to non-public IP: {}",
+                sock.ip()
+            )));
+        }
+    }
+    if !saw_any {
+        return Err(crate::LeafError::Http(format!(
+            "no addresses resolved for {host}"
+        )));
+    }
+    Ok(())
+}
 
 const POCKET_TTS_MODEL_URL: &str =
     "https://huggingface.co/thewh1teagle/pocket-tts-onnx/resolve/main/en/model.onnx";
@@ -49,15 +146,52 @@ fn download_url_to_file(url: &str, dest: &Path) -> crate::Result<()> {
     #[expect(deprecated, reason = "ring TLS provider chosen over aws-lc-rs")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .timeout_global(Some(Duration::from_secs(180)))
         .build()
         .into();
-    let mut resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| crate::LeafError::Http(format!("HTTP request failed for {url}: {e}")))?;
+    let mut current_url = url.to_owned();
+    let mut hops = 0usize;
+    let mut resp = loop {
+        validate_https_public_url(&current_url)?;
+        let r = agent.get(&current_url).call().map_err(|e| {
+            crate::LeafError::Http(format!("HTTP request failed for {current_url}: {e}"))
+        })?;
+        let status = r.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            if hops >= MAX_REDIRECTS {
+                return Err(crate::LeafError::Http(format!(
+                    "too many redirects downloading {url}"
+                )));
+            }
+            let loc = r
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| {
+                    crate::LeafError::Http("redirect response missing Location header".to_owned())
+                })?;
+            if loc.starts_with("https://") {
+                current_url = loc.to_owned();
+            } else if loc.starts_with('/') {
+                let (host, port) = extract_https_host_port(&current_url)?;
+                if port == 443 {
+                    current_url = format!("https://{host}{loc}");
+                } else {
+                    current_url = format!("https://{host}:{port}{loc}");
+                }
+            } else {
+                return Err(crate::LeafError::Http(format!(
+                    "blocked redirect to disallowed URL: {loc}"
+                )));
+            }
+            hops += 1;
+            continue;
+        }
+        break r;
+    };
     let mut reader = resp.body_mut().as_reader().take(MAX_DOWNLOAD_BYTES + 1);
     let seq = DOWNLOAD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(
@@ -78,6 +212,7 @@ fn download_url_to_file(url: &str, dest: &Path) -> crate::Result<()> {
             ));
         }
         file.flush()?;
+        file.sync_all()?;
         std::fs::rename(&tmp, dest)?;
         Ok(())
     })();
@@ -210,5 +345,24 @@ impl AppState {
                 },
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_https_and_non_public_ips() {
+        assert!(validate_https_public_url("http://example.com/a.pdf").is_err());
+        assert!(validate_https_public_url("https://127.0.0.1/a.pdf").is_err());
+        assert!(validate_https_public_url("https://169.254.169.254/latest").is_err());
+        assert!(validate_https_public_url("https://10.0.0.1/a.pdf").is_err());
+        assert!(validate_https_public_url("https://[::1]/a.pdf").is_err());
+        assert!(validate_https_public_url("https://[::ffff:127.0.0.1]/a.pdf").is_err());
+        assert!(validate_https_public_url("https://user:pass@example.com/a.pdf").is_err());
+        assert!(is_global_unicast_ip("93.184.216.34".parse().expect("ip")));
+        assert!(!is_global_unicast_ip("100.64.0.1".parse().expect("ip")));
+        assert!(!is_global_unicast_ip("192.168.1.1".parse().expect("ip")));
     }
 }
