@@ -23,7 +23,6 @@
           dbus
           onnxruntime
           alsa-lib
-          sqlite
         ];
       in {
         default = pkgs.rustPlatform.buildRustPackage {
@@ -58,7 +57,6 @@
             dbus
             onnxruntime
             alsa-lib
-            sqlite
           ];
 
           LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
@@ -150,9 +148,6 @@
             # Pocket TTS ONNX runtime (load-dynamic) and audio output
             onnxruntime
             alsa-lib
-
-            # rusqlite's libsqlite3-sys links -lsqlite3
-            sqlite
           ];
 
           # bindgen (used by mupdf-sys/clang-sys) invokes libclang directly,
@@ -174,7 +169,6 @@
             dbus
             onnxruntime
             alsa-lib
-            sqlite
           ])}";
 
           shellHook = ''

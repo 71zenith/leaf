@@ -11,7 +11,7 @@ check:
 fmt:
     nix develop --command cargo fmt --all
 
-# Clean, verify, build thin-LTO stripped release binary, and prune debug
+# Check, build thin-LTO stripped release binary incrementally, and prune old artifacts
 release:
     nix develop --command bash scripts/release.sh
 
