@@ -942,4 +942,17 @@ mod tests {
         assert_eq!(n, 6);
         assert_eq!(out, "hello\n");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn bind_ipc_listener_rejects_symlinked_parent_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_dir = dir.path().join("real");
+        std::fs::create_dir_all(&real_dir).expect("mkdir real");
+        let link_dir = dir.path().join("link");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).expect("symlink parent");
+        let sock = link_dir.join("leaf.sock");
+        let err = bind_ipc_listener(&sock).expect_err("must reject symlinked parent");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
 }

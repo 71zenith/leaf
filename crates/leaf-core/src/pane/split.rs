@@ -292,4 +292,15 @@ mod tests {
         assert_eq!(tiny[0][2], 0.5);
         assert_eq!(tiny[1][2], 0.5);
     }
+
+    #[test]
+    fn adjust_ratio_ignores_non_finite_delta() {
+        let mut layout = dual(0.4);
+        layout.adjust_ratio(f32::NAN);
+        assert!(matches!(layout, SplitLayout::Dual { ratio, .. } if (ratio - 0.4).abs() < 1e-6));
+        layout.adjust_ratio(f32::INFINITY);
+        assert!(matches!(layout, SplitLayout::Dual { ratio, .. } if (ratio - 0.4).abs() < 1e-6));
+        layout.adjust_ratio(f32::NEG_INFINITY);
+        assert!(matches!(layout, SplitLayout::Dual { ratio, .. } if (ratio - 0.4).abs() < 1e-6));
+    }
 }

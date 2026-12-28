@@ -313,3 +313,18 @@ fn anchor_from_scroll_preserves_full_horizontal_pan_on_narrow_anchor_row() {
         );
     }
 }
+
+#[test]
+fn effective_raster_scale_and_zoom_bucket_handle_non_finite_inputs() {
+    assert_eq!(effective_raster_scale(f32::NAN, 2.0), 2.0);
+    assert_eq!(effective_raster_scale(f32::INFINITY, 2.0), 2.0);
+    assert_eq!(effective_raster_scale(-1.0, 2.0), 2.0);
+    assert_eq!(effective_raster_scale(1.5, f32::NAN), 1.5);
+    assert_eq!(effective_raster_scale(1.5, f32::INFINITY), 1.5);
+    assert_eq!(effective_raster_scale(1.5, 5.0), 4.5);
+
+    assert_eq!(quantize_zoom_bucket(f32::NAN, f32::NAN), 100);
+    assert_eq!(quantize_zoom_bucket(f32::INFINITY, 2.0), 200);
+    assert_eq!(quantize_zoom_bucket(0.01, 1.0), 10);
+    assert_eq!(quantize_zoom_bucket(100.0, 3.0), 1200);
+}

@@ -921,3 +921,19 @@ fn push_perimeter_frame(pipeline: &mut ViewportPipeline, rect_phys: [f32; 4], co
     pipeline.push_solid([frame_x, frame_y, 1.0, frame_h], color);
     pipeline.push_solid([frame_x + frame_w - 1.0, frame_y, 1.0, frame_h], color);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::validate_tile_rgba;
+
+    #[test]
+    fn validate_tile_rgba_rejects_invalid_dims_overflow_and_truncation() {
+        assert_eq!(validate_tile_rgba(&[], 0, 4, 8192), None);
+        assert_eq!(validate_tile_rgba(&[], 4, 0, 8192), None);
+        assert_eq!(validate_tile_rgba(&[0; 4], 8193, 1, 8192), None);
+        assert_eq!(validate_tile_rgba(&[0; 4], 1, 8193, 8192), None);
+        assert_eq!(validate_tile_rgba(&[0; 16], u32::MAX, 2, u32::MAX), None);
+        assert_eq!(validate_tile_rgba(&[0; 15], 2, 2, 8192), None);
+        assert_eq!(validate_tile_rgba(&[0; 16], 2, 2, 8192), Some(8));
+    }
+}

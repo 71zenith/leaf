@@ -935,4 +935,97 @@ mod tests {
             "unexpected err: {err}"
         );
     }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg() & 0xEDB8_8320;
+                crc = (crc >> 1) ^ mask;
+            }
+        }
+        !crc
+    }
+
+    fn write_stored_zip_allowing_duplicates(path: &Path, files: &[(&str, Vec<u8>)]) {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, bytes) in files {
+            let name_b = name.as_bytes();
+            let offset = out.len() as u32;
+            let len = bytes.len() as u32;
+            let crc = crc32(bytes);
+            out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_b);
+            out.extend_from_slice(bytes);
+            central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_b);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = files.len() as u16;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        std::fs::write(path, out).expect("write duplicate zip");
+    }
+
+    #[test]
+    fn duplicate_term_bank_entries_in_zip_are_imported_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("dicts.db");
+        let zip = dir.path().join("dup.zip");
+
+        write_stored_zip_allowing_duplicates(
+            &zip,
+            &[
+                (
+                    "index.json",
+                    json_bytes(&json!({ "title": "DupDict", "revision": "1", "format": 3 })),
+                ),
+                (
+                    "term_bank_1.json",
+                    json_bytes(&json!([["猫", "ねこ", "", "", 10, ["cat"], 1, ""]])),
+                ),
+                (
+                    "term_bank_1.json",
+                    json_bytes(&json!([["犬", "いぬ", "", "", 10, ["dog"], 2, ""]])),
+                ),
+            ],
+        );
+
+        let summary = import_yomitan_zip(&db, &zip).expect("import dup zip");
+        assert_eq!(summary.entry_count, 1);
+    }
 }

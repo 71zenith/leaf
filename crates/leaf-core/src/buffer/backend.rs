@@ -1258,4 +1258,27 @@ mod tests {
         let measured = measure_page_size(&doc, DocFormat::Pdf, None, 0).unwrap();
         assert_eq!(measured, snap.page_sizes[0]);
     }
+
+    #[test]
+    fn save_rgba_png_rejects_invalid_dimensions_and_short_buffers() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("bad.png");
+        assert!(save_rgba_png(&out, 0, 10, &[]).is_err());
+        assert!(save_rgba_png(&out, 10, 0, &[]).is_err());
+        assert!(save_rgba_png(&out, u32::MAX, 2, &[0; 16]).is_err());
+        assert!(save_rgba_png(&out, 2, 2, &[0; 15]).is_err());
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn sanitize_page_dim_pt_handles_non_finite_and_extreme_values() {
+        assert_eq!(sanitize_page_dim_pt(f32::NAN, 612.0), 612.0);
+        assert_eq!(sanitize_page_dim_pt(f32::INFINITY, 612.0), 612.0);
+        assert_eq!(sanitize_page_dim_pt(f32::NEG_INFINITY, 612.0), 612.0);
+        assert_eq!(sanitize_page_dim_pt(0.0, 612.0), 612.0);
+        assert_eq!(sanitize_page_dim_pt(-50.0, 612.0), 612.0);
+        assert_eq!(sanitize_page_dim_pt(0.25, 612.0), 1.0);
+        assert_eq!(sanitize_page_dim_pt(1e9, 612.0), MAX_PAGE_SIZE_PT);
+        assert_eq!(sanitize_page_dim_pt(400.0, 612.0), 400.0);
+    }
 }
