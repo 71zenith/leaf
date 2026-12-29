@@ -134,6 +134,32 @@ impl AppState {
         });
         let rect = [nx0.min(nx1), ny0.min(ny1), nx0.max(nx1), ny0.max(ny1)];
         let tx = self.worker_events_tx.clone();
+        if target_pipe.is_none() {
+            let version = buffer.version();
+            self.spawn_background("leaf-region-copy", move || {
+                let result = crate::pipe::rasterize_page_region_rgba(
+                    &path,
+                    format,
+                    &epub_cfg,
+                    &passwords,
+                    mu_idx,
+                    rect,
+                    crate::config::constants::REGION_COPY_DPI,
+                    crate::config::constants::REGION_COPY_MAX_EDGE,
+                )
+                .map(|(rgba, w, h)| (std::sync::Arc::from(rgba), w, h))
+                .map_err(|e| e.to_string());
+                crate::render::pool::send_event(
+                    &tx,
+                    crate::render::WorkerEvent::ImageCopied {
+                        pane_id,
+                        version,
+                        result,
+                    },
+                );
+            });
+            return;
+        }
         self.spawn_background("leaf-region-crop", move || {
             let result = rasterize_page_region_png(
                 &path,
