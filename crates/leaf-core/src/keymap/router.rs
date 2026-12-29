@@ -51,7 +51,6 @@ pub struct InputRouter {
     pub resolver: KeyResolver,
     pub release_guard: PressedKeyGuard,
     pub ime_preedit_active: bool,
-    pub has_search_or_selection: bool,
 }
 
 fn single_char(s: &str) -> Option<char> {

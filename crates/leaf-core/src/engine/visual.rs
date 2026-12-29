@@ -32,7 +32,6 @@ impl AppState {
             v.anchor = v.cursor;
         }
         self.visual_ensure_visible();
-        self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
 
@@ -122,7 +121,6 @@ impl AppState {
         if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);
         }
-        self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
 
@@ -148,7 +146,6 @@ impl AppState {
             self.save_visual_last();
         }
         self.sel_vis.visual = None;
-        self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
 
@@ -169,7 +166,6 @@ impl AppState {
             }
             visual_state.kind = kind;
         }
-        self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
 
@@ -198,7 +194,6 @@ impl AppState {
         if page != self.active_pane().active_page {
             self.jump_to_page(self.active_slot, page, 0.0, false);
         }
-        self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
 
@@ -482,6 +477,5 @@ impl AppState {
                 }
             }
         }
-        self.refresh_selection_or_search_flag();
     }
 }

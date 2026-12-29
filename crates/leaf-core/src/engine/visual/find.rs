@@ -124,7 +124,6 @@ impl AppState {
             v.curswant = -1.0;
         }
         self.visual_ensure_visible();
-        self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
 
@@ -354,7 +353,6 @@ impl AppState {
             v.curswant = -1.0;
         }
         self.visual_ensure_visible();
-        self.refresh_selection_or_search_flag();
         self.schedule_renders_for_slot(self.active_slot);
     }
 

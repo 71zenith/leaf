@@ -30,7 +30,6 @@ impl AppState {
             {
                 picker.refresh_search_results(&[], None);
             }
-            self.refresh_selection_or_search_flag();
             return;
         }
 
@@ -39,13 +38,11 @@ impl AppState {
             self.search.state.total_pages = 0;
             self.search.state.done = true;
             self.search.state.pending_jump = false;
-            self.refresh_selection_or_search_flag();
             return;
         };
         let Some(buffer) = self.buffers.get(buffer_id) else {
             self.search.state.query.clear();
             self.search.state.pending_jump = false;
-            self.refresh_selection_or_search_flag();
             return;
         };
 
@@ -76,7 +73,6 @@ impl AppState {
         self.search.state.total_pages = total_pages as u32;
         self.search.state.done = false;
         self.search.state.pending_jump = pending_jump;
-        self.refresh_selection_or_search_flag();
 
         let note = self.search_picker_header_note();
         if let Some(picker) = &mut self.overlays.picker
@@ -118,7 +114,6 @@ impl AppState {
         self.search.state.done = true;
         self.search.state.backward = false;
         self.search.state.pending_jump = false;
-        self.refresh_selection_or_search_flag();
     }
 
     /// Debounce expiry: start the scan only for the latest seq and while the
@@ -153,22 +148,6 @@ impl AppState {
             }
             self.request_visible_covers_for_pane_id(pid);
         }
-        self.refresh_selection_or_search_flag();
-    }
-
-    pub(super) fn refresh_selection_or_search_flag(&mut self) {
-        let lib_filter_active = self
-            .active_pane()
-            .library()
-            .is_some_and(|l| !l.filter_query.is_empty());
-        self.cmd.input_router.has_search_or_selection = self.sel_vis.selection.is_some()
-            || self
-                .sel_vis
-                .visual
-                .as_ref()
-                .is_some_and(|v| v.has_selection())
-            || !self.search.state.query.trim().is_empty()
-            || lib_filter_active;
     }
 
     pub fn step_search(&mut self, forward: bool) {

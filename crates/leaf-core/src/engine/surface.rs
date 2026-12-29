@@ -8,6 +8,7 @@
 //! functions a test can drive without a window, worker pool, or document.
 
 use super::{AppState, InputMode};
+use crate::buffer::{BufferId, ReloadEpoch};
 use crate::float::{FloatPayload, FloatTier};
 use crate::keymap::OverlayTier;
 use crate::pane::PaneContent;
@@ -102,6 +103,22 @@ pub struct Surfaces {
     pub mark: Option<MarkPending>,
     pub picker: bool,
     pub float: Option<FloatFacts>,
+    pub has_search_or_selection: bool,
+}
+
+/// Why surface-owned overlays/submodes are being invalidated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SurfaceInvalidation {
+    EscapeSubmode,
+    ActivePaneChanged,
+    PickerOpened,
+    BufferReloaded {
+        buffer_id: BufferId,
+        new_epoch: ReloadEpoch,
+    },
+    BufferClosed {
+        buffer_id: BufferId,
+    },
 }
 
 impl Surfaces {
@@ -152,10 +169,20 @@ impl Surfaces {
         OverlayTier::None
     }
 
+    /// Whether the settings menu float may open on top of the current ladder.
+    pub fn can_open_settings_menu(&self) -> bool {
+        if self.picker || self.exclusive().is_submode() {
+            return false;
+        }
+        !self
+            .float
+            .is_some_and(|f| f.tier == FloatTier::Focused && !f.dismiss_on_unhandled)
+    }
+
     /// The `Esc` ladder: picker, focused float, pending chord, document submode,
     /// then search/selection. A focused float closes at step two even when nothing
     /// else is open, so it cannot fold into the exclusive surface.
-    pub fn escape_plan(&self, has_chord: bool, has_selection_or_search: bool) -> EscPlan {
+    pub fn escape_plan(&self, has_chord: bool) -> EscPlan {
         if self.picker {
             return EscPlan::ClosePicker;
         }
@@ -168,7 +195,7 @@ impl Surfaces {
         if self.exclusive().is_submode() {
             return EscPlan::ExitSubmode;
         }
-        if has_selection_or_search {
+        if self.has_search_or_selection {
             return EscPlan::ClearSelectionOrSearch;
         }
         EscPlan::None
@@ -184,6 +211,18 @@ impl AppState {
             PaneContent::Library(_) => PaneKind::Library,
             PaneContent::Document(_) => PaneKind::Document,
         };
+        let lib_filter_active = self
+            .active_pane()
+            .library()
+            .is_some_and(|l| !l.filter_query.is_empty());
+        let has_search_or_selection = self.sel_vis.selection.is_some()
+            || self
+                .sel_vis
+                .visual
+                .as_ref()
+                .is_some_and(|v| v.has_selection())
+            || !self.search.state.query.trim().is_empty()
+            || lib_filter_active;
         Surfaces {
             pane,
             visual: self.sel_vis.visual.is_some(),
@@ -199,7 +238,145 @@ impl AppState {
                 pointer_over_card: float.pointer_over_card,
                 dismiss_on_unhandled: float.dismiss_on_unhandled(),
             }),
+            has_search_or_selection,
         }
+    }
+
+    /// Single owner for invalidating surface-owned submodes and floats across
+    /// escape, pane switch, picker open, buffer reload, and buffer close.
+    pub(super) fn invalidate_surfaces(&mut self, reason: SurfaceInvalidation) {
+        match reason {
+            SurfaceInvalidation::EscapeSubmode => {
+                let prev_mode = self.mode();
+                if prev_mode == InputMode::Visual
+                    && let Some(vis) = &mut self.sel_vis.visual
+                    && (vis.yank_pending
+                        || vis.pending_find.is_some()
+                        || vis.pending_g
+                        || vis.pending_obj_around.is_some()
+                        || vis.pending_mark.is_some()
+                        || vis.count.is_some())
+                {
+                    vis.yank_pending = false;
+                    vis.count = None;
+                    vis.pending_find = None;
+                    vis.pending_obj_around = None;
+                    vis.pending_mark = None;
+                    vis.pending_g = false;
+                    return;
+                }
+                self.cmd.input_router.resolver.clear();
+                self.clear_pointer_drag_state();
+                if self.sel_vis.visual.is_some() {
+                    self.save_visual_last();
+                }
+                self.sel_vis.visual = None;
+                self.overlays.magnify = None;
+                if self.overlays.region_select.take().is_some() {
+                    self.pipe.region_output_override = None;
+                }
+                self.overlays.link_hints = None;
+                self.overlays.page_map = None;
+                self.overlays.mark = None;
+                self.invalidate_surfaces(SurfaceInvalidation::ActivePaneChanged);
+                let next_mode = self.mode();
+                if prev_mode != next_mode {
+                    tracing::debug!(?prev_mode, ?next_mode, "exited submode to base");
+                }
+            }
+            SurfaceInvalidation::ActivePaneChanged => {
+                let pane_kind = match &self.active_pane().content {
+                    PaneContent::Empty => PaneKind::Empty,
+                    PaneContent::Library(_) => PaneKind::Library,
+                    PaneContent::Document(_) => PaneKind::Document,
+                };
+                if pane_kind == PaneKind::Document {
+                    let stale = self
+                        .sel_vis
+                        .visual
+                        .as_ref()
+                        .is_some_and(|v| Some(v.buffer_id) != self.active_pane().buffer_id);
+                    if stale {
+                        self.sel_vis.visual = None;
+                    }
+                } else {
+                    self.overlays.magnify = None;
+                    self.overlays.region_select = None;
+                    self.overlays.link_hints = None;
+                    self.overlays.page_map = None;
+                    self.overlays.mark = None;
+                    self.sel_vis.visual = None;
+                }
+                // Submodes anchored to another pane are invisible but still swallow keys: drop them.
+                let active_id = self.active_pane().id;
+                let active_buf = self.active_pane().buffer_id;
+                self.overlays.link_hints.take_if(|h| h.pane_id != active_id);
+                self.overlays
+                    .page_map
+                    .take_if(|m| m.pane_id != active_id || Some(m.buffer_id) != active_buf);
+                self.overlays
+                    .region_select
+                    .take_if(|r| r.pane_id != active_id);
+                self.overlays.float.take_if(|f| f.pane_id != active_id);
+            }
+            SurfaceInvalidation::PickerOpened => {
+                // Mouse openers can arrive from Visual/LinkHints/etc, where the keyboard
+                // router cannot open pickers: clear pendings, then unwind fully.
+                self.clear_visual_pendings();
+                self.cmd.input_router.resolver.clear();
+                if self.surfaces().exclusive().is_submode() {
+                    self.invalidate_surfaces(SurfaceInvalidation::EscapeSubmode);
+                }
+            }
+            SurfaceInvalidation::BufferReloaded {
+                buffer_id,
+                new_epoch,
+            } => {
+                self.sel_vis.visual.take_if(|v| v.buffer_id == buffer_id);
+                self.sel_vis
+                    .visual_last
+                    .take_if(|v| v.buffer_id == buffer_id);
+                self.overlays.page_map.take_if(|m| m.buffer_id == buffer_id);
+                self.overlays.link_hints.take_if(|h| {
+                    h.items.first().is_some_and(|i| {
+                        i.version.buffer_id == buffer_id && i.version.epoch != new_epoch
+                    })
+                });
+                if self.overlays.float.as_ref().is_some_and(|f| {
+                    (matches!(f.payload, FloatPayload::Dictionary { .. })
+                        && self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id)
+                            == Some(buffer_id))
+                        || matches!(f.payload, FloatPayload::PdfLinkPeek { buffer_id: b, .. } if b == buffer_id)
+                }) {
+                    self.overlays.float = None;
+                }
+            }
+            SurfaceInvalidation::BufferClosed { buffer_id } => {
+                self.sel_vis.visual.take_if(|v| v.buffer_id == buffer_id);
+                self.overlays.page_map.take_if(|m| m.buffer_id == buffer_id);
+                self.overlays.link_hints.take_if(|h| {
+                    h.items
+                        .first()
+                        .is_some_and(|i| i.version.buffer_id == buffer_id)
+                });
+                if self.overlays.float.as_ref().is_some_and(|f| {
+                    self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(buffer_id)
+                        || matches!(f.payload, FloatPayload::PdfLinkPeek { buffer_id: b, .. } if b == buffer_id)
+                }) {
+                    self.overlays.float = None;
+                }
+            }
+        }
+    }
+
+    pub fn exit_submode_to_base(&mut self) {
+        self.invalidate_surfaces(SurfaceInvalidation::EscapeSubmode);
+    }
+
+    /// Drop input owners that no longer belong to the focused pane. Mode derives
+    /// from what remains, so nothing here assigns it.
+    pub fn sync_mode_for_active_pane(&mut self) {
+        self.invalidate_surfaces(SurfaceInvalidation::ActivePaneChanged);
     }
 
     /// Apply the `Esc` ladder, one step per press. Plan and execution live
@@ -208,10 +385,9 @@ impl AppState {
         if self.cmd.input_router.ime_preedit_active {
             return;
         }
-        let plan = self.surfaces().escape_plan(
-            self.cmd.input_router.resolver.is_pending(),
-            self.cmd.input_router.has_search_or_selection,
-        );
+        let plan = self
+            .surfaces()
+            .escape_plan(self.cmd.input_router.resolver.is_pending());
         tracing::trace!(?plan, "escape dispatched");
         match plan {
             EscPlan::ClosePicker => {
@@ -249,6 +425,7 @@ mod tests {
             mark: None,
             picker: false,
             float: None,
+            has_search_or_selection: false,
         }
     }
 
@@ -337,32 +514,53 @@ mod tests {
         surfaces.picker = true;
         surfaces.float = Some(focused_float());
         surfaces.visual = true;
-        assert_eq!(surfaces.escape_plan(true, true), EscPlan::ClosePicker);
+        surfaces.has_search_or_selection = true;
+        assert_eq!(surfaces.escape_plan(true), EscPlan::ClosePicker);
 
         surfaces.picker = false;
-        assert_eq!(surfaces.escape_plan(true, true), EscPlan::CloseFloat);
+        assert_eq!(surfaces.escape_plan(true), EscPlan::CloseFloat);
 
         surfaces.float = None;
-        assert_eq!(surfaces.escape_plan(true, true), EscPlan::CancelChord);
+        assert_eq!(surfaces.escape_plan(true), EscPlan::CancelChord);
 
-        assert_eq!(surfaces.escape_plan(false, true), EscPlan::ExitSubmode);
+        assert_eq!(surfaces.escape_plan(false), EscPlan::ExitSubmode);
 
         surfaces.visual = false;
-        assert_eq!(
-            surfaces.escape_plan(false, true),
-            EscPlan::ClearSelectionOrSearch
-        );
-        assert_eq!(surfaces.escape_plan(false, false), EscPlan::None);
+        assert_eq!(surfaces.escape_plan(false), EscPlan::ClearSelectionOrSearch);
+        surfaces.has_search_or_selection = false;
+        assert_eq!(surfaces.escape_plan(false), EscPlan::None);
     }
 
     #[test]
     fn pane_surfaces_do_not_unwind_as_submodes() {
         let mut surfaces = document();
         surfaces.pane = PaneKind::Library;
-        assert_eq!(
-            surfaces.escape_plan(false, true),
-            EscPlan::ClearSelectionOrSearch
-        );
-        assert_eq!(surfaces.escape_plan(false, false), EscPlan::None);
+        surfaces.has_search_or_selection = true;
+        assert_eq!(surfaces.escape_plan(false), EscPlan::ClearSelectionOrSearch);
+        surfaces.has_search_or_selection = false;
+        assert_eq!(surfaces.escape_plan(false), EscPlan::None);
+    }
+
+    #[test]
+    fn settings_menu_respects_picker_submodes_and_sticky_floats() {
+        let mut surfaces = document();
+        assert!(surfaces.can_open_settings_menu());
+
+        surfaces.picker = true;
+        assert!(!surfaces.can_open_settings_menu());
+        surfaces.picker = false;
+
+        surfaces.visual = true;
+        assert!(!surfaces.can_open_settings_menu());
+        surfaces.visual = false;
+
+        surfaces.float = Some(FloatFacts {
+            dismiss_on_unhandled: false,
+            ..focused_float()
+        });
+        assert!(!surfaces.can_open_settings_menu());
+
+        surfaces.float = Some(focused_float());
+        assert!(surfaces.can_open_settings_menu());
     }
 }

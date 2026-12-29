@@ -183,32 +183,10 @@ impl AppState {
             self.overlays.float = None;
             return;
         }
-        // Tier discipline: don't open over the exclusive picker or a keyboard
-        // submode, and don't silently destroy a sticky focused float.
-        if self.overlays.picker.is_some() {
-            tracing::trace!("settings menu open blocked: picker active");
-            return;
-        }
-        if matches!(
-            self.mode(),
-            InputMode::Visual
-                | InputMode::LinkHints
-                | InputMode::MarkSet
-                | InputMode::MarkJump
-                | InputMode::Magnify
-                | InputMode::PageMap
-                | InputMode::RegionSelect
-        ) {
-            tracing::trace!(mode = ?self.mode(), "settings menu open blocked: submode active");
-            return;
-        }
-        if self
-            .overlays
-            .float
-            .as_ref()
-            .is_some_and(|f| f.tier == FloatTier::Focused && !f.dismiss_on_unhandled())
-        {
-            tracing::trace!("settings menu open blocked: sticky focused float active");
+        // Tier discipline: don't open over the exclusive picker, a keyboard
+        // submode, or a sticky focused float.
+        if !self.surfaces().can_open_settings_menu() {
+            tracing::trace!(mode = ?self.mode(), "settings menu open blocked by active surface");
             return;
         }
         tracing::debug!("opening settings menu");

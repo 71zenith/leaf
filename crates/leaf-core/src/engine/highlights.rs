@@ -177,7 +177,6 @@ impl AppState {
         }
         self.exit_visual();
         self.sel_vis.selection = None;
-        self.refresh_selection_or_search_flag();
         self.toast_ok(
             format!("Highlighted ({})", color.label()),
             format!("p.{}", page + 1),

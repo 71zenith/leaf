@@ -333,7 +333,6 @@ impl AppState {
         for pid in panes_to_refresh {
             self.request_visible_covers_for_pane_id(pid);
         }
-        self.refresh_selection_or_search_flag();
         self.toast_ok("Removed from Leaf Library", title);
     }
 

@@ -179,7 +179,6 @@ impl AppState {
                 if let Some(lib) = self.active_pane_mut().library_mut() {
                     lib.clear_filter();
                 }
-                self.refresh_selection_or_search_flag();
                 self.request_visible_covers_for_pane_id(pid);
             }
             "library.filter_next" | "library.filter_prev" => {

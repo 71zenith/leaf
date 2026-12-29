@@ -100,7 +100,6 @@ impl AppState {
         {
             self.move_selection_head_to_point(&page_key, nx, ny);
         }
-        self.refresh_selection_or_search_flag();
         self.selection_edge_dir(pane_id).is_some()
     }
 
@@ -249,7 +248,6 @@ impl AppState {
         if self.active_pane().buffer_id != Some(sel.version.buffer_id) {
             tracing::warn!(sel_buffer = ?sel.version.buffer_id, active_buffer = ?self.active_pane().buffer_id, "clearing stale selection belonging to another document");
             self.sel_vis.selection = None;
-            self.refresh_selection_or_search_flag();
             self.toast_warn(
                 "Selection cleared",
                 "Selection belonged to another document",
@@ -266,7 +264,6 @@ impl AppState {
         let yank_chars = self.yank_to_clipboard(yanked, &mut effects);
         self.pending_effects.extend(effects);
         self.sel_vis.selection = None;
-        self.refresh_selection_or_search_flag();
         self.toast_ok("Yanked selection", format!("{yank_chars} chars"));
     }
 

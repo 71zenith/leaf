@@ -506,7 +506,6 @@ impl AppState {
         self.tts.state.one_shot = true;
         self.exit_visual();
         self.sel_vis.selection = None;
-        self.refresh_selection_or_search_flag();
         self.tts_start_current();
     }
 

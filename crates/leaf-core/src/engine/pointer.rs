@@ -276,7 +276,6 @@ impl AppState {
                             head_idx: idx,
                             is_dragging: true,
                         });
-                        self.refresh_selection_or_search_flag();
                     } else {
                         self.pointer.drag_origin = None;
                         self.toast_warn("No text layer", "No text layer — use OCR pipe");
@@ -329,7 +328,6 @@ impl AppState {
             // cannot fire from the click.
             self.clear_visual_pendings();
             self.sel_vis.selection = None;
-            self.refresh_selection_or_search_flag();
             self.pointer.drag_origin = Some(pane_pos);
             self.pointer.drag_moved = false;
             let now = self.clock.now();
@@ -411,7 +409,6 @@ impl AppState {
         };
         let Some((page_key, nx, ny)) = self.page_point_at_pane_pos(slot, pane_pos) else {
             self.sel_vis.selection = None;
-            self.refresh_selection_or_search_flag();
             return;
         };
         let buffer_id = page_key.version.buffer_id;
@@ -450,7 +447,6 @@ impl AppState {
                     head_idx,
                     is_dragging: false,
                 });
-                self.refresh_selection_or_search_flag();
             } else {
                 self.toast_warn("No text layer", "No text layer — use OCR pipe");
             }
@@ -475,7 +471,6 @@ impl AppState {
                     head_idx: idx,
                     is_dragging: true,
                 });
-                self.refresh_selection_or_search_flag();
             }
         }
     }
@@ -772,7 +767,6 @@ impl AppState {
         } else if !was_drag && click_count == 1 {
             self.sel_vis.selection = None;
         }
-        self.refresh_selection_or_search_flag();
 
         if had_press && !was_drag && valid_single_click {
             if let Some(link) = self.link_at_pane_pos(pane_id, pane_pos)

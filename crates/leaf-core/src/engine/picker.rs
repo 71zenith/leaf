@@ -70,14 +70,7 @@ impl AppState {
         if source != PickerSource::Password {
             self.passwords.request = None;
         }
-        // Mouse openers can arrive from Visual/LinkHints/etc, where the keyboard
-        // router cannot open pickers: clear pendings, then unwind fully
-        // (exit_submode_to_base alone leaves Visual alive with a stale cursor).
-        self.clear_visual_pendings();
-        self.cmd.input_router.resolver.clear();
-        if self.surfaces().exclusive().is_submode() {
-            self.exit_submode_to_base();
-        }
+        self.invalidate_surfaces(super::surface::SurfaceInvalidation::PickerOpened);
         if source.is_search() {
             self.search.state.backward = source.is_search_backward();
         }
@@ -440,7 +433,6 @@ impl AppState {
             } => {
                 if self.active_pane().buffer_id == self.search.state.buffer_id {
                     self.search.state.active_hit = Some(hit_idx);
-                    self.cmd.input_router.has_search_or_selection = true;
                     let hit_x = self
                         .search
                         .state

@@ -133,25 +133,9 @@ impl AppState {
         {
             self.sel_vis.selection = None;
         }
-        if self
-            .sel_vis
-            .visual
-            .as_ref()
-            .is_some_and(|v| v.buffer_id == closed_buffer_id)
-        {
-            self.sel_vis.visual = None;
-        }
-        if self.overlays.link_hints.as_ref().is_some_and(|h| {
-            h.items
-                .first()
-                .is_some_and(|i| i.version.buffer_id == closed_buffer_id)
-        }) {
-            self.overlays.link_hints = None;
-        }
-        if self.overlays.float.as_ref().is_some_and(|f| {
-            self.layout.pane_by_id(f.pane_id).and_then(|p| p.buffer_id) == Some(closed_buffer_id)
-                || matches!(f.payload, FloatPayload::PdfLinkPeek { buffer_id, .. } if buffer_id == closed_buffer_id)
-        }) { self.overlays.float = None; }
+        self.invalidate_surfaces(super::surface::SurfaceInvalidation::BufferClosed {
+            buffer_id: closed_buffer_id,
+        });
         self.dict.clear_buffer(closed_buffer_id);
         if self.active_pane().buffer_id == Some(closed_buffer_id) {
             // Search hits belong to the closed buffer.

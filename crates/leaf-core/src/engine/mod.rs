@@ -961,45 +961,6 @@ impl AppState {
         }
     }
 
-    pub fn exit_submode_to_base(&mut self) {
-        let prev_mode = self.mode();
-        if prev_mode == InputMode::Visual
-            && let Some(vis) = &mut self.sel_vis.visual
-            && (vis.yank_pending
-                || vis.pending_find.is_some()
-                || vis.pending_g
-                || vis.pending_obj_around.is_some()
-                || vis.pending_mark.is_some()
-                || vis.count.is_some())
-        {
-            vis.yank_pending = false;
-            vis.count = None;
-            vis.pending_find = None;
-            vis.pending_obj_around = None;
-            vis.pending_mark = None;
-            vis.pending_g = false;
-            return;
-        }
-        self.cmd.input_router.resolver.clear();
-        self.clear_pointer_drag_state();
-        if self.sel_vis.visual.is_some() {
-            self.save_visual_last();
-        }
-        self.sel_vis.visual = None;
-        self.overlays.magnify = None;
-        if self.overlays.region_select.take().is_some() {
-            self.pipe.region_output_override = None;
-        }
-        self.overlays.link_hints = None;
-        self.overlays.page_map = None;
-        self.overlays.mark = None;
-        self.sync_mode_for_active_pane();
-        let next_mode = self.mode();
-        if prev_mode != next_mode {
-            tracing::debug!(?prev_mode, ?next_mode, "exited submode to base");
-        }
-    }
-
     fn slot_for_pane_id(&self, id: PaneId) -> Option<SplitSlot> {
         match &self.layout {
             SplitLayout::Single(p) => (p.id == id).then_some(SplitSlot::Primary),
@@ -1226,46 +1187,6 @@ impl AppState {
                 .map(|p| p.min(100))
         });
         Some((entry.path.clone(), entry.title.clone(), pct))
-    }
-
-    /// Drop input owners that no longer belong to the focused pane. Mode derives
-    /// from what remains, so nothing here assigns it.
-    pub fn sync_mode_for_active_pane(&mut self) {
-        let pane_kind = match &self.active_pane().content {
-            PaneContent::Empty => surface::PaneKind::Empty,
-            PaneContent::Library(_) => surface::PaneKind::Library,
-            PaneContent::Document(_) => surface::PaneKind::Document,
-        };
-        if pane_kind == surface::PaneKind::Document {
-            // Visual state is tied to its buffer; drop it on pane switch.
-            let stale = self
-                .sel_vis
-                .visual
-                .as_ref()
-                .is_some_and(|v| Some(v.buffer_id) != self.active_pane().buffer_id);
-            if stale {
-                self.sel_vis.visual = None;
-            }
-        } else {
-            self.overlays.magnify = None;
-            self.overlays.region_select = None;
-            self.overlays.link_hints = None;
-            self.overlays.page_map = None;
-            self.overlays.mark = None;
-            self.sel_vis.visual = None;
-        }
-        // Submodes anchored to another pane are invisible but still swallow keys: drop them.
-        let active_id = self.active_pane().id;
-        let active_buf = self.active_pane().buffer_id;
-        self.overlays.link_hints.take_if(|h| h.pane_id != active_id);
-        self.overlays
-            .page_map
-            .take_if(|m| m.pane_id != active_id || Some(m.buffer_id) != active_buf);
-        self.overlays
-            .region_select
-            .take_if(|r| r.pane_id != active_id);
-        self.overlays.float.take_if(|f| f.pane_id != active_id);
-        self.refresh_selection_or_search_flag();
     }
 }
 
