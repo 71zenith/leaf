@@ -252,9 +252,16 @@ impl AppState {
         1.0 / cw.clamp(0.25, 1.0)
     }
 
-    /// Horizontal magnification factor introduced by `page_crop_uv` (`1.0` when uncropped).
-    pub fn page_crop_scale(&self, page_key: &crate::buffer::PageKey) -> f32 {
-        self.page_crop_scale_for_pane(self.active_pane(), page_key)
+    /// Coordinate projection between `pane` pixel space and `buffer` normalized page space.
+    pub fn pane_projection<'a>(
+        &'a self,
+        pane: &'a Pane,
+        buffer: &'a Buffer,
+        layout: &'a ComputedLayout,
+    ) -> crate::pane::PaneProjection<'a, impl Fn(u32) -> [f32; 4] + 'a> {
+        crate::pane::PaneProjection::new(pane, layout, move |page_idx| {
+            self.page_crop_uv_for_pane(pane, &buffer.page_key(page_idx))
+        })
     }
 
     /// Single visible-tile query shared by scheduling, GPU staging, and drawing.
@@ -300,20 +307,7 @@ impl AppState {
     /// Map a normalized page-space rect `[x0, y0, x1, y1]` into the cropped
     /// page-quad coordinate space `[0..1]` for `crop_uv = [u, v, w, h]`.
     pub fn map_norm_rect_through_crop(rect: [f32; 4], crop_uv: [f32; 4]) -> [f32; 4] {
-        let [cx, cy, cw, ch] = crop_uv;
-        let cw = cw.max(1e-4);
-        let ch = ch.max(1e-4);
-        [
-            ((rect[0] - cx) / cw).clamp(0.0, 1.0),
-            ((rect[1] - cy) / ch).clamp(0.0, 1.0),
-            ((rect[2] - cx) / cw).clamp(0.0, 1.0),
-            ((rect[3] - cy) / ch).clamp(0.0, 1.0),
-        ]
-    }
-
-    /// Normalized UV crop rect `[u, v, w, h]` for `page_key` on the active pane.
-    pub fn page_crop_uv(&self, page_key: &crate::buffer::PageKey) -> [f32; 4] {
-        self.page_crop_uv_for_pane(self.active_pane(), page_key)
+        crate::pane::map_norm_rect_through_crop(rect, crop_uv)
     }
 
     /// Normalized UV crop rect `[u, v, w, h]` for `page_key` when margin crop is enabled on `pane`.

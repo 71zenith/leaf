@@ -48,8 +48,10 @@ impl LeafApp {
         hints: &leaf_core::keymap::LinkHintState,
     ) -> Vec<Element<'a, Message>> {
         let (viewport_width, viewport_height) = pane.last_viewport;
-        let (display_scroll_x, display_scroll_y) =
-            effective_display_scroll(pane, layout, viewport_width, viewport_height);
+        let Some(buffer) = pane.buffer_id.and_then(|id| self.engine.buffers().get(id)) else {
+            return Vec::new();
+        };
+        let projection = self.engine.pane_projection(pane, buffer, layout);
         let size = ui.sizes.chrome;
         let badge_height = (size * 1.55).round().max(18.0);
         let char_advance = ui.char_advance(size);
@@ -58,28 +60,11 @@ impl LeafApp {
         for item in hints.matching_items() {
             let is_external =
                 matches!(item.link.target, leaf_core::buffer::LinkTarget::External(_));
-            // Find page geometry in current layout so hints stay pinned during smooth scroll.
-            let Some(page_pos) = layout
-                .rows
-                .iter()
-                .flat_map(|r| r.pages.iter())
-                .find(|page| page.page_idx == item.link.source_page)
+            let Some([link_x, link_y, _, _]) =
+                projection.project_norm_rect(item.link.source_page, item.link.rect_norm)
             else {
                 continue;
             };
-            let px = page_pos.doc_x - display_scroll_x;
-            let py = page_pos.doc_y - display_scroll_y;
-            let crop_uv = pane
-                .buffer_id
-                .and_then(|id| self.engine.buffers().get(id))
-                .map(|b| self.engine.page_crop_uv(&b.page_key(item.link.source_page)))
-                .unwrap_or([0.0, 0.0, 1.0, 1.0]);
-            let r = leaf_core::engine::AppState::map_norm_rect_through_crop(
-                item.link.rect_norm,
-                crop_uv,
-            );
-            let link_x = px + r[0] * page_pos.width_px;
-            let link_y = py + r[1] * page_pos.height_px;
             let badge_width =
                 (item.label.chars().count() as f32 * char_advance + 2.0 * SPACING_XS).ceil();
             let clamped_x = link_x.clamp(
@@ -519,7 +504,7 @@ impl LeafApp {
             height: zoomed_height,
         };
         let page_key = buffer.page_key(target_page.page_idx);
-        let crop_uv = self.engine.page_crop_uv(&page_key);
+        let crop_uv = visible.crop_uv;
         let mut pages = vec![DrawPageQuad {
             tile_id,
             rect: draw_rect,

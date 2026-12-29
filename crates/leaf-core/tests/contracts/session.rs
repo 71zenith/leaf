@@ -216,10 +216,13 @@ fn crop_margins_and_sync_scroll_contracts() {
 
     // Margin crop starts off and returns full page UV.
     assert!(!app.crop_margins());
-    assert_eq!(app.page_crop_uv(&key0), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(
+        app.page_crop_uv_for_pane(app.active_pane(), &key0),
+        [0.0, 0.0, 1.0, 1.0]
+    );
     let _ = cmd(&mut app, "view.toggle_crop");
     assert!(app.crop_margins());
-    let crop_uv = app.page_crop_uv(&key0);
+    let crop_uv = app.page_crop_uv_for_pane(app.active_pane(), &key0);
     assert!(crop_uv[0] >= 0.0 && crop_uv[1] >= 0.0);
     assert!(crop_uv[2] > 0.0 && crop_uv[3] > 0.0);
     assert!(crop_uv[0] + crop_uv[2] <= 1.0001);
@@ -237,7 +240,10 @@ fn crop_margins_and_sync_scroll_contracts() {
     assert!((mapped[2] - 1.0).abs() < 1e-4 && (mapped[3] - 1.0).abs() < 1e-4);
     let _ = cmd(&mut app, "view.toggle_crop");
     assert!(!app.crop_margins());
-    assert_eq!(app.page_crop_uv(&key0), [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!(
+        app.page_crop_uv_for_pane(app.active_pane(), &key0),
+        [0.0, 0.0, 1.0, 1.0]
+    );
 
     // Sync scroll mirrors turn_row across both panes in Dual layout.
     app.split_active();

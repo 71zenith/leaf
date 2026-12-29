@@ -143,22 +143,10 @@ impl AppState {
         let slot = self.slot_for_pane_id(pane_id)?;
         let layout = self.try_layout_for(slot)?;
         let pane = self.layout.active_pane(slot);
-        let (viewport_w, viewport_h) = pane.last_viewport;
-        let (display_scroll_x, display_scroll_y) =
-            crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
-        let p = layout.find_page(page_idx)?;
         let buffer_id = pane.buffer_id?;
         let buffer = self.buffers.get(buffer_id)?;
-        let crop_uv = self.page_crop_uv(&buffer.page_key(page_idx));
-        let r = Self::map_norm_rect_through_crop(rect_norm, crop_uv);
-        let px = p.doc_x - display_scroll_x;
-        let py = p.doc_y - display_scroll_y;
-        Some([
-            px + r[0] * p.width_px,
-            py + r[1] * p.height_px,
-            (r[2] - r[0]) * p.width_px,
-            (r[3] - r[1]) * p.height_px,
-        ])
+        self.pane_projection(pane, buffer, &layout)
+            .project_norm_rect(page_idx, rect_norm)
     }
 
     pub fn open_link_peek_float(

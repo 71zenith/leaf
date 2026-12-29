@@ -1,6 +1,7 @@
 pub mod jumplist;
 pub mod layout;
 pub mod magnify;
+pub mod projection;
 pub mod split;
 pub mod visual;
 
@@ -19,6 +20,7 @@ pub use layout::{
     zoom_around_cursor_with_metrics,
 };
 pub use magnify::{MagnifyLimits, MagnifyState};
+pub use projection::{PaneProjection, map_norm_rect_through_crop};
 pub use split::{SplitLayout, SplitMetrics, SplitSlot};
 
 slotmap::new_key_type! {

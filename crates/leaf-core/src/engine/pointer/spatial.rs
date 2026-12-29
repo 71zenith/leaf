@@ -107,45 +107,10 @@ impl AppState {
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
-        let (viewport_w, viewport_h) = pane.last_viewport;
-        let (display_scroll_x, display_scroll_y) =
-            crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
-        let (sx0, sy0, sx1, sy1) = (x0, y0, x0 + w, y0 + h);
-        // Intersect the drag rect against visible pages and pick the page with the
-        // largest overlap, so overshooting any edge clamps cleanly instead of aborting.
-        let mut best: Option<(f32, u32, [f32; 4])> = None;
-        for row in layout.rows.iter() {
-            for p in &row.pages {
-                let left = p.doc_x - display_scroll_x;
-                let top = p.doc_y - display_scroll_y;
-                let right = left + p.width_px;
-                let bottom = top + p.height_px;
-                let ix0 = sx0.max(left);
-                let iy0 = sy0.max(top);
-                let ix1 = sx1.min(right);
-                let iy1 = sy1.min(bottom);
-                let area = (ix1 - ix0).max(0.0) * (iy1 - iy0).max(0.0);
-                if area > best.as_ref().map_or(0.0, |b| b.0) {
-                    let page_key = buffer.page_key(p.page_idx);
-                    let [cx, cy, cw, ch] = self.page_crop_uv(&page_key);
-                    let vx0 = ((ix0 - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
-                    let vy0 = ((iy0 - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
-                    let vx1 = ((ix1 - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
-                    let vy1 = ((iy1 - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
-                    best = Some((
-                        area,
-                        p.page_idx,
-                        [
-                            (cx + vx0 * cw).clamp(0.0, 1.0),
-                            (cy + vy0 * ch).clamp(0.0, 1.0),
-                            (cx + vx1 * cw).clamp(0.0, 1.0),
-                            (cy + vy1 * ch).clamp(0.0, 1.0),
-                        ],
-                    ));
-                }
-            }
-        }
-        let Some((_, page_idx, norm_rect)) = best else {
+        let Some((page_idx, norm_rect)) = self
+            .pane_projection(pane, buffer, &layout)
+            .intersect_rect([x0, y0, w, h])
+        else {
             self.toast_warn("Region select", "Selection does not overlap a page");
             return;
         };

@@ -82,7 +82,7 @@ impl AppState {
         let mut candidates: Vec<(PageLink, [f32; 4], Option<[f32; 4]>)> = Vec::new();
         for (page_idx, px, py, page_w, page_h) in visible_pages {
             let page_key = crate::buffer::PageKey::new(hint_version, page_idx);
-            let crop_uv = self.page_crop_uv(&page_key);
+            let crop_uv = self.page_crop_uv_for_pane(self.active_pane(), &page_key);
             let links = self.ensure_page_links(buffer_id, page_idx).to_vec();
             for link in links {
                 let r = Self::map_norm_rect_through_crop(link.rect_norm, crop_uv);

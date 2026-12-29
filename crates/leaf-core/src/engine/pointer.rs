@@ -16,35 +16,10 @@ impl AppState {
         let pane = self.layout.active_pane(slot);
         let buffer_id = pane.buffer_id?;
         let buffer = self.buffers.get(buffer_id)?;
-        let (viewport_w, viewport_h) = pane.last_viewport;
-        let (px, py) = pane_pos;
-        // Hit-test against the DISPLAY scroll (smooth offset included),
-        // matching what is drawn this frame.
-        let (display_scroll_x, display_scroll_y) =
-            crate::pane::effective_display_scroll(pane, &layout, viewport_w, viewport_h);
-        let doc_y = py + display_scroll_y;
-        let start = layout
-            .rows
-            .partition_point(|r| r.doc_y + r.height_px < doc_y);
-        for row in &layout.rows[start..] {
-            if row.doc_y > doc_y {
-                break;
-            }
-            for p in &row.pages {
-                let left = p.doc_x - display_scroll_x;
-                let top = p.doc_y - display_scroll_y;
-                if px >= left && px <= left + p.width_px && py >= top && py <= top + p.height_px {
-                    let page_key = buffer.page_key(p.page_idx);
-                    let [cx, cy, cw, ch] = self.page_crop_uv(&page_key);
-                    let vx = ((px - left) / p.width_px.max(1.0)).clamp(0.0, 1.0);
-                    let vy = ((py - top) / p.height_px.max(1.0)).clamp(0.0, 1.0);
-                    let nx = (cx + vx * cw).clamp(0.0, 1.0);
-                    let ny = (cy + vy * ch).clamp(0.0, 1.0);
-                    return Some((page_key, nx, ny));
-                }
-            }
-        }
-        None
+        let (page_idx, nx, ny) = self
+            .pane_projection(pane, buffer, &layout)
+            .hit_test(pane_pos)?;
+        Some((buffer.page_key(page_idx), nx, ny))
     }
 
     pub fn link_at_pane_pos(&mut self, pane_id: PaneId, pane_pos: (f32, f32)) -> Option<PageLink> {
