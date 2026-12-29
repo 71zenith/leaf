@@ -257,11 +257,13 @@ impl AppState {
         self.spawn_background("leaf-tts-export", move || {
             let res = export_sentences_to_wav(&model_dir, &voice, speed, &sentences, &dest);
             let label = format!("TTS audio ({})", dest.display());
+            let clipboard_text = res.is_ok().then(|| dest.display().to_string());
             crate::render::pool::send_event(
                 &tx,
                 crate::render::WorkerEvent::TaskFinished {
                     label,
                     dict_zip: None,
+                    clipboard_text,
                     error: res.err(),
                 },
             );

@@ -408,6 +408,7 @@ impl AppState {
             WorkerEvent::TaskFinished {
                 label,
                 dict_zip,
+                clipboard_text,
                 error,
             } => {
                 if let Some(err) = error {
@@ -417,6 +418,11 @@ impl AppState {
                     tracing::info!(label = %label, path = %zip_path.display(), "dictionary archive downloaded; starting import");
                     self.toast_ok(format!("{label} downloaded"), "Importing dictionary...");
                     self.import_dict_async(&zip_path.to_string_lossy());
+                } else if let Some(text) = clipboard_text {
+                    self.pending_effects
+                        .push(EngineEffect::CopyToClipboard(text));
+                    self.toast_ok(format!("{label} ready"), "Path copied to clipboard");
+                    self.refresh_settings_menu();
                 } else {
                     self.toast_ok(format!("{label} ready"), "");
                     self.refresh_settings_menu();

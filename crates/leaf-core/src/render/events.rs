@@ -103,6 +103,7 @@ pub enum WorkerEvent {
     TaskFinished {
         label: String,
         dict_zip: Option<PathBuf>,
+        clipboard_text: Option<String>,
         error: Option<String>,
     },
     RemoteDocumentReady {

@@ -293,6 +293,7 @@ impl AppState {
                 WorkerEvent::TaskFinished {
                     label: "Pocket TTS model".to_owned(),
                     dict_zip: None,
+                    clipboard_text: None,
                     error: res.err().map(|e| e.to_string()),
                 },
             );
@@ -341,6 +342,7 @@ impl AppState {
                 WorkerEvent::TaskFinished {
                     label: label_owned,
                     dict_zip,
+                    clipboard_text: None,
                     error: err,
                 },
             );
