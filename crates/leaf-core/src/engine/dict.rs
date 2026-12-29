@@ -583,7 +583,7 @@ impl AppState {
         tracing::info!(path = %path.display(), db = %db_path.display(), "starting async dictionary import");
         let tx = self.worker_events_tx.clone();
         self.toast_info("Importing dictionary…", path.display().to_string());
-        crate::render::pool::spawn_named("leaf-dict-import", move || {
+        self.spawn_background("leaf-dict-import", move || {
             let results = import_yomitan_path(&db_path, &path)
                 .into_iter()
                 .map(|r| r.map_err(|e| e.to_string()))
@@ -608,7 +608,7 @@ impl AppState {
         }
         let db = self.xdg.dicts_db();
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-dict-manage", move || {
+        self.spawn_background("leaf-dict-manage", move || {
             let ev = match toggle_dictionary(&db, &t) {
                 Ok(enabled) => {
                     tracing::info!(title = %t, enabled, "toggled dictionary");
@@ -639,7 +639,7 @@ impl AppState {
         }
         let db = self.xdg.dicts_db();
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-dict-manage", move || {
+        self.spawn_background("leaf-dict-manage", move || {
             let ev = match remove_dictionary(&db, &t) {
                 Ok(()) => {
                     tracing::info!(title = %t, "removed dictionary");
@@ -671,7 +671,7 @@ impl AppState {
         let title = args[..args.len() - 1].join(" ");
         let db = self.xdg.dicts_db();
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-dict-manage", move || {
+        self.spawn_background("leaf-dict-manage", move || {
             let ev = match set_dictionary_priority(&db, &title, prio) {
                 Ok(()) => {
                     tracing::info!(title = %title, priority = prio, "updated dictionary priority");

@@ -231,37 +231,28 @@ impl AppState {
             let region_copy_dpi = crate::config::constants::REGION_COPY_DPI;
             let region_copy_max_edge = crate::config::constants::REGION_COPY_MAX_EDGE;
             let tx = self.worker_events_tx.clone();
-            let spawn_result = std::thread::Builder::new()
-                .name("leaf-image-copy".to_owned())
-                .spawn(move || {
-                    let result = crate::pipe::rasterize_page_region_rgba(
-                        &path,
-                        format,
-                        &epub_cfg,
-                        &passwords,
-                        mu_idx,
-                        rect,
-                        region_copy_dpi,
-                        region_copy_max_edge,
-                    )
-                    .map(|(rgba, w, h)| (std::sync::Arc::from(rgba), w, h))
-                    .map_err(|e| e.to_string());
-                    crate::render::pool::send_event(
-                        &tx,
-                        WorkerEvent::ImageCopied {
-                            pane_id,
-                            version,
-                            result,
-                        },
-                    );
-                });
-            if let Err(err) = spawn_result {
-                tracing::error!(?pane_id, page = page + 1, %err, "failed to spawn image copy thread");
-                self.toast_warn(
-                    "Image copy failed",
-                    "Could not start the image rasterizer thread",
+            self.spawn_background("leaf-image-copy", move || {
+                let result = crate::pipe::rasterize_page_region_rgba(
+                    &path,
+                    format,
+                    &epub_cfg,
+                    &passwords,
+                    mu_idx,
+                    rect,
+                    region_copy_dpi,
+                    region_copy_max_edge,
+                )
+                .map(|(rgba, w, h)| (std::sync::Arc::from(rgba), w, h))
+                .map_err(|e| e.to_string());
+                crate::render::pool::send_event(
+                    &tx,
+                    WorkerEvent::ImageCopied {
+                        pane_id,
+                        version,
+                        result,
+                    },
                 );
-            }
+            });
             return;
         }
 

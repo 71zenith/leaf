@@ -41,6 +41,9 @@ pub trait TileRequests: Send + Sync {
         false
     }
     fn finish_reload(&self, _buffer_id: BufferId, _seq: u64) {}
+    fn spawn_background(&self, name: &'static str, job: Box<dyn FnOnce() + Send + 'static>) {
+        super::pool::spawn_named(name, job);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +130,10 @@ impl TileRequests for WorkerMailbox {
     fn finish_reload(&self, buffer_id: BufferId, seq: u64) {
         self.mailbox.finish_reload(buffer_id, seq);
     }
+
+    fn spawn_background(&self, name: &'static str, job: Box<dyn FnOnce() + Send + 'static>) {
+        super::pool::spawn_named(name, job);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +152,7 @@ pub enum TileRequest {
     ReplaceCoverJobs(Vec<RenderCoverJob>),
     SetBufferEpoch(BufferId, ReloadEpoch),
     RemoveBuffer(BufferId),
+    BackgroundTask(&'static str),
 }
 
 #[derive(Debug, Default)]
@@ -234,5 +242,9 @@ impl TileRequests for RecordingMailbox {
 
     fn remove_buffer(&self, buffer_id: BufferId) {
         self.record(TileRequest::RemoveBuffer(buffer_id));
+    }
+
+    fn spawn_background(&self, name: &'static str, _job: Box<dyn FnOnce() + Send + 'static>) {
+        self.record(TileRequest::BackgroundTask(name));
     }
 }

@@ -116,7 +116,7 @@ impl AppState {
         let seq = self.library.reload_seq;
         tracing::info!(?pane_id, seq, path = %lib_path.display(), "spawning calibre library reload");
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-library-reload", move || {
+        self.spawn_background("leaf-library-reload", move || {
             let (calibre_books, error) = match query_calibre_library(&lib_path) {
                 Ok(books) => (books, None),
                 Err(err) => (Vec::new(), Some(err)),

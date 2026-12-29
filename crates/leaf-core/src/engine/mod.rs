@@ -680,6 +680,10 @@ impl AppState {
         }
     }
 
+    pub(super) fn spawn_background(&self, name: &'static str, job: impl FnOnce() + Send + 'static) {
+        self.tile_requests.spawn_background(name, Box::new(job));
+    }
+
     pub fn layout_metrics(&self) -> LayoutMetrics {
         LayoutMetrics::default()
     }

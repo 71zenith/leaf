@@ -134,7 +134,7 @@ impl AppState {
         });
         let rect = [nx0.min(nx1), ny0.min(ny1), nx0.max(nx1), ny0.max(ny1)];
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-region-crop", move || {
+        self.spawn_background("leaf-region-crop", move || {
             let result = rasterize_page_region_png(
                 &path,
                 format,

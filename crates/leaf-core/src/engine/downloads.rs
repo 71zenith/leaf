@@ -252,7 +252,7 @@ impl AppState {
         tracing::info!(url = %url, dest = %dest.display(), ?slot, "starting remote document download");
         self.toast_info("Downloading remote document...", url.clone());
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-remote-open", move || {
+        self.spawn_background("leaf-remote-open", move || {
             let err = download_url_to_file(&url, &dest)
                 .err()
                 .map(|e| e.to_string());
@@ -285,7 +285,7 @@ impl AppState {
             format!("Target: {}", target_dir.display()),
         );
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-tts-download", move || {
+        self.spawn_background("leaf-tts-download", move || {
             let res = download_url_to_file(POCKET_TTS_MODEL_URL, &model_path)
                 .and_then(|()| download_url_to_file(POCKET_TTS_ASSETS_URL, &assets_path));
             crate::render::pool::send_event(
@@ -331,7 +331,7 @@ impl AppState {
         );
         let label_owned = label.to_owned();
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-dict-download", move || {
+        self.spawn_background("leaf-dict-download", move || {
             let err = download_url_to_file(url, &zip_path)
                 .err()
                 .map(|e| e.to_string());

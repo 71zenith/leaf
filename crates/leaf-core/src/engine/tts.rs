@@ -226,7 +226,7 @@ impl AppState {
             format!("{count} sentences → {}", dest.display()),
         );
         let tx = self.worker_events_tx.clone();
-        crate::render::pool::spawn_named("leaf-tts-export", move || {
+        self.spawn_background("leaf-tts-export", move || {
             let res = export_sentences_to_wav(&model_dir, &voice, speed, &sentences, &dest);
             let label = format!("TTS audio ({})", dest.display());
             crate::render::pool::send_event(
