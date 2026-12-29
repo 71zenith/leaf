@@ -1,3 +1,5 @@
+//! Background SQLite persistence writer with WAL checkpointing on exit.
+
 mod queries;
 pub(crate) mod schema;
 

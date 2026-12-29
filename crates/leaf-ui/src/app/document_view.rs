@@ -1,3 +1,5 @@
+//! Document pane rendering: shader viewport quads, overlays, link hints, and magnify lens.
+
 use std::sync::Arc;
 
 use iced::advanced::Widget as _;

@@ -1,3 +1,5 @@
+//! Custom `wgpu` shader pipeline for document pages, dark/sepia inversion, and image preservation.
+
 use std::ops::Range;
 use std::sync::Mutex;
 

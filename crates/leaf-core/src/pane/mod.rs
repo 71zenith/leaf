@@ -1,3 +1,5 @@
+//! `Pane` state, content variants (Empty/Library/Document), and effective view derivation.
+
 pub mod jumplist;
 pub mod layout;
 pub mod magnify;

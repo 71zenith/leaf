@@ -1,3 +1,5 @@
+//! `leaf` desktop binary entry point: CLI parsing, logging, and `iced` application launch.
+
 mod app;
 mod input;
 mod theme;

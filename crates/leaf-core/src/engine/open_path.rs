@@ -1,3 +1,5 @@
+//! Sync/async document opening and the unified `complete_document_open` ritual.
+
 use super::*;
 
 impl AppState {

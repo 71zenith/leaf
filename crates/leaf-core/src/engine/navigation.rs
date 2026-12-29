@@ -1,3 +1,5 @@
+//! Scrolling, jumping, per-pane margin crop, visible-tile queries, and `PaneProjection` wiring.
+
 use super::*;
 
 /// Resolved crop UV, quantized zoom bucket, and best cached tile for a visible page.

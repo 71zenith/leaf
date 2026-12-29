@@ -1,3 +1,5 @@
+//! `leaf-core`: UI-free document reader engine (MuPDF, layout, keymaps, persistence, TTS, IPC).
+
 pub mod analytics;
 pub mod bookmarks;
 pub mod buffer;

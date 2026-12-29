@@ -1,3 +1,5 @@
+//! Opened `Buffer` management, `ReloadEpoch` / `BufferVersion` tracking, and MRU ordering.
+
 pub mod backend;
 pub mod cbz;
 mod fonts;

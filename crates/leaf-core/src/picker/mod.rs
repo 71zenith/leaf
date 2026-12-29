@@ -1,3 +1,5 @@
+//! Modal `PickerState` filtering, fuzzy ranking, and source-specific item builders.
+
 mod ex;
 
 use std::collections::HashMap;

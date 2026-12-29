@@ -1,3 +1,5 @@
+//! Central `AppState` orchestrator, subsystem structs, and `with_parts` test seam.
+
 mod bookmarks;
 mod commands;
 mod commands_set;

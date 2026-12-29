@@ -1,3 +1,5 @@
+//! Main-thread handlers for background `WorkerEvent`s from the render pool and one-shot tasks.
+
 use super::*;
 
 impl AppState {

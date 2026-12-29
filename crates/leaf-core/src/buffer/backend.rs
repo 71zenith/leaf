@@ -1,3 +1,5 @@
+//! Safe MuPDF document opening, page measurement, rasterization, and `CookieAbortHandle`.
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;

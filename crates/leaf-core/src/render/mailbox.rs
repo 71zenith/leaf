@@ -1,3 +1,5 @@
+//! Coalescing priority job queue and cookie cancellation registry for the MuPDF worker pool.
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

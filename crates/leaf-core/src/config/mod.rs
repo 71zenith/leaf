@@ -1,3 +1,5 @@
+//! TOML configuration schema, deep-merge loading, path rules, and canonical constants.
+
 pub mod set;
 pub mod theme;
 pub mod xdg;

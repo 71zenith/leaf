@@ -1,3 +1,5 @@
+//! Pointer hit-testing, clicks, drags, wheel zoom, and spatial submode input.
+
 mod extract;
 mod float;
 mod selection;

@@ -1,3 +1,5 @@
+//! Spread pagination, row/page geometry computation, and zoom-bucket quantization.
+
 use crate::buffer::{Buffer, BufferId, PageSizePt};
 use crate::config::PaneViewSettings;
 use crate::pane::{Pane, ReadingDirection, ScrollAnchor, ScrollMode, SpreadMode, ZoomMode};

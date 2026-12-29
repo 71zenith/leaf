@@ -1,3 +1,5 @@
+//! Async Unix-socket IPC server forwarding requests into `leaf_core::ipc::dispatch_rpc`.
+
 use std::hash::{Hash, Hasher};
 use std::io::{BufReader, Write};
 use std::path::PathBuf;

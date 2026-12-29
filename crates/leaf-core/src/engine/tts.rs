@@ -1,3 +1,5 @@
+//! `TtsState` playback state machine, sleep timer, and `AppState` TTS wiring.
+
 use super::*;
 use crate::tts::{TtsBackend, TtsEvent, TtsPlaybackState, TtsSentence};
 

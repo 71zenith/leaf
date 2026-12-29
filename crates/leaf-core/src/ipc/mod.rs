@@ -1,3 +1,5 @@
+//! JSON-RPC over Unix socket: `dispatch_rpc`, `StateSnapshot`, and screenshot path confinement.
+
 pub mod mcp;
 
 use std::io::{BufRead, BufReader, Read, Write};

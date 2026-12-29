@@ -1,3 +1,5 @@
+//! Scoped `FloatSurfaceState` overlays (link peeks, text cards, settings menu, stats, dict).
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Read;

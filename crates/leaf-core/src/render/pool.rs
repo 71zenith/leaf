@@ -1,3 +1,5 @@
+//! MuPDF worker thread pool with per-thread LRU document cache and panic isolation.
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;

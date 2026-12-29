@@ -1,3 +1,5 @@
+//! `LeafApp` iced state, message update loop, subscriptions, and root view composition.
+
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
