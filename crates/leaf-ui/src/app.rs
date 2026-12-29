@@ -89,6 +89,7 @@ pub enum Message {
     StatuslineTtsClick,
     StatuslineSessionClick,
     DismissToast(u64),
+    CopyToast(u64),
     FloatMouseEnter,
     FloatMouseExit,
     FloatPromoteFocus,
@@ -510,6 +511,26 @@ impl LeafApp {
                 self.engine.toasts_mut().dismiss(id);
                 Task::none()
             }
+            Message::CopyToast(id) => {
+                let text = self
+                    .engine
+                    .toasts()
+                    .items()
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| {
+                        if t.body.is_empty() {
+                            t.title.clone()
+                        } else {
+                            t.body.clone()
+                        }
+                    });
+                self.engine.toasts_mut().dismiss(id);
+                match text {
+                    Some(t) => iced::clipboard::write(t).discard(),
+                    None => Task::none(),
+                }
+            }
             Message::FloatMouseEnter => {
                 self.engine.float_pointer_enter();
                 Task::none()
@@ -742,6 +763,7 @@ impl LeafApp {
                 self.engine.toasts().items(),
                 self.engine.config().raw.general.toast_position,
                 Message::DismissToast,
+                Message::CopyToast,
             ));
         }
 

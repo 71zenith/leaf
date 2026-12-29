@@ -18,6 +18,7 @@ pub fn notification_stack<'a, M: Clone + 'a>(
     toasts: &[ToastItem],
     position: ToastPosition,
     on_dismiss: fn(u64) -> M,
+    on_copy: fn(u64) -> M,
 ) -> Element<'a, M> {
     if toasts.is_empty() {
         return space::horizontal()
@@ -96,7 +97,11 @@ pub fn notification_stack<'a, M: Clone + 'a>(
             .style(move |_| sharp_card_style(background, border_color, hairline));
 
         let id = item.id;
-        stack_column = stack_column.push(mouse_area(card).on_press(on_dismiss(id)));
+        stack_column = stack_column.push(
+            mouse_area(card)
+                .on_press(on_dismiss(id))
+                .on_right_press(on_copy(id)),
+        );
     }
 
     // Bottom corners need Fill height for `align_y` to anchor the oldest-first column at
