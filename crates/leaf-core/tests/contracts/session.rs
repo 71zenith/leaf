@@ -567,7 +567,7 @@ fn sessions_workspaces_diff_highlight_colors_tts_and_visual_objects() {
         Some(FloatPayload::SettingsMenu { rows, .. }) => rows.len(),
         _ => panic!("expected SettingsMenu"),
     };
-    for _ in 0..(rows_len + 2) {
+    for _ in 0..rows_len.saturating_sub(1) {
         let _ = app.handle_key_press(&key("j"));
     }
     let vol_before = app.config().raw.tts.volume;

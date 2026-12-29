@@ -349,19 +349,20 @@ fn float_settings_body<'a, M: Clone + 'static>(
     let hairline = ui.hairline();
     let mut col = column![].spacing(1.0).width(Length::Fill);
 
-    // Window rows around `selected` so short panes/splits never clip the active row.
+    // Window standard (non-TTS) rows around `selected` so short panes/splits never clip the active row.
+    let standard_len = rows.iter().take_while(|r| !r.kind.is_tts()).count();
     let est_row_h = (ui.sizes.overlay * 1.9).max(20.0);
     let max_visible_rows =
-        (((pane_h - 240.0) / est_row_h).floor() as usize).clamp(4, rows.len().max(4));
-    let max_start = rows.len().saturating_sub(max_visible_rows);
-    let win_start = if selected < rows.len() && rows.len() > max_visible_rows {
+        (((pane_h - 240.0) / est_row_h).floor() as usize).clamp(4, standard_len.max(4));
+    let max_start = standard_len.saturating_sub(max_visible_rows);
+    let win_start = if selected < standard_len && standard_len > max_visible_rows {
         (selected + 1)
             .saturating_sub(max_visible_rows)
             .min(max_start)
     } else {
         max_start
     };
-    let win_end = (win_start + max_visible_rows).min(rows.len());
+    let win_end = (win_start + max_visible_rows).min(standard_len);
 
     for (row_idx, item) in rows.iter().enumerate().take(win_end).skip(win_start) {
         if let Some(sec) = item.section {
@@ -472,7 +473,7 @@ fn float_settings_body<'a, M: Clone + 'static>(
         .align_y(Vertical::Center)
     };
 
-    let base = rows.len();
+    let selected_kind = rows.get(selected).map(|r| r.kind);
     let speed_row = make_slider_row(
         speed_bar,
         format!("{:.1}x", tts.speed),
@@ -490,9 +491,18 @@ fn float_settings_body<'a, M: Clone + 'static>(
         .push(padded_divider(divider_color, hairline))
         .push(section_label(ui, "TTS", label_color, SPACING_MD));
     let mut tts_col = column![
-        container(transport_row).style(move |_| maybe_solid_fill(selected == base, button_bg)),
-        container(speed_row).style(move |_| maybe_solid_fill(selected == base + 1, button_bg)),
-        container(volume_row).style(move |_| maybe_solid_fill(selected == base + 2, button_bg)),
+        container(transport_row).style(move |_| maybe_solid_fill(
+            selected_kind == Some(leaf_core::float::SettingsRowKind::TtsTransport),
+            button_bg
+        )),
+        container(speed_row).style(move |_| maybe_solid_fill(
+            selected_kind == Some(leaf_core::float::SettingsRowKind::TtsSpeed),
+            button_bg
+        )),
+        container(volume_row).style(move |_| maybe_solid_fill(
+            selected_kind == Some(leaf_core::float::SettingsRowKind::TtsVolume),
+            button_bg
+        )),
     ]
     .spacing(SPACING_XS);
     if !tts.model_ready {

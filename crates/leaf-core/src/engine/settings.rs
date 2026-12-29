@@ -2,7 +2,7 @@ use super::*;
 
 impl AppState {
     pub fn settings_menu_payload(&self) -> FloatPayload {
-        use crate::float::{SettingsMenuRow, SettingsTtsControls};
+        use crate::float::{SettingsMenuRow, SettingsRowKind, SettingsTtsControls};
         let view = self.active_pane().effective_view();
         let on_off = |b: bool| if b { "ON" } else { "OFF" }.to_owned();
         let tts_state = match self.tts_playback_state() {
@@ -13,11 +13,13 @@ impl AppState {
         let row = |section: Option<&'static str>,
                    action: &'static str,
                    label: &'static str,
-                   value: String| SettingsMenuRow {
+                   value: String,
+                   kind: SettingsRowKind| SettingsMenuRow {
             action,
             label,
             value,
             section,
+            kind,
         };
         let rows = vec![
             row(
@@ -25,12 +27,14 @@ impl AppState {
                 "shader",
                 "Shader",
                 view.shader.label().unwrap_or("NONE").to_owned(),
+                SettingsRowKind::Toggle,
             ),
             row(
                 None,
                 "preserve_images",
                 "Preserve images",
                 on_off(view.preserve_images),
+                SettingsRowKind::Toggle,
             ),
             row(
                 None,
@@ -41,18 +45,21 @@ impl AppState {
                     crate::pane::ZoomMode::FitPage => "FIT-P".to_owned(),
                     crate::pane::ZoomMode::Manual(m) => format!("{:.0}%", m * 100.0),
                 },
+                SettingsRowKind::Toggle,
             ),
             row(
                 None,
                 "spread",
                 "Spread",
                 on_off(view.spread != crate::pane::SpreadMode::Single),
+                SettingsRowKind::Toggle,
             ),
             row(
                 None,
                 "spread_offset",
                 "Cover offset",
                 on_off(view.spread_offset),
+                SettingsRowKind::Toggle,
             ),
             row(
                 None,
@@ -64,6 +71,7 @@ impl AppState {
                     "LTR"
                 }
                 .to_owned(),
+                SettingsRowKind::Toggle,
             ),
             row(
                 None,
@@ -75,16 +83,36 @@ impl AppState {
                     "CONTINUOUS"
                 }
                 .to_owned(),
+                SettingsRowKind::Toggle,
             ),
-            row(None, "smooth", "Smooth scroll", on_off(view.smooth_scroll)),
+            row(
+                None,
+                "smooth",
+                "Smooth scroll",
+                on_off(view.smooth_scroll),
+                SettingsRowKind::Toggle,
+            ),
             row(
                 None,
                 "auto_scroll",
                 "Auto-scroll",
                 on_off(self.flags.auto_scroll),
+                SettingsRowKind::Toggle,
             ),
-            row(None, "crop", "Crop margins", on_off(self.crop_margins())),
-            row(None, "zen", "Zen mode", on_off(self.flags.zen_mode)),
+            row(
+                None,
+                "crop",
+                "Crop margins",
+                on_off(self.crop_margins()),
+                SettingsRowKind::Toggle,
+            ),
+            row(
+                None,
+                "zen",
+                "Zen mode",
+                on_off(self.flags.zen_mode),
+                SettingsRowKind::Toggle,
+            ),
             row(
                 None,
                 "highlight_color",
@@ -95,18 +123,21 @@ impl AppState {
                     .highlight_color
                     .label()
                     .to_ascii_uppercase(),
+                SettingsRowKind::Toggle,
             ),
             row(
                 Some("TOOLS"),
                 "theme",
                 "Theme",
                 self.config.raw.theme.name.clone(),
+                SettingsRowKind::Navigation,
             ),
             row(
                 None,
                 "discord",
                 "Discord presence",
                 on_off(self.config.raw.discord.enabled),
+                SettingsRowKind::Toggle,
             ),
             row(
                 None,
@@ -118,11 +149,57 @@ impl AppState {
                     None => "OFF",
                 }
                 .to_owned(),
+                SettingsRowKind::Toggle,
             ),
-            row(Some("NAVIGATE"), "toc", "Table of contents", String::new()),
-            row(None, "page_map", "Page map", String::new()),
-            row(None, "recent", "Recent files", String::new()),
-            row(None, "commands", "Command palette", String::new()),
+            row(
+                Some("NAVIGATE"),
+                "toc",
+                "Table of contents",
+                String::new(),
+                SettingsRowKind::Navigation,
+            ),
+            row(
+                None,
+                "page_map",
+                "Page map",
+                String::new(),
+                SettingsRowKind::Navigation,
+            ),
+            row(
+                None,
+                "recent",
+                "Recent files",
+                String::new(),
+                SettingsRowKind::Navigation,
+            ),
+            row(
+                None,
+                "commands",
+                "Command palette",
+                String::new(),
+                SettingsRowKind::Navigation,
+            ),
+            row(
+                Some("TTS"),
+                "tts_toggle",
+                "TTS",
+                tts_state.to_owned(),
+                SettingsRowKind::TtsTransport,
+            ),
+            row(
+                None,
+                "tts_speed_up",
+                "TTS speed",
+                format!("{:.1}x", self.config.raw.tts.speed),
+                SettingsRowKind::TtsSpeed,
+            ),
+            row(
+                None,
+                "tts_volume_up",
+                "TTS volume",
+                format!("{}%", (self.config.raw.tts.volume * 100.0).round() as i32),
+                SettingsRowKind::TtsVolume,
+            ),
         ];
         FloatPayload::SettingsMenu {
             selected: 0,

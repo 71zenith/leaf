@@ -31,6 +31,22 @@ pub enum FloatTier {
     Focused,
 }
 
+/// Behavior class for one selectable quick-settings row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsRowKind {
+    Toggle,
+    Navigation,
+    TtsTransport,
+    TtsSpeed,
+    TtsVolume,
+}
+
+impl SettingsRowKind {
+    pub fn is_tts(self) -> bool {
+        matches!(self, Self::TtsTransport | Self::TtsSpeed | Self::TtsVolume)
+    }
+}
+
 /// Quick-settings row so core owns order, labels, values, and dispatch.
 #[derive(Debug, Clone)]
 pub struct SettingsMenuRow {
@@ -39,6 +55,7 @@ pub struct SettingsMenuRow {
     pub value: String,
     /// Optional subsection header rendered above this row with a 1px divider.
     pub section: Option<&'static str>,
+    pub kind: SettingsRowKind,
 }
 
 /// Live TTS state embedded in the dedicated quick-settings TTS control block.
@@ -93,6 +110,46 @@ pub enum FloatPayload {
         active_entry: usize,
         page_underline_rects: Vec<(u32, [f32; 4])>,
     },
+}
+
+impl FloatPayload {
+    /// Action dispatched when pressing Enter (`FloatJump`) on a settings menu row.
+    pub fn settings_activate_action(&self) -> Option<&'static str> {
+        let Self::SettingsMenu { selected, rows, .. } = self else {
+            return None;
+        };
+        let row = rows.get(*selected)?;
+        Some(match row.kind {
+            SettingsRowKind::Toggle | SettingsRowKind::Navigation => row.action,
+            SettingsRowKind::TtsTransport => "tts_toggle",
+            SettingsRowKind::TtsSpeed => "tts_speed_up",
+            SettingsRowKind::TtsVolume => "tts_volume_up",
+        })
+    }
+
+    /// Action dispatched when pressing `h`/`l` (`FloatSideStep`) on a settings menu row.
+    pub fn settings_side_step_action(&self, delta: i32) -> Option<&'static str> {
+        let Self::SettingsMenu { selected, rows, .. } = self else {
+            return None;
+        };
+        let row = rows.get(*selected)?;
+        match row.kind {
+            SettingsRowKind::Toggle => Some(row.action),
+            // Never trigger navigation rows on h/l so the menu stays open.
+            SettingsRowKind::Navigation => None,
+            SettingsRowKind::TtsTransport => Some(if delta < 0 { "tts_prev" } else { "tts_next" }),
+            SettingsRowKind::TtsSpeed => Some(if delta < 0 {
+                "tts_speed_down"
+            } else {
+                "tts_speed_up"
+            }),
+            SettingsRowKind::TtsVolume => Some(if delta < 0 {
+                "tts_volume_down"
+            } else {
+                "tts_volume_up"
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -253,8 +310,7 @@ impl FloatSurfaceState {
                 *scroll_line = next;
             }
             FloatPayload::SettingsMenu { selected, rows, .. } => {
-                // Include 3 virtual keyboard rows for TTS transport, speed, and volume.
-                let max = (rows.len() + 2) as isize;
+                let max = rows.len().saturating_sub(1) as isize;
                 *selected = (*selected as isize + delta).clamp(0, max) as usize;
             }
             FloatPayload::StatsCard {

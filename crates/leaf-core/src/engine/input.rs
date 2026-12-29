@@ -115,23 +115,12 @@ impl AppState {
                 true
             }
             RouteOutcome::FloatJump => {
-                let settings_action = match self.overlays.float.as_ref().map(|f| &f.payload) {
-                    Some(FloatPayload::SettingsMenu { selected, rows, .. }) => {
-                        if let Some(r) = rows.get(*selected) {
-                            Some(r.action)
-                        } else if *selected == rows.len() {
-                            Some("tts_toggle")
-                        } else if *selected == rows.len() + 1 {
-                            Some("tts_speed_up")
-                        } else if *selected == rows.len() + 2 {
-                            Some("tts_volume_up")
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(action) = settings_action {
+                if let Some(action) = self
+                    .overlays
+                    .float
+                    .as_ref()
+                    .and_then(|f| f.payload.settings_activate_action())
+                {
                     self.handle_settings_action(action);
                     return true;
                 }
@@ -139,36 +128,12 @@ impl AppState {
                 true
             }
             RouteOutcome::FloatSideStep { delta } => {
-                let settings_action = match self.overlays.float.as_ref().map(|f| &f.payload) {
-                    Some(FloatPayload::SettingsMenu { selected, rows, .. }) => {
-                        if let Some(r) = rows.get(*selected) {
-                            // Never trigger navigation rows on h/l so the menu stays open.
-                            match r.action {
-                                "toc" | "page_map" | "recent" | "commands" | "theme"
-                                | "session_stats" => None,
-                                act => Some(act),
-                            }
-                        } else if *selected == rows.len() {
-                            Some(if delta < 0 { "tts_prev" } else { "tts_next" })
-                        } else if *selected == rows.len() + 1 {
-                            Some(if delta < 0 {
-                                "tts_speed_down"
-                            } else {
-                                "tts_speed_up"
-                            })
-                        } else if *selected == rows.len() + 2 {
-                            Some(if delta < 0 {
-                                "tts_volume_down"
-                            } else {
-                                "tts_volume_up"
-                            })
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(action) = settings_action {
+                if let Some(action) = self
+                    .overlays
+                    .float
+                    .as_ref()
+                    .and_then(|f| f.payload.settings_side_step_action(delta))
+                {
                     self.handle_settings_action(action);
                 }
                 false
