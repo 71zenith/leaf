@@ -107,31 +107,63 @@ impl AppState {
         let canonical = Self::canonicalize_open_path(raw_path)?;
         let pane_id = self.layout.active_pane(slot).id;
         self.pending_open.by_pane.remove(&pane_id);
-        let pending_page_spec = self.pending_open.page_spec_by_pane.remove(&pane_id);
 
-        let id = if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
-            self.attach_existing_buffer_in_slot(&canonical, existing_id, slot)
-        } else {
-            match open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords.store) {
-                Ok((doc, snapshot)) => {
-                    self.record_epub_layout_cache(&canonical, &snapshot);
-                    self.attach_snapshot_in_slot(canonical, snapshot, Some(doc), slot)
-                }
-                Err(LeafError::PasswordRequired | LeafError::IncorrectPassword) => {
-                    tracing::info!(path = %canonical.display(), ?slot, "document requires password; opening prompt");
-                    self.open_password_picker(canonical, slot, jump_origin, pending_page_spec);
-                    return Ok(None);
-                }
-                Err(err) => {
-                    tracing::error!(path = %canonical.display(), ?slot, %err, "failed to open document");
-                    return Err(err);
-                }
+        if let Some(existing_id) = self.buffers.find_by_canonical_path(&canonical) {
+            self.pending_open.page_spec_by_pane.remove(&pane_id);
+            let id = self.attach_existing_buffer_in_slot(&canonical, existing_id, slot);
+            if let Some(origin) = jump_origin {
+                self.layout.active_pane_mut(slot).jumplist.push(origin);
             }
-        };
+            return Ok(Some(id));
+        }
+        match open_mupdf_document(&canonical, &self.config.raw.epub, &self.passwords.store) {
+            Ok((doc, snapshot)) => Ok(Some(self.complete_document_open(
+                canonical,
+                snapshot,
+                Some(doc),
+                slot,
+                jump_origin,
+            ))),
+            Err(LeafError::PasswordRequired | LeafError::IncorrectPassword) => {
+                tracing::info!(path = %canonical.display(), ?slot, "document requires password; opening prompt");
+                self.open_password_picker(canonical, slot, jump_origin);
+                Ok(None)
+            }
+            Err(err) => {
+                self.pending_open.page_spec_by_pane.remove(&pane_id);
+                tracing::error!(path = %canonical.display(), ?slot, %err, "failed to open document");
+                Err(err)
+            }
+        }
+    }
+
+    /// Single completion ritual for sync, async, and password-unlocked opens:
+    /// caches EPUB layout, attaches the snapshot, records jump origin, and
+    /// consumes any pending page spec for the target pane.
+    pub(super) fn complete_document_open(
+        &mut self,
+        path: PathBuf,
+        snapshot: DocumentMetadataSnapshot,
+        doc: Option<mupdf::Document>,
+        slot: SplitSlot,
+        jump_origin: Option<JumpTarget>,
+    ) -> BufferId {
+        self.record_epub_layout_cache(&path, &snapshot);
+        let buffer_id = self.attach_snapshot_in_slot(path, snapshot, doc, slot);
         if let Some(origin) = jump_origin {
             self.layout.active_pane_mut(slot).jumplist.push(origin);
         }
-        Ok(Some(id))
+        let pane_id = self.layout.active_pane(slot).id;
+        if let Some(spec) = self.pending_open.page_spec_by_pane.remove(&pane_id) {
+            let prev_slot = self.active_slot;
+            self.active_slot = slot;
+            let jumped = self.jump_to_page_spec(&spec);
+            self.active_slot = prev_slot;
+            if !jumped {
+                self.toast_warn("Page not found", format!("Could not jump to '{spec}'"));
+            }
+        }
+        buffer_id
     }
 
     pub(in crate::engine) fn epub_layout_stamp(
@@ -489,12 +521,6 @@ impl AppState {
     }
 
     pub fn set_pending_page_spec(&mut self, slot: SplitSlot, spec: String) {
-        if let Some(req) = &mut self.passwords.request
-            && req.slot == slot
-        {
-            req.pending_page_spec = Some(spec);
-            return;
-        }
         let pane_id = self.layout.active_pane(slot).id;
         self.pending_open.page_spec_by_pane.insert(pane_id, spec);
     }

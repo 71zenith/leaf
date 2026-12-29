@@ -6,7 +6,6 @@ pub(super) struct PasswordRequest {
     pub path: PathBuf,
     pub slot: SplitSlot,
     pub jump_origin: Option<JumpTarget>,
-    pub pending_page_spec: Option<String>,
 }
 
 impl AppState {
@@ -15,14 +14,12 @@ impl AppState {
         path: PathBuf,
         slot: SplitSlot,
         jump_origin: Option<JumpTarget>,
-        pending_page_spec: Option<String>,
     ) {
         tracing::info!(path = %path.display(), ?slot, "opening password prompt for encrypted document");
         self.passwords.request = Some(PasswordRequest {
             path,
             slot,
             jump_origin,
-            pending_page_spec,
         });
         self.open_picker(PickerSource::Password);
     }
@@ -51,20 +48,13 @@ impl AppState {
                 self.passwords.store.set(req.path.clone(), password);
                 self.passwords.request = None;
                 self.close_picker_and_restore();
-                self.record_epub_layout_cache(&req.path, &snapshot);
-                self.attach_snapshot_in_slot(req.path.clone(), snapshot, Some(doc), req.slot);
-                if let Some(origin) = req.jump_origin {
-                    self.layout.active_pane_mut(req.slot).jumplist.push(origin);
-                }
-                if let Some(spec) = req.pending_page_spec {
-                    let prev_slot = self.active_slot;
-                    self.active_slot = req.slot;
-                    let jumped = self.jump_to_page_spec(&spec);
-                    self.active_slot = prev_slot;
-                    if !jumped {
-                        self.toast_warn("Page not found", format!("Could not jump to '{spec}'"));
-                    }
-                }
+                self.complete_document_open(
+                    req.path,
+                    snapshot,
+                    Some(doc),
+                    req.slot,
+                    req.jump_origin,
+                );
             }
             Err(LeafError::IncorrectPassword) => {
                 tracing::warn!(path = %req.path.display(), "incorrect password submitted for document");

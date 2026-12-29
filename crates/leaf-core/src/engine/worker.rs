@@ -348,45 +348,22 @@ impl AppState {
                     .by_pane
                     .remove(&pane_id)
                     .expect("checked pending open");
-                let pending_page_spec = self.pending_open.page_spec_by_pane.remove(&pane_id);
                 let Some(target_slot) = self.slot_for_pane_id(pane_id) else {
+                    self.pending_open.page_spec_by_pane.remove(&pane_id);
                     tracing::debug!(?pane_id, path = %path.display(), "dropping DocumentOpened for closed pane");
                     return;
                 };
                 match result {
                     Ok(snapshot) => {
                         tracing::info!(path = %path.display(), ?target_slot, pages = snapshot.page_sizes.len(), "async document opened");
-                        self.record_epub_layout_cache(&path, &snapshot);
-                        self.attach_snapshot_in_slot(path, snapshot, None, target_slot);
-                        if let Some(origin) = jump_origin {
-                            self.layout
-                                .active_pane_mut(target_slot)
-                                .jumplist
-                                .push(origin);
-                        }
-                        if let Some(spec) = pending_page_spec {
-                            let prev_slot = self.active_slot;
-                            self.active_slot = target_slot;
-                            let jumped = self.jump_to_page_spec(&spec);
-                            self.active_slot = prev_slot;
-                            if !jumped {
-                                self.toast_warn(
-                                    "Page not found",
-                                    format!("Could not jump to '{spec}'"),
-                                );
-                            }
-                        }
+                        self.complete_document_open(path, snapshot, None, target_slot, jump_origin);
                     }
                     Err(OpenFailure::PasswordRequired) => {
                         tracing::info!(path = %path.display(), ?target_slot, "async open requires password");
-                        self.open_password_picker(
-                            path,
-                            target_slot,
-                            jump_origin,
-                            pending_page_spec,
-                        );
+                        self.open_password_picker(path, target_slot, jump_origin);
                     }
                     Err(OpenFailure::Other(err)) => {
+                        self.pending_open.page_spec_by_pane.remove(&pane_id);
                         tracing::error!(path = %path.display(), ?target_slot, %err, "async document open failed");
                         self.toast_error("Open failed", err);
                     }
