@@ -1,3 +1,4 @@
+pub mod set;
 pub mod theme;
 pub mod xdg;
 
