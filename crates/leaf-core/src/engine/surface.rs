@@ -301,7 +301,9 @@ impl AppState {
                     }
                 } else {
                     self.overlays.magnify = None;
-                    self.overlays.region_select = None;
+                    if self.overlays.region_select.take().is_some() {
+                        self.pipe.region_output_override = None;
+                    }
                     self.overlays.link_hints = None;
                     self.overlays.page_map = None;
                     self.overlays.mark = None;
@@ -314,9 +316,14 @@ impl AppState {
                 self.overlays
                     .page_map
                     .take_if(|m| m.pane_id != active_id || Some(m.buffer_id) != active_buf);
-                self.overlays
+                if self
+                    .overlays
                     .region_select
-                    .take_if(|r| r.pane_id != active_id);
+                    .take_if(|r| r.pane_id != active_id)
+                    .is_some()
+                {
+                    self.pipe.region_output_override = None;
+                }
                 self.overlays.float.take_if(|f| f.pane_id != active_id);
             }
             SurfaceInvalidation::PickerOpened => {
