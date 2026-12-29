@@ -226,132 +226,44 @@ impl super::LeafApp {
                 .entered();
         tracing::debug!(id = %env.request.id, method = %env.request.method, "handling IPC request");
         let prev_font_path = self.engine.config().raw.theme.font_path.clone();
-        if let Some(mut resp) =
-            leaf_core::ipc::dispatch_core_rpc(&mut self.engine, &env.request, self.ipc_allow_unsafe)
-        {
-            if env.request.method == "state.snapshot"
-                && let Some(obj) = resp
-                    .result
-                    .as_mut()
-                    .and_then(serde_json::Value::as_object_mut)
-            {
-                obj.insert(
-                    "window_size".to_owned(),
-                    serde_json::json!([self.window_size.width, self.window_size.height]),
-                );
+        let ctx = leaf_core::ipc::IpcContext {
+            allow_unsafe: self.ipc_allow_unsafe,
+            window_size: [self.window_size.width, self.window_size.height],
+            cache_dir: &self.cache_dir,
+        };
+        match leaf_core::ipc::dispatch_rpc(&mut self.engine, &env.request, ctx) {
+            leaf_core::ipc::IpcAction::Respond(resp) => {
+                let task = self.finish_engine_step(prev_font_path);
+                env.respond(resp);
+                task
             }
-            let task = self.finish_engine_step(prev_font_path);
-            env.respond(resp);
-            return task;
-        }
-
-        match env.request.method.as_str() {
-            "app.quit" => {
+            leaf_core::ipc::IpcAction::Quit(resp) => {
                 tracing::info!(id = %env.request.id, "IPC app.quit received; flushing and exiting");
-                env.respond(IpcResponse::ok(
-                    env.request.id.clone(),
-                    serde_json::json!({ "ok": true }),
-                ));
+                env.respond(resp);
                 self.engine.shutdown_flush();
                 iced::exit()
             }
-            "render.screenshot" => {
-                let Some(path_str) = env
-                    .request
-                    .params
-                    .get("path")
-                    .and_then(serde_json::Value::as_str)
-                else {
-                    env.respond(IpcResponse::err(
-                        env.request.id.clone(),
-                        -32602,
-                        "missing string parameter 'path'",
-                    ));
-                    return iced::Task::none();
-                };
+            leaf_core::ipc::IpcAction::Screenshot { id, path } => {
                 let Some(wid) = self.window_id else {
-                    env.respond(IpcResponse::err(
-                        env.request.id.clone(),
-                        -32603,
-                        "window not opened yet",
-                    ));
+                    env.respond(IpcResponse::err(id, -32603, "window not opened yet"));
                     return iced::Task::none();
                 };
                 self.ipc_seq = self.ipc_seq.wrapping_add(1);
                 let seq = self.ipc_seq;
-                let out_path = leaf_core::expand_tilde(&PathBuf::from(path_str));
-                if !self.ipc_allow_unsafe {
-                    let has_symlink = out_path.ancestors().any(|anc| {
-                        std::fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink())
-                    });
-                    let mut allowed_roots = Vec::new();
-                    if let Ok(canon_tmp) = std::fs::canonicalize(std::env::temp_dir()) {
-                        allowed_roots.push(canon_tmp);
-                    }
-                    if let Ok(canon_cache) = std::fs::canonicalize(&self.cache_dir) {
-                        allowed_roots.push(canon_cache);
-                    }
-                    let deepest_canon = out_path
-                        .ancestors()
-                        .find_map(|anc| std::fs::canonicalize(anc).ok());
-                    let in_allowed_root = out_path.is_absolute()
-                        && !out_path
-                            .components()
-                            .any(|c| matches!(c, std::path::Component::ParentDir))
-                        && deepest_canon.is_some_and(|canon| {
-                            allowed_roots.iter().any(|root| canon.starts_with(root))
-                        });
-                    if has_symlink || !in_allowed_root {
-                        tracing::warn!(
-                            path = %out_path.display(),
-                            "blocked render.screenshot outside temp/cache dir without --ipc-allow-unsafe"
-                        );
-                        env.respond(IpcResponse::err(
-                            env.request.id.clone(),
-                            -32001,
-                            "screenshot path outside temp/cache dir requires --ipc-allow-unsafe",
-                        ));
-                        return iced::Task::none();
-                    }
-                }
                 self.pending_ipc_screenshots
-                    .insert(seq, (out_path, env.request.id.clone(), env.reply.clone()));
+                    .insert(seq, (path, id, env.reply.clone()));
                 iced::window::screenshot(wid)
                     .map(move |shot| super::Message::IpcScreenshotCaptured(seq, shot))
             }
-            "render.wait_idle" => {
-                if self.engine.is_render_idle() {
-                    env.respond(IpcResponse::ok(
-                        env.request.id.clone(),
-                        serde_json::json!({ "ok": true, "idle": true, "timed_out": false }),
-                    ));
-                    return iced::Task::none();
-                }
-                let timeout_ms = env
-                    .request
-                    .params
-                    .get("timeout_ms")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(3_000)
-                    .clamp(50, 14_000);
+            leaf_core::ipc::IpcAction::WaitIdle { id, timeout_ms } => {
                 self.ipc_seq = self.ipc_seq.wrapping_add(1);
                 let seq = self.ipc_seq;
-                self.pending_ipc_idle
-                    .insert(seq, (env.request.id.clone(), env.reply.clone()));
+                self.pending_ipc_idle.insert(seq, (id, env.reply.clone()));
                 super::timers::delayed_task(
                     Duration::from_millis(timeout_ms),
                     seq,
                     super::Message::IpcWaitIdleReady,
                 )
-            }
-            other => {
-                tracing::warn!(id = %env.request.id, method = %other, "IPC method not found");
-                env.respond(IpcResponse::err(
-                    env.request.id.clone(),
-                    -32601,
-                    format!("method not found: {other}"),
-                ));
-                iced::Task::none()
             }
         }
     }

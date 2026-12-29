@@ -360,6 +360,122 @@ fn invalid_params(id: &Value, message: impl Into<String>) -> IpcResponse {
     IpcResponse::err(id.clone(), -32602, message)
 }
 
+/// Host context supplied by the UI adapter for one IPC request.
+#[derive(Debug, Clone, Copy)]
+pub struct IpcContext<'a> {
+    pub allow_unsafe: bool,
+    pub window_size: [f32; 2],
+    pub cache_dir: &'a std::path::Path,
+}
+
+/// Typed action returned by `dispatch_rpc` for the UI adapter to execute.
+#[derive(Debug)]
+pub enum IpcAction {
+    Respond(IpcResponse),
+    Quit(IpcResponse),
+    Screenshot { id: Value, path: PathBuf },
+    WaitIdle { id: Value, timeout_ms: u64 },
+}
+
+/// Validate a `render.screenshot` destination path. Without `allow_unsafe`,
+/// rejects symlinks, `..` components, relative paths, and destinations outside
+/// the canonicalized system temp dir or `cache_dir`.
+pub fn validate_screenshot_path(
+    path_str: &str,
+    allow_unsafe: bool,
+    cache_dir: &std::path::Path,
+) -> Result<PathBuf, &'static str> {
+    let out_path = crate::config::expand_tilde(&PathBuf::from(path_str));
+    if allow_unsafe {
+        return Ok(out_path);
+    }
+    let has_symlink = out_path
+        .ancestors()
+        .any(|anc| std::fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink()));
+    let mut allowed_roots = Vec::new();
+    if let Ok(canon_tmp) = std::fs::canonicalize(std::env::temp_dir()) {
+        allowed_roots.push(canon_tmp);
+    }
+    if let Ok(canon_cache) = std::fs::canonicalize(cache_dir) {
+        allowed_roots.push(canon_cache);
+    }
+    let deepest_canon = out_path
+        .ancestors()
+        .find_map(|anc| std::fs::canonicalize(anc).ok());
+    let in_allowed_root = out_path.is_absolute()
+        && !out_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && deepest_canon
+            .is_some_and(|canon| allowed_roots.iter().any(|root| canon.starts_with(root)));
+    if has_symlink || !in_allowed_root {
+        tracing::warn!(
+            path = %out_path.display(),
+            "blocked render.screenshot outside temp/cache dir without --ipc-allow-unsafe"
+        );
+        return Err("screenshot path outside temp/cache dir requires --ipc-allow-unsafe");
+    }
+    Ok(out_path)
+}
+
+/// Dispatch any IPC request through one core seam, returning a typed `IpcAction`.
+pub fn dispatch_rpc(engine: &mut AppState, req: &IpcRequest, ctx: IpcContext<'_>) -> IpcAction {
+    match req.method.as_str() {
+        "state.snapshot" => {
+            let mut snap = snapshot_state(engine);
+            snap.window_size = ctx.window_size;
+            match serde_json::to_value(snap) {
+                Ok(v) => IpcAction::Respond(IpcResponse::ok(req.id.clone(), v)),
+                Err(err) => IpcAction::Respond(IpcResponse::err(
+                    req.id.clone(),
+                    -32603,
+                    format!("snapshot serialize failed: {err}"),
+                )),
+            }
+        }
+        "app.quit" => IpcAction::Quit(IpcResponse::ok(req.id.clone(), json!({ "ok": true }))),
+        "render.screenshot" => {
+            let path_str = match req_str(req, "path") {
+                Ok(s) => s,
+                Err(resp) => return IpcAction::Respond(resp),
+            };
+            match validate_screenshot_path(path_str, ctx.allow_unsafe, ctx.cache_dir) {
+                Ok(path) => IpcAction::Screenshot {
+                    id: req.id.clone(),
+                    path,
+                },
+                Err(msg) => IpcAction::Respond(IpcResponse::err(req.id.clone(), -32001, msg)),
+            }
+        }
+        "render.wait_idle" => {
+            if engine.is_render_idle() {
+                return IpcAction::Respond(IpcResponse::ok(
+                    req.id.clone(),
+                    json!({ "ok": true, "idle": true, "timed_out": false }),
+                ));
+            }
+            let timeout_ms = req
+                .params
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(3_000)
+                .clamp(50, 14_000);
+            IpcAction::WaitIdle {
+                id: req.id.clone(),
+                timeout_ms,
+            }
+        }
+        _ => match dispatch_core_rpc(engine, req, ctx.allow_unsafe) {
+            Some(resp) => IpcAction::Respond(resp),
+            None => IpcAction::Respond(IpcResponse::err(
+                req.id.clone(),
+                -32601,
+                format!("method not found: {}", req.method),
+            )),
+        },
+    }
+}
+
 /// Handle core-level IPC methods on `AppState`.
 /// Returns `None` for UI-only methods (`render.wait_idle`, `render.screenshot`).
 pub fn dispatch_core_rpc(
@@ -932,5 +1048,27 @@ mod tests {
         let sock = link_dir.join("leaf.sock");
         let err = bind_ipc_listener(&sock).expect_err("must reject symlinked parent");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_screenshot_path_enforces_temp_cache_and_symlink_confinement() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache_dir = dir.path().join("cache");
+        std::fs::create_dir_all(&cache_dir).expect("mkdir cache");
+
+        let ok_cache = cache_dir.join("shot.png");
+        assert!(validate_screenshot_path(ok_cache.to_str().unwrap(), false, &cache_dir).is_ok());
+
+        let traversal = cache_dir.join("../escape.png");
+        assert!(validate_screenshot_path(traversal.to_str().unwrap(), false, &cache_dir).is_err());
+
+        let link_dir = cache_dir.join("sym");
+        std::os::unix::fs::symlink(dir.path(), &link_dir).expect("symlink");
+        let via_sym = link_dir.join("shot.png");
+        assert!(validate_screenshot_path(via_sym.to_str().unwrap(), false, &cache_dir).is_err());
+
+        assert!(validate_screenshot_path("/etc/shot.png", false, &cache_dir).is_err());
+        assert!(validate_screenshot_path("/etc/shot.png", true, &cache_dir).is_ok());
     }
 }
