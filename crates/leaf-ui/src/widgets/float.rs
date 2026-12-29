@@ -62,14 +62,12 @@ pub fn floating_surface_card<'a, M: Clone + 'static>(
     let inner_w = (float_w - hairline * 2.0).max(40.0);
     let body_h = (float_h - header_h - hairline * 2.0).max(40.0);
 
-    let header = surface_header(
-        ui,
-        &float_state.title(),
-        header_h,
-        SPACING_MD,
-        None,
-        inner_w,
-    );
+    let header_title = if matches!(float_state.payload, FloatPayload::SettingsMenu { .. }) {
+        "Settings  ·  j/k h/l RET".to_owned()
+    } else {
+        float_state.title()
+    };
+    let header = surface_header(ui, &header_title, header_h, SPACING_MD, None, inner_w);
     let header_div = hairline_h(sep_color, hairline);
 
     let body: Element<'a, M> = match &float_state.payload {
