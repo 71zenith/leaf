@@ -7,7 +7,7 @@ use iced::{Element, Length, Padding, Rectangle};
 
 use leaf_core::InputMode;
 use leaf_core::buffer::Buffer;
-use leaf_core::pane::{ComputedLayout, Pane, effective_display_scroll, quantize_zoom_bucket};
+use leaf_core::pane::{ComputedLayout, Pane, effective_display_scroll};
 
 use crate::theme::{SPACING_XS, UiTheme};
 use crate::viewport::{DrawPageQuad, DrawSolidRect, ViewportProgram};
@@ -124,7 +124,6 @@ impl LeafApp {
         let (display_scroll_x, display_scroll_y) =
             effective_display_scroll(pane, layout, viewport_width, viewport_height);
 
-        let epoch = buffer.reload_epoch;
         let frame_rgba = ui.palette.page_frame.to_array();
         let is_dark = view.shader == leaf_core::pane::ShaderMode::Dark;
         let selection_rgb = ui.palette.base0d;
@@ -159,20 +158,12 @@ impl LeafApp {
 
             for p in &row.pages {
                 let page_key = buffer.page_key(p.page_idx);
-                let crop_uv = self.engine.page_crop_uv(&page_key);
-                let page_bucket = quantize_zoom_bucket(
-                    layout.scale * self.engine.page_crop_scale(&page_key),
-                    self.engine.scale_factor(),
-                );
-                let tile_id = self
+                let visible = self
                     .engine
-                    .tiles()
-                    .best_available_with_epoch_fallback_cached(
-                        buffer.id,
-                        epoch,
-                        p.page_idx,
-                        page_bucket,
-                    );
+                    .visible_tile_for(pane, buffer, p.page_idx, layout.scale);
+                let crop_uv = visible.crop_uv;
+                let page_bucket = visible.bucket;
+                let tile_id = visible.tile_id;
                 Self::trace_tile("document", buffer, p.page_idx, page_bucket, tile_id);
                 let page_x = p.doc_x - display_scroll_x;
                 let page_y = p.doc_y - display_scroll_y;
@@ -505,20 +496,15 @@ impl LeafApp {
         let draw_x = lens_width * 0.5 - nx * zoomed_width;
         let draw_y = lens_height * 0.5 - ny * zoomed_height;
 
-        let page_key = buffer.page_key(target_page.page_idx);
-        let magnify_bucket = quantize_zoom_bucket(
-            layout.scale * self.engine.page_crop_scale(&page_key) * magnify.zoom_factor,
-            self.engine.scale_factor(),
+        let visible = self.engine.visible_tile_with_zoom_for(
+            pane,
+            buffer,
+            target_page.page_idx,
+            layout.scale,
+            magnify.zoom_factor,
         );
-        let tile_id = self
-            .engine
-            .tiles()
-            .best_available_with_epoch_fallback_cached(
-                buffer.id,
-                buffer.reload_epoch,
-                target_page.page_idx,
-                magnify_bucket,
-            );
+        let magnify_bucket = visible.bucket;
+        let tile_id = visible.tile_id;
         Self::trace_tile(
             "magnify lens",
             buffer,

@@ -427,7 +427,6 @@ impl AppState {
                 pane.overrides = Default::default();
             }
         }
-        let remembered_crop = pane.overrides.crop_margins;
         pane.just_jumped = true;
         pane.stop_smooth_scroll();
         let recorded_page = pane.active_page;
@@ -442,12 +441,6 @@ impl AppState {
             && let Some(z) = self.config.zen_override_for_path(Some(canonical))
         {
             self.flags.zen_mode = z;
-        }
-        if slot == self.active_slot
-            && let Some(crop) = remembered_crop
-                .or_else(|| self.config.crop_margins_override_for_path(Some(canonical)))
-        {
-            self.flags.crop_margins = crop;
         }
         if slot == self.active_slot
             && let Some(sync) = self.config.sync_scroll_override_for_path(Some(canonical))

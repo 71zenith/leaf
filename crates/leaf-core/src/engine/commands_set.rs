@@ -263,7 +263,6 @@ impl AppState {
             "crop_margins" => {
                 if let Some(b) = parse_bool_logged(key, val) {
                     self.config.raw.view.crop_margins = b;
-                    self.flags.crop_margins = b;
                     self.active_pane_mut().overrides.crop_margins = Some(b);
                     if b && let Some(buffer_id) = self.active_pane().buffer_id {
                         let page = self.active_pane().active_page;

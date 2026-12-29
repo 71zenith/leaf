@@ -83,12 +83,7 @@ impl AppState {
                 "Auto-scroll",
                 on_off(self.flags.auto_scroll),
             ),
-            row(
-                None,
-                "crop",
-                "Crop margins",
-                on_off(self.flags.crop_margins),
-            ),
+            row(None, "crop", "Crop margins", on_off(self.crop_margins())),
             row(None, "zen", "Zen mode", on_off(self.flags.zen_mode)),
             row(
                 None,

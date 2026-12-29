@@ -1,5 +1,13 @@
 use super::*;
 
+/// Resolved crop UV, quantized zoom bucket, and best cached tile for a visible page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisiblePageTile {
+    pub crop_uv: [f32; 4],
+    pub bucket: u16,
+    pub tile_id: Option<crate::render::TileId>,
+}
+
 impl AppState {
     /// Focus `pane_id`, touching its buffer MRU; a slot change clears pending chord state.
     pub fn focus_pane(&mut self, pane_id: PaneId) -> bool {
@@ -211,30 +219,84 @@ impl AppState {
         }
     }
 
+    pub fn crop_margins_for_pane(&self, pane: &Pane) -> bool {
+        let path = pane
+            .buffer_id
+            .and_then(|id| self.buffers.get(id))
+            .map(|b| b.path.as_path());
+        pane.overrides
+            .crop_margins
+            .or_else(|| self.config.crop_margins_override_for_path(path))
+            .unwrap_or(self.config.raw.view.crop_margins)
+    }
+
     pub fn crop_margins(&self) -> bool {
-        self.flags.crop_margins
+        self.crop_margins_for_pane(self.active_pane())
     }
 
     pub fn toggle_crop_margins(&mut self) {
-        self.flags.crop_margins = !self.flags.crop_margins;
-        self.active_pane_mut().overrides.crop_margins = Some(self.flags.crop_margins);
+        let next = !self.crop_margins();
+        self.active_pane_mut().overrides.crop_margins = Some(next);
         self.persist_pane_doc_state(self.active_slot);
-        if self.flags.crop_margins
-            && let Some(buffer_id) = self.active_pane().buffer_id
-        {
+        if next && let Some(buffer_id) = self.active_pane().buffer_id {
             let page = self.active_pane().active_page;
             let _ = self.ensure_page_text(buffer_id, page);
         }
-        let state = if self.flags.crop_margins { "ON" } else { "OFF" };
+        let state = if next { "ON" } else { "OFF" };
         self.toast_info("Margin crop", state);
         self.schedule_renders_for_slot(self.active_slot);
         self.stage_visible_gpu_tiles(false);
     }
 
+    /// Horizontal magnification factor introduced by `page_crop_uv_for_pane` (`1.0` when uncropped).
+    pub fn page_crop_scale_for_pane(&self, pane: &Pane, page_key: &crate::buffer::PageKey) -> f32 {
+        let [_, _, cw, _] = self.page_crop_uv_for_pane(pane, page_key);
+        1.0 / cw.clamp(0.25, 1.0)
+    }
+
     /// Horizontal magnification factor introduced by `page_crop_uv` (`1.0` when uncropped).
     pub fn page_crop_scale(&self, page_key: &crate::buffer::PageKey) -> f32 {
-        let [_, _, cw, _] = self.page_crop_uv(page_key);
-        1.0 / cw.clamp(0.25, 1.0)
+        self.page_crop_scale_for_pane(self.active_pane(), page_key)
+    }
+
+    /// Single visible-tile query shared by scheduling, GPU staging, and drawing.
+    pub fn visible_tile_for(
+        &self,
+        pane: &Pane,
+        buffer: &Buffer,
+        page_idx: u32,
+        layout_scale: f32,
+    ) -> VisiblePageTile {
+        self.visible_tile_with_zoom_for(pane, buffer, page_idx, layout_scale, 1.0)
+    }
+
+    /// Visible-tile query with an extra zoom multiplier (e.g. magnify lens).
+    pub fn visible_tile_with_zoom_for(
+        &self,
+        pane: &Pane,
+        buffer: &Buffer,
+        page_idx: u32,
+        layout_scale: f32,
+        extra_zoom: f32,
+    ) -> VisiblePageTile {
+        let page_key = buffer.page_key(page_idx);
+        let crop_uv = self.page_crop_uv_for_pane(pane, &page_key);
+        let crop_scale = 1.0 / crop_uv[2].clamp(0.25, 1.0);
+        let bucket = quantize_zoom_bucket(
+            layout_scale * crop_scale * extra_zoom,
+            self.flags.scale_factor,
+        );
+        let tile_id = self.render.tiles.best_available_with_epoch_fallback_cached(
+            buffer.id,
+            buffer.reload_epoch,
+            page_idx,
+            bucket,
+        );
+        VisiblePageTile {
+            crop_uv,
+            bucket,
+            tile_id,
+        }
     }
 
     /// Map a normalized page-space rect `[x0, y0, x1, y1]` into the cropped
@@ -251,10 +313,19 @@ impl AppState {
         ]
     }
 
-    /// Normalized UV crop rect `[u, v, w, h]` for `page_key` when margin crop is enabled.
+    /// Normalized UV crop rect `[u, v, w, h]` for `page_key` on the active pane.
     pub fn page_crop_uv(&self, page_key: &crate::buffer::PageKey) -> [f32; 4] {
+        self.page_crop_uv_for_pane(self.active_pane(), page_key)
+    }
+
+    /// Normalized UV crop rect `[u, v, w, h]` for `page_key` when margin crop is enabled on `pane`.
+    pub fn page_crop_uv_for_pane(
+        &self,
+        pane: &Pane,
+        page_key: &crate::buffer::PageKey,
+    ) -> [f32; 4] {
         const FULL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-        if !self.flags.crop_margins {
+        if !self.crop_margins_for_pane(pane) {
             return FULL;
         }
         let (mut x0, mut y0, mut x1, mut y1) = (

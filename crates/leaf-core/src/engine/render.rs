@@ -74,10 +74,16 @@ impl AppState {
             .is_tile_backed_off(tile_id, self.clock.now())
     }
 
-    fn effective_render_scale(&self, buffer: &Buffer, page_idx: u32, layout_scale: f32) -> f32 {
-        if self.flags.crop_margins {
+    fn effective_render_scale(
+        &self,
+        pane: &Pane,
+        buffer: &Buffer,
+        page_idx: u32,
+        layout_scale: f32,
+    ) -> f32 {
+        if self.crop_margins_for_pane(pane) {
             let key = crate::buffer::PageKey::new(buffer.version(), page_idx);
-            layout_scale * self.page_crop_scale(&key)
+            layout_scale * self.page_crop_scale_for_pane(pane, &key)
         } else {
             layout_scale
         }
@@ -218,7 +224,7 @@ impl AppState {
         let mut visible_jobs = Vec::with_capacity(visible_pages.len());
         let mut measure_count = 0usize;
         for page_idx in visible_pages {
-            let render_scale = self.effective_render_scale(buffer, page_idx, layout.scale);
+            let render_scale = self.effective_render_scale(pane, buffer, page_idx, layout.scale);
             let render_bucket = quantize_zoom_bucket(render_scale, self.flags.scale_factor);
             let (tile_id, job) =
                 self.make_tile_job(pane_id, buffer, page_idx, render_bucket, render_scale);
@@ -393,7 +399,6 @@ impl AppState {
                 continue;
             };
             let (viewport_width, viewport_height) = pane.last_viewport;
-            let epoch = buffer.reload_epoch;
             let (_, display_scroll_y) = crate::pane::effective_display_scroll(
                 pane,
                 &layout,
@@ -415,13 +420,12 @@ impl AppState {
             if visible_pages.is_empty() {
                 continue;
             }
-            let active_bucket = quantize_zoom_bucket(
-                self.effective_render_scale(buffer, pane.active_page, layout.scale),
-                self.flags.scale_factor,
-            );
+            let active_bucket = self
+                .visible_tile_for(pane, buffer, pane.active_page, layout.scale)
+                .bucket;
             let staged_signature = (
                 buffer.id,
-                epoch,
+                buffer.reload_epoch,
                 min_visible_page,
                 max_visible_page,
                 active_bucket,
@@ -435,16 +439,10 @@ impl AppState {
                 .last_staged_pages
                 .insert(pane_id, staged_signature);
             for &page_idx in &visible_pages {
-                let page_bucket = quantize_zoom_bucket(
-                    self.effective_render_scale(buffer, page_idx, layout.scale),
-                    self.flags.scale_factor,
-                );
-                if let Some(tile_id) = self.render.tiles.best_available_with_epoch_fallback_cached(
-                    buffer.id,
-                    epoch,
-                    page_idx,
-                    page_bucket,
-                ) && !self.render.gpu_resident_tiles.contains(&tile_id)
+                if let Some(tile_id) = self
+                    .visible_tile_for(pane, buffer, page_idx, layout.scale)
+                    .tile_id
+                    && !self.render.gpu_resident_tiles.contains(&tile_id)
                     && let Some(cached) = self.render.tiles.get_cached(&tile_id)
                 {
                     self.render.gpu_resident_tiles.insert(tile_id);
@@ -497,7 +495,6 @@ impl AppState {
                 continue;
             };
             let (viewport_width, viewport_height) = pane.last_viewport;
-            let epoch = buffer.reload_epoch;
             let (_, display_scroll_y) = crate::pane::effective_display_scroll(
                 pane,
                 &layout,
@@ -508,17 +505,9 @@ impl AppState {
             let visible_doc_bottom = layout.scroll_y.max(display_scroll_y) + viewport_height + 20.0;
             for row in layout.visible_rows_in_band(visible_doc_top, visible_doc_bottom) {
                 for page in &row.pages {
-                    let page_bucket = quantize_zoom_bucket(
-                        self.effective_render_scale(buffer, page.page_idx, layout.scale),
-                        self.flags.scale_factor,
-                    );
-                    let Some(tile_id) =
-                        self.render.tiles.best_available_with_epoch_fallback_cached(
-                            buffer.id,
-                            epoch,
-                            page.page_idx,
-                            page_bucket,
-                        )
+                    let Some(tile_id) = self
+                        .visible_tile_for(pane, buffer, page.page_idx, layout.scale)
+                        .tile_id
                     else {
                         return false;
                     };

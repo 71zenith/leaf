@@ -372,11 +372,12 @@ impl Default for UserDataState {
     }
 }
 
+pub use navigation::VisiblePageTile;
+
 struct ViewFlags {
     zen_mode: bool,
     scale_factor: f32,
     window_focused: bool,
-    crop_margins: bool,
     sync_scroll: bool,
     auto_scroll: bool,
     suppress_info_toasts: bool,
@@ -593,7 +594,6 @@ impl AppState {
                 .then(|| config.raw.epub.font_family.clone()),
         );
         let search_whole_word = config.raw.search.whole_word;
-        let crop_margins = config.raw.view.crop_margins;
         let sync_scroll = config.raw.view.sync_scroll;
         let reading_session = config
             .raw
@@ -628,7 +628,6 @@ impl AppState {
                 zen_mode,
                 scale_factor: 1.0,
                 window_focused: true,
-                crop_margins,
                 sync_scroll,
                 auto_scroll: false,
                 suppress_info_toasts: false,

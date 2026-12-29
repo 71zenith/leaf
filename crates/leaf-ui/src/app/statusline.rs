@@ -89,7 +89,7 @@ impl LeafApp {
             if view.direction == leaf_core::pane::ReadingDirection::Rtl {
                 scroll_flags.push("RTL");
             }
-            if self.engine.crop_margins() {
+            if self.engine.crop_margins_for_pane(pane) {
                 scroll_flags.push("CROP");
             }
             if self.engine.sync_scroll() && self.engine.layout().is_dual() {
@@ -110,9 +110,9 @@ impl LeafApp {
             data.format_label = Some(buffer.format.as_str());
             data.scroll_flags = scroll_flags;
             data.shader_label = view.shader.label();
-            let display_scale = if self.engine.crop_margins() {
+            let display_scale = if self.engine.crop_margins_for_pane(pane) {
                 let key = leaf_core::buffer::PageKey::new(buffer.version(), pane.active_page);
-                layout.scale * self.engine.page_crop_scale(&key)
+                layout.scale * self.engine.page_crop_scale_for_pane(pane, &key)
             } else {
                 layout.scale
             };

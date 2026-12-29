@@ -18,7 +18,6 @@ impl AppState {
         }
         let old_raw = std::mem::replace(&mut self.config, new_cfg).raw;
         self.sel_vis.search_whole_word = self.config.raw.search.whole_word;
-        self.flags.crop_margins = self.config.raw.view.crop_margins;
         self.flags.sync_scroll = self.config.raw.view.sync_scroll;
         self.tts.state.stop_at_chapter_end = self.config.raw.tts.stop_at_chapter_end;
         self.toasts
