@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and vers
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-30
+
+### Fixed
+- **Async EPUB reflow position**: preserve proportional reading position (`old_page_count` and per-pane anchors) when `WorkerEvent::ReloadVerified` applies an async EPUB reflow (e.g. `:set epub.font_size`).
+- **SQLite transaction recovery**: roll back on failed `COMMIT` in `write_epub_layout` and `write_yank` so a transient commit error cannot wedge the reused SQLite writer connection.
+- **Split-pane margin crop & OCR state**: derive `crop_margins` per pane (fixing dual-pane overrides and inactive-pane pointer/link-hint projection via `PaneProjection`); clear `pipe.region_output_override` when switching panes drops `RegionSelect`.
+
+### Changed
+- **Architecture & maintainability**: consolidated surface projection and invalidation (`engine/surface.rs`), unified modal picker key resolution (`keymap::resolve_picker_command`), unified visible-tile queries (`visible_tile_for`), typed MuPDF cookie cancellation (`CookieAbortHandle`) and `BufferManager::is_current`, moved all 22 Quick Settings rows and dispatch into `FloatPayload::SettingsMenu`, unified sync/async/password document open completion (`complete_document_open`), widened `TileRequests` to cover all worker jobs and `spawn_background`, moved `:set` parsing/clamping/help into `config::set` (with uniform `true|on|1|false|off|0` booleans), moved IPC `StateSnapshot` `window_size` and screenshot path confinement into `leaf-core::ipc::dispatch_rpc`, deepened `TtsState`, removed unused `pub` helpers, and split large command/worker dispatchers.
+
+### Documentation
+- Added [`docs/architecture.md`](docs/architecture.md), module-level `//!` overviews across core/UI modules, and user guides under `docs/`.
+
 ## [0.11.1] - 2026-12-29
 
 ### Security

@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/71zenith/leaf/actions/workflows/ci.yml"><img src="https://github.com/71zenith/leaf/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c46b6b?style=flat-square" alt="License: MIT" /></a>
-  <img src="https://img.shields.io/badge/version-0.11.1-6c95b8?style=flat-square" alt="Version: 0.11.1" />
+  <img src="https://img.shields.io/badge/version-0.11.2-6c95b8?style=flat-square" alt="Version: 0.11.2" />
   <img src="https://img.shields.io/badge/platform-Linux%20(Wayland%20%2F%20X11)-7ea883?style=flat-square" alt="Platform: Linux (Wayland / X11)" />
 </p>
 
@@ -80,7 +80,7 @@ Press `SPC k` for the searchable keymap list, or `SPC SPC` for the command palet
 
 ## Development
 
-The workspace is split into `leaf-core` (engine, no UI deps) and `leaf-ui` (`iced` + `wgpu`). See [`AGENTS.md`](AGENTS.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.md`](GLOSSARY.md), and [`CHANGELOG.md`](CHANGELOG.md).
+The workspace is split into `leaf-core` (engine, no UI deps) and `leaf-ui` (`iced` + `wgpu`). See [`docs/architecture.md`](docs/architecture.md), [`AGENTS.md`](AGENTS.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), [`GLOSSARY.md`](GLOSSARY.md), and [`CHANGELOG.md`](CHANGELOG.md).
 
 ```sh
 just check     # fmt, clippy (-D warnings), tests, and --no-default-features
