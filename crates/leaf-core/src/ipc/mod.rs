@@ -446,37 +446,15 @@ fn dispatch_core_result(
                     }
                 };
                 if engine.picker().is_some()
-                    && let Some(canon) = crate::keymap::canonicalize_key(&raw)
-                    && let Some(action) = engine.config().raw.keymap.picker.get(&canon)
+                    && let Some(inv) = crate::keymap::resolve_picker_command(
+                        &raw,
+                        &engine.config().raw.keymap.picker,
+                    )
                 {
-                    let action_name = match action {
-                        crate::config::BindingValue::Command(s) => Some(s.as_str()),
-                        crate::config::BindingValue::Detailed {
-                            cmd: Some(s),
-                            unbind: false,
-                            ..
-                        } => Some(s.as_str()),
-                        _ => None,
-                    };
-                    let inv = match action_name {
-                        Some("cancel") => Some(CommandInvocation::new("picker.cancel")),
-                        Some("confirm") => Some(CommandInvocation::new("picker.confirm")),
-                        Some("confirm-split") => Some(
-                            CommandInvocation::new("picker.confirm")
-                                .with_args(vec!["secondary".to_owned()]),
-                        ),
-                        Some("next" | "tab") => Some(CommandInvocation::new("picker.next")),
-                        Some("prev") => Some(CommandInvocation::new("picker.prev")),
-                        Some("clear-line") => Some(CommandInvocation::new("picker.clear_query")),
-                        Some("delete-word") => Some(CommandInvocation::new("picker.delete_word")),
-                        _ => None,
-                    };
-                    if let Some(inv) = inv {
-                        engine.enqueue_command(inv);
-                        engine.process_commands();
-                        dispatched += 1;
-                        continue;
-                    }
+                    engine.enqueue_command(inv);
+                    engine.process_commands();
+                    dispatched += 1;
+                    continue;
                 }
                 engine.handle_key_press(&raw);
                 dispatched += 1;

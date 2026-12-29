@@ -442,84 +442,15 @@ impl<'a, M: 'a> From<InterceptedInput<'a, M>> for Element<'a, M> {
     }
 }
 
-fn picker_confirm(secondary: bool) -> CommandInvocation {
-    if secondary {
-        CommandInvocation::new("picker.confirm").with_args(vec!["secondary".to_owned()])
-    } else {
-        CommandInvocation::new("picker.confirm")
-    }
-}
-
-/// Canonical picker token for a key event, built through the shared raw-key conversion
-/// so picker and keymap tokens cannot drift apart.
-fn picker_key_token(key: &Key, modifiers: keyboard::Modifiers) -> Option<String> {
-    let raw = crate::input::to_raw_key_input(key, modifiers, None, false);
-    leaf_core::keymap::canonicalize_key_parts(&raw.key, &raw.modifiers)
-}
-
-fn picker_action_name(bindings: &BTreeMap<String, BindingValue>, token: &str) -> Option<String> {
-    match bindings.get(token)? {
-        BindingValue::Command(name) => Some(name.clone()),
-        BindingValue::Detailed { cmd, .. } => cmd.clone(),
-        BindingValue::Chain(_) => None,
-    }
-}
-
 /// The picker action a key press maps to, as a registered command. Configured
-/// [keymap.picker] bindings win; unmapped tokens fall back to the built-ins below.
+/// [keymap.picker] bindings win; unmapped tokens fall back to the built-ins in core.
 pub fn match_picker_command(
     key: &Key,
     modifiers: keyboard::Modifiers,
     bindings: &BTreeMap<String, BindingValue>,
 ) -> Option<CommandInvocation> {
-    if let Some(token) = picker_key_token(key, modifiers) {
-        if matches!(
-            bindings.get(&token),
-            Some(BindingValue::Detailed { unbind: true, .. })
-        ) {
-            return None;
-        }
-        if let Some(action) = picker_action_name(bindings, &token) {
-            return match action.as_str() {
-                "cancel" => Some(CommandInvocation::new("picker.cancel")),
-                "confirm" => Some(picker_confirm(false)),
-                "confirm-split" => Some(picker_confirm(true)),
-                "next" | "tab" => Some(CommandInvocation::new("picker.next")),
-                "prev" => Some(CommandInvocation::new("picker.prev")),
-                "clear-line" => Some(CommandInvocation::new("picker.clear_query")),
-                "delete-word" => Some(CommandInvocation::new("picker.delete_word")),
-                other => {
-                    tracing::warn!(token = %token, action = %other, "unknown picker binding action");
-                    None
-                }
-            };
-        }
-    }
-    // Alt/Super-modified keys belong to the text input, not the picker.
-    if modifiers.alt() || modifiers.logo() {
-        return None;
-    }
-    match key {
-        Key::Named(Named::Escape) => Some(CommandInvocation::new("picker.cancel")),
-        Key::Named(Named::Enter) => Some(picker_confirm(modifiers.shift() || modifiers.control())),
-        Key::Named(Named::Tab) => Some(CommandInvocation::new(if modifiers.shift() {
-            "picker.prev"
-        } else {
-            "picker.next"
-        })),
-        Key::Named(Named::ArrowUp) => Some(CommandInvocation::new("picker.prev")),
-        Key::Named(Named::ArrowDown) => Some(CommandInvocation::new("picker.next")),
-        Key::Named(Named::Space) if modifiers.control() => Some(picker_confirm(true)),
-        Key::Character(s) if modifiers.control() => match s.to_ascii_lowercase().as_str() {
-            "n" | "j" => Some(CommandInvocation::new("picker.next")),
-            "p" | "k" => Some(CommandInvocation::new("picker.prev")),
-            "u" => Some(CommandInvocation::new("picker.clear_query")),
-            "w" => Some(CommandInvocation::new("picker.delete_word")),
-            " " => Some(picker_confirm(true)),
-            _ => None,
-        },
-        _ => None,
-    }
+    let raw = crate::input::to_raw_key_input(key, modifiers, None, false);
+    leaf_core::keymap::resolve_picker_command(&raw, bindings)
 }
 
 pub struct PickerFrame {

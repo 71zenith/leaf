@@ -1,6 +1,11 @@
+use std::collections::BTreeMap;
+
 use crate::command::CommandInvocation;
+use crate::config::BindingValue;
 use crate::engine::InputMode;
-use crate::keymap::canonical::{PressedKeyGuard, RawKeyInput, canonicalize_key};
+use crate::keymap::canonical::{
+    LogicalKey, NamedKey, PressedKeyGuard, RawKeyInput, canonicalize_key,
+};
 use crate::keymap::trie::{KeyResolution, KeyResolver, KeyTrie};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +56,82 @@ pub struct InputRouter {
     pub resolver: KeyResolver,
     pub release_guard: PressedKeyGuard,
     pub ime_preedit_active: bool,
+}
+
+fn picker_confirm(secondary: bool) -> CommandInvocation {
+    if secondary {
+        CommandInvocation::new("picker.confirm").with_args(vec!["secondary".to_owned()])
+    } else {
+        CommandInvocation::new("picker.confirm")
+    }
+}
+
+/// Resolve a key press while a modal picker is open into its registered
+/// `picker.*` command. Configured `[keymap.picker]` bindings win (including
+/// explicit `unbind = true`); unmapped tokens fall back to the built-ins below.
+pub fn resolve_picker_command(
+    input: &RawKeyInput,
+    bindings: &BTreeMap<String, BindingValue>,
+) -> Option<CommandInvocation> {
+    if let Some(token) = canonicalize_key(input)
+        && let Some(binding) = bindings.get(&token)
+    {
+        return match binding {
+            BindingValue::Detailed { unbind: true, .. } => None,
+            BindingValue::Command(action)
+            | BindingValue::Detailed {
+                cmd: Some(action),
+                unbind: false,
+                ..
+            } => match action.as_str() {
+                "cancel" => Some(CommandInvocation::new("picker.cancel")),
+                "confirm" => Some(picker_confirm(false)),
+                "confirm-split" => Some(picker_confirm(true)),
+                "next" | "tab" => Some(CommandInvocation::new("picker.next")),
+                "prev" => Some(CommandInvocation::new("picker.prev")),
+                "clear-line" => Some(CommandInvocation::new("picker.clear_query")),
+                "delete-word" => Some(CommandInvocation::new("picker.delete_word")),
+                other => {
+                    tracing::warn!(token = %token, action = %other, "unknown picker binding action");
+                    None
+                }
+            },
+            BindingValue::Detailed { cmd: None, .. } | BindingValue::Chain(_) => None,
+        };
+    }
+
+    // Alt/Super-modified keys belong to the text input, not the picker.
+    if input.modifiers.alt || input.modifiers.logo {
+        return None;
+    }
+
+    match &input.key {
+        LogicalKey::Named(NamedKey::Escape) => Some(CommandInvocation::new("picker.cancel")),
+        LogicalKey::Named(NamedKey::Enter) => Some(picker_confirm(
+            input.modifiers.shift || input.modifiers.control,
+        )),
+        LogicalKey::Named(NamedKey::Tab) => {
+            Some(CommandInvocation::new(if input.modifiers.shift {
+                "picker.prev"
+            } else {
+                "picker.next"
+            }))
+        }
+        LogicalKey::Named(NamedKey::Up) => Some(CommandInvocation::new("picker.prev")),
+        LogicalKey::Named(NamedKey::Down) => Some(CommandInvocation::new("picker.next")),
+        LogicalKey::Named(NamedKey::Space) if input.modifiers.control => Some(picker_confirm(true)),
+        LogicalKey::Character(s) if input.modifiers.control => {
+            match s.to_ascii_lowercase().as_str() {
+                "n" | "j" => Some(CommandInvocation::new("picker.next")),
+                "p" | "k" => Some(CommandInvocation::new("picker.prev")),
+                "u" => Some(CommandInvocation::new("picker.clear_query")),
+                "w" => Some(CommandInvocation::new("picker.delete_word")),
+                " " => Some(picker_confirm(true)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 fn single_char(s: &str) -> Option<char> {
