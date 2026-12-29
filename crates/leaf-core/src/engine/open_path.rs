@@ -38,9 +38,7 @@ impl AppState {
         if let Some(buffer) = self.buffers.get(id) {
             let epoch = buffer.reload_epoch;
             self.caches.main_docs.insert(buffer.version(), doc);
-            if let Some(mailbox) = self.worker_mailbox() {
-                mailbox.set_buffer_epoch(id, epoch);
-            }
+            self.tile_requests.set_buffer_epoch(id, epoch);
         }
         Ok(id)
     }
@@ -299,18 +297,14 @@ impl AppState {
         self.pending_open
             .by_pane
             .insert(pane_id, (req_seq, canonical.clone(), jump_origin));
-        if let Some(mailbox) = self.worker_mailbox() {
-            tracing::debug!(path = %canonical.display(), ?format, ?slot, ?pane_id, req_seq, "enqueued async document open");
-            mailbox.enqueue_open_document(OpenDocumentJob {
-                slot,
-                pane_id,
-                path: canonical,
-                format,
-                request_seq: req_seq,
-            });
-        } else {
-            tracing::warn!(path = %canonical.display(), ?slot, ?pane_id, "no worker mailbox available for async open");
-        }
+        tracing::debug!(path = %canonical.display(), ?format, ?slot, ?pane_id, req_seq, "enqueued async document open");
+        self.tile_requests.enqueue_open_document(OpenDocumentJob {
+            slot,
+            pane_id,
+            path: canonical,
+            format,
+            request_seq: req_seq,
+        });
         Ok(None)
     }
 
@@ -349,9 +343,7 @@ impl AppState {
             self.caches
                 .main_docs
                 .retain(|v, _| version_survives_reload(v, id, epoch));
-            if let Some(mailbox) = self.worker_mailbox() {
-                mailbox.set_buffer_epoch(id, epoch);
-            }
+            self.tile_requests.set_buffer_epoch(id, epoch);
             let unmeasured_pages: Vec<usize> = buffer
                 .page_sizes
                 .iter()

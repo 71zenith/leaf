@@ -81,20 +81,18 @@ impl AppState {
             picker.refresh_search_results(&[], note);
         }
 
-        if let Some(mailbox) = self.worker_mailbox() {
-            tracing::debug!(
-                ?buffer_id,
-                search_gen = generation,
-                query_len = job.query.len(),
-                backward,
-                case_sensitive,
-                whole_word = self.sel_vis.search_whole_word,
-                total_pages,
-                start_page,
-                "enqueued document search job"
-            );
-            mailbox.enqueue_search_job(job);
-        }
+        tracing::debug!(
+            ?buffer_id,
+            search_gen = generation,
+            query_len = job.query.len(),
+            backward,
+            case_sensitive,
+            whole_word = self.sel_vis.search_whole_word,
+            total_pages,
+            start_page,
+            "enqueued document search job"
+        );
+        self.tile_requests.enqueue_search(job);
     }
 
     pub fn clear_search(&mut self) {

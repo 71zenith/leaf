@@ -150,9 +150,7 @@ impl AppState {
             self.clear_search();
         }
         self.render.tiles.evict_buffer(closed_buffer_id);
-        if let Some(mailbox) = self.worker_mailbox() {
-            mailbox.remove_buffer(closed_buffer_id);
-        }
+        self.tile_requests.remove_buffer(closed_buffer_id);
 
         let next_buffer_id = self.buffers.mru_ids().first().copied();
         let mut cleared_panes: SmallVec<[PaneId; 2]> = SmallVec::new();

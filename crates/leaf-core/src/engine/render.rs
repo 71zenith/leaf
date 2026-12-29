@@ -28,9 +28,7 @@ impl AppState {
                     job.logical_page as u32,
                 )
             }));
-        if let Some(mailbox) = self.worker_mailbox() {
-            mailbox.enqueue_measure_jobs(jobs);
-        }
+        self.tile_requests.enqueue_measure_jobs(jobs);
     }
 
     fn tile_id_for(buffer: &Buffer, page_idx: u32, zoom_bucket: u16) -> TileId {
@@ -59,13 +57,12 @@ impl AppState {
         {
             return;
         }
-        if let Some(mailbox) = self.worker_mailbox() {
-            mailbox.enqueue_measure_jobs(vec![Self::make_measure_job(
+        self.tile_requests
+            .enqueue_measure_jobs(vec![Self::make_measure_job(
                 buffer,
                 buffer.reload_epoch,
                 page_idx as usize,
             )]);
-        }
     }
 
     pub(super) fn tile_failed_recently(&self, tile_id: &TileId) -> bool {

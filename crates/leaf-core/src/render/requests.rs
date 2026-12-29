@@ -1,14 +1,19 @@
-//! The engine's tile-request seam: three calls, two implementations.
+//! The engine's worker-job seam: two implementations (`WorkerMailbox` and `RecordingMailbox`).
 //!
 //! `WorkerMailbox` forwards to the live render mailbox; a test passes
-//! `RecordingMailbox` and inspects what the engine asked to render
+//! `RecordingMailbox` and inspects what the engine asked the worker pool to do
 //! without starting a worker pool.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
+use crate::buffer::{BufferId, ReloadEpoch};
 use crate::pane::PaneId;
 
-use super::mailbox::{RenderMailbox, RenderPageJob};
+use super::mailbox::{
+    MeasurePageJob, OpenDocumentJob, RenderCoverJob, RenderMailbox, RenderPageJob,
+    SearchDocumentJob, VerifyReloadJob,
+};
 
 pub trait TileRequests: Send + Sync {
     fn set_pane_requests(
@@ -19,6 +24,23 @@ pub trait TileRequests: Send + Sync {
     );
     fn clear_pane(&self, pane_id: PaneId);
     fn enqueue_single_visible(&self, job: RenderPageJob);
+    fn enqueue_measure_jobs(&self, _jobs: Vec<MeasurePageJob>) {}
+    fn enqueue_search(&self, _job: SearchDocumentJob) {}
+    fn enqueue_verify_reload(&self, _job: VerifyReloadJob) {}
+    fn enqueue_open_document(&self, _job: OpenDocumentJob) {}
+    fn replace_cover_jobs(
+        &self,
+        _keep_keys: &HashSet<String>,
+        _jobs: Vec<RenderCoverJob>,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    fn set_buffer_epoch(&self, _buffer_id: BufferId, _epoch: ReloadEpoch) {}
+    fn remove_buffer(&self, _buffer_id: BufferId) {}
+    fn has_newer_reload(&self, _buffer_id: BufferId, _seq: u64) -> bool {
+        false
+    }
+    fn finish_reload(&self, _buffer_id: BufferId, _seq: u64) {}
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +87,46 @@ impl TileRequests for WorkerMailbox {
         );
         self.mailbox.enqueue_single_visible(job);
     }
+
+    fn enqueue_measure_jobs(&self, jobs: Vec<MeasurePageJob>) {
+        self.mailbox.enqueue_measure_jobs(jobs);
+    }
+
+    fn enqueue_search(&self, job: SearchDocumentJob) {
+        self.mailbox.enqueue_search_job(job);
+    }
+
+    fn enqueue_verify_reload(&self, job: VerifyReloadJob) {
+        self.mailbox.enqueue_verify_reload(job);
+    }
+
+    fn enqueue_open_document(&self, job: OpenDocumentJob) {
+        self.mailbox.enqueue_open_document(job);
+    }
+
+    fn replace_cover_jobs(
+        &self,
+        keep_keys: &HashSet<String>,
+        jobs: Vec<RenderCoverJob>,
+    ) -> Vec<String> {
+        self.mailbox.replace_cover_jobs(keep_keys, jobs)
+    }
+
+    fn set_buffer_epoch(&self, buffer_id: BufferId, epoch: ReloadEpoch) {
+        self.mailbox.set_buffer_epoch(buffer_id, epoch);
+    }
+
+    fn remove_buffer(&self, buffer_id: BufferId) {
+        self.mailbox.remove_buffer(buffer_id);
+    }
+
+    fn has_newer_reload(&self, buffer_id: BufferId, seq: u64) -> bool {
+        self.mailbox.has_newer_reload(buffer_id, seq)
+    }
+
+    fn finish_reload(&self, buffer_id: BufferId, seq: u64) {
+        self.mailbox.finish_reload(buffer_id, seq);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +138,13 @@ pub enum TileRequest {
     },
     ClearPane(PaneId),
     SingleVisible(RenderPageJob),
+    MeasureJobs(Vec<MeasurePageJob>),
+    Search(SearchDocumentJob),
+    VerifyReload(VerifyReloadJob),
+    OpenDocument(OpenDocumentJob),
+    ReplaceCoverJobs(Vec<RenderCoverJob>),
+    SetBufferEpoch(BufferId, ReloadEpoch),
+    RemoveBuffer(BufferId),
 }
 
 #[derive(Debug, Default)]
@@ -132,5 +201,38 @@ impl TileRequests for RecordingMailbox {
 
     fn enqueue_single_visible(&self, job: RenderPageJob) {
         self.record(TileRequest::SingleVisible(job));
+    }
+
+    fn enqueue_measure_jobs(&self, jobs: Vec<MeasurePageJob>) {
+        self.record(TileRequest::MeasureJobs(jobs));
+    }
+
+    fn enqueue_search(&self, job: SearchDocumentJob) {
+        self.record(TileRequest::Search(job));
+    }
+
+    fn enqueue_verify_reload(&self, job: VerifyReloadJob) {
+        self.record(TileRequest::VerifyReload(job));
+    }
+
+    fn enqueue_open_document(&self, job: OpenDocumentJob) {
+        self.record(TileRequest::OpenDocument(job));
+    }
+
+    fn replace_cover_jobs(
+        &self,
+        _keep_keys: &HashSet<String>,
+        jobs: Vec<RenderCoverJob>,
+    ) -> Vec<String> {
+        self.record(TileRequest::ReplaceCoverJobs(jobs));
+        Vec::new()
+    }
+
+    fn set_buffer_epoch(&self, buffer_id: BufferId, epoch: ReloadEpoch) {
+        self.record(TileRequest::SetBufferEpoch(buffer_id, epoch));
+    }
+
+    fn remove_buffer(&self, buffer_id: BufferId) {
+        self.record(TileRequest::RemoveBuffer(buffer_id));
     }
 }

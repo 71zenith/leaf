@@ -77,7 +77,6 @@ use crate::pipe::{
     PipeTokens, RegionSelectState, rasterize_page_region_png, spawn_pipe_command,
     sweep_pid_temp_dir,
 };
-use crate::render::mailbox::RenderMailbox;
 use crate::render::{
     MeasurePageJob, OpenDocumentJob, OpenFailure, RenderCoverJob, RenderPageJob, SearchDocumentJob,
     TileAcceptance, TileCache, TileId, TileRequests, VerifyReloadJob, WorkerEvent, WorkerMailbox,
@@ -679,10 +678,6 @@ impl AppState {
                 backend: tts_backend,
             },
         }
-    }
-
-    fn worker_mailbox(&self) -> Option<&RenderMailbox> {
-        self.pool.as_ref().map(|pool| pool.mailbox().as_ref())
     }
 
     pub fn layout_metrics(&self) -> LayoutMetrics {

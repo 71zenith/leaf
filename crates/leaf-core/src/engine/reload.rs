@@ -30,9 +30,7 @@ impl AppState {
             .map(|(lp, _)| (lp, buffer.mupdf_page_index(lp)))
             .collect();
 
-        if let Some(mailbox) = self.worker_mailbox() {
-            mailbox.set_buffer_epoch(buffer_id, new_epoch);
-        }
+        self.tile_requests.set_buffer_epoch(buffer_id, new_epoch);
         self.prune_versions(buffer_id, new_epoch);
         self.tts_stop_if_buffer(buffer_id);
         // Stale-epoch tiles are not bulk-evicted: they are the zero-flicker fallback until replaced.
@@ -149,15 +147,16 @@ impl AppState {
             }
             let path = buffer.path.clone();
             let reload_epoch = buffer.reload_epoch;
-            if let Some(mb) = self.worker_mailbox() {
-                mb.enqueue_verify_reload(crate::render::VerifyReloadJob {
-                    buffer_id,
-                    generation: buffer_generation(buffer_id),
-                    expected_epoch: reload_epoch,
-                    seq: 0,
-                    path,
-                    format: DocFormat::Epub,
-                });
+            if self.pool.is_some() {
+                self.tile_requests
+                    .enqueue_verify_reload(crate::render::VerifyReloadJob {
+                        buffer_id,
+                        generation: buffer_generation(buffer_id),
+                        expected_epoch: reload_epoch,
+                        seq: 0,
+                        path,
+                        format: DocFormat::Epub,
+                    });
                 continue;
             }
             let old_count = buffer.page_count().max(1);

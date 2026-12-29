@@ -273,9 +273,8 @@ impl AppState {
                 tracing::debug!(path = %path.display(), "file changed on disk");
                 if let Some(buffer_id) = self.buffers.find_by_canonical_path(&path)
                     && let Some(buffer) = self.buffers.get(buffer_id)
-                    && let Some(mailbox) = self.worker_mailbox()
                 {
-                    mailbox.enqueue_verify_reload(VerifyReloadJob {
+                    self.tile_requests.enqueue_verify_reload(VerifyReloadJob {
                         buffer_id,
                         generation: buffer_generation(buffer_id),
                         expected_epoch: buffer.reload_epoch,
@@ -294,13 +293,11 @@ impl AppState {
             } => {
                 // A newer verify supersedes this snapshot: applying ours first would bump
                 // the epoch and get the newer one rejected as stale, sticking old content.
-                if let Some(mailbox) = self.worker_mailbox() {
-                    let newer_pending = mailbox.has_newer_reload(buffer_id, seq);
-                    mailbox.finish_reload(buffer_id, seq);
-                    if newer_pending {
-                        tracing::debug!(?buffer_id, seq, "dropping superseded reload verification");
-                        return;
-                    }
+                let newer_pending = self.tile_requests.has_newer_reload(buffer_id, seq);
+                self.tile_requests.finish_reload(buffer_id, seq);
+                if newer_pending {
+                    tracing::debug!(?buffer_id, seq, "dropping superseded reload verification");
+                    return;
                 }
                 if !self.buffers.get(buffer_id).is_some_and(|b| {
                     buffer_generation(b.id) == generation && b.reload_epoch == expected_epoch
