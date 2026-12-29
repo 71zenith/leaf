@@ -759,14 +759,7 @@ fn copy_strided_rows(
 /// The owner must unregister this handle before dropping the underlying
 /// `mupdf::Cookie` so `abort()` never writes through a dangling pointer.
 #[derive(Debug, Clone)]
-pub struct CookieAbortHandle(CookieAbortInner);
-
-#[derive(Debug, Clone)]
-enum CookieAbortInner {
-    Mupdf(usize),
-    #[cfg(test)]
-    Test(Arc<std::sync::atomic::AtomicBool>),
-}
+pub struct CookieAbortHandle(usize);
 
 impl CookieAbortHandle {
     /// Layout pins for the cross-thread abort write: `mupdf::Cookie` wraps
@@ -775,33 +768,21 @@ impl CookieAbortHandle {
     fn from_cookie(cookie: &Cookie) -> Self {
         const _: () = assert!(std::mem::size_of::<Cookie>() == std::mem::size_of::<usize>());
         const _: () = assert!(std::mem::align_of::<Cookie>() == std::mem::align_of::<usize>());
-        Self(CookieAbortInner::Mupdf(cookie as *const Cookie as usize))
-    }
-
-    #[cfg(test)]
-    pub fn for_test(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
-        Self(CookieAbortInner::Test(flag))
+        Self(cookie as *const Cookie as usize)
     }
 
     #[allow(unsafe_code)] // SAFETY argument on the block below
     pub fn abort(&self) {
-        match &self.0 {
-            CookieAbortInner::Mupdf(ptr) if *ptr != 0 => {
-                // SAFETY: `ptr` is `&mupdf::Cookie` (one field at offset 0: `*mut fz_cookie`);
-                // the C struct's offset 0 is `int abort`. The owner unregisters this handle
-                // under the mailbox lock before dropping `Cookie`.
-                unsafe {
-                    let inner = *(*ptr as *const *mut i32);
-                    if !inner.is_null() {
-                        std::sync::atomic::AtomicI32::from_ptr(inner)
-                            .store(1, std::sync::atomic::Ordering::Relaxed);
-                    }
+        if self.0 != 0 {
+            // SAFETY: `self.0` is `&mupdf::Cookie` (one field at offset 0: `*mut fz_cookie`);
+            // the C struct's offset 0 is `int abort`. The owner unregisters this handle
+            // under the mailbox lock before dropping `Cookie`.
+            unsafe {
+                let inner = *(self.0 as *const *mut i32);
+                if !inner.is_null() {
+                    std::sync::atomic::AtomicI32::from_ptr(inner)
+                        .store(1, std::sync::atomic::Ordering::Relaxed);
                 }
-            }
-            CookieAbortInner::Mupdf(_) => {}
-            #[cfg(test)]
-            CookieAbortInner::Test(flag) => {
-                flag.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
     }

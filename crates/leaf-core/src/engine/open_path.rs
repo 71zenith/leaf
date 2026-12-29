@@ -1,10 +1,6 @@
 use super::*;
 
 impl AppState {
-    pub fn open_path_in_active_pane(&mut self, raw_path: &Path) -> Result<BufferId> {
-        self.open_path_in_slot(raw_path, self.active_slot)
-    }
-
     /// Open `raw_path` in `slot`: HTTP/HTTPS URLs download into the cache dir
     /// first, EPUBs go through the worker pool, and fixed-layout formats open
     /// synchronously.

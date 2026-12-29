@@ -201,16 +201,6 @@ impl AppState {
         self.user.highlights.colored_rects_for_page(doc_path, page)
     }
 
-    pub fn highlight_delete(&mut self, id: u64) {
-        if self.user.highlights.delete(id) {
-            tracing::info!(id, "highlight deleted");
-            if let Some(store) = &self.store {
-                store.delete_highlight(id);
-            }
-            self.toast_info("Highlight deleted", format!("#{id}"));
-        }
-    }
-
     /// Remove a highlight by id, or the most recent one on the active page when
     /// no id is given.
     pub fn highlight_remove(&mut self, id_arg: Option<&str>) {
@@ -251,10 +241,6 @@ impl AppState {
         } else {
             self.toast_warn("No highlights", "No highlights on this page");
         }
-    }
-
-    pub fn highlight_export_markdown(&mut self) {
-        self.highlight_export_markdown_filtered(None);
     }
 
     pub fn highlight_export_markdown_filtered(&mut self, color_arg: Option<&str>) {

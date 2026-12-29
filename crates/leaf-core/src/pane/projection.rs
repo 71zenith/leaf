@@ -42,10 +42,6 @@ where
         }
     }
 
-    pub fn display_scroll(&self) -> (f32, f32) {
-        (self.display_scroll_x, self.display_scroll_y)
-    }
-
     /// Hit-test a `pane`-space point `(px, py)` into `(page_idx, norm_x, norm_y)`.
     pub fn hit_test(&self, pane_pos: (f32, f32)) -> Option<(u32, f32, f32)> {
         let (px, py) = pane_pos;

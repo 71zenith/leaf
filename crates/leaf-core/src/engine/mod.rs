@@ -1019,10 +1019,6 @@ impl AppState {
         analytics: &AnalyticsEngine;
     }
 
-    pub fn command_queue(&self) -> &CommandQueue {
-        &self.cmd.queue
-    }
-
     pub fn input_router(&self) -> &InputRouter {
         &self.cmd.input_router
     }
@@ -1049,10 +1045,6 @@ impl AppState {
 
     pub fn float(&self) -> Option<&FloatSurfaceState> {
         self.overlays.float.as_ref()
-    }
-
-    pub fn float_mut(&mut self) -> Option<&mut FloatSurfaceState> {
-        self.overlays.float.as_mut()
     }
 
     pub fn magnify(&self) -> &Option<MagnifyState> {
@@ -1097,10 +1089,6 @@ impl AppState {
 
     pub fn search(&self) -> &SearchState {
         &self.search.state
-    }
-
-    pub fn search_debounce_seq(&self) -> u64 {
-        self.search.debounce_seq
     }
 
     pub fn mode(&self) -> InputMode {
