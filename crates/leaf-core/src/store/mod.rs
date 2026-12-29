@@ -521,7 +521,13 @@ fn write_epub_layout(conn: &Connection, layout: &CachedEpubLayout) -> rusqlite::
         Ok(())
     })();
     match res {
-        Ok(()) => conn.execute_batch("COMMIT"),
+        Ok(()) => {
+            if let Err(e) = conn.execute_batch("COMMIT") {
+                schema::rollback_logged(conn, "write_epub_layout");
+                return Err(e);
+            }
+            Ok(())
+        }
         Err(e) => {
             schema::rollback_logged(conn, "write_epub_layout");
             Err(e)
@@ -607,7 +613,13 @@ fn write_yank(
         Ok(())
     })();
     match res {
-        Ok(()) => conn.execute_batch("COMMIT"),
+        Ok(()) => {
+            if let Err(e) = conn.execute_batch("COMMIT") {
+                schema::rollback_logged(conn, "write_yank");
+                return Err(e);
+            }
+            Ok(())
+        }
         Err(e) => {
             schema::rollback_logged(conn, "write_yank");
             Err(e)
