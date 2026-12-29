@@ -1,3 +1,5 @@
+//! Registered dot-namespaced command execution (`execute_command` and family dispatchers).
+
 use super::*;
 
 impl AppState {
@@ -147,179 +149,11 @@ impl AppState {
                 Some(reg) => self.delete_bookmark(reg),
                 None => tracing::warn!("mark.del called without register argument"),
             },
-            "view.set" => self.execute_view_set(&inv.args),
-            "view.toggle_zen" => {
-                self.flags.zen_mode = !self.flags.zen_mode;
-                if self.flags.zen_mode {
-                    self.toast_info("Zen mode ON", "Press SPC t z to restore chrome");
-                }
+            name if name.starts_with("view.") || name.starts_with("epub.") => {
+                self.exec_view_command(&inv, repeat);
             }
-            "epub.font_up" | "epub.font_down" => {
-                self.config.raw.epub.font_size += if inv.name == "epub.font_up" {
-                    1.0
-                } else {
-                    -1.0
-                };
-                self.config.raw.sanitize();
-                self.reflow_open_epubs();
-                let sz = self.config.raw.epub.font_size;
-                self.toast_info("EPUB font size", format!("{sz:.1}pt"));
-            }
-            "view.toggle_crop" => self.toggle_crop_margins(),
-            "view.page_map" => self.toggle_page_map(),
-            "view.settings_menu" => self.toggle_settings_menu(),
-            "view.cycle_zoom" => {
-                self.cycle_zoom_mode();
-                self.refresh_settings_menu();
-            }
-            "view.toggle_smooth_scroll" => {
-                let pane = self.active_pane_mut();
-                let next = !pane.effective_view().smooth_scroll;
-                pane.overrides.smooth_scroll = Some(next);
-                if !next {
-                    pane.stop_smooth_scroll();
-                }
-                self.persist_pane_doc_state(self.active_slot);
-            }
-            "view.toggle_auto_scroll" => {
-                self.toggle_auto_scroll();
-                self.refresh_settings_menu();
-            }
-            "view.auto_scroll_faster" => self.adjust_auto_scroll_speed(1.0),
-            "view.auto_scroll_slower" => self.adjust_auto_scroll_speed(-1.0),
-            "view.toggle_shader" => {
-                let pane = self.active_pane_mut();
-                pane.overrides.shader = Some(match pane.effective_view().shader {
-                    ShaderMode::None => ShaderMode::Dark,
-                    ShaderMode::Dark => ShaderMode::Sepia,
-                    ShaderMode::Sepia => ShaderMode::None,
-                });
-                self.ensure_visible_page_images(self.active_slot);
-                self.persist_pane_doc_state(self.active_slot);
-            }
-            "view.toggle_spread" => {
-                let pane = self.active_pane_mut();
-                pane.overrides.spread = Some(match pane.effective_view().spread {
-                    SpreadMode::Single => SpreadMode::Dual,
-                    SpreadMode::Dual => SpreadMode::Single,
-                });
-                self.reset_active_anchor_and_rerender(true);
-                self.persist_pane_doc_state(self.active_slot);
-            }
-            "view.toggle_spread_offset" => {
-                let pane = self.active_pane_mut();
-                pane.overrides.spread_offset = Some(!pane.effective_view().spread_offset);
-                self.reset_active_anchor_and_rerender(true);
-                self.persist_pane_doc_state(self.active_slot);
-            }
-            "view.toggle_scroll_mode" => {
-                let pane = self.active_pane_mut();
-                pane.overrides.scroll_mode = Some(match pane.effective_view().scroll_mode {
-                    ScrollMode::Continuous => ScrollMode::Paged,
-                    ScrollMode::Paged => ScrollMode::Continuous,
-                });
-                self.reset_active_anchor_and_rerender(false);
-                self.persist_pane_doc_state(self.active_slot);
-            }
-            "view.toggle_direction" => {
-                let pane = self.active_pane_mut();
-                pane.overrides.direction = Some(match pane.effective_view().direction {
-                    ReadingDirection::Ltr => ReadingDirection::Rtl,
-                    ReadingDirection::Rtl => ReadingDirection::Ltr,
-                });
-                // Pairing flips: a stored row-relative x would mirror.
-                pane.anchor.norm_x = 0.0;
-                self.schedule_renders_for_slot(self.active_slot);
-                self.persist_pane_doc_state(self.active_slot);
-            }
-            "view.zoom_fit_width" | "view.zoom_fit_page" => {
-                let mode = if inv.name == "view.zoom_fit_width" {
-                    ZoomMode::FitWidth
-                } else {
-                    ZoomMode::FitPage
-                };
-                self.active_pane_mut().overrides.zoom_mode = Some(mode);
-                self.refresh_active_page(self.active_slot);
-                self.schedule_renders_for_slot(self.active_slot);
-                self.persist_pane_doc_state(self.active_slot);
-            }
-            "view.zoom_in" | "view.zoom_out" => {
-                let step = self.config.raw.view.zoom_step;
-                let factor = if inv.name == "view.zoom_in" {
-                    step
-                } else {
-                    1.0 / step.max(1.01)
-                };
-                for _ in 0..repeat.min(50) {
-                    self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
-                }
-            }
-            "nav.scroll_down" | "nav.scroll_up" => {
-                let dir: isize = if inv.name == "nav.scroll_down" { 1 } else { -1 };
-                let view = self.active_pane().effective_view();
-                let dy = dir as f32 * view.scroll_step_px * repeat as f32;
-                match view.scroll_mode {
-                    ScrollMode::Paged => {
-                        self.scroll_or_turn_vertical(self.active_slot, dy, dir * repeat as isize)
-                    }
-                    ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, dy),
-                }
-            }
-            "nav.scroll_left" | "nav.scroll_right" => {
-                let dir_sign = if inv.name == "nav.scroll_right" {
-                    1
-                } else {
-                    -1
-                };
-                self.pan_or_turn_horizontal(self.active_slot, dir_sign, repeat);
-            }
-            "nav.half_page_down" | "nav.half_page_up" => {
-                let dir: isize = if inv.name == "nav.half_page_down" {
-                    1
-                } else {
-                    -1
-                };
-                let viewport_h = self.active_pane().last_viewport.1;
-                let view = self.active_pane().effective_view();
-                let n = dir * repeat as isize;
-                let dy = viewport_h * self.config.raw.view.half_page_ratio * n as f32;
-                match view.scroll_mode {
-                    ScrollMode::Paged => self.scroll_or_turn_vertical(self.active_slot, dy, n),
-                    ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, dy),
-                }
-            }
-            "nav.next_page" | "nav.prev_page" => {
-                let dir: isize = if inv.name == "nav.next_page" { 1 } else { -1 };
-                self.turn_row(self.active_slot, dir * repeat as isize);
-            }
-            "nav.next_chapter" => self.step_chapter(true),
-            "nav.prev_chapter" => self.step_chapter(false),
-            "nav.goto_first" => self.jump_to_page(
-                self.active_slot,
-                count.map(|c| c.saturating_sub(1)).unwrap_or(0),
-                0.0,
-                true,
-            ),
-            "nav.goto_last" => {
-                if let Some(c) = count {
-                    self.jump_to_page(self.active_slot, c.saturating_sub(1), 0.0, true);
-                } else if let Some(buffer) = self.active_buffer() {
-                    self.jump_to_page(self.active_slot, last_page_index(buffer), 0.0, true);
-                }
-            }
-            "nav.goto" => match inv.args.first() {
-                Some(arg) => {
-                    if !self.jump_to_page_spec(arg) {
-                        self.toast_warn("Page not found", format!("No page matching '{arg}'"));
-                    }
-                }
-                None => tracing::warn!("nav.goto called without page argument"),
-            },
-            "nav.jump_back" => {
-                self.jump_back_in_active_pane();
-            }
-            "nav.jump_forward" => {
-                self.jump_forward_in_active_pane();
+            name if name.starts_with("nav.") => {
+                self.exec_nav_command(&inv, count, repeat);
             }
             "search.next" | "search.prev" => {
                 let forward = inv.name == "search.next";
@@ -446,50 +280,7 @@ impl AppState {
                     self.start_search_with_options(q, back, false);
                 }
             }
-            "nav.goto_percent" => {
-                let pct_opt = inv
-                    .args
-                    .first()
-                    .and_then(|raw| raw.trim().trim_end_matches('%').parse::<f32>().ok())
-                    .or_else(|| inv.count.map(|c| c as f32));
-                if let Some(pct) = pct_opt
-                    && let Some(buf) = self.active_buffer()
-                {
-                    let max_p = buf.page_count().saturating_sub(1);
-                    let target = ((pct.clamp(0.0, 100.0) / 100.0) * max_p as f32).round() as u32;
-                    self.jump_to_page(self.active_slot, target, 0.0, true);
-                } else if pct_opt.is_none() {
-                    self.toast_warn("Usage", ":nav.goto_percent <0..100>");
-                }
-            }
             "dict.ocr" => self.start_ocr_region(true),
-            "view.toggle_preserve_images" => {
-                let next = !self.active_pane().effective_view().preserve_images;
-                self.active_pane_mut().overrides.preserve_images = Some(next);
-                if next {
-                    self.ensure_visible_page_images(self.active_slot);
-                }
-                self.persist_pane_doc_state(self.active_slot);
-                self.toast_info(
-                    "Preserve images in dark/sepia",
-                    if next { "ON" } else { "OFF" },
-                );
-            }
-            "view.toggle_header" => {
-                let on = !self.config.raw.view.show_header;
-                self.config.raw.view.show_header = on;
-                self.toast_info("Header bar", if on { "ON" } else { "OFF" });
-            }
-            "view.toggle_statusline" => {
-                let on = !self.config.raw.view.show_statusline;
-                self.config.raw.view.show_statusline = on;
-                self.toast_info("Statusline", if on { "ON" } else { "OFF" });
-            }
-            "view.toggle_progress_bar" => {
-                let on = !self.config.raw.view.show_progress_bar;
-                self.config.raw.view.show_progress_bar = on;
-                self.toast_info("Progress bar", if on { "ON" } else { "OFF" });
-            }
             "file.copy_path" => match self
                 .active_buffer()
                 .map(|b| b.path.to_string_lossy().into_owned())
@@ -579,6 +370,241 @@ impl AppState {
             }
             _ => {
                 tracing::warn!(cmd = %inv.name, "unknown command dispatched");
+                self.toast_error("Unknown command", inv.name.clone());
+            }
+        }
+    }
+
+    fn exec_view_command(&mut self, inv: &CommandInvocation, repeat: u32) {
+        match inv.name.as_str() {
+            "view.set" => self.execute_view_set(&inv.args),
+            "view.toggle_zen" => {
+                self.flags.zen_mode = !self.flags.zen_mode;
+                if self.flags.zen_mode {
+                    self.toast_info("Zen mode ON", "Press SPC t z to restore chrome");
+                }
+            }
+            "epub.font_up" | "epub.font_down" => {
+                self.config.raw.epub.font_size += if inv.name == "epub.font_up" {
+                    1.0
+                } else {
+                    -1.0
+                };
+                self.config.raw.sanitize();
+                self.reflow_open_epubs();
+                let sz = self.config.raw.epub.font_size;
+                self.toast_info("EPUB font size", format!("{sz:.1}pt"));
+            }
+            "view.toggle_crop" => self.toggle_crop_margins(),
+            "view.page_map" => self.toggle_page_map(),
+            "view.settings_menu" => self.toggle_settings_menu(),
+            "view.cycle_zoom" => {
+                self.cycle_zoom_mode();
+                self.refresh_settings_menu();
+            }
+            "view.toggle_smooth_scroll" => {
+                let pane = self.active_pane_mut();
+                let next = !pane.effective_view().smooth_scroll;
+                pane.overrides.smooth_scroll = Some(next);
+                if !next {
+                    pane.stop_smooth_scroll();
+                }
+                self.persist_pane_doc_state(self.active_slot);
+            }
+            "view.toggle_auto_scroll" => {
+                self.toggle_auto_scroll();
+                self.refresh_settings_menu();
+            }
+            "view.auto_scroll_faster" => self.adjust_auto_scroll_speed(1.0),
+            "view.auto_scroll_slower" => self.adjust_auto_scroll_speed(-1.0),
+            "view.toggle_shader" => {
+                let pane = self.active_pane_mut();
+                pane.overrides.shader = Some(match pane.effective_view().shader {
+                    ShaderMode::None => ShaderMode::Dark,
+                    ShaderMode::Dark => ShaderMode::Sepia,
+                    ShaderMode::Sepia => ShaderMode::None,
+                });
+                self.ensure_visible_page_images(self.active_slot);
+                self.persist_pane_doc_state(self.active_slot);
+            }
+            "view.toggle_spread" => {
+                let pane = self.active_pane_mut();
+                pane.overrides.spread = Some(match pane.effective_view().spread {
+                    SpreadMode::Single => SpreadMode::Dual,
+                    SpreadMode::Dual => SpreadMode::Single,
+                });
+                self.reset_active_anchor_and_rerender(true);
+                self.persist_pane_doc_state(self.active_slot);
+            }
+            "view.toggle_spread_offset" => {
+                let pane = self.active_pane_mut();
+                pane.overrides.spread_offset = Some(!pane.effective_view().spread_offset);
+                self.reset_active_anchor_and_rerender(true);
+                self.persist_pane_doc_state(self.active_slot);
+            }
+            "view.toggle_scroll_mode" => {
+                let pane = self.active_pane_mut();
+                pane.overrides.scroll_mode = Some(match pane.effective_view().scroll_mode {
+                    ScrollMode::Continuous => ScrollMode::Paged,
+                    ScrollMode::Paged => ScrollMode::Continuous,
+                });
+                self.reset_active_anchor_and_rerender(false);
+                self.persist_pane_doc_state(self.active_slot);
+            }
+            "view.toggle_direction" => {
+                let pane = self.active_pane_mut();
+                pane.overrides.direction = Some(match pane.effective_view().direction {
+                    ReadingDirection::Ltr => ReadingDirection::Rtl,
+                    ReadingDirection::Rtl => ReadingDirection::Ltr,
+                });
+                // Pairing flips: a stored row-relative x would mirror.
+                pane.anchor.norm_x = 0.0;
+                self.schedule_renders_for_slot(self.active_slot);
+                self.persist_pane_doc_state(self.active_slot);
+            }
+            "view.zoom_fit_width" | "view.zoom_fit_page" => {
+                let mode = if inv.name == "view.zoom_fit_width" {
+                    ZoomMode::FitWidth
+                } else {
+                    ZoomMode::FitPage
+                };
+                self.active_pane_mut().overrides.zoom_mode = Some(mode);
+                self.refresh_active_page(self.active_slot);
+                self.schedule_renders_for_slot(self.active_slot);
+                self.persist_pane_doc_state(self.active_slot);
+            }
+            "view.zoom_in" | "view.zoom_out" => {
+                let step = self.config.raw.view.zoom_step;
+                let factor = if inv.name == "view.zoom_in" {
+                    step
+                } else {
+                    1.0 / step.max(1.01)
+                };
+                for _ in 0..repeat.min(50) {
+                    self.step_zoom(self.active_slot, factor, inv.cursor_pane_pos);
+                }
+            }
+            "view.toggle_preserve_images" => {
+                let next = !self.active_pane().effective_view().preserve_images;
+                self.active_pane_mut().overrides.preserve_images = Some(next);
+                if next {
+                    self.ensure_visible_page_images(self.active_slot);
+                }
+                self.persist_pane_doc_state(self.active_slot);
+                self.toast_info(
+                    "Preserve images in dark/sepia",
+                    if next { "ON" } else { "OFF" },
+                );
+            }
+            "view.toggle_header" => {
+                let on = !self.config.raw.view.show_header;
+                self.config.raw.view.show_header = on;
+                self.toast_info("Header bar", if on { "ON" } else { "OFF" });
+            }
+            "view.toggle_statusline" => {
+                let on = !self.config.raw.view.show_statusline;
+                self.config.raw.view.show_statusline = on;
+                self.toast_info("Statusline", if on { "ON" } else { "OFF" });
+            }
+            "view.toggle_progress_bar" => {
+                let on = !self.config.raw.view.show_progress_bar;
+                self.config.raw.view.show_progress_bar = on;
+                self.toast_info("Progress bar", if on { "ON" } else { "OFF" });
+            }
+            _ => {
+                tracing::warn!(cmd = %inv.name, "unknown view command");
+                self.toast_error("Unknown command", inv.name.clone());
+            }
+        }
+    }
+
+    fn exec_nav_command(&mut self, inv: &CommandInvocation, count: Option<u32>, repeat: u32) {
+        match inv.name.as_str() {
+            "nav.scroll_down" | "nav.scroll_up" => {
+                let dir: isize = if inv.name == "nav.scroll_down" { 1 } else { -1 };
+                let view = self.active_pane().effective_view();
+                let dy = dir as f32 * view.scroll_step_px * repeat as f32;
+                match view.scroll_mode {
+                    ScrollMode::Paged => {
+                        self.scroll_or_turn_vertical(self.active_slot, dy, dir * repeat as isize)
+                    }
+                    ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, dy),
+                }
+            }
+            "nav.scroll_left" | "nav.scroll_right" => {
+                let dir_sign = if inv.name == "nav.scroll_right" {
+                    1
+                } else {
+                    -1
+                };
+                self.pan_or_turn_horizontal(self.active_slot, dir_sign, repeat);
+            }
+            "nav.half_page_down" | "nav.half_page_up" => {
+                let dir: isize = if inv.name == "nav.half_page_down" {
+                    1
+                } else {
+                    -1
+                };
+                let viewport_h = self.active_pane().last_viewport.1;
+                let view = self.active_pane().effective_view();
+                let n = dir * repeat as isize;
+                let dy = viewport_h * self.config.raw.view.half_page_ratio * n as f32;
+                match view.scroll_mode {
+                    ScrollMode::Paged => self.scroll_or_turn_vertical(self.active_slot, dy, n),
+                    ScrollMode::Continuous => self.scroll_pane_by(self.active_slot, 0.0, dy),
+                }
+            }
+            "nav.next_page" | "nav.prev_page" => {
+                let dir: isize = if inv.name == "nav.next_page" { 1 } else { -1 };
+                self.turn_row(self.active_slot, dir * repeat as isize);
+            }
+            "nav.next_chapter" => self.step_chapter(true),
+            "nav.prev_chapter" => self.step_chapter(false),
+            "nav.goto_first" => self.jump_to_page(
+                self.active_slot,
+                count.map(|c| c.saturating_sub(1)).unwrap_or(0),
+                0.0,
+                true,
+            ),
+            "nav.goto_last" => {
+                if let Some(c) = count {
+                    self.jump_to_page(self.active_slot, c.saturating_sub(1), 0.0, true);
+                } else if let Some(buffer) = self.active_buffer() {
+                    self.jump_to_page(self.active_slot, last_page_index(buffer), 0.0, true);
+                }
+            }
+            "nav.goto" => match inv.args.first() {
+                Some(arg) => {
+                    if !self.jump_to_page_spec(arg) {
+                        self.toast_warn("Page not found", format!("No page matching '{arg}'"));
+                    }
+                }
+                None => tracing::warn!("nav.goto called without page argument"),
+            },
+            "nav.goto_percent" => {
+                let pct_opt = inv
+                    .args
+                    .first()
+                    .and_then(|raw| raw.trim().trim_end_matches('%').parse::<f32>().ok())
+                    .or_else(|| inv.count.map(|c| c as f32));
+                if let Some(pct) = pct_opt
+                    && let Some(buf) = self.active_buffer()
+                {
+                    let max_p = buf.page_count().saturating_sub(1);
+                    let target = ((pct.clamp(0.0, 100.0) / 100.0) * max_p as f32).round() as u32;
+                    self.jump_to_page(self.active_slot, target, 0.0, true);
+                } else if pct_opt.is_none() {
+                    self.toast_warn("Usage", ":nav.goto_percent <0..100>");
+                }
+            }
+            "nav.jump_back" => {
+                self.jump_back_in_active_pane();
+            }
+            "nav.jump_forward" => {
+                self.jump_forward_in_active_pane();
+            }
+            _ => {
+                tracing::warn!(cmd = %inv.name, "unknown nav command");
                 self.toast_error("Unknown command", inv.name.clone());
             }
         }
