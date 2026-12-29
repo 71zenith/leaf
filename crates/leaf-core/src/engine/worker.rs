@@ -16,74 +16,7 @@ impl AppState {
                 width,
                 height,
                 rgba,
-            } => {
-                // A stale slotmap id yields None, so generation needs no separate check.
-                let version =
-                    crate::buffer::BufferVersion::new(tile_id.buffer_id, tile_id.reload_epoch);
-                if !self.buffers.is_current(version) {
-                    tracing::trace!(?tile_id, "dropping rendered tile with stale epoch");
-                    return;
-                }
-                // Drop rasters rendered against a stale page aspect: the same
-                // TileId would keep the distortion; 5% + 32px tolerates quantization.
-                let page_sz = self
-                    .buffers
-                    .get(tile_id.buffer_id)
-                    .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize));
-                let aspect_stale = tile_id.zoom_bucket != super::page_map::PAGE_MAP_ZOOM_BUCKET
-                    && width.min(height) >= 32
-                    && page_sz.is_some_and(|sz| {
-                        let pa = sz.width / sz.height.max(1.0);
-                        let ta = width as f32 / (height as f32).max(1.0);
-                        pa > 0.0 && (ta - pa).abs() / pa > 0.05
-                    });
-                if aspect_stale {
-                    tracing::debug!(
-                        ?tile_id,
-                        width,
-                        height,
-                        "dropping rendered tile with stale aspect ratio"
-                    );
-                    // Suppress the failed tile only while unmeasured (PageMeasured
-                    // clears it); after measurement, suppressing would strand a blank page.
-                    if page_sz.is_some_and(|sz| !sz.measured) {
-                        self.render
-                            .tracker
-                            .record_tile_failure(tile_id, self.clock.now());
-                    }
-                    for pane in self.layout.iter() {
-                        if pane.buffer_id == Some(tile_id.buffer_id) {
-                            self.schedule_renders_for_pane(pane);
-                        }
-                    }
-                    return;
-                }
-                let upload_rgba = Arc::clone(&rgba);
-                if self.render.tiles.accept(
-                    tile_id,
-                    width,
-                    height,
-                    rgba,
-                    Some(tile_id.reload_epoch),
-                ) == TileAcceptance::Rejected
-                {
-                    tracing::trace!(?tile_id, "tile cache rejected rendered tile");
-                    return;
-                }
-                self.render.tracker.clear_tile_failure(&tile_id);
-                self.render.tiles.evict_older_epochs_for_page(
-                    tile_id.buffer_id,
-                    tile_id.page_idx,
-                    tile_id.reload_epoch,
-                );
-                self.render.gpu_resident_tiles.insert(tile_id);
-                self.pending_effects.push(EngineEffect::UploadTile {
-                    tile_id,
-                    width,
-                    height,
-                    rgba: upload_rgba,
-                });
-            }
+            } => self.on_tile_rendered(tile_id, width, height, rgba),
             WorkerEvent::PageMeasured {
                 buffer_id,
                 generation,
@@ -160,114 +93,15 @@ impl AppState {
                 total_pages,
                 new_hits,
                 done,
-            } => {
-                if search_gen != self.search.state.generation {
-                    tracing::trace!(
-                        ?buffer_id,
-                        search_gen,
-                        current_gen = self.search.state.generation,
-                        "dropping stale search progress"
-                    );
-                    return;
-                }
-                // A pre-reload scan's hits must never mix into post-reload results (old positions).
-                if !self
-                    .buffers
-                    .is_current(crate::buffer::BufferVersion::new(buffer_id, reload_epoch))
-                {
-                    tracing::trace!(
-                        ?buffer_id,
-                        ?reload_epoch,
-                        "dropping pre-reload search progress"
-                    );
-                    return;
-                }
-                if self.search.state.buffer_id != Some(buffer_id) {
-                    tracing::trace!(?buffer_id, active_search = ?self.search.state.buffer_id, "dropping search progress for inactive search buffer");
-                    return;
-                }
-                // Monotonic within a generation: the panic-path event reports 0 and must not regress M/N.
-                self.search.state.scanned_pages =
-                    scanned_pages.max(self.search.state.scanned_pages);
-                self.search.state.total_pages = total_pages;
-                self.search.state.done = done;
-                let had_new_hits = !new_hits.is_empty();
-                let hits_before = self.search.state.hits.len();
-                self.search.state.append_streamed_hits(new_hits, done);
-                if self.active_pane().buffer_id == Some(buffer_id) {
-                    let (cur_p, cur_y, cur_x) = {
-                        let pane = self.active_pane();
-                        let (px, py) = self.page_norm_for_anchor(self.active_slot);
-                        (pane.anchor.anchor_page, py, px)
-                    };
-                    if self.search.state.pending_jump {
-                        let forward = !self.search.state.backward;
-                        const EPS: f32 = 2e-3;
-                        let ready = done
-                            || self.search.state.hits.iter().any(|h| {
-                                if forward {
-                                    h.page_idx > cur_p
-                                        || (h.page_idx == cur_p
-                                            && (h.norm_y > cur_y + EPS
-                                                || ((h.norm_y - cur_y).abs() <= EPS
-                                                    && h.norm_x > cur_x + EPS)))
-                                } else {
-                                    // Scans run `start_page..total` then `0..start_page`, so `cur_p` is scanned
-                                    // first; only jump early when `cur_p` has a hit strictly before the anchor.
-                                    h.page_idx == cur_p
-                                        && (h.norm_y < cur_y - EPS
-                                            || ((h.norm_y - cur_y).abs() <= EPS
-                                                && h.norm_x < cur_x - EPS))
-                                }
-                            });
-                        if ready {
-                            let wrap = self.config.raw.search.wrap;
-                            if let Some((idx, _)) = self
-                                .search
-                                .state
-                                .step_relative_with_wrap(cur_p, cur_y, cur_x, forward, wrap)
-                                && let Some(hit) = self.search.state.hits.get(idx).cloned()
-                            {
-                                self.jump_to_page_xy(
-                                    self.active_slot,
-                                    hit.page_idx,
-                                    hit.norm_x,
-                                    hit.norm_y,
-                                    true,
-                                );
-                                self.search.state.pending_jump = false;
-                            } else if done {
-                                self.search.state.pending_jump = false;
-                            }
-                        }
-                    } else if had_new_hits && self.search.state.active_hit.is_none() {
-                        let _ = self.search.state.step_relative_with_wrap(
-                            cur_p,
-                            cur_y,
-                            cur_x,
-                            !self.search.state.backward,
-                            self.config.raw.search.wrap,
-                        );
-                    }
-                }
-                // Clone the hits snapshot only for an open Search picker, and only on
-                // `done` or when the hit count crosses a 256-hit boundary.
-                let refresh_picker =
-                    done || hits_before / 256 != self.search.state.hits.len() / 256;
-                if refresh_picker
-                    && self
-                        .overlays
-                        .picker
-                        .as_ref()
-                        .is_some_and(|p| p.source.is_search())
-                {
-                    let header_note = self.search_picker_header_note();
-                    let hits_snapshot = self.search.state.hits.clone();
-                    if let Some(picker) = &mut self.overlays.picker {
-                        picker.refresh_search_results(&hits_snapshot, header_note);
-                    }
-                }
-            }
+            } => self.on_search_progress(
+                buffer_id,
+                search_gen,
+                reload_epoch,
+                scanned_pages,
+                total_pages,
+                new_hits,
+                done,
+            ),
             WorkerEvent::SignalQuit => tracing::debug!("worker signaled quit"),
             WorkerEvent::FileChangedOnDisk(path) => {
                 tracing::debug!(path = %path.display(), "file changed on disk");
@@ -657,6 +491,192 @@ impl AppState {
                 if let Some(page_images) = images {
                     self.caches.image_cache.insert(key, Arc::new(page_images));
                 }
+            }
+        }
+    }
+
+    fn on_tile_rendered(&mut self, tile_id: TileId, width: u32, height: u32, rgba: Arc<[u8]>) {
+        // A stale slotmap id yields None, so generation needs no separate check.
+        let version = crate::buffer::BufferVersion::new(tile_id.buffer_id, tile_id.reload_epoch);
+        if !self.buffers.is_current(version) {
+            tracing::trace!(?tile_id, "dropping rendered tile with stale epoch");
+            return;
+        }
+        // Drop rasters rendered against a stale page aspect: the same
+        // TileId would keep the distortion; 5% + 32px tolerates quantization.
+        let page_sz = self
+            .buffers
+            .get(tile_id.buffer_id)
+            .and_then(|b| b.page_sizes.get(tile_id.page_idx as usize));
+        let aspect_stale = tile_id.zoom_bucket != super::page_map::PAGE_MAP_ZOOM_BUCKET
+            && width.min(height) >= 32
+            && page_sz.is_some_and(|sz| {
+                let pa = sz.width / sz.height.max(1.0);
+                let ta = width as f32 / (height as f32).max(1.0);
+                pa > 0.0 && (ta - pa).abs() / pa > 0.05
+            });
+        if aspect_stale {
+            tracing::debug!(
+                ?tile_id,
+                width,
+                height,
+                "dropping rendered tile with stale aspect ratio"
+            );
+            // Suppress the failed tile only while unmeasured (PageMeasured
+            // clears it); after measurement, suppressing would strand a blank page.
+            if page_sz.is_some_and(|sz| !sz.measured) {
+                self.render
+                    .tracker
+                    .record_tile_failure(tile_id, self.clock.now());
+            }
+            for pane in self.layout.iter() {
+                if pane.buffer_id == Some(tile_id.buffer_id) {
+                    self.schedule_renders_for_pane(pane);
+                }
+            }
+            return;
+        }
+        let upload_rgba = Arc::clone(&rgba);
+        if self
+            .render
+            .tiles
+            .accept(tile_id, width, height, rgba, Some(tile_id.reload_epoch))
+            == TileAcceptance::Rejected
+        {
+            tracing::trace!(?tile_id, "tile cache rejected rendered tile");
+            return;
+        }
+        self.render.tracker.clear_tile_failure(&tile_id);
+        self.render.tiles.evict_older_epochs_for_page(
+            tile_id.buffer_id,
+            tile_id.page_idx,
+            tile_id.reload_epoch,
+        );
+        self.render.gpu_resident_tiles.insert(tile_id);
+        self.pending_effects.push(EngineEffect::UploadTile {
+            tile_id,
+            width,
+            height,
+            rgba: upload_rgba,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_search_progress(
+        &mut self,
+        buffer_id: BufferId,
+        search_gen: u64,
+        reload_epoch: crate::buffer::ReloadEpoch,
+        scanned_pages: u32,
+        total_pages: u32,
+        new_hits: Vec<crate::search::SearchHit>,
+        done: bool,
+    ) {
+        if search_gen != self.search.state.generation {
+            tracing::trace!(
+                ?buffer_id,
+                search_gen,
+                current_gen = self.search.state.generation,
+                "dropping stale search progress"
+            );
+            return;
+        }
+        // A pre-reload scan's hits must never mix into post-reload results (old positions).
+        if !self
+            .buffers
+            .is_current(crate::buffer::BufferVersion::new(buffer_id, reload_epoch))
+        {
+            tracing::trace!(
+                ?buffer_id,
+                ?reload_epoch,
+                "dropping pre-reload search progress"
+            );
+            return;
+        }
+        if self.search.state.buffer_id != Some(buffer_id) {
+            tracing::trace!(
+                ?buffer_id,
+                active_search = ?self.search.state.buffer_id,
+                "dropping search progress for inactive search buffer"
+            );
+            return;
+        }
+        // Monotonic within a generation: the panic-path event reports 0 and must not regress M/N.
+        self.search.state.scanned_pages = scanned_pages.max(self.search.state.scanned_pages);
+        self.search.state.total_pages = total_pages;
+        self.search.state.done = done;
+        let had_new_hits = !new_hits.is_empty();
+        let hits_before = self.search.state.hits.len();
+        self.search.state.append_streamed_hits(new_hits, done);
+        if self.active_pane().buffer_id == Some(buffer_id) {
+            let (cur_p, cur_y, cur_x) = {
+                let pane = self.active_pane();
+                let (px, py) = self.page_norm_for_anchor(self.active_slot);
+                (pane.anchor.anchor_page, py, px)
+            };
+            if self.search.state.pending_jump {
+                let forward = !self.search.state.backward;
+                const EPS: f32 = 2e-3;
+                let ready = done
+                    || self.search.state.hits.iter().any(|h| {
+                        if forward {
+                            h.page_idx > cur_p
+                                || (h.page_idx == cur_p
+                                    && (h.norm_y > cur_y + EPS
+                                        || ((h.norm_y - cur_y).abs() <= EPS
+                                            && h.norm_x > cur_x + EPS)))
+                        } else {
+                            // Scans run `start_page..total` then `0..start_page`, so `cur_p` is scanned
+                            // first; only jump early when `cur_p` has a hit strictly before the anchor.
+                            h.page_idx == cur_p
+                                && (h.norm_y < cur_y - EPS
+                                    || ((h.norm_y - cur_y).abs() <= EPS && h.norm_x < cur_x - EPS))
+                        }
+                    });
+                if ready {
+                    let wrap = self.config.raw.search.wrap;
+                    if let Some((idx, _)) = self
+                        .search
+                        .state
+                        .step_relative_with_wrap(cur_p, cur_y, cur_x, forward, wrap)
+                        && let Some(hit) = self.search.state.hits.get(idx).cloned()
+                    {
+                        self.jump_to_page_xy(
+                            self.active_slot,
+                            hit.page_idx,
+                            hit.norm_x,
+                            hit.norm_y,
+                            true,
+                        );
+                        self.search.state.pending_jump = false;
+                    } else if done {
+                        self.search.state.pending_jump = false;
+                    }
+                }
+            } else if had_new_hits && self.search.state.active_hit.is_none() {
+                let _ = self.search.state.step_relative_with_wrap(
+                    cur_p,
+                    cur_y,
+                    cur_x,
+                    !self.search.state.backward,
+                    self.config.raw.search.wrap,
+                );
+            }
+        }
+        // Clone the hits snapshot only for an open Search picker, and only on
+        // `done` or when the hit count crosses a 256-hit boundary.
+        let refresh_picker = done || hits_before / 256 != self.search.state.hits.len() / 256;
+        if refresh_picker
+            && self
+                .overlays
+                .picker
+                .as_ref()
+                .is_some_and(|p| p.source.is_search())
+        {
+            let header_note = self.search_picker_header_note();
+            let hits_snapshot = self.search.state.hits.clone();
+            if let Some(picker) = &mut self.overlays.picker {
+                picker.refresh_search_results(&hits_snapshot, header_note);
             }
         }
     }
