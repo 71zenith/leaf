@@ -754,9 +754,62 @@ fn copy_strided_rows(
     }
 }
 
+/// Typed cross-thread cancellation handle for an in-flight MuPDF raster.
+///
+/// The owner must unregister this handle before dropping the underlying
+/// `mupdf::Cookie` so `abort()` never writes through a dangling pointer.
+#[derive(Debug, Clone)]
+pub struct CookieAbortHandle(CookieAbortInner);
+
+#[derive(Debug, Clone)]
+enum CookieAbortInner {
+    Mupdf(usize),
+    #[cfg(test)]
+    Test(Arc<std::sync::atomic::AtomicBool>),
+}
+
+impl CookieAbortHandle {
+    /// Layout pins for the cross-thread abort write: `mupdf::Cookie` wraps
+    /// `*mut fz_cookie` and `fz_cookie.abort` is field 0 (`int`), so upstream
+    /// layout changes fail to compile instead of corrupting memory.
+    fn from_cookie(cookie: &Cookie) -> Self {
+        const _: () = assert!(std::mem::size_of::<Cookie>() == std::mem::size_of::<usize>());
+        const _: () = assert!(std::mem::align_of::<Cookie>() == std::mem::align_of::<usize>());
+        Self(CookieAbortInner::Mupdf(cookie as *const Cookie as usize))
+    }
+
+    #[cfg(test)]
+    pub fn for_test(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self(CookieAbortInner::Test(flag))
+    }
+
+    #[allow(unsafe_code)] // SAFETY argument on the block below
+    pub fn abort(&self) {
+        match &self.0 {
+            CookieAbortInner::Mupdf(ptr) if *ptr != 0 => {
+                // SAFETY: `ptr` is `&mupdf::Cookie` (one field at offset 0: `*mut fz_cookie`);
+                // the C struct's offset 0 is `int abort`. The owner unregisters this handle
+                // under the mailbox lock before dropping `Cookie`.
+                unsafe {
+                    let inner = *(*ptr as *const *mut i32);
+                    if !inner.is_null() {
+                        std::sync::atomic::AtomicI32::from_ptr(inner)
+                            .store(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            }
+            CookieAbortInner::Mupdf(_) => {}
+            #[cfg(test)]
+            CookieAbortInner::Test(flag) => {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 /// Rasterize one MuPDF page into tightly packed RGBA8, honoring `should_abort`.
 /// `list_slot` reuses a display list across zoom buckets; `cookie_hook` reports the
-/// live cookie pointer (0 when done) so another thread can abort mid-run.
+/// live abort handle (`None` when done) so another thread can abort mid-run.
 pub fn rasterize_mupdf_page(
     document: &Document,
     mupdf_page_idx: usize,
@@ -764,7 +817,7 @@ pub fn rasterize_mupdf_page(
     target_h: u32,
     should_abort: &dyn Fn() -> bool,
     list_slot: &mut Option<mupdf::DisplayList>,
-    cookie_hook: &dyn Fn(usize),
+    cookie_hook: &dyn Fn(Option<CookieAbortHandle>),
 ) -> Result<Option<Arc<[u8]>>> {
     rasterize_mupdf_page_for_format(
         document,
@@ -796,7 +849,7 @@ pub(crate) struct RasterRequest {
 #[derive(Clone, Copy)]
 pub(crate) struct RasterHooks<'a> {
     pub should_abort: &'a dyn Fn() -> bool,
-    pub cookie_hook: &'a dyn Fn(usize),
+    pub cookie_hook: &'a dyn Fn(Option<CookieAbortHandle>),
 }
 
 impl RasterHooks<'static> {
@@ -833,20 +886,15 @@ pub(crate) fn rasterize_mupdf_page_for_format(
     if should_abort() {
         return Ok(None);
     }
-    // Layout pins for the cross-thread abort write (mailbox.rs): Cookie wraps
-    // *mut fz_cookie and fz_cookie.abort comes first, so upstream layout changes
-    // fail to compile instead of corrupting memory at runtime.
-    const _: () = assert!(std::mem::size_of::<Cookie>() == std::mem::size_of::<usize>());
-    const _: () = assert!(std::mem::align_of::<Cookie>() == std::mem::align_of::<usize>());
     let cookie = Cookie::new()?;
-    cookie_hook(&cookie as *const Cookie as usize);
+    cookie_hook(Some(CookieAbortHandle::from_cookie(&cookie)));
     // Declared after `cookie` so it unregisters first: on panic the registry entry
     // is removed before `Cookie::drop` frees the allocation, so no abort hits a dangling pointer.
-    struct CookieGuard<'a>(&'a dyn Fn(usize), std::cell::Cell<bool>);
+    struct CookieGuard<'a>(&'a dyn Fn(Option<CookieAbortHandle>), std::cell::Cell<bool>);
     impl Drop for CookieGuard<'_> {
         fn drop(&mut self) {
             if self.1.get() {
-                (self.0)(0);
+                (self.0)(None);
             }
         }
     }
@@ -868,7 +916,7 @@ pub(crate) fn rasterize_mupdf_page_for_format(
     );
     // Unregister before the cookie drops so the registry never holds a dangling pointer.
     guard.1.set(false);
-    cookie_hook(0);
+    cookie_hook(None);
     let pixmap = run_result?;
     if should_abort() || cookie.incomplete() {
         tracing::debug!(

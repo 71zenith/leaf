@@ -18,13 +18,10 @@ impl AppState {
                 rgba,
             } => {
                 // A stale slotmap id yields None, so generation needs no separate check.
-                let current_epoch = self.buffers.get(tile_id.buffer_id).map(|b| b.reload_epoch);
-                if current_epoch != Some(tile_id.reload_epoch) {
-                    tracing::trace!(
-                        ?tile_id,
-                        ?current_epoch,
-                        "dropping rendered tile with stale epoch"
-                    );
+                let version =
+                    crate::buffer::BufferVersion::new(tile_id.buffer_id, tile_id.reload_epoch);
+                if !self.buffers.is_current(version) {
+                    tracing::trace!(?tile_id, "dropping rendered tile with stale epoch");
                     return;
                 }
                 // Drop rasters rendered against a stale page aspect: the same
@@ -62,11 +59,13 @@ impl AppState {
                     return;
                 }
                 let upload_rgba = Arc::clone(&rgba);
-                if self
-                    .render
-                    .tiles
-                    .accept(tile_id, width, height, rgba, current_epoch)
-                    == TileAcceptance::Rejected
+                if self.render.tiles.accept(
+                    tile_id,
+                    width,
+                    height,
+                    rgba,
+                    Some(tile_id.reload_epoch),
+                ) == TileAcceptance::Rejected
                 {
                     tracing::trace!(?tile_id, "tile cache rejected rendered tile");
                     return;
@@ -172,10 +171,9 @@ impl AppState {
                     return;
                 }
                 // A pre-reload scan's hits must never mix into post-reload results (old positions).
-                if self
+                if !self
                     .buffers
-                    .get(buffer_id)
-                    .is_some_and(|b| b.reload_epoch != reload_epoch)
+                    .is_current(crate::buffer::BufferVersion::new(buffer_id, reload_epoch))
                 {
                     tracing::trace!(
                         ?buffer_id,
@@ -671,11 +669,7 @@ impl AppState {
                 links,
                 images,
             } => {
-                if !self
-                    .buffers
-                    .get(version.buffer_id)
-                    .is_some_and(|b| b.reload_epoch == version.epoch)
-                {
+                if !self.buffers.is_current(version) {
                     tracing::trace!(?version, page_idx, "dropping stale PageMetadataReady event");
                     return;
                 }

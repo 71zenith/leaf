@@ -115,7 +115,7 @@ struct MailboxState {
     in_flight_tiles: HashSet<TileId>,
     /// Live MuPDF cookie pointers (as `usize`) for in-flight renders, registered
     /// by the owning worker so any thread can abort an unwanted render mid-run.
-    cookie_ptrs: HashMap<TileId, usize>,
+    cookies: HashMap<TileId, crate::buffer::CookieAbortHandle>,
     /// Tiles aborted mid-run: MuPDF abort breaks the loop without setting
     /// `incomplete`, so partial results are detected via this mark.
     cookie_aborted: HashSet<TileId>,
@@ -163,16 +163,16 @@ impl RenderMailbox {
         let mut state = self.lock_state();
         // Abort this buffer's in-flight renders, then purge registry state so nothing leaks.
         let doomed: Vec<TileId> = state
-            .cookie_ptrs
+            .cookies
             .keys()
             .copied()
             .filter(|t| t.buffer_id == buffer_id)
             .collect();
         let aborted = doomed.len();
         for tile_id in doomed {
-            abort_cookie_ptr(&mut state, tile_id);
+            abort_cookie(&mut state, tile_id);
         }
-        state.cookie_ptrs.retain(|t, _| t.buffer_id != buffer_id);
+        state.cookies.retain(|t, _| t.buffer_id != buffer_id);
         state.cookie_aborted.retain(|t| t.buffer_id != buffer_id);
         state
             .cancel_requeues
@@ -562,16 +562,16 @@ impl RenderMailbox {
         self.pop_blocking_for(0, 1)
     }
 
-    pub fn register_cookie(&self, tile_id: TileId, ptr: usize) {
+    pub fn register_cookie(&self, tile_id: TileId, handle: crate::buffer::CookieAbortHandle) {
         let mut state = self.lock_state();
-        state.cookie_ptrs.insert(tile_id, ptr);
+        state.cookies.insert(tile_id, handle);
         let stale_epoch = state
             .buffer_epoch
             .get(&tile_id.buffer_id)
             .is_some_and(|&epoch| epoch != tile_id.reload_epoch);
         let unwanted = !state.wanted_by_pane.values().any(|w| w.contains(&tile_id));
         if state.shutdown || stale_epoch || unwanted {
-            abort_cookie_ptr(&mut state, tile_id);
+            abort_cookie(&mut state, tile_id);
         } else {
             state.cookie_aborted.remove(&tile_id);
         }
@@ -584,7 +584,7 @@ impl RenderMailbox {
 
     pub fn unregister_cookie(&self, tile_id: TileId) {
         let mut state = self.lock_state();
-        state.cookie_ptrs.remove(&tile_id);
+        state.cookies.remove(&tile_id);
     }
 
     pub fn finish_in_flight(&self, tile_id: &TileId) {
@@ -592,14 +592,14 @@ impl RenderMailbox {
         state.in_flight_tiles.remove(tile_id);
         state.cancel_requeues.remove(tile_id);
         // Belt-and-braces cleanup: the panic path never reaches the worker's unregister hook.
-        state.cookie_ptrs.remove(tile_id);
+        state.cookies.remove(tile_id);
         state.cookie_aborted.remove(tile_id);
     }
 
     pub fn finish_in_flight_cancelled(&self, job: RenderPageJob) {
         let mut state = self.lock_state();
         state.in_flight_tiles.remove(&job.tile_id);
-        state.cookie_ptrs.remove(&job.tile_id);
+        state.cookies.remove(&job.tile_id);
         // Epoch-stale jobs must never requeue (the busy-spin loop).
         if let Some(&min_epoch) = state.buffer_epoch.get(&job.tile_id.buffer_id)
             && job.tile_id.reload_epoch < min_epoch
@@ -705,10 +705,10 @@ impl RenderMailbox {
     pub fn shutdown(&self) {
         let mut state = self.lock_state();
         // Abort live renders so worker joins in Drop are prompt.
-        let live: Vec<TileId> = state.cookie_ptrs.keys().copied().collect();
+        let live: Vec<TileId> = state.cookies.keys().copied().collect();
         let aborted = live.len();
         for tile_id in live {
-            abort_cookie_ptr(&mut state, tile_id);
+            abort_cookie(&mut state, tile_id);
         }
         tracing::debug!(aborted_cookies = aborted, "shutting down render mailbox");
         state.shutdown = true;
@@ -792,37 +792,24 @@ fn pop_from_pane_queues(
 }
 
 /// Abort a worker-owned MuPDF cookie and mark the tile aborted. `fz_cookie.abort`
-/// is field 0, written volatile through the raw pointer to avoid `&mut Cookie`
-/// across threads; the owner unregisters it under this lock before dropping it.
-#[allow(unsafe_code)] // SAFETY argument on the block below
-fn abort_cookie_ptr(state: &mut MailboxState, tile_id: TileId) {
-    if let Some(&ptr) = state.cookie_ptrs.get(&tile_id)
-        && ptr != 0
-    {
+fn abort_cookie(state: &mut MailboxState, tile_id: TileId) {
+    if let Some(handle) = state.cookies.get(&tile_id) {
         tracing::trace!(tile = ?tile_id, "aborting in-flight MuPDF cookie");
         state.cookie_aborted.insert(tile_id);
-        // SAFETY: `ptr` is `&mupdf::Cookie` (one field at offset 0: `*mut fz_cookie`);
-        // the C struct's offset 0 is `int abort`.
-        unsafe {
-            let inner = *(ptr as *const *mut i32);
-            if !inner.is_null() {
-                std::sync::atomic::AtomicI32::from_ptr(inner)
-                    .store(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
+        handle.abort();
     }
 }
 
 /// Abort every registered cookie whose tile no pane wants anymore.
 fn abort_unwanted_cookies(state: &mut MailboxState) {
     let unwanted: Vec<TileId> = state
-        .cookie_ptrs
+        .cookies
         .keys()
         .copied()
         .filter(|tile_id| !state.wanted_by_pane.values().any(|w| w.contains(tile_id)))
         .collect();
     for tile_id in unwanted {
-        abort_cookie_ptr(state, tile_id);
+        abort_cookie(state, tile_id);
     }
 }
 

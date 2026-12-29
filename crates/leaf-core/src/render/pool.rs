@@ -1068,12 +1068,9 @@ fn handle_render_job(
         // mailbox's aborted-mark is part of the stale predicate.
         mailbox.is_render_stale(job) || mailbox.cookie_was_aborted(tile_id)
     };
-    let cookie_hook = |ptr: usize| {
-        if ptr == 0 {
-            mailbox.unregister_cookie(tile_id);
-        } else {
-            mailbox.register_cookie(tile_id, ptr);
-        }
+    let cookie_hook = |handle: Option<crate::buffer::CookieAbortHandle>| match handle {
+        Some(handle) => mailbox.register_cookie(tile_id, handle),
+        None => mailbox.unregister_cookie(tile_id),
     };
     let request = RasterRequest {
         mupdf_page_idx: job.mupdf_page_idx,

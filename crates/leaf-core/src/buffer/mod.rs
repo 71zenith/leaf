@@ -18,9 +18,9 @@ pub fn next_sizes_version() -> u64 {
 
 pub(crate) use backend::open_mupdf_document_with_password;
 pub use backend::{
-    DocFormat, DocumentMetadataSnapshot, LinkTarget, PageLink, PageSizePt, TocEntry,
-    chapter_for_page, extract_page_links_from_doc, measure_page_size, open_doc_with_epub_config,
-    open_mupdf_document, rasterize_mupdf_page, save_rgba_png,
+    CookieAbortHandle, DocFormat, DocumentMetadataSnapshot, LinkTarget, PageLink, PageSizePt,
+    TocEntry, chapter_for_page, extract_page_links_from_doc, measure_page_size,
+    open_doc_with_epub_config, open_mupdf_document, rasterize_mupdf_page, save_rgba_png,
 };
 pub(crate) use backend::{
     RasterHooks, RasterRequest, open_mupdf_document_with_format, rasterize_mupdf_page_for_format,
@@ -196,6 +196,12 @@ impl BufferManager {
 
     pub fn find_by_canonical_path(&self, canonical_path: &Path) -> Option<BufferId> {
         self.by_path.get(canonical_path).copied()
+    }
+
+    /// True iff `version.buffer_id` is still open and at `version.epoch`.
+    pub fn is_current(&self, version: BufferVersion) -> bool {
+        self.get(version.buffer_id)
+            .is_some_and(|b| b.reload_epoch == version.epoch)
     }
 
     pub fn insert_or_replace(
