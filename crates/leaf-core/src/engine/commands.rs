@@ -147,7 +147,13 @@ impl AppState {
             }
             "mark.del" => match inv.args.first().and_then(|s| s.chars().next()) {
                 Some(reg) => self.delete_bookmark(reg),
-                None => tracing::warn!("mark.del called without register argument"),
+                None => {
+                    tracing::warn!("mark.del called without register argument");
+                    self.toast_warn(
+                        "Usage: :mark.del <register>",
+                        "Specify a-z (local) or A-Z / 0-9 (global)",
+                    );
+                }
             },
             name if name.starts_with("view.") || name.starts_with("epub.") => {
                 self.exec_view_command(&inv, repeat);

@@ -243,6 +243,7 @@ impl AppState {
 
     pub fn yank_selection(&mut self) {
         let Some(sel) = self.sel_vis.selection.clone() else {
+            self.toast_warn("No selection", "Select text or enter visual mode (v) first");
             return;
         };
         if self.active_pane().buffer_id != Some(sel.version.buffer_id) {

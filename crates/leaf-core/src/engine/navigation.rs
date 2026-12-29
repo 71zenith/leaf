@@ -652,6 +652,15 @@ impl AppState {
         .map(|e| (e.page_idx, e.norm_y));
         if let Some((page, norm_y)) = target {
             self.jump_to_page(slot, page, norm_y, true);
+        } else {
+            self.toast_info(
+                "Chapter",
+                if forward {
+                    "Already at last chapter"
+                } else {
+                    "Already at first chapter"
+                },
+            );
         }
     }
 
@@ -912,6 +921,7 @@ impl AppState {
             self.apply_jump_entry(entry);
             true
         } else {
+            self.toast_info("Jump list", "At oldest position");
             false
         }
     }
@@ -922,6 +932,7 @@ impl AppState {
             self.apply_jump_entry(entry);
             true
         } else {
+            self.toast_info("Jump list", "At newest position");
             false
         }
     }
