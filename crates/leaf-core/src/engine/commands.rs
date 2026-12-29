@@ -123,76 +123,9 @@ impl AppState {
             "picker.prev" => self.move_picker_selection(-(repeat as isize)),
             "picker.clear_query" => self.picker_clear_query(),
             "picker.delete_word" => self.picker_delete_word(),
-            "library.open" => self.open_library_in_active_pane(),
-            "library.left" => self.with_active_library(|lib, vw, vh| lib.move_left(vw, vh)),
-            "library.right" => {
-                if self.with_active_library_bool(|lib, vw, vh| lib.move_right(vw, vh)) {
-                    self.open_selected_library_item(false);
-                }
+            name if name.starts_with("library.") => {
+                self.exec_library_command(name, count, repeat);
             }
-            "library.down" => {
-                self.with_active_library(|lib, vw, vh| lib.move_down(repeat as usize, vw, vh))
-            }
-            "library.up" => {
-                self.with_active_library(|lib, vw, vh| lib.move_up(repeat as usize, vw, vh))
-            }
-            "library.prev_section" => {
-                self.with_active_library(|lib, vw, vh| lib.prev_section(repeat as usize, vw, vh))
-            }
-            "library.next_section" => {
-                self.with_active_library(|lib, vw, vh| lib.next_section(repeat as usize, vw, vh))
-            }
-            "library.first" => {
-                self.with_active_library(|lib, vw, vh| lib.goto_first(count, vw, vh))
-            }
-            "library.last" => self.with_active_library(|lib, vw, vh| lib.goto_last(count, vw, vh)),
-            "library.half_page_down" => {
-                self.with_active_library(|lib, vw, vh| lib.half_page_down(vw, vh))
-            }
-            "library.half_page_up" => {
-                self.with_active_library(|lib, vw, vh| lib.half_page_up(vw, vh))
-            }
-            "library.zoom_in" | "library.zoom_out" => {
-                let delta = if inv.name == "library.zoom_in" {
-                    20.0
-                } else {
-                    -20.0
-                };
-                let w = (self.config.raw.calibre.card_width + delta).clamp(110.0, 280.0);
-                self.config.raw.calibre.card_width = w;
-                for pane in self.layout.iter_mut() {
-                    if let Some(lib) = pane.library_mut() {
-                        lib.card_width = w;
-                    }
-                }
-                for lib in self.library.parked_libraries.values_mut() {
-                    lib.card_width = w;
-                }
-                self.toast_info("Library cover size", format!("{w:.0}px"));
-            }
-            "library.toggle_view" => {
-                self.with_active_library(|lib, vw, vh| lib.toggle_view_mode(vw, vh))
-            }
-            "library.filter" | "library.search" => self.open_library_search_picker(),
-            "library.clear_filter" => {
-                let pid = self.active_pane().id;
-                if let Some(lib) = self.active_pane_mut().library_mut() {
-                    lib.clear_filter();
-                }
-                self.request_visible_covers_for_pane_id(pid);
-            }
-            "library.filter_next" | "library.filter_prev" => {
-                let next = inv.name == "library.filter_next";
-                self.with_active_library(|lib, vw, vh| lib.step_item(next, vw, vh));
-            }
-            "library.open_selected" => self.open_selected_library_item(false),
-            "library.open_selected_split" => self.open_selected_library_item(true),
-            "library.reload" => {
-                let pid = self.active_pane().id;
-                self.invalidate_covers();
-                self.reload_library_in_pane(pid);
-            }
-            "library.delete_local" => self.delete_selected_local_item(),
             "link.follow" => self.enter_link_hints(false),
             "link.peek" => self.enter_link_hints(true),
             "mark.set_prompt" => {
@@ -635,6 +568,103 @@ impl AppState {
                     self.execute_sys_pipe(&inv.args);
                 }
             }
+            name if name.starts_with("pane.") => self.exec_pane_command(name, effects),
+            "buffer.close" => {
+                self.close_active_buffer();
+                self.after_pane_switch();
+            }
+            "buffer.welcome" => {
+                self.show_welcome_in_slot(self.active_slot);
+                self.after_pane_switch();
+            }
+            _ => {
+                tracing::warn!(cmd = %inv.name, "unknown command dispatched");
+                self.toast_error("Unknown command", inv.name.clone());
+            }
+        }
+    }
+
+    fn exec_library_command(&mut self, name: &str, count: Option<u32>, repeat: u32) {
+        match name {
+            "library.open" => self.open_library_in_active_pane(),
+            "library.left" => self.with_active_library(|lib, vw, vh| lib.move_left(vw, vh)),
+            "library.right" => {
+                if self.with_active_library_bool(|lib, vw, vh| lib.move_right(vw, vh)) {
+                    self.open_selected_library_item(false);
+                }
+            }
+            "library.down" => {
+                self.with_active_library(|lib, vw, vh| lib.move_down(repeat as usize, vw, vh))
+            }
+            "library.up" => {
+                self.with_active_library(|lib, vw, vh| lib.move_up(repeat as usize, vw, vh))
+            }
+            "library.prev_section" => {
+                self.with_active_library(|lib, vw, vh| lib.prev_section(repeat as usize, vw, vh))
+            }
+            "library.next_section" => {
+                self.with_active_library(|lib, vw, vh| lib.next_section(repeat as usize, vw, vh))
+            }
+            "library.first" => {
+                self.with_active_library(|lib, vw, vh| lib.goto_first(count, vw, vh))
+            }
+            "library.last" => self.with_active_library(|lib, vw, vh| lib.goto_last(count, vw, vh)),
+            "library.half_page_down" => {
+                self.with_active_library(|lib, vw, vh| lib.half_page_down(vw, vh))
+            }
+            "library.half_page_up" => {
+                self.with_active_library(|lib, vw, vh| lib.half_page_up(vw, vh))
+            }
+            "library.zoom_in" | "library.zoom_out" => {
+                let delta = if name == "library.zoom_in" {
+                    20.0
+                } else {
+                    -20.0
+                };
+                let w = (self.config.raw.calibre.card_width + delta).clamp(110.0, 280.0);
+                self.config.raw.calibre.card_width = w;
+                for pane in self.layout.iter_mut() {
+                    if let Some(lib) = pane.library_mut() {
+                        lib.card_width = w;
+                    }
+                }
+                for lib in self.library.parked_libraries.values_mut() {
+                    lib.card_width = w;
+                }
+                self.toast_info("Library cover size", format!("{w:.0}px"));
+            }
+            "library.toggle_view" => {
+                self.with_active_library(|lib, vw, vh| lib.toggle_view_mode(vw, vh))
+            }
+            "library.filter" | "library.search" => self.open_library_search_picker(),
+            "library.clear_filter" => {
+                let pid = self.active_pane().id;
+                if let Some(lib) = self.active_pane_mut().library_mut() {
+                    lib.clear_filter();
+                }
+                self.request_visible_covers_for_pane_id(pid);
+            }
+            "library.filter_next" | "library.filter_prev" => {
+                let next = name == "library.filter_next";
+                self.with_active_library(|lib, vw, vh| lib.step_item(next, vw, vh));
+            }
+            "library.open_selected" => self.open_selected_library_item(false),
+            "library.open_selected_split" => self.open_selected_library_item(true),
+            "library.reload" => {
+                let pid = self.active_pane().id;
+                self.invalidate_covers();
+                self.reload_library_in_pane(pid);
+            }
+            "library.delete_local" => self.delete_selected_local_item(),
+            _ => {
+                tracing::warn!(cmd = %name, "unknown library command");
+                self.toast_error("Unknown command", name.to_owned());
+            }
+        }
+    }
+
+    fn exec_pane_command(&mut self, name: &str, effects: &mut Vec<EngineEffect>) {
+        match name {
             "pane.split_vertical" => {
                 self.split_active();
                 self.after_pane_switch();
@@ -667,17 +697,9 @@ impl AppState {
                 self.close_active_pane(effects);
                 self.after_pane_switch();
             }
-            "buffer.close" => {
-                self.close_active_buffer();
-                self.after_pane_switch();
-            }
-            "buffer.welcome" => {
-                self.show_welcome_in_slot(self.active_slot);
-                self.after_pane_switch();
-            }
             _ => {
-                tracing::warn!(cmd = %inv.name, "unknown command dispatched");
-                self.toast_error("Unknown command", inv.name.clone());
+                tracing::warn!(cmd = %name, "unknown pane command");
+                self.toast_error("Unknown command", name.to_owned());
             }
         }
     }
