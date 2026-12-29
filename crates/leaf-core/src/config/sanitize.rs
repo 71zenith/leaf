@@ -131,8 +131,16 @@ impl ConfigFile {
             "tts.voice",
             "empty tts.voice; resetting to default",
         );
-        clamp!(tts.speed, 0.5, 2.0);
-        clamp!(tts.volume, 0.0, 2.0);
+        clamp!(
+            tts.speed,
+            super::constants::TTS_SPEED_MIN,
+            super::constants::TTS_SPEED_MAX
+        );
+        clamp!(
+            tts.volume,
+            super::constants::TTS_VOLUME_MIN,
+            super::constants::TTS_VOLUME_MAX
+        );
         clamp_int!(tts.default_sleep_minutes, 1, 480);
 
         clamp_font!(chrome, picker, overlay, caption);

@@ -15,6 +15,68 @@ pub(super) struct TtsState {
     pub(super) pending_advance_on_resume: bool,
 }
 
+impl TtsState {
+    pub(super) fn clamp_speed(speed: f32) -> f32 {
+        use crate::config::constants::{TTS_SPEED_MAX, TTS_SPEED_MIN};
+        ((speed.clamp(TTS_SPEED_MIN, TTS_SPEED_MAX) * 10.0).round() / 10.0)
+            .clamp(TTS_SPEED_MIN, TTS_SPEED_MAX)
+    }
+
+    pub(super) fn clamp_volume(volume: f32) -> f32 {
+        use crate::config::constants::{TTS_VOLUME_MAX, TTS_VOLUME_MIN};
+        ((volume.clamp(TTS_VOLUME_MIN, TTS_VOLUME_MAX) * 10.0).round() / 10.0)
+            .clamp(TTS_VOLUME_MIN, TTS_VOLUME_MAX)
+    }
+
+    pub(super) fn status_label(&self, speed: f32, now: std::time::Instant) -> Option<String> {
+        let mut label = match self.playback {
+            TtsPlaybackState::Stopped => return None,
+            TtsPlaybackState::Playing => {
+                let total = self.sentences.len();
+                if total > 0 {
+                    format!("TTS {:.1}x {}/{}", speed, self.sentence_idx + 1, total)
+                } else {
+                    format!("TTS {:.1}x", speed)
+                }
+            }
+            TtsPlaybackState::Paused => "TTS PAUSED".to_owned(),
+        };
+        if self.stop_at_chapter_end {
+            label.push_str(" · CH");
+        }
+        if let Some(deadline) = self.sleep_deadline
+            && deadline > now
+        {
+            let mins = deadline.duration_since(now).as_secs().div_ceil(60);
+            label.push_str(&format!(" · {mins}m"));
+        }
+        Some(label)
+    }
+
+    pub(super) fn toggle_chapter_stop(&mut self) -> bool {
+        self.stop_at_chapter_end = !self.stop_at_chapter_end;
+        self.stop_at_chapter_end
+    }
+
+    pub(super) fn set_sleep_minutes(&mut self, minutes: u64, now: std::time::Instant) {
+        self.sleep_deadline =
+            (minutes > 0).then(|| now + std::time::Duration::from_secs(minutes.saturating_mul(60)));
+    }
+
+    pub(super) fn take_elapsed_sleep(&mut self, now: std::time::Instant) -> bool {
+        if self.playback == TtsPlaybackState::Stopped {
+            return false;
+        }
+        if let Some(deadline) = self.sleep_deadline
+            && now >= deadline
+        {
+            self.sleep_deadline = None;
+            return true;
+        }
+        false
+    }
+}
+
 impl AppState {
     /// Inject a fake `TtsBackend` (test seam).
     pub fn set_tts_backend(&mut self, backend: Arc<dyn TtsBackend>) {
@@ -26,47 +88,21 @@ impl AppState {
     }
 
     pub fn tts_set_speed(&mut self, speed: f32) {
-        let clamped = ((speed.clamp(0.5, 2.0) * 10.0).round() / 10.0).clamp(0.5, 2.0);
-        self.config.raw.tts.speed = clamped;
+        self.config.raw.tts.speed = TtsState::clamp_speed(speed);
         self.refresh_settings_menu();
     }
 
     pub fn tts_set_volume(&mut self, volume: f32) {
-        let clamped = ((volume.clamp(0.0, 2.0) * 10.0).round() / 10.0).clamp(0.0, 2.0);
+        let clamped = TtsState::clamp_volume(volume);
         self.config.raw.tts.volume = clamped;
         self.tts.backend.set_volume(clamped);
         self.refresh_settings_menu();
     }
 
     pub fn tts_status_label(&self) -> Option<String> {
-        let mut label = match self.tts.state.playback {
-            TtsPlaybackState::Stopped => return None,
-            TtsPlaybackState::Playing => {
-                let total = self.tts.state.sentences.len();
-                if total > 0 {
-                    format!(
-                        "TTS {:.1}x {}/{}",
-                        self.config.raw.tts.speed,
-                        self.tts.state.sentence_idx + 1,
-                        total
-                    )
-                } else {
-                    format!("TTS {:.1}x", self.config.raw.tts.speed)
-                }
-            }
-            TtsPlaybackState::Paused => "TTS PAUSED".to_owned(),
-        };
-        if self.tts.state.stop_at_chapter_end {
-            label.push_str(" · CH");
-        }
-        if let Some(deadline) = self.tts.state.sleep_deadline {
-            let now = self.clock.now();
-            if deadline > now {
-                let mins = deadline.duration_since(now).as_secs().div_ceil(60);
-                label.push_str(&format!(" · {mins}m"));
-            }
-        }
-        Some(label)
+        self.tts
+            .state
+            .status_label(self.config.raw.tts.speed, self.clock.now())
     }
 
     pub fn tts_stop_at_chapter_end(&self) -> bool {
@@ -74,36 +110,26 @@ impl AppState {
     }
 
     pub fn tts_toggle_chapter_stop(&mut self) {
-        self.tts.state.stop_at_chapter_end = !self.tts.state.stop_at_chapter_end;
-        let on = self.tts.state.stop_at_chapter_end;
+        let on = self.tts.state.toggle_chapter_stop();
         self.toast_info("TTS end-of-chapter stop", if on { "ON" } else { "OFF" });
     }
 
     /// Set a sleep timer in minutes (`0` clears the timer).
     pub fn tts_set_sleep_minutes(&mut self, minutes: u64) {
+        self.tts.state.set_sleep_minutes(minutes, self.clock.now());
         if minutes == 0 {
             tracing::info!("TTS sleep timer cleared");
-            self.tts.state.sleep_deadline = None;
             self.toast_info("TTS sleep timer", "Cleared");
-            return;
+        } else {
+            tracing::info!(minutes, "TTS sleep timer armed");
+            self.toast_info("TTS sleep timer", format!("Stopping in {minutes}m"));
         }
-        let deadline =
-            self.clock.now() + std::time::Duration::from_secs(minutes.saturating_mul(60));
-        self.tts.state.sleep_deadline = Some(deadline);
-        tracing::info!(minutes, "TTS sleep timer armed");
-        self.toast_info("TTS sleep timer", format!("Stopping in {minutes}m"));
     }
 
     /// Stop TTS if the sleep timer deadline has elapsed.
     pub fn tts_check_sleep_timer(&mut self) -> bool {
-        if self.tts.state.playback == TtsPlaybackState::Stopped {
-            return false;
-        }
-        if let Some(deadline) = self.tts.state.sleep_deadline
-            && self.clock.now() >= deadline
-        {
+        if self.tts.state.take_elapsed_sleep(self.clock.now()) {
             tracing::info!("TTS sleep timer elapsed; stopping playback");
-            self.tts.state.sleep_deadline = None;
             self.tts_stop();
             self.toast_info("TTS sleep timer", "Playback stopped");
             return true;

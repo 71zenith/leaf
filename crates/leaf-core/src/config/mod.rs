@@ -89,6 +89,10 @@ fn backfill_section_defaults(base: &mut toml::Value) {
 
 /// Internal tuning constants kept out of `defaults/config.toml`.
 pub mod constants {
+    pub const TTS_SPEED_MIN: f32 = 0.5;
+    pub const TTS_SPEED_MAX: f32 = 2.0;
+    pub const TTS_VOLUME_MIN: f32 = 0.0;
+    pub const TTS_VOLUME_MAX: f32 = 2.0;
     pub const RELOAD_DEBOUNCE_MS: u64 = 200;
     pub const HOVER_GRACE_MS: u64 = 250;
     pub const TOAST_DURATION_MS: u64 = 3500;
