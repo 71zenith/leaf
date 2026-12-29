@@ -146,6 +146,26 @@ impl AppState {
                     );
                     return;
                 }
+                let (old_page_count, saved_anchors) = self
+                    .buffers
+                    .get(buffer_id)
+                    .filter(|b| b.format == DocFormat::Epub)
+                    .map(|b| {
+                        let old_count = b.page_count();
+                        let anchors: HashMap<PaneId, (u32, f32, f32)> = self
+                            .layout
+                            .iter()
+                            .into_iter()
+                            .filter(|p| p.buffer_id == Some(buffer_id))
+                            .filter_map(|p| {
+                                let slot = self.slot_for_pane_id(p.id)?;
+                                let (px, py) = self.page_norm_for_anchor(slot);
+                                Some((p.id, (p.anchor.anchor_page, px, py)))
+                            })
+                            .collect();
+                        (old_count, anchors)
+                    })
+                    .unwrap_or_default();
                 if let Some(p) = self.buffers.get(buffer_id).map(|b| b.path.clone()) {
                     self.record_epub_layout_cache(&p, &snapshot);
                 }
@@ -157,7 +177,7 @@ impl AppState {
                         pages,
                         "applied verified buffer reload"
                     );
-                    self.finish_buffer_reload(buffer_id, new_epoch, 0, &HashMap::new());
+                    self.finish_buffer_reload(buffer_id, new_epoch, old_page_count, &saved_anchors);
                 }
             }
             WorkerEvent::DocumentOpened {
