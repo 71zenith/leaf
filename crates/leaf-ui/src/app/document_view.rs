@@ -251,21 +251,23 @@ impl LeafApp {
                     });
                 }
 
-                let (visual_rects, visual_caret) =
-                    self.engine.visual_page_rects(buffer.id, p.page_idx);
-                for r in visual_rects {
-                    overlay_rects.push(DrawSolidRect {
-                        rect: norm_rect(r, 0.0),
-                        color: rgba(selection_rgb, 0.32),
-                        border_color: None,
-                    });
-                }
-                if let Some(r) = visual_caret {
-                    overlay_rects.push(DrawSolidRect {
-                        rect: norm_rect(r, 0.0),
-                        color: rgba(selection_rgb, 0.0),
-                        border_color: Some(rgba(selection_rgb, 0.95)),
-                    });
+                if pane.id == self.engine.active_pane().id {
+                    let (visual_rects, visual_caret) =
+                        self.engine.visual_page_rects(buffer.id, p.page_idx);
+                    for r in visual_rects {
+                        overlay_rects.push(DrawSolidRect {
+                            rect: norm_rect(r, 0.0),
+                            color: rgba(selection_rgb, 0.32),
+                            border_color: None,
+                        });
+                    }
+                    if let Some(r) = visual_caret {
+                        overlay_rects.push(DrawSolidRect {
+                            rect: norm_rect(r, 0.0),
+                            color: rgba(selection_rgb, 0.0),
+                            border_color: Some(rgba(selection_rgb, 0.95)),
+                        });
+                    }
                 }
 
                 for r in self
